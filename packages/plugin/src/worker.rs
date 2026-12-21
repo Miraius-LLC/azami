@@ -708,6 +708,11 @@ pub trait ObservationUpdates: Send {
         false
     }
 
+    /// Whether more changes from the current coherent refresh are ready.
+    fn refresh_has_pending_changes(&self) -> bool {
+        false
+    }
+
     /// Ownership verified for this exact pane by this subscription.
     /// EOF or loss of the verified channel must cause an ordered change.
     fn owned_launch(&self, _target: &TargetId) -> Option<OwnedLaunch> {
@@ -784,6 +789,8 @@ pub struct SessionObservation {
 pub enum ObservationChange {
     PaneUpdated(PaneObservation),
     PaneRemoved(TargetId),
+    /// A native observer verified hangup on this exact terminal instance.
+    NativeWindowClosed(TargetId),
 }
 
 /// Why a subscription requires a new snapshot.

@@ -1,13 +1,10 @@
 use std::collections::HashMap;
 
-use azami_client::MemberBindingFailure;
+use azami_client::{MemberBindingFailure, NATIVE_LAUNCH_TARGET_PREFIX};
 use azami_plugin::{
     ContinuityLost, HostUnavailable, ObservationChange, ObservationSubscription,
     ObservationUpdates, PaneObservation, SessionId, TargetId, WorkerHost, worker::OwnedLaunch,
 };
-
-// Reserve this namespace before either source publishes, including after a process restart.
-pub(crate) const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
 
 fn terminal_target_allowed(id: &str) -> bool {
     if !id.starts_with(NATIVE_LAUNCH_TARGET_PREFIX) {
@@ -98,8 +95,10 @@ impl WorkerObservations {
             match updates.next().await {
                 Ok(ObservationChange::PaneUpdated(pane))
                     if !terminal_target_allowed(&pane.target.0) => {}
-                Ok(ObservationChange::PaneRemoved(target))
-                    if !terminal_target_allowed(&target.0) => {}
+                Ok(
+                    ObservationChange::PaneRemoved(target)
+                    | ObservationChange::NativeWindowClosed(target),
+                ) if !terminal_target_allowed(&target.0) => {}
                 result => break result,
             }
         };
@@ -108,7 +107,10 @@ impl WorkerObservations {
                 require_native_qualification(pane, updates.as_ref());
                 self.panes.insert(pane.target.clone(), pane.clone());
             }
-            Ok(ObservationChange::PaneRemoved(target)) => {
+            Ok(
+                ObservationChange::PaneRemoved(target)
+                | ObservationChange::NativeWindowClosed(target),
+            ) => {
                 self.panes.remove(target);
             }
             Ok(_) => return self.invalidate(ContinuityLost::Gap),

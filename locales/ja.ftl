@@ -635,7 +635,9 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
     [blocked] 自動復旧できません。理由を確認し、azami task list で元の Task を読んでください
     [uncertain] 入力結果が不明です。再送せず、元の証拠を確認してください
    *[stopped] 自動復旧を停止しました
-    }。理由: { cli-delivery-reason }（{ $reason }）。次回確認（Unix ms、— は予定なし）: { $next }。
+    }。理由: { cli-delivery-reason }（{ $reason }）。{ $next }
+cli-delivery-recovery-next = 次回確認（Unix ms、— は予定なし）: { $time }。
+cli-delivery-recovery-capacity = 順番待ちです。元の配送を自動で再確認します。
 cli-task-list-reported-input-unconfirmed = Task { $task }: Delivery { $delivery }、試行 { $attempt }: Report あり（自動入力は未確認）。再送や手動での再入力はしないでください。
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
 
@@ -1576,3 +1578,18 @@ cli-error-reconnect-ambiguous = 引き継げる席が複数の Team にありま
 cli-error-reconnect-cannot-confirm = 結果を確認できませんでした。書き込みはやり直さず、元の Command ID で照会してください。
 
 cli-error-reconnect-no-response = Worker が返答せずに接続を閉じました。古い Worker または管理サービスが動いている可能性があります。Worker を更新して管理サービスを再起動し、書き込みは繰り返さずに元の Command ID で照会してください。
+
+cli-window-loss-notice = 窓の消失の通知 { $id } — { $state ->
+    [waiting_for_coordinator] コーディネーター待ち
+    [waiting_for_placement] コーディネーターの着席待ち
+    [waiting_for_route] 確認済みの配送経路待ち
+    [expired_before_address] 宛先が決まる前に期限切れ
+    [expired_before_input] 入力前に期限切れ
+    [in_flight] 入力の確認待ち
+    [input_outcome_unknown] 入力の成否不明
+    [unavailable] 配送できません
+    [team_ended] 宛先が決まる前に Team が終了
+    [handed_off] 引き渡し済み
+   *[other] 配送結果を確認できません
+}
+cli-window-loss-pending-work = Member { $member } の未完了 Task { $count } 件（{ $tasks }）

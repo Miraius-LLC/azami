@@ -889,9 +889,22 @@ impl RecoveryOutput<'_> {
         let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
         let reason = escape_terminal_text(reason_code, false);
         let attempt = self.attempt_count.to_string();
-        let next = self
+        let time = self
             .next_retry_at_unix_ms
             .map_or_else(|| "—".into(), |time| time.to_string());
+        let next = if self.next_retry_at_unix_ms.is_none()
+            && self.state == "waiting"
+            && reason_code == "worker_at_capacity"
+        {
+            render_run_message(language, "cli-delivery-recovery-capacity", &[])
+        } else {
+            render_run_message(
+                language,
+                "cli-delivery-recovery-next",
+                &[("time", MessageValue::Text(&time))],
+            )
+        }
+        .unwrap_or(time);
         let values = [
             ("task", MessageValue::Text(&task)),
             ("delivery", MessageValue::Text(&delivery)),
@@ -1024,9 +1037,21 @@ fn render_status(
     language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
+    struct WindowNotice<'a> {
+        notice_id: &'a str,
+        state: &'a str,
+        observed_ms: i64,
+        member_id: Option<&'a str>,
+        task_count: Option<u64>,
+        task_ids: &'a [String],
+    }
+
+    #[derive(Serialize)]
     struct Status<'a> {
         member_overview: serde_json::Value,
         cancellation_notices: Vec<NoticeOutput<'a>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        window_loss_notices: Vec<WindowNotice<'a>>,
         delivery_recovery: Vec<RecoveryOutput<'a>>,
         waiting_recoveries: u64,
         blocked_recoveries: u64,
@@ -1068,6 +1093,18 @@ fn render_status(
             .cancellation_notices
             .iter()
             .map(NoticeOutput::from)
+            .collect(),
+        window_loss_notices: result
+            .window_loss_notices
+            .iter()
+            .map(|notice| WindowNotice {
+                notice_id: &notice.notice_id,
+                state: &notice.state,
+                observed_ms: notice.observed_ms,
+                member_id: notice.member_id.as_deref(),
+                task_count: notice.task_count,
+                task_ids: &notice.task_ids,
+            })
             .collect(),
         delivery_recovery: result
             .delivery_recovery
@@ -1199,6 +1236,34 @@ fn render_status(
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
+    }
+    for notice in &status.window_loss_notices {
+        let label = render_run_message(
+            language,
+            "cli-window-loss-notice",
+            &[
+                ("id", MessageValue::Text(notice.notice_id)),
+                ("state", MessageValue::Text(notice.state)),
+            ],
+        );
+        if let Some(label) = label {
+            writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
+        }
+        if let (Some(member), Some(count)) = (notice.member_id, notice.task_count) {
+            let count = count.to_string();
+            let tasks = notice.task_ids.join(", ");
+            if let Some(detail) = render_run_message(
+                language,
+                "cli-window-loss-pending-work",
+                &[
+                    ("member", MessageValue::Text(member)),
+                    ("count", MessageValue::Text(&count)),
+                    ("tasks", MessageValue::Text(&tasks)),
+                ],
+            ) {
+                writeln!(output, "  {detail}").map_err(Failure::OutputFailed)?;
+            }
+        }
     }
     for notice in &status.cancellation_notices {
         notice.write(&mut output, language)?;
@@ -4527,6 +4592,38 @@ mod tests {
         assert_eq!(json["root_delivery_id"], "delivery:original");
         assert_eq!(json["state"], "retrying");
         assert_eq!(json["attempt_count"], 2);
+    }
+
+    #[test]
+    fn capacity_without_a_timestamp_shows_automatic_recovery_in_both_languages() {
+        let mut summary = azami_client::DeliveryRecoverySummary {
+            state: "waiting".into(),
+            reason_code: "worker_at_capacity".into(),
+            ..Default::default()
+        };
+        for (language, queued) in [
+            (Language::English, "Queued for automatic recovery"),
+            (
+                Language::Japanese,
+                "順番待ちです。元の配送を自動で再確認します",
+            ),
+        ] {
+            let render = |summary: &azami_client::DeliveryRecoverySummary| {
+                let mut text = Vec::new();
+                RecoveryOutput::from(summary)
+                    .write(&mut text, language)
+                    .unwrap();
+                String::from_utf8(text).unwrap()
+            };
+            assert!(render(&summary).contains(queued));
+            summary.next_retry_at_unix_ms = Some(123_456);
+            assert!(render(&summary).contains("123456"));
+            assert!(!render(&summary).contains(queued));
+            summary.next_retry_at_unix_ms = None;
+        }
+        let json = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
+        assert!(json["next_retry_at_unix_ms"].is_null());
+        assert_eq!(json["reason_code"], "worker_at_capacity");
     }
 
     #[test]

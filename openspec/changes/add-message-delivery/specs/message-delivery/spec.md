@@ -77,9 +77,15 @@ adapter, once.
 
 #### Scenario: Defer an offer when the Worker is at capacity
 
-- **WHEN** a Worker already holds its one next offer while processing a handoff
+- **WHEN** a Worker is processing a handoff and its eight pending work offers fill the queue
 - **THEN** it records any additional handoff as deferred for Worker capacity without requesting input admission
-- **AND** it keeps the current subscription and the held offer
+- **AND** it keeps the current subscription and processes held work in arrival order, one handoff at a time
+
+#### Scenario: Submit one Task to each of eight Members on one Worker
+
+- **WHEN** a coordinator records one Task for each of eight eligible seated Members on the same subscribed Worker with an empty offer backlog
+- **THEN** the Server and Worker SHALL have room for the burst without recording a capacity deferral
+- **AND** ledger admission, the current binding and the connection generation SHALL still govern each input
 
 #### Scenario: Record definitive non-submission after admission
 

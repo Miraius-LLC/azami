@@ -870,15 +870,15 @@ async fn serve_connection(
     let mut capacity_report = None;
     let result = loop {
         let has_capacity_report = capacity_report.is_some();
-        let can_take_offer =
-            queued.work.is_some() || !queued.notices.is_empty() || !has_capacity_report;
+        let has_queued_work = !queued.work.is_empty();
+        let can_take_offer = has_queued_work || !queued.notices.is_empty() || !has_capacity_report;
         let offer = tokio::select! {
             biased;
             () = &mut shutdown => break Ok(()),
             error = &mut renew => break Err(error),
             error = &mut report => break Err(error),
             result = &mut receipts => break result,
-            request = ManagedConnection::next(control.as_deref_mut(), queued.work.is_some() || has_capacity_report) => {
+            request = ManagedConnection::next(control.as_deref_mut(), has_queued_work || has_capacity_report) => {
                 let committed = Arc::clone(&request.committed);
                 let retired = tokio::select! {
                     biased;
@@ -1467,11 +1467,13 @@ impl ConnectionEnd {
     }
 }
 
+// Allow one eight-seat Task burst to queue behind the active handler.
+const PENDING_WORK_OFFERS: usize = 8;
 const PENDING_MESSAGE_NOTICES: usize = 3;
 
 #[derive(Default)]
 struct QueuedOffers {
-    work: Option<Delivery>,
+    work: VecDeque<Delivery>,
     notices: VecDeque<Delivery>,
 }
 
@@ -1483,16 +1485,16 @@ impl QueuedOffers {
             }
             self.notices.push_back(offer);
         } else {
-            if self.work.is_some() {
+            if self.work.len() == PENDING_WORK_OFFERS {
                 return Some(offer);
             }
-            self.work = Some(offer);
+            self.work.push_back(offer);
         }
         None
     }
 
     fn take(&mut self) -> Option<Delivery> {
-        self.work.take().or_else(|| self.notices.pop_front())
+        self.work.pop_front().or_else(|| self.notices.pop_front())
     }
 }
 
@@ -1612,7 +1614,7 @@ async fn settle_capacity_report<F: Future<Output = Result<(), ClientError>>>(
     result
 }
 
-// Hold one next work offer and a bounded FIFO of notices. While the one
+// Hold separate bounded FIFOs for work and notices. While the one
 // connection-wide overflow report is pending, leave further offers in the
 // subscription. Keep polling the current handler and connection stop signal.
 async fn supervise_delivery<F: Future<Output = Result<(), ClientError>>>(

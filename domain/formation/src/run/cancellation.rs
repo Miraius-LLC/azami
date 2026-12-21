@@ -86,7 +86,7 @@ impl Run {
         let work = self.tasks.get(task).ok_or(TransitionError::UnknownTask)?;
         let seat = self.seat_bindings.get(member);
         let matches_seat = match (seat, destination.as_ref()) {
-            (Some(seat), Some(destination)) => seat.same_pane_session(destination),
+            (Some(seat), Some(destination)) => seat.matches_notice_destination(destination),
             (None, None) => true,
             _ => false,
         };
@@ -322,6 +322,12 @@ mod tests {
             ..seat.clone()
         };
 
+        recorded.window_id = Some("different-window".into());
+        assert_eq!(
+            run.register_message_notice(&delivery, &member, &recorded),
+            Err(TransitionError::InvalidDeliveryDestination)
+        );
+        recorded.window_id = None;
         recorded.session_id = "different-session".into();
         assert_eq!(
             run.register_message_notice(&delivery, &member, &recorded),

@@ -353,10 +353,19 @@ impl PlainClaude {
             let routes = self.verified_routes(&HashMap::new()).await?;
             let owned = self.owned_panes();
             let panes = observed_panes(&routes, &owned).into_values().collect();
+            #[cfg(target_os = "linux")]
+            let hangups = routes
+                .iter()
+                .filter_map(|(target, route)| {
+                    terminal_hangup(route).map(|watch| (target.clone(), watch))
+                })
+                .collect();
             Ok(ObservationSubscription {
                 initial: ObservationSnapshot { panes },
                 updates: Box::new(Updates {
                     host: self.clone(),
+                    #[cfg(target_os = "linux")]
+                    hangups,
                     routes,
                     owned,
                     changed: self.owned.get().cloned(),
@@ -448,6 +457,8 @@ fn observed_panes(
 
 struct Updates {
     host: PlainClaude,
+    #[cfg(target_os = "linux")]
+    hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
     owned: HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
     changed: Option<
@@ -456,6 +467,13 @@ struct Updates {
         >,
     >,
     pending: VecDeque<ObservationChange>,
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_hangup(route: &Route) -> Option<super::terminal::TerminalHangup> {
+    let uid = worker_effective_uid()?;
+    let (window, conversation) = route.claude.as_ref()?;
+    super::terminal::TerminalHangup::open(*window, conversation.pid, uid)
 }
 
 impl ObservationUpdates for Updates {
@@ -492,6 +510,26 @@ impl ObservationUpdates for Updates {
                     .verified_routes(&self.routes)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
+                #[cfg(target_os = "linux")]
+                {
+                    self.hangups.retain(|target, watch| {
+                        if watch.closed() {
+                            self.pending
+                                .push_back(ObservationChange::NativeWindowClosed(target.clone()));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for (target, route) in &next {
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.hangups.entry(target.clone())
+                            && let Some(watch) = terminal_hangup(route)
+                        {
+                            entry.insert(watch);
+                        }
+                    }
+                }
                 let owned = self.host.owned_panes();
                 let previous = observed_panes(&self.routes, &self.owned);
                 let current = observed_panes(&next, &owned);

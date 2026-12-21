@@ -1382,36 +1382,38 @@ impl WorkerService for WorkerTransport {
             Some(Report::Snapshot(snapshot)) => Some(snapshot),
             _ => None,
         };
-        let notice_transport = snapshot
-            .and_then(|_| ctx.extensions().get::<Arc<WorkerTransport>>())
+        let notice_transport = (snapshot.is_some() || request.native_window_closed)
+            .then(|| ctx.extensions().get::<Arc<WorkerTransport>>())
+            .flatten()
             .filter(|transport| transport.window_task_notice_renderer.is_some());
-        let seated = match snapshot.filter(|_| notice_transport.is_some()) {
-            Some(snapshot)
-                if self
-                    .connections
-                    .with_active_projection(&node, |current, projection| {
-                        current == generation
-                            && projection.snapshot_may_lose_window(
-                                snapshot
-                                    .panes
-                                    .iter()
-                                    .filter_map(|pane| pane.window_id.as_deref()),
-                            )
-                    })
-                    == Some(true) =>
-            {
-                match self.storage.seated_window_ids(&node).await {
-                    Ok(seated) => Some(seated),
-                    Err(error) => {
-                        tracing::warn!(%error, "Could not read seated windows for a loss notice");
-                        None
-                    }
+        let read_seats = notice_transport.is_some()
+            && (request.native_window_closed
+                || snapshot.is_some_and(|snapshot| {
+                    self.connections
+                        .with_active_projection(&node, |current, projection| {
+                            current == generation
+                                && projection.snapshot_may_lose_window(
+                                    snapshot
+                                        .panes
+                                        .iter()
+                                        .filter_map(|pane| pane.window_id.as_deref()),
+                                )
+                        })
+                        == Some(true)
+                }));
+        let seated = if read_seats {
+            match self.storage.seated_window_ids(&node).await {
+                Ok(seated) => Some(seated),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not read seated windows for a loss notice");
+                    None
                 }
             }
-            // All tracked windows are present, or this snapshot establishes
-            // the baseline. The projection records the present windows below.
-            Some(_) => Some(Default::default()),
-            None => None,
+        } else {
+            // A complete unchanged layout establishes or refreshes the baseline.
+            snapshot
+                .filter(|_| notice_transport.is_some())
+                .map(|_| Default::default())
         };
         let _observations = self.connections.create_observations.write().await;
         let gate = self.connections.authorization_gate(&node);
@@ -1419,14 +1421,17 @@ impl WorkerService for WorkerTransport {
         let before = self.connections.direct_windows(&node);
         let response = self.connections.report_observations(&node, request)?;
         let after = self.connections.direct_windows(&node);
-        let lost_windows = seated.and_then(|seated| match response.outcome {
+        let lost_windows = notice_transport.and_then(|_| match response.outcome {
             Some(
                 azami_protocol::azami::v1::report_observations_response::Outcome::AcceptedSequence(
                     _,
                 ),
-            ) => self
-                .connections
-                .reconcile_window_snapshot(&node, &generation, sequence, &seated),
+            ) => self.connections.reconcile_window_report(
+                &node,
+                &generation,
+                sequence,
+                seated.as_ref(),
+            ),
             _ => None,
         });
         drop(authorization);
@@ -1984,6 +1989,12 @@ impl WorkerService for WorkerTransport {
         if admission_event_id.is_some() {
             self.connections.forget_input_admission(&id);
         }
+        self.connections.delivery_capacity_progress(
+            &node,
+            &request.connection_generation,
+            &id,
+            reason == DeliveryDeferralReason::WorkerAtCapacity,
+        );
         drop(_admission);
         if let Some(notice) = notice {
             self.push_direct_to(&notice).await;
@@ -2174,6 +2185,8 @@ impl WorkerService for WorkerTransport {
                 error => delivery_receipt_error(error),
             })?;
         self.connections.forget_input_admission(&delivery);
+        self.connections
+            .delivery_capacity_progress(&node, generation, &delivery, false);
         Response::ok(RecordDeliveryReceiptResponse {
             event_id,
             ..Default::default()

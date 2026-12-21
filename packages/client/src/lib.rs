@@ -67,7 +67,9 @@ pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
 };
-pub use azami_protocol::owned_session::{ExternalSession, OwnedSessionProvider};
+pub use azami_protocol::owned_session::{
+    ExternalSession, NATIVE_LAUNCH_TARGET_PREFIX, OwnedSessionProvider,
+};
 use azami_protocol::{
     ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
     MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
@@ -1343,7 +1345,18 @@ impl ConnectedWorker {
     pub async fn report_observations(
         &self,
         sequence: u64,
+        report: WorkerObservationReport,
+    ) -> Result<WorkerObservationOutcome, ClientError> {
+        self.report_terminal_observation(sequence, report, false)
+            .await
+    }
+
+    /// Report an observation, optionally carrying a verified native terminal hangup.
+    pub async fn report_terminal_observation(
+        &self,
+        sequence: u64,
         mut report: WorkerObservationReport,
+        native_window_closed: bool,
     ) -> Result<WorkerObservationOutcome, ClientError> {
         if !self.supports_observations() {
             return Err(ClientError::ProtocolIncompatible);
@@ -1356,6 +1369,7 @@ impl ConnectedWorker {
         let request = ReportObservationsRequest {
             connection_generation: self.generation.clone(),
             sequence,
+            native_window_closed,
             report: Some(report),
             ..Default::default()
         };

@@ -1860,7 +1860,7 @@ impl Run {
     ) -> Result<(), TransitionError> {
         let seat = self
             .seat_binding(member)
-            .filter(|seat| seat.same_pane_session(destination))
+            .filter(|seat| seat.matches_notice_destination(destination))
             .ok_or(TransitionError::InvalidDeliveryDestination)?;
         if delivery.0.trim().is_empty() {
             return Err(TransitionError::InvalidDeliveryDestination);

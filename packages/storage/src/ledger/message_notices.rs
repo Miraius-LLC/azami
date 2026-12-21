@@ -1195,9 +1195,15 @@ impl Storage {
         let result = async {
             let node = &offer.destination.node_id;
             crate::workers::require_worker(&mut tx, node, credential.0, credential.1).await?;
+            // The enrolled-seat projection omits the window from an established
+            // session's binding. Check the complete offer against the replay below.
+            let mut session_binding = offer.destination.clone();
+            if !session_binding.session_id.is_empty() {
+                session_binding.window_id = None;
+            }
             if !enrolled_seats::current_member_seat(&mut tx.0, &offer.team, &offer.member)
                 .await?
-                .is_some_and(|seat| seat.binding() == offer.destination)
+                .is_some_and(|seat| seat.binding() == session_binding)
             {
                 return Ok(false);
             }

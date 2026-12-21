@@ -6,7 +6,9 @@ use azami_formation::{
     DeliveryDeferralReason, DeliveryId, DeliveryNonSubmission, DeliveryReceiptRecord, MemberId,
     Report, RoleId, Run, RunId, RunTransition, SeatBinding, SeatingChange, TaskId,
 };
-use azami_storage::{HistoryEvents, LedgerError, LedgerEvent, MemberReadScope};
+use azami_storage::{
+    HistoryEvents, LedgerError, LedgerEvent, MemberReadScope, StatusHistoryTarget,
+};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
@@ -59,6 +61,7 @@ fn open_wait_history<'a>(
 /// The current state of an authorized Run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunStatus {
+    pub window_notices: Vec<azami_storage::messages::WindowNoticeStatus>,
     pub member_overview: crate::MemberOverview,
     pub cancellation_notices: Vec<azami_formation::CancellationNoticeSummary>,
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
@@ -313,10 +316,10 @@ impl RunLifecycle {
         id: &RunId,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<RunStatus, ReadRunError> {
-        self.inspect_read_projection(principal, id, RunIntent::Status, entry, |run, events| {
-            self.project_status(principal, run, events)
-        })
-        .await
+        principal.check_run_scope(id).map_err(LoadRunError::from)?;
+        self.read_status_history(principal, StatusHistoryTarget::Team(id, entry))
+            .await?
+            .ok_or(ReadRunError::NotFound)
     }
 
     /// Read the current Message recipient seats for a verified Member.
@@ -364,11 +367,38 @@ impl RunLifecycle {
         principal: &RunPrincipal,
         name: &azami_formation::TeamName,
     ) -> Result<RunStatus, ReadRunError> {
-        let (run, events) = self
-            .load_operator_named_team(principal, name)
-            .await?
-            .ok_or(ReadRunError::TeamNameNotFound)?;
-        self.project_status(principal, &run, HistoryEvents::from_slice(&events))
+        let RunPrincipal::Operator { operator_id } = principal else {
+            return Err(LoadRunError::from(crate::RunAuthorizationError::Denied).into());
+        };
+        self.read_status_history(
+            principal,
+            StatusHistoryTarget::OperatorName(operator_id, name),
+        )
+        .await?
+        .ok_or(ReadRunError::TeamNameNotFound)
+    }
+
+    async fn read_status_history(
+        &self,
+        principal: &RunPrincipal,
+        target: StatusHistoryTarget<'_>,
+    ) -> Result<Option<RunStatus>, ReadRunError> {
+        let snapshot = self
+            .storage
+            .with_status_history(target, |run, events| {
+                Self::authorize_read_projection(principal, RunIntent::Status, run)?;
+                let coordinator = &run.start_facts().definition.coordinator;
+                let show_notices = matches!(principal, RunPrincipal::Operator { .. })
+                    || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
+                Ok::<_, ReadRunError>((self.project_status(principal, run, events)?, show_notices))
+            })
+            .await
+            .map_err(LoadRunError::from)?
+            .transpose()?;
+        Ok(snapshot.map(|(mut status, notices)| {
+            status.window_notices = notices;
+            status
+        }))
     }
 
     fn project_status(
@@ -459,6 +489,7 @@ impl RunLifecycle {
             _ => None,
         };
         Ok(RunStatus {
+            window_notices: Vec::new(),
             member_overview: crate::member_status::member_overview(run, events, principal),
             cancellation_notices,
             delivery_recovery: if can_see_delivery_state {

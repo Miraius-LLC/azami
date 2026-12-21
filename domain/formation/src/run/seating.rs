@@ -38,10 +38,14 @@ pub struct SeatBinding {
 }
 
 impl SeatBinding {
-    pub(super) fn same_pane_session(&self, other: &Self) -> bool {
-        self.node_id == other.node_id
-            && self.pane_id == other.pane_id
-            && self.session_id == other.session_id
+    pub(super) fn matches_notice_destination(&self, recorded: &Self) -> bool {
+        self.node_id == recorded.node_id
+            && self.pane_id == recorded.pane_id
+            && self.session_id == recorded.session_id
+            && recorded
+                .window_id
+                .as_ref()
+                .is_none_or(|window| self.window_id.as_ref() == Some(window))
     }
 
     fn session(&self) -> Option<(&str, &str)> {

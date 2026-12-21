@@ -662,6 +662,9 @@ message ReportObservationsRequest {
   // subsequent report. A retry sends the same sequence and payload.
   uint64 sequence = 2;
 
+  // A verified native terminal hangup. Only valid with pane_removed_id.
+  bool native_window_closed = 7;
+
   oneof report {
     // Replaces the view. An empty snapshot records that no panes are present.
     ObservationSnapshot snapshot = 3;
@@ -1431,6 +1434,17 @@ message ReadRunStatusResponse {
   optional string close_unresolved_input = 37;
   // Captured with the Close readiness and seats in this status.
   optional uint64 closure_seating_revision = 38;
+  repeated WindowLossNotice window_loss_notices = 39;
+}
+
+// A notice's delivery evidence or its retained pre-addressing facts.
+message WindowLossNotice {
+  string notice_id = 1;
+  string state = 2;
+  int64 observed_ms = 3;
+  optional string member_id = 4;
+  optional uint64 task_count = 5;
+  repeated string task_ids = 6;
 }
 
 // A verified Member's recipients in the selected Team.

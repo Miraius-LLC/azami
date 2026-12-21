@@ -46,6 +46,9 @@ use crate::observations::{
 
 use super::{delivery_receipt_error, now_ms};
 
+// Buffer one eight-seat Task burst while the subscription catches up.
+const SUBSCRIPTION_OFFER_CAPACITY: usize = 8;
+
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
     pub(crate) create_observations: Arc<tokio::sync::RwLock<()>>,
@@ -160,12 +163,23 @@ impl RetirementPause {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum WorkerCapacity {
+    #[default]
+    Idle,
+    Waiting,
+    Released,
+}
+
 struct Connection {
     disconnect_pending: bool,
     generation: String,
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
+    capacity_reoffer: Option<DeliveryId>,
+    queued_task_scan_after: Option<i64>,
+    worker_capacity: WorkerCapacity,
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
@@ -498,6 +512,9 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
+            capacity_reoffer: None,
+            queued_task_scan_after: None,
+            worker_capacity: WorkerCapacity::default(),
             resources,
             capabilities,
             deliveries: None,
@@ -607,7 +624,7 @@ impl WorkerConnections {
             if connection.deliveries.is_some() {
                 return Err(ConnectError::already_exists("Worker is already subscribed"));
             }
-            let (deliveries, receiver) = mpsc::channel(1);
+            let (deliveries, receiver) = mpsc::channel(SUBSCRIPTION_OFFER_CAPACITY);
             connection.deliveries = Some(deliveries);
             let direct = connection.subscribe_direct();
             Subscription {
@@ -669,6 +686,60 @@ impl WorkerConnections {
                     .map(|offer| offer.map(|item| (item, recovery)))
             },
         ))
+    }
+
+    pub(crate) fn wake_delivery_recovery(&self, node: &str, generation: Option<&str>) {
+        if let Some(connection) = self
+            .nodes()
+            .get(node)
+            .and_then(|node| node.connection.as_ref())
+            && generation.is_none_or(|generation| connection.generation == generation)
+        {
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(crate) fn wake_queued_task_recovery(&self, node: &str, first_sequence: Option<i64>) {
+        if let Some(connection) = self
+            .nodes()
+            .get_mut(node)
+            .and_then(|node| node.connection.as_mut())
+        {
+            if let Some(after) = first_sequence.map(|sequence| sequence.saturating_sub(1)) {
+                connection.queued_task_scan_after = Some(
+                    connection
+                        .queued_task_scan_after
+                        .map_or(after, |pending| pending.min(after)),
+                );
+            }
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(super) fn delivery_capacity_progress(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &DeliveryId,
+        worker_queue_busy: bool,
+    ) {
+        let mut nodes = self.nodes();
+        let Ok(connection) = current(&mut nodes, node, generation) else {
+            return;
+        };
+        let recovered = connection.capacity_reoffer.as_ref() == Some(delivery);
+        if recovered {
+            connection.capacity_reoffer = None;
+        }
+        let released = !worker_queue_busy && connection.worker_capacity == WorkerCapacity::Waiting;
+        if released {
+            connection.worker_capacity = WorkerCapacity::Released;
+        } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
+            connection.worker_capacity = WorkerCapacity::Waiting;
+        }
+        if recovered || released {
+            connection.observations_changed.send_replace(());
+        }
     }
 
     pub(super) fn recovery_observations(
@@ -1775,6 +1846,12 @@ impl WorkerConnections {
                     .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY));
         let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
+        if request.native_window_closed && !matches!(request.report, Some(Report::PaneRemovedId(_)))
+        {
+            return Err(ConnectError::invalid_argument(
+                "Invalid Worker observation report",
+            ));
+        }
         let report = match request.report {
             Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
                 snapshot
@@ -1784,6 +1861,9 @@ impl WorkerConnections {
                     .collect::<Result<_, _>>()?,
             ),
             Some(Report::PaneUpdated(pane)) => ObservationReport::PaneUpdated(project(*pane)?),
+            Some(Report::PaneRemovedId(id)) if request.native_window_closed => {
+                ObservationReport::NativeWindowClosed(id)
+            }
             Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
             Some(Report::ContinuityLost(lost))
                 if matches!(
@@ -1838,19 +1918,19 @@ impl WorkerConnections {
         })
     }
 
-    pub(super) fn reconcile_window_snapshot(
+    pub(super) fn reconcile_window_report(
         &self,
         node: &str,
         generation: &str,
         sequence: u64,
-        seated: &std::collections::HashSet<String>,
+        seated: Option<&std::collections::HashSet<String>>,
     ) -> Option<Vec<String>> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;
         let projection = &mut nodes.get_mut(node)?.projection;
         projection
             .is_current()
-            .then(|| projection.reconcile_window_snapshot(sequence, seated))
+            .then(|| projection.reconcile_window_report(sequence, seated))
     }
 
     pub(super) fn finish_window_loss(
@@ -2207,7 +2287,14 @@ impl DeliveryRecovery {
                 let remaining = prior
                     .deadline
                     .saturating_duration_since(self.connections.recovery_now());
-                sleep(prior.retry.min(remaining)).await;
+                tokio::select! {
+                    () = sleep(prior.retry.min(remaining)) => {}
+                    changed = self.observations_changed.changed() => {
+                        if changed.is_err() {
+                            return Ok(None);
+                        }
+                    }
+                }
                 prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                 continue;
             }
@@ -2429,7 +2516,12 @@ impl Subscription {
                 changed = self.deadline.changed() => changed.ok()?,
                 () = sleep_until(deadline) => return None,
                 offer = direct::receive(&mut self.direct) => return offer,
-                offer = self.receiver.recv() => return offer,
+                offer = self.receiver.recv() => {
+                    if self.receiver.capacity() == 1 {
+                        self.owner.wake_delivery_recovery(&self.node_id, Some(&self.generation));
+                    }
+                    return offer;
+                }
             }
         }
     }
@@ -2938,7 +3030,9 @@ mod tests {
                     }),
                 }]),
             );
-        let first = reserve().unwrap();
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerQueueFull)
@@ -2946,7 +3040,7 @@ mod tests {
         connections
             .update_retirement("node", "generation", "switch", Action::Pause)
             .unwrap();
-        drop(first);
+        drop(reservations);
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerMaintenance)
@@ -3020,7 +3114,9 @@ mod tests {
                     }),
                 }]),
             );
-        let first = reserve().unwrap();
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerQueueFull)
@@ -3028,7 +3124,7 @@ mod tests {
         connections
             .update_retirement("node", "generation", "switch", Action::Pause)
             .unwrap();
-        drop(first);
+        drop(reservations);
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerMaintenance)

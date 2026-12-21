@@ -68,7 +68,7 @@ fn apply(
         ObservationChange::PaneUpdated(pane) => {
             panes.insert(pane.target.clone(), Pane::read(pane, source));
         }
-        ObservationChange::PaneRemoved(target) => {
+        ObservationChange::PaneRemoved(target) | ObservationChange::NativeWindowClosed(target) => {
             panes.remove(&target);
         }
         _ => return Err(ContinuityLost::Gap),
@@ -76,38 +76,58 @@ fn apply(
     Ok(())
 }
 
+struct PluginView {
+    panes: Panes,
+    layout_changed: bool,
+}
+
 async fn track_plugin(
     mut subscription: Option<ObservationSubscription>,
     mut panes: Panes,
-    sender: mpsc::Sender<Panes>,
+    sender: mpsc::Sender<Result<PluginView, ContinuityLost>>,
     terminal: Arc<dyn WorkerHost>,
 ) {
-    loop {
-        if let Some(mut source) = subscription.take() {
-            while let Ok(change) = source.updates.next().await {
-                if apply(&mut panes, change, &*source.updates).is_err() {
-                    break;
-                }
-                if sender.send(panes.clone()).await.is_err() {
-                    return;
-                }
-            }
-            if !panes.is_empty() {
-                panes.clear();
-                if sender.send(Panes::new()).await.is_err() {
-                    return;
-                }
-            }
-        }
+    while subscription.is_none() {
         tokio::time::sleep(Duration::from_millis(500)).await;
         if let Ok(mut source) = terminal.observe().await {
             panes = initial(&mut source);
-            if sender.send(panes.clone()).await.is_err() {
+            let view = PluginView {
+                panes: panes.clone(),
+                layout_changed: true,
+            };
+            if sender.send(Ok(view)).await.is_err() {
                 return;
             }
             subscription = Some(source);
         }
     }
+    let Some(mut source) = subscription else {
+        return;
+    };
+    let lost = loop {
+        let change = match source.updates.next().await {
+            Ok(change) => change,
+            Err(reason) => break reason,
+        };
+        if let Err(reason) = apply(&mut panes, change, &*source.updates) {
+            break reason;
+        }
+        // Merge a plugin refresh only after every delta in its view
+        // has arrived. A move may remove the old target first.
+        if source.updates.refresh_has_pending_changes() {
+            continue;
+        }
+        let view = PluginView {
+            panes: panes.clone(),
+            layout_changed: source.updates.window_layout_changed(),
+        };
+        if sender.send(Ok(view)).await.is_err() {
+            return;
+        }
+    };
+    // A new subscription supplies the next baseline. A later layout must
+    // not turn the plugin's period of absence into a disappearance.
+    let _ = sender.send(Err(lost)).await;
 }
 
 #[derive(Clone, Default)]
@@ -566,6 +586,7 @@ impl Windows {
                 task,
                 current,
                 pending: VecDeque::new(),
+                window_layout_changed: false,
             }),
         })
     }
@@ -584,11 +605,12 @@ struct Updates {
     plain: PlainClaude,
     native: Box<dyn ObservationUpdates>,
     native_panes: Panes,
-    plugin: mpsc::Receiver<Panes>,
+    plugin: mpsc::Receiver<Result<PluginView, ContinuityLost>>,
     plugin_panes: Panes,
     task: tokio::task::JoinHandle<()>,
     current: Panes,
     pending: VecDeque<ObservationChange>,
+    window_layout_changed: bool,
 }
 
 impl Drop for Updates {
@@ -598,6 +620,10 @@ impl Drop for Updates {
 }
 
 impl ObservationUpdates for Updates {
+    fn window_layout_changed(&self) -> bool {
+        self.window_layout_changed && self.pending.is_empty()
+    }
+
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<Process> {
         self.current.get(target)?.process
     }
@@ -618,10 +644,21 @@ impl ObservationUpdates for Updates {
                 if let Some(change) = self.pending.pop_front() {
                     return Ok(change);
                 }
-                tokio::select! {
-                    change = self.native.next() => apply(&mut self.native_panes, change?, &*self.native)?,
-                    panes = self.plugin.recv() => self.plugin_panes = panes.ok_or(ContinuityLost::Disconnected)?,
-                }
+                self.window_layout_changed = tokio::select! {
+                    change = self.native.next() => {
+                        let change = change?;
+                        if let ObservationChange::NativeWindowClosed(target) = &change {
+                            self.pending.push_back(ObservationChange::NativeWindowClosed(target.clone()));
+                        }
+                        apply(&mut self.native_panes, change, &*self.native)?;
+                        false
+                    }
+                    view = self.plugin.recv() => {
+                        let view = view.ok_or(ContinuityLost::Disconnected)??;
+                        self.plugin_panes = view.panes;
+                        view.layout_changed
+                    }
+                };
                 let view = self.windows.merge(
                     &self.native_panes,
                     &self.plugin_panes,

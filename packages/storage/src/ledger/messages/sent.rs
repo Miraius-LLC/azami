@@ -57,6 +57,23 @@ const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
     SELECT event_id, causation_id, run_id, event_type, occurred_at FROM azami_ledger_events
     WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
 ) e";
+pub(super) const LEGACY_INPUT_ADMITTED: &str = "n.state = 'admitted'";
+
+pub(super) fn legacy_message_evidence_joins(postgres: bool) -> String {
+    let legacy_receipt = if postgres {
+        POSTGRES_LEGACY_RECEIPT
+    } else {
+        SQLITE_LEGACY_RECEIPT
+    };
+    format!(
+        "LEFT JOIN azami_message_notices n ON n.command_id = m.command_id
+            AND (d.offer_route IS NULL OR d.offer_route = 'legacy')
+         LEFT JOIN {legacy_receipt} ON e.event_id = 'delivery-command:hook-turn-started:' || n.delivery_id
+            AND e.causation_id = n.delivery_id AND e.run_id = m.recipient_team
+            AND e.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')"
+    )
+}
+
 fn statement(undelivered: bool, postgres: bool) -> String {
     let direct_waiting = message_notices::direct_waiting_after_legacy_expiry(postgres, "d");
 
@@ -83,11 +100,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
     } else {
         "azami_messages m"
     };
-    let legacy_receipt = if postgres {
-        POSTGRES_LEGACY_RECEIPT
-    } else {
-        SQLITE_LEGACY_RECEIPT
-    };
+    let legacy_evidence = legacy_message_evidence_joins(postgres);
     let selection = if undelivered {
         "SELECT classified.*, COUNT(*) OVER () AS total FROM classified
          WHERE stage IN ('waiting', 'unknown')
@@ -107,23 +120,20 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                    COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                        AND d.offer_route = 'direct' AND d.reason IS DISTINCT FROM 'codex_queued'), FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
-                   CASE n.state
-                       WHEN 'pending' THEN 'legacy_pending'
-                       WHEN 'expired' THEN CASE WHEN ({direct_waiting})
-                           THEN 'legacy_expired_waiting' ELSE 'expired' END
-                       WHEN 'skipped_capacity' THEN 'skipped_capacity'
-                       WHEN 'suppressed' THEN 'suppressed'
-                       WHEN 'admitted' THEN 'unconfirmed'
+                   CASE WHEN {LEGACY_INPUT_ADMITTED} THEN 'unconfirmed'
+                        ELSE CASE n.state
+                            WHEN 'pending' THEN 'legacy_pending'
+                            WHEN 'expired' THEN CASE WHEN ({direct_waiting})
+                                THEN 'legacy_expired_waiting' ELSE 'expired' END
+                            WHEN 'skipped_capacity' THEN 'skipped_capacity'
+                            WHEN 'suppressed' THEN 'suppressed'
+                        END
                    END AS legacy_reason,
                    n.delivery_id AS legacy_delivery_id, e.occurred_at AS legacy_handoff_ms
             FROM candidate CROSS JOIN {lookup}
             LEFT JOIN azami_direct_deliveries d
                 ON d.delivery_id = 'delivery:message:' || m.command_id
-            LEFT JOIN azami_message_notices n ON n.command_id = m.command_id
-                AND (d.offer_route IS NULL OR d.offer_route = 'legacy')
-            LEFT JOIN {legacy_receipt} ON e.event_id = 'delivery-command:hook-turn-started:' || n.delivery_id
-                AND e.causation_id = n.delivery_id AND e.run_id = m.recipient_team
-                AND e.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
+            {legacy_evidence}
             LEFT JOIN azami_delivery_seats s
                 ON s.team_id = m.recipient_team AND s.member_id = m.recipient_member
             WHERE m.sequence = candidate.message_sequence

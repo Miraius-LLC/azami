@@ -778,7 +778,8 @@ impl DirectWindows {
                     .unwrap()
                     .retain(|target, _| present.contains(target.as_str()));
             }
-            ObservationPayload::PaneRemoved(target) => {
+            ObservationPayload::PaneRemoved(target)
+            | ObservationPayload::NativeWindowClosed(target) => {
                 self.0.lock().unwrap().remove(target);
             }
             _ => {}

@@ -45,6 +45,420 @@ fn receipt_hook_accepts_unframed_input_without_a_runtime_directory() {
     assert!(output.stderr.is_empty(), "{output:?}");
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn mixed_claude_host_confirms_only_the_closed_windows() {
+    use azami_client::{
+        ObservationSnapshot as WireSnapshot, ObservedPane, ObservedSession, OwnedLaunchObservation,
+        OwnedLaunchProvider, OwnedSessionProvider, WorkerObservationOutcome,
+        WorkerObservationReport,
+    };
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
+        ObservationSubscription, ObservationUpdates, PaneObservation, SessionId,
+        SessionObservation, Submission, SubmissionOutcome, TargetId, WorkerHost,
+    };
+    use azami_worker::{ActiveHost, ObservationPayload, WorkerObservations, claude::ClaudeHost};
+    use tokio::sync::mpsc;
+
+    const CASE: &str = "mixed_claude_host_confirms_only_the_closed_windows";
+    const ISOLATED: &str = "AZAMI_TEST_MIXED_CLAUDE_HOME";
+    let root = tempfile::tempdir().unwrap();
+    if std::env::var_os(ISOLATED).is_none() {
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CASE])
+            .env(ISOLATED, "1")
+            .env("HOME", root.path())
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    struct Terminal(std::sync::Mutex<Option<ObservationSubscription>>);
+    impl WorkerHost for Terminal {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            Box::pin(std::future::ready(
+                self.0.lock().unwrap().take().ok_or(HostUnavailable),
+            ))
+        }
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            panic!("the observation fixture must never send input");
+        }
+    }
+    struct Layout {
+        changes: mpsc::Receiver<(ObservationChange, bool)>,
+        pending: bool,
+    }
+    impl ObservationUpdates for Layout {
+        fn window_layout_changed(&self) -> bool {
+            !self.pending
+        }
+        fn refresh_has_pending_changes(&self) -> bool {
+            self.pending
+        }
+        fn next(
+            &mut self,
+        ) -> HostFuture<'_, Result<ObservationChange, azami_plugin::ContinuityLost>> {
+            Box::pin(async {
+                let (change, pending) = self
+                    .changes
+                    .recv()
+                    .await
+                    .ok_or(azami_plugin::ContinuityLost::Disconnected)?;
+                self.pending = pending;
+                Ok(change)
+            })
+        }
+    }
+
+    let listeners = ServerListeners::reserve();
+    let origin = format!("http://{}", listeners.api_address());
+    let database = receipt_database_url(root.path(), None).await;
+    let config = server_config(root.path().join("server.toml"), &database, &listeners);
+    let server = listeners
+        .start_configured(
+            azami_server::Config::load(
+                Some(&config),
+                Some(listeners.api_address().to_string()),
+                None,
+            )
+            .unwrap()
+            .with_window_task_notice_renderer(|_, _, member, _, _| {
+                Some(format!("Closed {}", member.0))
+            }),
+        )
+        .await;
+    let operator = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Client("test-operator".into()),
+    )
+    .unwrap();
+    let pairing = operator.grant_worker_pairing().await.unwrap();
+    let enrollment = Client::enroll_worker(&origin, RPC_DEADLINE_MS, pairing.pairing_input)
+        .await
+        .unwrap();
+    let node = enrollment.node_id;
+    let worker = Client::new(
+        &origin,
+        RPC_DEADLINE_MS,
+        Credential::Worker(enrollment.credential),
+    )
+    .unwrap()
+    .with_direct_delivery()
+    .with_owned_observations(true)
+    .connect_observing_worker(handshake())
+    .await
+    .unwrap();
+
+    let run = RunId("run:mixed-window-loss".into());
+    let storage = Arc::new(Storage::connect(&database).await.unwrap());
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let seats: Vec<_> = [
+        ("lead", "lead", "lead-window"),
+        ("moving", "old-pane", "moving-window"),
+        ("closing", "closing", "closing-window"),
+        ("native", "tty:mixed-fixture", "tty:mixed-fixture"),
+    ]
+    .into_iter()
+    .map(|(role, pane, window)| SeatingChange::Add {
+        role: RoleId(role.into()),
+        member: MemberId(role.into()),
+        binding: SeatBinding {
+            node_id: node.clone(),
+            pane_id: pane.into(),
+            window_id: Some(window.into()),
+            session_id: format!("{role}-session"),
+        },
+    })
+    .collect();
+    let (_, member, binding) = seats[0].placement().unwrap();
+    let owner = "operator";
+    let principal = RunPrincipal::Member {
+        run: run.clone(),
+        role: RoleId("lead".into()),
+        member: member.clone(),
+        binding: binding.clone(),
+        placement_event: None,
+    };
+    let summary = "Remember the work";
+    lifecycle.start_with_seating(
+        &SeatingCommand { run: &run, command_id: "mixed-start", occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: owner.into() } },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'moving'\n[[roles]]\nid = 'closing'\n[[roles]]\nid = 'native'\n"
+                ).unwrap(),
+                definition_digest: "fixture".into(), azami_version: "test".into(),
+                policy_version: "1".into(), enrolled_create: None,
+            },
+            operator_id: owner.into(), communication_tag: None, source_run: None, seats,
+        },
+        |_| true,
+    ).await.unwrap();
+    for role in ["moving", "closing", "native"] {
+        lifecycle
+            .create_task(
+                &RunCommand {
+                    run: &run,
+                    command_id: role,
+                    occurred_at: 2,
+                },
+                &principal,
+                Task {
+                    id: TaskId(format!("task:{role}")),
+                    member: MemberId(role.into()),
+                    summary: summary.into(),
+                    touching: Vec::new(),
+                    acceptance: vec!["Report the result".into()],
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let pane = |target: &str, role: &str| PaneObservation {
+        target: TargetId(target.into()),
+        window_id: Some(format!("{role}-window")),
+        label: None,
+        session: Some(SessionObservation {
+            window_rebind_verified: false,
+            id: SessionId(format!("{role}-session")),
+            agent_label: Some("codex".into()),
+            activity: None,
+        }),
+    };
+    let (plugin, changes) = mpsc::channel(4);
+    let terminal = Arc::new(Terminal(std::sync::Mutex::new(None)));
+    let initial = ObservationSubscription {
+        initial: ObservationSnapshot {
+            panes: vec![
+                pane("lead", "lead"),
+                pane("old-pane", "moving"),
+                pane("closing", "closing"),
+            ],
+        },
+        updates: Box::new(Layout {
+            changes,
+            pending: false,
+        }),
+    };
+    let host = Box::new(ClaudeHost::new(Some(terminal.clone())));
+    let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
+    let (_, mut reports) = ActiveHost { host, observations }.into_observation_reports(
+        worker.generation().into(),
+        Arc::new(azami_agent_runtime::AgentCatalog::bundled().unwrap()),
+    );
+    let mut subscription = worker.subscribe_deliveries().await.unwrap();
+    let independent_id = "a3".repeat(16);
+    let independent = ObservedPane {
+        pane_id: format!(
+            "{}{independent_id}",
+            azami_client::NATIVE_LAUNCH_TARGET_PREFIX
+        ),
+        session: ObservedSession {
+            session_id: OwnedSessionProvider::Codex.session_id(&independent_id),
+            agent_runtime_id: Some("codex".into()),
+            owned_launch: OwnedLaunchObservation {
+                launch_id: independent_id,
+                provider: OwnedLaunchProvider::Codex.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let send = async |sequence, mut report, native| {
+        if let WorkerObservationReport::Snapshot(snapshot) = &mut report {
+            snapshot.panes.push(independent.clone());
+        }
+        assert_eq!(
+            worker
+                .report_terminal_observation(sequence, report, native)
+                .await
+                .unwrap(),
+            WorkerObservationOutcome::Accepted
+        );
+    };
+    let receive_notice = async |subscription: &mut azami_client::DeliverySubscription| {
+        let offer = tokio::time::timeout(Duration::from_secs(3), subscription.receive())
+            .await
+            .expect("the closed window must notify the coordinator")
+            .unwrap()
+            .unwrap();
+        offer.message.body.clone()
+    };
+    let ObservationPayload::Snapshot(mut panes) = next_mixed_report(&mut reports).await else {
+        panic!("first report must be a Snapshot");
+    };
+    assert!(panes.is_empty(), "Herdr has not connected yet");
+    let native_pane = ObservedPane {
+        pane_id: "tty:mixed-fixture".into(),
+        window_id: Some("tty:mixed-fixture".into()),
+        session: ObservedSession {
+            session_id: "native-session".into(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    panes.push(native_pane.clone());
+    send(
+        1,
+        WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
+            panes,
+            ..Default::default()
+        })),
+        false,
+    )
+    .await;
+
+    *terminal.0.lock().unwrap() = Some(initial);
+    let mut reported = Vec::new();
+    for sequence in 2..=4 {
+        let ObservationPayload::PaneUpdated(pane) = next_mixed_report(&mut reports).await else {
+            panic!("the late Herdr snapshot must first publish its panes");
+        };
+        reported.push(pane.pane_id.clone());
+        send(sequence, WorkerObservationReport::PaneUpdated(pane), false).await;
+    }
+    reported.sort_unstable();
+    assert_eq!(reported, ["closing", "lead", "old-pane"]);
+    let ObservationPayload::Snapshot(mut panes) = next_mixed_report(&mut reports).await else {
+        panic!("late Herdr must publish a complete layout");
+    };
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.window_id.as_deref() == Some("closing-window"))
+    );
+    panes.push(native_pane);
+    send(
+        5,
+        WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
+            panes,
+            ..Default::default()
+        })),
+        false,
+    )
+    .await;
+
+    plugin
+        .send((
+            ObservationChange::PaneRemoved(TargetId("old-pane".into())),
+            true,
+        ))
+        .await
+        .unwrap();
+    plugin
+        .send((
+            ObservationChange::PaneUpdated(pane("new-pane", "moving")),
+            false,
+        ))
+        .await
+        .unwrap();
+    let ObservationPayload::PaneRemoved(removed) = next_mixed_report(&mut reports).await else {
+        panic!("the old pane must be removed first");
+    };
+    send(6, WorkerObservationReport::PaneRemovedId(removed), false).await;
+    send(
+        7,
+        WorkerObservationReport::PaneRemovedId("tty:mixed-fixture".into()),
+        true,
+    )
+    .await;
+    assert_eq!(receive_notice(&mut subscription).await, "Closed native");
+    let ObservationPayload::PaneUpdated(moved) = next_mixed_report(&mut reports).await else {
+        panic!("the move must be applied before the full Snapshot");
+    };
+    assert_eq!(moved.pane_id, "new-pane");
+    send(8, WorkerObservationReport::PaneUpdated(moved), false).await;
+    let ObservationPayload::Snapshot(panes) = next_mixed_report(&mut reports).await else {
+        panic!("the completed move must have a full Snapshot");
+    };
+    assert!(
+        panes
+            .iter()
+            .any(|pane| pane.window_id.as_deref() == Some("moving-window"))
+    );
+    send(
+        9,
+        WorkerObservationReport::Snapshot(Box::new(WireSnapshot {
+            panes,
+            ..Default::default()
+        })),
+        false,
+    )
+    .await;
+
+    plugin
+        .send((
+            ObservationChange::PaneRemoved(TargetId("closing".into())),
+            false,
+        ))
+        .await
+        .unwrap();
+    let ObservationPayload::PaneRemoved(removed) = next_mixed_report(&mut reports).await else {
+        panic!("the closed Herdr pane must be removed");
+    };
+    send(10, WorkerObservationReport::PaneRemovedId(removed), false).await;
+    let ObservationPayload::Snapshot(panes) = next_mixed_report(&mut reports).await else {
+        panic!("the closed Herdr window must be reported in a full Snapshot");
+    };
+    let snapshot = Box::new(WireSnapshot {
+        panes,
+        ..Default::default()
+    });
+    send(
+        11,
+        WorkerObservationReport::Snapshot(snapshot.clone()),
+        false,
+    )
+    .await;
+    assert_eq!(receive_notice(&mut subscription).await, "Closed closing");
+    send(12, WorkerObservationReport::Snapshot(snapshot), false).await;
+    let status = lifecycle
+        .read_status(
+            &RunPrincipal::Operator {
+                operator_id: owner.into(),
+            },
+            &run,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.window_notices.len(), 2);
+    drop(plugin);
+    assert!(matches!(
+        next_mixed_report(&mut reports).await,
+        ObservationPayload::ContinuityLost(azami_plugin::ContinuityLost::Disconnected)
+    ));
+    stop_server(server).await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn next_mixed_report(
+    reports: &mut azami_worker::ObservationReports,
+) -> azami_worker::ObservationPayload {
+    tokio::time::timeout(Duration::from_secs(3), reports.next_report())
+        .await
+        .expect("the mixed host must publish the next observation")
+        .unwrap()
+        .payload
+}
+
 const DELIVERY: &str = "receipt-recovery-delivery";
 const RECEIPT_COMMAND: &str = "receipt-recovery-command";
 const SESSION: &str = "receipt-recovery-session";

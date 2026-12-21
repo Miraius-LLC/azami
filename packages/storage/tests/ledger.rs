@@ -65,6 +65,15 @@ impl Fixture {
     }
 
     async fn with_run(directory: tempfile::TempDir, storage: Storage, run: RunId) -> Self {
+        Self::with_worker_binding(directory, storage, run, binding("worker")).await
+    }
+
+    async fn with_worker_binding(
+        directory: tempfile::TempDir,
+        storage: Storage,
+        run: RunId,
+        worker_binding: SeatBinding,
+    ) -> Self {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let fixture = Self {
             _directory: directory,
@@ -76,7 +85,7 @@ impl Fixture {
             lead: MemberId("lead".into()),
             worker: MemberId("worker".into()),
             lead_binding: binding("lead"),
-            worker_binding: binding("worker"),
+            worker_binding,
         };
         let start = RunStart {
             definition: FormationDefinition::from_toml(
@@ -3143,6 +3152,73 @@ async fn task_prefix_retry_recovers_legacy_identity_only_for_matching_authorized
         Err(LedgerError::RunEnded)
     );
     assert_eq!(f.storage.read_run_events(&f.run).await.unwrap(), ended);
+}
+
+#[tokio::test]
+async fn ends_after_replaying_a_v1_cancellation_for_a_window_seat() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("ledger.sqlite");
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let storage = Storage::open_ledger(&url, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        window_id: Some("worker-window".into()),
+        ..binding("worker")
+    };
+    let fixture =
+        Fixture::with_worker_binding(directory, storage, RunId("run".into()), destination.clone())
+            .await;
+    fixture
+        .storage
+        .append_bound_member_command(&fixture.create_task(), &fixture.lead_binding)
+        .await
+        .unwrap();
+    let cancel = fixture.event(
+        "cancel",
+        "cancel",
+        LedgerActor::default(),
+        RunTransition::CancelTask {
+            task: TaskId("assignment".into()),
+            reason: "Withdraw fixture work".into(),
+        },
+    );
+    fixture
+        .storage
+        .append_task_cancellation(&cancel, &fixture.operator, None)
+        .await
+        .unwrap();
+    let events = fixture.storage.read_run_events(&fixture.run).await.unwrap();
+    let notice = events.last().unwrap();
+    assert_eq!(notice.schema_version, 1);
+    let RunTransition::RegisterCancellationNotice {
+        delivery,
+        destination: recorded,
+        ..
+    } = &notice.entry.event.transition
+    else {
+        panic!("the Task cancellation must persist a cancellation notice");
+    };
+    assert_eq!(
+        *recorded,
+        Some(SeatBinding {
+            window_id: None,
+            ..destination.clone()
+        })
+    );
+
+    // Use a new storage instance to force replay from the existing v1 row.
+    let reopened = Storage::connect(&url).await.unwrap();
+    let end = fixture.event("end", "end", LedgerActor::default(), RunTransition::End);
+    let ended = reopened
+        .append_run_end(&end, &fixture.operator, None)
+        .await
+        .unwrap();
+    assert!(ended.projection.is_ended());
+    assert_eq!(
+        ended.projection.delivery_destination(delivery),
+        Some(&destination)
+    );
 }
 
 #[tokio::test]

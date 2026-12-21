@@ -682,6 +682,10 @@ impl ObservationUpdates for Updates {
         self.window_layout_changed && self.pending.is_empty()
     }
 
+    fn refresh_has_pending_changes(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     fn continuity_only(&self, target: &TargetId) -> bool {
         self.reported_continuity.contains(&target.0)
     }
@@ -2690,11 +2694,13 @@ mod tests {
             assert_eq!(added.target.0, "moved");
             assert_eq!(added.window_id.as_deref(), Some(window_id.as_str()));
             assert!(!observed.updates.window_layout_changed());
+            assert!(observed.updates.refresh_has_pending_changes());
             assert_eq!(
                 observed.updates.next().await.unwrap(),
                 ObservationChange::PaneRemoved(TargetId("second".into()))
             );
             assert!(observed.updates.window_layout_changed());
+            assert!(!observed.updates.refresh_has_pending_changes());
         })
         .await
         .expect("provider must apply lifecycle changes without resubscribing");
