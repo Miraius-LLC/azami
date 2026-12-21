@@ -49,7 +49,8 @@ const POSTGRES_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team
 
 // The old notice's admission is a permit, not a Receipt. Only a hook
 // using the full Delivery ID has a Receipt we can look up by Event ID.
-// Older random references remain unconfirmed.
+// The compact reference is absent from the notice row. Search a bounded
+// sequence range in its recipient Team when the exact lookup misses.
 const LEGACY_NOTICE_LOOKUP: &str = "LATERAL (SELECT sequence, command_id, source_team,
     source_member, source_operator FROM azami_messages WHERE command_id = n.command_id OFFSET 0) m";
 const SQLITE_LEGACY_RECEIPT: &str = "azami_ledger_events e";
@@ -57,6 +58,22 @@ const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
     SELECT event_id, causation_id, run_id, event_type, occurred_at FROM azami_ledger_events
     WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
 ) e";
+const COMPACT_EVENT_FILTER: &str =
+    "receipt.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
+    AND substr(receipt.event_id, 1, 35) = 'delivery-command:hook-turn-started:'
+    AND length(receipt.event_id) = 43";
+
+// PostgreSQL can otherwise flatten the correlated query and choose a scan
+// of the full Event table. SQLite preserves its loop order with CROSS JOIN.
+const POSTGRES_COMPACT_EVENTS: &str = "LATERAL (
+    SELECT receipt.sequence, receipt.run_id, receipt.causation_id, receipt.occurred_at
+    FROM azami_ledger_events receipt
+    WHERE receipt.run_id = ranges.recipient_team
+      AND receipt.sequence > ranges.after AND receipt.sequence <= ranges.through
+      AND {COMPACT_EVENT_FILTER}
+    OFFSET 0
+) receipt";
+
 pub(super) const LEGACY_INPUT_ADMITTED: &str = "n.state = 'admitted'";
 
 pub(super) fn legacy_message_evidence_joins(postgres: bool) -> String {
@@ -101,6 +118,18 @@ fn statement(undelivered: bool, postgres: bool) -> String {
         "azami_messages m"
     };
     let legacy_evidence = legacy_message_evidence_joins(postgres);
+    // Search overlapping windows once per recipient Team. Each match is
+    // still checked against its own Message's sequence and Delivery ID.
+    let compact_events = if postgres {
+        POSTGRES_COMPACT_EVENTS.replace("{COMPACT_EVENT_FILTER}", COMPACT_EVENT_FILTER)
+    } else {
+        format!(
+            "azami_ledger_events receipt
+            WHERE receipt.run_id = ranges.recipient_team
+              AND receipt.sequence > ranges.after AND receipt.sequence <= ranges.through
+              AND {COMPACT_EVENT_FILTER}"
+        )
+    };
     let selection = if undelivered {
         "SELECT classified.*, COUNT(*) OVER () AS total FROM classified
          WHERE stage IN ('waiting', 'unknown')
@@ -109,7 +138,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
         "SELECT classified.*, CAST(0 AS BIGINT) AS total FROM classified"
     };
     format!(
-        "WITH candidate AS MATERIALIZED ({candidates}), facts AS (
+        "WITH candidate AS MATERIALIZED ({candidates}), facts AS MATERIALIZED (
             SELECT m.sequence, m.command_id, m.recipient_team, m.recipient_member,
                    m.accepted_ms, m.expires_ms, d.state, d.started_ms, d.outcome_ms,
                    d.reason AS direct_reason,
@@ -129,7 +158,8 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                             WHEN 'suppressed' THEN 'suppressed'
                         END
                    END AS legacy_reason,
-                   n.delivery_id AS legacy_delivery_id, e.occurred_at AS legacy_handoff_ms
+                   n.delivery_id AS legacy_delivery_id,
+                   e.occurred_at AS exact_handoff_ms
             FROM candidate CROSS JOIN {lookup}
             LEFT JOIN azami_direct_deliveries d
                 ON d.delivery_id = 'delivery:message:' || m.command_id
@@ -138,11 +168,39 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                 ON s.team_id = m.recipient_team AND s.member_id = m.recipient_member
             WHERE m.sequence = candidate.message_sequence
               AND m.source_team = $1 AND m.source_member = $2 AND m.source_operator IS NULL
+         ), compact_candidates AS MATERIALIZED (
+            SELECT sequence, recipient_team, legacy_delivery_id
+            FROM facts WHERE legacy_reason = 'unconfirmed' AND exact_handoff_ms IS NULL
+         ), compact_ranges AS (
+            SELECT recipient_team, MIN(sequence) AS after, MAX(sequence) + 1024 AS through
+            FROM (
+                SELECT recipient_team, sequence, SUM(new_range) OVER (
+                    PARTITION BY recipient_team ORDER BY sequence ROWS UNBOUNDED PRECEDING
+                ) AS range_number
+                FROM (
+                    SELECT recipient_team, sequence,
+                           CASE WHEN sequence > LAG(sequence) OVER (
+                               PARTITION BY recipient_team ORDER BY sequence
+                           ) + 1024 THEN 1 ELSE 0 END AS new_range
+                    FROM compact_candidates
+                ) gaps
+            ) grouped
+            GROUP BY recipient_team, range_number
+         ), compact_events AS MATERIALIZED (
+            SELECT receipt.sequence, receipt.run_id, receipt.causation_id, receipt.occurred_at
+            FROM compact_ranges ranges CROSS JOIN {compact_events}
+         ), compact_handoffs AS (
+            SELECT c.sequence, MIN(e.occurred_at) AS handoff_ms
+            FROM compact_candidates c JOIN compact_events e
+              ON e.run_id = c.recipient_team AND e.causation_id = c.legacy_delivery_id
+             AND e.sequence > c.sequence AND e.sequence <= c.sequence + 1024
+            GROUP BY c.sequence
          ), classified AS (
-            SELECT facts.*,
+            SELECT facts.*, COALESCE(exact_handoff_ms, compact_handoffs.handoff_ms) AS legacy_handoff_ms,
                    CASE
                        WHEN started_ms IS NOT NULL THEN 'started'
-                       WHEN state = 'handed_off' OR legacy_handoff_ms IS NOT NULL THEN 'handed_off'
+                       WHEN state = 'handed_off' OR exact_handoff_ms IS NOT NULL
+                            OR compact_handoffs.handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
                        WHEN expires_ms <= $3 OR input_unknown THEN 'unknown'
                        WHEN legacy_reason IN ('legacy_pending', 'legacy_expired_waiting') THEN 'waiting'
@@ -150,6 +208,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        ELSE 'waiting'
                    END AS stage
             FROM facts
+            LEFT JOIN compact_handoffs ON compact_handoffs.sequence = facts.sequence
          ), selected AS MATERIALIZED ({selection})
          SELECT command_id, recipient_team, recipient_member, accepted_ms,
                 substr(b.body, 1, 240) AS preview, total,
@@ -308,19 +367,21 @@ mod tests {
             ON azami_direct_deliveries (team_id, member_id, message_sequence) WHERE state = 'waiting';
         CREATE TEMP TABLE azami_message_notices (command_id TEXT PRIMARY KEY, state TEXT, delivery_id TEXT);
         CREATE TEMP TABLE azami_ledger_events (
-            event_id TEXT PRIMARY KEY, causation_id TEXT, run_id TEXT,
+            sequence BIGINT PRIMARY KEY, event_id TEXT UNIQUE, causation_id TEXT, run_id TEXT,
             event_type TEXT, occurred_at BIGINT
         );
+        CREATE INDEX azami_ledger_events_run_sequence ON azami_ledger_events (run_id, sequence);
         CREATE TEMP TABLE azami_delivery_seats (
             team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, PRIMARY KEY (team_id, member_id)
         );
+        INSERT INTO azami_delivery_seats VALUES ('destination', 'member', 'session', 'recipient-node');
         INSERT INTO azami_messages VALUES
             (31, 'delivered', 'team', 'me', NULL, 'destination', 'member', 31, 1000),
             (30, 'old-pending', 'team', 'me', NULL, 'destination', 'member', 30, 1000),
             (29, 'direct-pending', 'team', 'me', NULL, 'destination', 'member', 29, 1000),
-            (28, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
+            (26, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
             (27, 'no-delivery', 'team', 'me', NULL, 'destination', 'member', 27, 1000),
-            (26, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000),
+            (28, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000),
             (25, 'confirmed-refusal', 'team', 'me', NULL, 'destination', 'member', 25, 1000),
             (24, 'expired-unoffered', 'team', 'me', NULL, 'destination', 'member', 24, 1000),
             (23, 'expired-reserved', 'team', 'me', NULL, 'destination', 'member', 23, 1000);
@@ -332,13 +393,23 @@ mod tests {
             ('expired-unoffered', 'expired', 'delivery:message:expired-unoffered'),
             ('expired-reserved', 'expired', 'delivery:message:expired-reserved');
         INSERT INTO azami_ledger_events VALUES
-            ('delivery-command:hook-turn-started:delivery:message:delivered',
+            (52, 'delivery-command:hook-turn-started:delivery:message:delivered',
               'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 52),
-            ('delivery-command:hook-turn-started:delivery:message:only-admitted',
+            (53, 'delivery-command:hook-turn-started:delivery:message:only-admitted',
               'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53),
-            ('delivery-command:hook-turn-started:ab12cd34',
+            (1052, 'delivery-command:hook-turn-started:ab12cd34',
               'delivery:message:compact-receipt', 'destination', 'delivery_receipt_recorded', 54),
-            ('message-notice-offer:delivery:message:expired-reserved:old:1',
+            (56, 'delivery-command:hook-turn-started:ab12cd35',
+              'delivery:message:only-admitted', 'other-team', 'delivery_receipt_after_end', 56),
+            (57, 'delivery-command:hook-turn-started:ab12cd36',
+              'delivery:message:only-admitted', 'destination', 'delivery_input_admitted', 57),
+            (1051, 'delivery-command:hook-turn-started:ab12cd37',
+              'delivery:message:only-admitted', 'destination', 'delivery_receipt_recorded', 58),
+            (59, 'delivery-command:hook-turn-started:ab12cd38',
+              'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 51),
+            (60, 'delivery-command:hook-turn-started:ab12cd39',
+              'delivery:message:different-delivery', 'destination', 'delivery_receipt_recorded', 60),
+            (55, 'message-notice-offer:delivery:message:expired-reserved:old:1',
                 'delivery:message:expired-reserved', 'destination', 'delivery_fenced_offer_reserved', 55);
         INSERT INTO azami_direct_deliveries VALUES
             ('delivery:message:delivered', 'destination', 'member', 31,
@@ -407,19 +478,30 @@ mod tests {
             }
             .unwrap();
             assert_eq!(rows.len(), LIMIT);
+            let offered = rows
+                .iter()
+                .find(|row| row.command_id == "older-19")
+                .unwrap();
+            assert_eq!(offered.stage, "unknown");
+            assert_eq!(
+                offered.awaiting_outcome_at.as_deref(),
+                Some("recipient-node")
+            );
             let mut visible = rows.iter();
             if undelivered {
-                assert!(
-                    !rows.iter().any(|row| {
-                        matches!(row.command_id.as_str(), "delivered" | "no-delivery")
-                    })
-                );
-                assert_eq!(rows[0].total - LIMIT as i64, 6);
+                assert!(!rows.iter().any(|row| {
+                    matches!(
+                        row.command_id.as_str(),
+                        "delivered" | "no-delivery" | "compact-receipt"
+                    )
+                }));
+                assert_eq!(rows[0].total - LIMIT as i64, 5);
             } else {
                 assert_eq!(rows.last().unwrap().command_id, "older-9");
                 let delivered = visible.next().unwrap();
                 assert_eq!(delivered.command_id, "delivered");
                 assert_eq!(delivered.stage, "handed_off");
+                // The exact ID wins over the compact Receipt at time 51.
                 assert_eq!(delivered.delivery_ms, 52);
                 assert_eq!(delivered.reason, None);
                 assert_eq!(delivered.total, 0);
@@ -432,6 +514,8 @@ mod tests {
             assert_eq!(direct.command_id, "direct-pending");
             assert_eq!(direct.stage, "unknown");
             assert_eq!(direct.reason.as_deref(), Some("Window busy"));
+            assert_eq!(direct.awaiting_outcome_at, None);
+            // Both Receipts are in the shared range, but neither matches this notice.
             let admitted = visible.next().unwrap();
             assert_eq!(admitted.command_id, "only-admitted");
             assert_eq!(admitted.stage, "unknown");
@@ -441,11 +525,14 @@ mod tests {
                 assert_eq!(untracked.command_id, "no-delivery");
                 assert_eq!(untracked.stage, "unknown");
                 assert_eq!(untracked.reason.as_deref(), Some("unconfirmed"));
+                // A Receipt exactly 1,024 sequences after the Message still counts.
+                let compact = visible.next().unwrap();
+                assert_eq!(compact.command_id, "compact-receipt");
+                assert_eq!(compact.stage, "handed_off");
+                assert_eq!(compact.delivery_ms, 54);
+                assert_eq!(compact.reason, None);
+                assert_eq!(compact.awaiting_outcome_at, None);
             }
-            let compact = visible.next().unwrap();
-            assert_eq!(compact.command_id, "compact-receipt");
-            assert_eq!(compact.stage, "unknown");
-            assert_eq!(compact.reason.as_deref(), Some("unconfirmed"));
             let confirmed_refusal = visible.next().unwrap();
             assert_eq!(confirmed_refusal.command_id, "confirmed-refusal");
             assert_eq!(confirmed_refusal.stage, "waiting");
@@ -480,6 +567,10 @@ mod tests {
             include_str!("../../../migrations/sqlite/0020_direct_delivery.sql"),
             "azami_direct_deliveries_waiting",
         );
+        let ledger_index = index_from(
+            include_str!("../../../migrations/sqlite/0002_ledger_events.sql"),
+            "azami_ledger_events_run_sequence",
+        );
         let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
         sqlx::raw_sql(
             "CREATE TABLE azami_messages (
@@ -495,8 +586,8 @@ mod tests {
              );
              CREATE TABLE azami_message_notices (command_id TEXT PRIMARY KEY, state TEXT, delivery_id TEXT);
              CREATE TABLE azami_ledger_events (
-                event_id TEXT PRIMARY KEY, causation_id TEXT, run_id TEXT,
-                event_type TEXT, occurred_at INTEGER
+                sequence INTEGER PRIMARY KEY, event_id TEXT UNIQUE, causation_id TEXT,
+                run_id TEXT, event_type TEXT, occurred_at INTEGER
              );
              CREATE TABLE azami_delivery_seats (
                 team_id TEXT, member_id TEXT, session_id TEXT, node_id TEXT, PRIMARY KEY (team_id, member_id)
@@ -506,7 +597,7 @@ mod tests {
         .await
         .unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "{source_index}; {waiting_index};"
+            "{source_index}; {waiting_index}; {ledger_index};"
         )))
         .execute(&mut db)
         .await
@@ -570,6 +661,12 @@ mod tests {
                 assert!(
                     details.iter().any(|line| {
                         line.contains("SEARCH e USING INDEX") && line.contains("(event_id=?)")
+                    }),
+                    "{details:?}"
+                );
+                assert!(
+                    details.iter().any(|line| {
+                        line.contains("azami_ledger_events_run_sequence (run_id=? AND sequence>? AND sequence<?)")
                     }),
                     "{details:?}"
                 );
