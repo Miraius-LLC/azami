@@ -10328,7 +10328,9 @@ pub mod hook_receipts {
             assert_eq!(classify_hook_prompt("ordinary input"), HookPrompt::Unmarked);
         }
 
-        #[tokio::test]
+        // Refusal orders the replacement. Runner delays must not consume the
+        // hook's input budget while it connects to the new listener.
+        #[tokio::test(start_paused = true)]
         async fn hook_receipt_reconnects_when_a_stale_socket_is_replaced() {
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let path = directory.path().join("receipt.sock");
