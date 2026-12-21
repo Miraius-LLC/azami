@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::Semaphore;
+
 use super::*;
 
 #[cfg(test)]
@@ -13,8 +15,20 @@ const COMPACT_CHUNKS: usize = 32;
 const SMALL_CHUNK: usize = 32;
 
 /// Recent committed histories, scoped to a single Storage instance.
-#[derive(Clone, Default)]
-pub(crate) struct WriterHistories(Arc<Mutex<VecDeque<Arc<TeamHistory>>>>);
+#[derive(Clone)]
+pub(crate) struct WriterHistories {
+    entries: Arc<Mutex<VecDeque<Arc<TeamHistory>>>>,
+    replay_slots: Arc<Semaphore>,
+}
+
+impl Default for WriterHistories {
+    fn default() -> Self {
+        Self {
+            entries: Arc::default(),
+            replay_slots: Arc::new(Semaphore::new(2)),
+        }
+    }
+}
 
 impl WriterHistories {
     fn remember(&self, history: Arc<TeamHistory>) {
@@ -26,7 +40,7 @@ impl WriterHistories {
         }
         let mut discarded = Vec::new();
         let mut entries = self
-            .0
+            .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(index) = entries.iter().position(|entry| entry.is_for(id)) {
@@ -68,13 +82,13 @@ impl WriterHistories {
 
     #[cfg(test)]
     pub(super) fn forget_fixture_prefixes(&self) {
-        self.0.lock().unwrap().clear();
+        self.entries.lock().unwrap().clear();
     }
 
     #[cfg(test)]
     pub(super) fn retained_weight(&self) -> (usize, usize) {
         let entries = self
-            .0
+            .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (
@@ -179,7 +193,7 @@ pub(super) struct WriterHistory {
 impl WriterHistories {
     fn prefix(&self, id: &RunId, through: i64) -> Option<Arc<TeamHistory>> {
         let entries = self
-            .0
+            .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         entries
@@ -222,7 +236,7 @@ impl WriterHistories {
         through: Option<i64>,
     ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         let last = through.unwrap_or(i64::MAX);
-        let publish = transaction.writer_history.is_none();
+        let read_only = transaction.writer.is_none();
         if let Some(prefix) = self.prefix(id, last) {
             let sequence = prefix.sequence();
             let suffix = match through {
@@ -240,7 +254,7 @@ impl WriterHistories {
                     )
                     .await?;
                     if rows.first().is_none_or(|row| row.sequence != sequence) {
-                        return self.complete_snapshot(rows, publish).await;
+                        return self.complete_snapshot(rows, read_only).await;
                     }
                     rows.remove(0);
                     rows
@@ -249,12 +263,14 @@ impl WriterHistories {
             if suffix.is_empty() {
                 return Ok(Some(prefix));
             }
-            let mut history = replay_read_snapshot(Some(prefix), suffix).await?;
-            if publish {
+            let mut history = self
+                .replay_read_snapshot(Some(prefix), suffix, read_only)
+                .await?;
+            if read_only {
                 history.compact_tail();
             }
             let history = Arc::new(history);
-            if publish {
+            if read_only {
                 self.remember(history.clone());
             }
             return Ok(Some(history));
@@ -264,68 +280,105 @@ impl WriterHistories {
         // Publish only complete validated reads
         // and let the cache's sequence check keep any newer committed value.
         let rows = fetch_run_event_rows(transaction.connection(), id, i64::MIN, last).await?;
-        self.complete_snapshot(rows, publish).await
+        self.complete_snapshot(rows, read_only).await
     }
 
     async fn complete_snapshot(
         &self,
         rows: Vec<EventRow>,
-        publish: bool,
+        read_only: bool,
     ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         if rows.is_empty() {
             return Ok(None);
         }
         #[cfg(feature = "test-fixtures")]
         let row_count = rows.len();
-        let history = Arc::new(replay_read_snapshot(None, rows).await?);
+        let history = Arc::new(self.replay_read_snapshot(None, rows, read_only).await?);
         #[cfg(feature = "test-fixtures")]
         crate::test_fixtures::record_cold_snapshot_replay(row_count);
-        if publish {
+        if read_only {
             self.remember(history.clone());
         }
         Ok(Some(history))
     }
+
+    async fn replay_read_snapshot(
+        &self,
+        prefix: Option<Arc<TeamHistory>>,
+        rows: Vec<EventRow>,
+        read_only: bool,
+    ) -> Result<TeamHistory, LedgerError> {
+        #[cfg(test)]
+        let row_count = rows.len();
+        let replay = move || replay_snapshot_rows(prefix, rows);
+        let outcome = if read_only {
+            self.run_blocking_replay(replay).await?
+        } else {
+            // Do not wait for replay capacity while holding the Ledger writer.
+            replay()
+        };
+        #[cfg(test)]
+        member_discovery_tests::count_history_rows(row_count);
+        let history = outcome?;
+        #[cfg(test)]
+        member_discovery_tests::directory_trial::count_rows(row_count);
+        Ok(history)
+    }
+
+    async fn run_blocking_replay<T: Send + 'static>(
+        &self,
+        replay: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, LedgerError> {
+        let permit = self
+            .replay_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| LedgerError::Read)?;
+        let job = tokio::task::spawn_blocking(move || {
+            // A started job keeps its slot even after its caller is cancelled.
+            let _permit = permit;
+            replay()
+        });
+        let _abort_queued = AbortQueuedReplay(job.abort_handle());
+        job.await.map_err(|_| LedgerError::Read)
+    }
 }
 
-async fn replay_read_snapshot(
+struct AbortQueuedReplay(tokio::task::AbortHandle);
+
+impl Drop for AbortQueuedReplay {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn replay_snapshot_rows(
     prefix: Option<Arc<TeamHistory>>,
     rows: Vec<EventRow>,
 ) -> Result<TeamHistory, LedgerError> {
-    #[cfg(test)]
-    let row_count = rows.len();
-    #[cfg(test)]
-    member_discovery_tests::count_history_rows(row_count);
-    // Keep the transaction and publication on the caller. An owned batch
-    // can be decoded and replayed without occupying an async worker.
-    let history = tokio::task::spawn_blocking(move || {
-        let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
-        let rows = decode_history_rows(rows)?;
-        let events = formation_events(&rows);
-        let mut history = match prefix {
-            Some(prefix) => (*prefix).clone(),
-            None => TeamHistory {
-                run: None,
-                chunks: Vec::new(),
-                weight: 0,
-            },
-        };
-        if let Some(run) = &mut history.run {
-            Arc::make_mut(run)
-                .replay_suffix(&events)
-                .map_err(|_| LedgerError::InvalidEvent)?;
-        } else {
-            history.run = Some(Arc::new(
-                Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?,
-            ));
-        }
-        history.weight = history.weight.saturating_add(weight);
-        history.chunks.push(Arc::new(rows));
-        Ok::<_, LedgerError>(history)
-    })
-    .await
-    .map_err(|_| LedgerError::Read)??;
-    #[cfg(test)]
-    member_discovery_tests::directory_trial::count_rows(row_count);
+    let weight = rows.iter().map(event_weight).fold(0, usize::saturating_add);
+    let rows = decode_history_rows(rows)?;
+    let events = formation_events(&rows);
+    let mut history = match prefix {
+        Some(prefix) => (*prefix).clone(),
+        None => TeamHistory {
+            run: None,
+            chunks: Vec::new(),
+            weight: 0,
+        },
+    };
+    if let Some(run) = &mut history.run {
+        Arc::make_mut(run)
+            .replay_suffix(&events)
+            .map_err(|_| LedgerError::InvalidEvent)?;
+    } else {
+        history.run = Some(Arc::new(
+            Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?,
+        ));
+    }
+    history.weight = history.weight.saturating_add(weight);
+    history.chunks.push(Arc::new(rows));
     Ok(history)
 }
 
@@ -502,7 +555,161 @@ fn event_weight(row: &EventRow) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::future::{Future, poll_fn};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Poll;
+    use std::time::Duration;
+
     use super::*;
+
+    const TEST_DEADLINE: Duration = Duration::from_secs(5);
+
+    fn one_replay_slot() -> WriterHistories {
+        WriterHistories {
+            replay_slots: Arc::new(Semaphore::new(1)),
+            ..WriterHistories::default()
+        }
+    }
+
+    async fn assert_waiting(mut future: std::pin::Pin<&mut impl Future>) {
+        poll_fn(|context| {
+            assert!(future.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+
+    #[test]
+    fn cancelling_a_queued_replay_aborts_it_before_start() {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let cache = one_replay_slot();
+                let (busy, started) = tokio::sync::oneshot::channel();
+                let (release, blocked) = std::sync::mpsc::channel();
+                let blocker = tokio::task::spawn_blocking(move || {
+                    busy.send(()).unwrap();
+                    blocked.recv().unwrap();
+                });
+                tokio::time::timeout(TEST_DEADLINE, started)
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                let executed = Arc::new(AtomicBool::new(false));
+                let marker = executed.clone();
+                let mut queued = Box::pin(cache.run_blocking_replay(move || {
+                    marker.store(true, Ordering::Relaxed);
+                }));
+                assert_waiting(queued.as_mut()).await;
+                assert_eq!(cache.replay_slots.available_permits(), 0);
+                drop(queued);
+
+                release.send(()).unwrap();
+                blocker.await.unwrap();
+                tokio::time::timeout(TEST_DEADLINE, cache.run_blocking_replay(|| ()))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(!executed.load(Ordering::Relaxed));
+            });
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_running_replay_keeps_its_slot_until_completion() {
+        let cache = one_replay_slot();
+        let running_cache = cache.clone();
+        let (busy, started) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let running = tokio::spawn(async move {
+            running_cache
+                .run_blocking_replay(move || {
+                    busy.send(()).unwrap();
+                    blocked.recv().unwrap();
+                })
+                .await
+        });
+        tokio::time::timeout(TEST_DEADLINE, started)
+            .await
+            .unwrap()
+            .unwrap();
+        running.abort();
+        assert!(running.await.unwrap_err().is_cancelled());
+
+        let executed = Arc::new(AtomicBool::new(false));
+        let marker = executed.clone();
+        let mut waiting = Box::pin(cache.run_blocking_replay(move || {
+            marker.store(true, Ordering::Relaxed);
+        }));
+        assert_waiting(waiting.as_mut()).await;
+        drop(waiting);
+        assert_eq!(cache.replay_slots.available_permits(), 0);
+
+        release.send(()).unwrap();
+        tokio::time::timeout(TEST_DEADLINE, cache.run_blocking_replay(|| ()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!executed.load(Ordering::Relaxed));
+        assert_eq!(cache.replay_slots.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn writer_snapshot_bypasses_replay_slots_and_old_read_preserves_newer_prefix() {
+        let mut storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        storage.writer_histories = one_replay_slot();
+        let id = RunId("replay".into());
+        let binding = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        member_discovery_tests::seed(&storage, &id.0, &binding, true).await;
+        let latest = storage
+            .read_run_latest_sequence(&id)
+            .await
+            .unwrap()
+            .unwrap();
+        let cache = storage.writer_histories.clone();
+        let occupied = cache.replay_slots.acquire().await.unwrap();
+
+        tokio::time::timeout(TEST_DEADLINE, async {
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            let snapshot = cache
+                .snapshot(&mut writer.0, &id, None)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(snapshot.sequence(), latest);
+            assert!(snapshot.projection().unwrap().is_ended());
+            writer.finish(Ok(())).await.unwrap();
+        })
+        .await
+        .expect("writer must proceed while the replay slot is busy");
+        assert!(cache.prefix(&id, i64::MAX).is_none());
+        drop(occupied);
+
+        let mut reader = storage.begin_ledger_read().await.unwrap();
+        let current = cache.snapshot(&mut reader.0, &id, None).await;
+        assert_eq!(
+            reader.finish(current).await.unwrap().unwrap().sequence(),
+            latest
+        );
+        let mut reader = storage.begin_ledger_read().await.unwrap();
+        let old = cache.snapshot(&mut reader.0, &id, Some(latest - 1)).await;
+        let old = reader.finish(old).await.unwrap().unwrap();
+        assert_eq!(old.sequence(), latest - 1);
+        assert!(!old.projection().unwrap().is_ended());
+        assert_eq!(cache.prefix(&id, i64::MAX).unwrap().sequence(), latest);
+    }
 
     fn history(id: &str, weight: usize, ended: bool) -> TeamHistory {
         let first = include_str!("../../tests/fixtures/ledger-v1.jsonl")
