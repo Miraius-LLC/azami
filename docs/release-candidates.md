@@ -47,9 +47,10 @@ explicit path instead of `release <version>` (which can create a tag too early).
    prerelease status, unchanged stable latest and unchanged tap. Image checks and
    publication must be skipped for this RC. Record actual results, not plan predictions.
 
-The release workflow uses the repository's generated-workflow overlay. Regenerate
-with `cargo xtask release-workflow --write` and check with `cargo xtask
-release-workflow`, using dist 0.33.0. It validates committed versions before any
+The release workflow uses the repository's generated-workflow overlay. Follow
+the [release guide](release.md#development-versions-and-the-publication-guard)
+for the pinned dist version and the regeneration and verification commands.
+The workflow validates committed versions before any
 hosting step, validates plan/final classification, and does not call dist hosting
 for RCs. Both Homebrew gates remain stable-only.
 
