@@ -204,10 +204,10 @@ impl WorkerHost for ClaudeHost {
     fn native_session_is_foreground<'a>(
         &'a self,
         identity: &'a NativeSessionIdentity,
-    ) -> HostFuture<'a, bool> {
+    ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
         match self.plugin_target(&identity.target) {
             Some(terminal) => terminal.native_session_is_foreground(identity),
-            None => Box::pin(std::future::ready(false)),
+            None => Box::pin(std::future::ready(Err(HostUnavailable))),
         }
     }
 
