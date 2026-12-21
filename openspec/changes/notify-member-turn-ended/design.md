@@ -8,8 +8,9 @@ snapshot report after the last delta of a layout change. A single delta
 can describe part of a move or reuse a pane number. Ordinary activity
 changes do not need a layout snapshot.
 
-Compare the observed layouts against one read of the Node's occupied
-windows. If a pane has no window ID, retain missing windows with seats
+Read the Node's occupied windows when a complete layout can have lost a
+previously tracked window. A baseline or a layout that still contains all
+tracked windows needs no seat read. If a pane has no window ID, retain missing windows with seats
 until all panes are identified. Clearing continuity discards candidates.
 An initial snapshot, a snapshot that restores continuity, and a Worker
 or Server replacement establish a baseline. A Worker that reports only

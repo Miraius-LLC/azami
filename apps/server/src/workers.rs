@@ -1377,24 +1377,41 @@ impl WorkerService for WorkerTransport {
         let request = request.to_owned_message();
         let generation = request.connection_generation.clone();
         let sequence = request.sequence;
-        let snapshot = matches!(
-            request.report,
-            Some(azami_protocol::azami::v1::report_observations_request::Report::Snapshot(_))
-        );
+        use azami_protocol::azami::v1::report_observations_request::Report;
+        let snapshot = match &request.report {
+            Some(Report::Snapshot(snapshot)) => Some(snapshot),
+            _ => None,
+        };
         let notice_transport = snapshot
-            .then(|| ctx.extensions().get::<Arc<WorkerTransport>>())
-            .flatten()
+            .and_then(|_| ctx.extensions().get::<Arc<WorkerTransport>>())
             .filter(|transport| transport.window_task_notice_renderer.is_some());
-        let seated = if notice_transport.is_some() {
-            match self.storage.seated_window_ids(&node).await {
-                Ok(seated) => Some(seated),
-                Err(error) => {
-                    tracing::warn!(%error, "Could not read seated windows for a loss notice");
-                    None
+        let seated = match snapshot.filter(|_| notice_transport.is_some()) {
+            Some(snapshot)
+                if self
+                    .connections
+                    .with_active_projection(&node, |current, projection| {
+                        current == generation
+                            && projection.snapshot_may_lose_window(
+                                snapshot
+                                    .panes
+                                    .iter()
+                                    .filter_map(|pane| pane.window_id.as_deref()),
+                            )
+                    })
+                    == Some(true) =>
+            {
+                match self.storage.seated_window_ids(&node).await {
+                    Ok(seated) => Some(seated),
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not read seated windows for a loss notice");
+                        None
+                    }
                 }
             }
-        } else {
-            None
+            // All tracked windows are present, or this snapshot establishes
+            // the baseline. The projection records the present windows below.
+            Some(_) => Some(Default::default()),
+            None => None,
         };
         let _observations = self.connections.create_observations.write().await;
         let gate = self.connections.authorization_gate(&node);

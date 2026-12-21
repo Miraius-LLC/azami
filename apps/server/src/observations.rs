@@ -246,6 +246,19 @@ impl ObservationProjection {
     /// Compare complete views. Keep the latest visible windows so a newly
     /// seated window can qualify at its next disappearance; retain older
     /// missing windows only while they still have a seat.
+    pub(crate) fn snapshot_may_lose_window<'a>(
+        &self,
+        present: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        if self.snapshot_windows.is_empty() {
+            return false;
+        }
+        let present: HashSet<_> = present.collect();
+        self.snapshot_windows
+            .iter()
+            .any(|window| !present.contains(window.as_str()))
+    }
+
     pub(crate) fn reconcile_window_snapshot(
         &mut self,
         sequence: u64,
@@ -640,7 +653,10 @@ mod tests {
             ObservationReport::Snapshot(vec![lost, other.clone()]),
         );
         let seated = HashSet::from(["lost-window".into()]);
+        assert!(!projection.snapshot_may_lose_window(std::iter::empty()));
         assert!(projection.reconcile_window_snapshot(1, &seated).is_empty());
+        assert!(!projection.snapshot_may_lose_window(["lost-window", "other-window"].into_iter()));
+        assert!(projection.snapshot_may_lose_window(["different-window"].into_iter()));
         advance(
             &mut projection,
             2,
