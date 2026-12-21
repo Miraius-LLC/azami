@@ -1,6 +1,9 @@
 use std::{
     future::Future,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Instant, SystemTime},
 };
 
@@ -336,10 +339,20 @@ pub struct DeliveryInputGate {
     open: AtomicBool,
     closed: tokio::sync::Notify,
     admission_started: AtomicBool,
+    pub(crate) worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
 }
 
 impl DeliveryInputGate {
+    #[cfg(test)]
     pub(crate) fn for_offer(offer: &Delivery, connection_generation: &str) -> Self {
+        Self::with_worker_receipt(offer, connection_generation, Arc::default())
+    }
+
+    pub(crate) fn with_worker_receipt(
+        offer: &Delivery,
+        connection_generation: &str,
+        worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
+    ) -> Self {
         Self {
             delivery_id: offer.delivery_id.clone(),
             connection_generation: connection_generation.to_owned(),
@@ -349,6 +362,7 @@ impl DeliveryInputGate {
             )),
             closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
+            worker_receipt,
         }
     }
 
@@ -2075,10 +2089,11 @@ pub mod native_input {
                         );
                     }
                     disposition.persist_deferral(worker).await?;
-                } else if let DeliveryDisposition::Confirmed { delivery_id, .. } = &disposition {
-                    disposition
-                        .persist_receipt(worker, &format!("worker-received:{delivery_id}"))
-                        .await?;
+                } else if let DeliveryDisposition::Confirmed { delivery_id, .. } = &disposition
+                    && let Some(receipt) =
+                        disposition.receipt_request(&format!("worker-received:{delivery_id}"))?
+                {
+                    gate.worker_receipt.record(worker, receipt).await?;
                 }
                 Ok(())
             }
@@ -3941,6 +3956,9 @@ pub mod native_input {
             FIXTURE_DELIVERY_CAPABILITIES, append_fixture_field, connect_delayed_fixture_worker,
             connect_fixture_worker, connect_fixture_worker_with_capabilities,
         };
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        use crate::delivery::tests::connect_delayed_fixture_worker_in_generation;
 
         #[tokio::test(start_paused = true)]
         async fn closing_the_input_gate_interrupts_admission_backoff() {
@@ -7542,14 +7560,32 @@ azami message write member --member-id='{sender}' --team='{team}'
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
         async fn claude_records_one_worker_receipt_after_a_complete_socket_write() {
+            claude_socket_receipt(false).await;
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[tokio::test]
+        async fn claude_replays_only_the_receipt_after_a_lost_connection() {
+            claude_socket_receipt(true).await;
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        async fn claude_socket_receipt(disconnect: bool) {
             use buffa::Message as _;
             use tokio::net::UnixListener;
 
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("peer.sock");
             let listener = UnixListener::bind(&path).unwrap();
-            let (worker, server) =
-                connect_fixture_worker(vec![bind_ack(), admit(), receipt_ack()]).await;
+            let mut replies = vec![bind_ack(), admit()];
+            if disconnect {
+                let (path, _, content_type, _) = receipt_ack();
+                let close = || (path, "disconnect", content_type, Vec::new());
+                replies.extend([close(), close()]);
+            } else {
+                replies.push(receipt_ack());
+            }
+            let (worker, server) = connect_fixture_worker(replies).await;
             let offer = offer();
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
@@ -7580,7 +7616,7 @@ azami message write member --member-id='{sender}' --team='{team}'
                 failure: Some(NativeRouteRejection::ForegroundCountMismatch),
             };
             let catalog = runtime_catalog(Language::Japanese).unwrap();
-            for _ in 0..2 {
+            let deliver = async || {
                 handle_offer_with(
                     &host,
                     &catalog,
@@ -7591,8 +7627,14 @@ azami message write member --member-id='{sender}' --team='{team}'
                     async |_, _| panic!("Claude cannot select the queue"),
                 )
                 .await
-                .unwrap();
+            };
+            let result = deliver().await;
+            if disconnect {
+                assert_eq!(result, Err(ClientError::Unavailable));
+            } else {
+                assert_eq!(result, Ok(()));
             }
+            assert_eq!(deliver().await, Ok(()));
             let (socket, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
                 .await
                 .unwrap()
@@ -7620,18 +7662,35 @@ azami message write member --member-id='{sender}' --team='{team}'
                     .1
                     .starts_with("assignment body\n\n")
             );
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), if disconnect { 4 } else { 3 });
+            let decode =
+                |bytes: &[u8]| RecordDeliveryReceiptRequest::decode_from_slice(bytes).unwrap();
+            let request = decode(&requests[2]);
+            if disconnect {
+                assert_eq!(decode(&requests[3]), request);
+                let (replacement, server) = connect_delayed_fixture_worker_in_generation(
+                    vec![receipt_ack()],
+                    FIXTURE_DELIVERY_CAPABILITIES,
+                    |_| Duration::ZERO,
+                    "replacement",
+                )
+                .await;
+                gate.worker_receipt.submit(&replacement).await.unwrap();
+                let [replayed]: [Vec<u8>; 1] = server.await.unwrap().try_into().unwrap();
+                let mut replayed = decode(&replayed);
+                assert_eq!(replayed.connection_generation, Some("replacement".into()));
+                replayed
+                    .connection_generation
+                    .clone_from(&request.connection_generation);
+                assert_eq!(replayed, request);
+            }
             let listener = listener.into_std().unwrap();
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock,
                 "the completed offers must have opened only one connection"
             );
-            let requests = server.await.unwrap();
-            let [_, _, request] = requests.as_slice() else {
-                panic!("expected one bind, one admission, and one Receipt");
-            };
-            let request =
-                RecordDeliveryReceiptRequest::decode_from_slice(request.as_slice()).unwrap();
             assert_eq!(request.command_id, "worker-received:delivery");
             assert!(request.hook_evidence.as_option().is_none());
             let receipt = request.receipt.as_option().unwrap();
@@ -8089,6 +8148,21 @@ pub(super) mod tests {
         capabilities: &[&str],
         reply_delay: impl Fn(&str) -> Duration + Send + 'static,
     ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+        connect_delayed_fixture_worker_in_generation(
+            responses,
+            capabilities,
+            reply_delay,
+            "generation",
+        )
+        .await
+    }
+
+    pub(super) async fn connect_delayed_fixture_worker_in_generation(
+        responses: Vec<(&'static str, &'static str, &'static str, Vec<u8>)>,
+        capabilities: &[&str],
+        reply_delay: impl Fn(&str) -> Duration + Send + 'static,
+        generation: &str,
+    ) -> (ConnectedWorker, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         // A loopback Connect fixture returns real protobuf ACKs without
@@ -8101,7 +8175,7 @@ pub(super) mod tests {
         append_fixture_field(&mut handshake, 0x0a, &peer);
         let mut connection = Vec::new();
         append_fixture_field(&mut connection, 0x0a, b"node");
-        append_fixture_field(&mut connection, 0x12, b"generation");
+        append_fixture_field(&mut connection, 0x12, generation.as_bytes());
         append_fixture_field(&mut handshake, 0x22, &connection);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -8143,6 +8217,9 @@ pub(super) mod tests {
                     }
                     let mut request_body = vec![0; content_length];
                     request.read_exact(&mut request_body).unwrap();
+                    if status == "disconnect" {
+                        return request_body;
+                    }
                     if status.is_empty() {
                         let _ = request.read(&mut [0]);
                         return request_body;

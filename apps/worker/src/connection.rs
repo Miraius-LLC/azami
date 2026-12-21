@@ -498,6 +498,7 @@ async fn run_connections(
     };
 
     let direct_windows = Arc::new(direct::DirectWindows::default());
+    let worker_receipt = Arc::new(WorkerReceiptSlot::default());
     let seating_notices = host
         .as_deref()
         .is_some_and(WorkerHost::supports_seating_notice);
@@ -672,7 +673,7 @@ async fn run_connections(
                     timing,
                     shutdown.as_mut(),
                     &mut renewed,
-                    (&mut deliver, receipts, control.as_mut()),
+                    (&mut deliver, receipts, &worker_receipt, control.as_mut()),
                     (
                         observation_reports,
                         &observe,
@@ -766,9 +767,10 @@ async fn serve_connection(
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
-    (deliver, receipt_slot, mut control): (
+    (deliver, receipt_slot, worker_receipt, mut control): (
         &mut impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
         &HookReceiptQueue,
+        &Arc<WorkerReceiptSlot>,
         Option<&mut ManagedConnection>,
     ),
     (reports, observe, direct_windows, replay_directory): (
@@ -778,6 +780,19 @@ async fn serve_connection(
         Option<&std::path::Path>,
     ),
 ) -> ConnectionEnd {
+    // Resolve the previous handoff before taking another offer. This slot
+    // only holds a Receipt, so reconnecting cannot start another socket write.
+    let replay = tokio::select! {
+        biased;
+        () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
+        result = worker_receipt.submit(worker) => result,
+    };
+    if let Err(error) = replay
+        && !offer_refused(&error)
+    {
+        return ConnectionEnd::Disconnected(error);
+    }
+
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
     let (renewed_tx, renewed_rx) = tokio::sync::watch::channel(false);
     let renew = async {
@@ -912,7 +927,11 @@ async fn serve_connection(
             }
             continue;
         }
-        let input = DeliveryInputGate::for_offer(&offer, worker.generation());
+        let input = DeliveryInputGate::with_worker_receipt(
+            &offer,
+            worker.generation(),
+            Arc::clone(worker_receipt),
+        );
         let mut delivery = Box::pin(deliver(worker, &input, offer));
         let stop = async {
             tokio::select! {
@@ -1009,6 +1028,70 @@ async fn serve_connection(
         .await;
     }
     ConnectionEnd::from_result(result)
+}
+
+/// One input handler runs at a time. Keep its confirmed socket handoff across
+/// Server connections without taking ownership of the hook Receipt store.
+#[derive(Default)]
+pub(crate) struct WorkerReceiptSlot(Mutex<Option<(String, RecordDeliveryReceiptRequest)>>);
+
+impl WorkerReceiptSlot {
+    #[cfg(unix)]
+    pub(crate) async fn record(
+        &self,
+        worker: &ConnectedWorker,
+        request: RecordDeliveryReceiptRequest,
+    ) -> Result<(), ClientError> {
+        if let Some(receipt) = request.receipt.as_option() {
+            emit(
+                Priority::Routine,
+                format_args!(
+                    "worker_socket_write_complete: Delivery {:?}",
+                    receipt.delivery_id
+                ),
+            );
+        }
+        *self.0.lock().expect("Worker Receipt slot") = Some((worker.node_id().to_owned(), request));
+        self.submit(worker).await
+    }
+
+    pub(crate) async fn submit(&self, worker: &ConnectedWorker) -> Result<(), ClientError> {
+        let pending = self.0.lock().expect("Worker Receipt slot").clone();
+        let Some((node, request)) = pending else {
+            return Ok(());
+        };
+        let delivery = request
+            .receipt
+            .as_option()
+            .map(|receipt| receipt.delivery_id.clone())
+            .unwrap_or_default();
+        let result = if node == worker.node_id() {
+            worker.record_delivery_receipt(request).await.map(|_| ())
+        } else {
+            emit(
+                Priority::Cause,
+                format_args!(
+                    "worker_receipt_recording_failed: Delivery {delivery:?}, reason=node_changed"
+                ),
+            );
+            *self.0.lock().expect("Worker Receipt slot") = None;
+            return Ok(());
+        };
+        if let Err(error) = &result {
+            emit(
+                Priority::Cause,
+                format_args!(
+                    "worker_receipt_recording_failed: Delivery {delivery:?}, reason={}",
+                    error.code()
+                ),
+            );
+            if should_reconnect(*error) {
+                return result;
+            }
+        }
+        *self.0.lock().expect("Worker Receipt slot") = None;
+        result
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]

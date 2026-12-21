@@ -3304,7 +3304,24 @@ async fn wait_for_recovery_admission(
 
 #[tokio::test]
 async fn receipt_rpc_replays_an_existing_receipt_after_reconnect() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, "sqlite://:memory:").await;
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: true,
+        },
+        "sqlite://:memory:",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn receipt_rpc_records_the_first_handoff_receipt_after_reconnect() {
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: false,
+        },
+        "sqlite://:memory:",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -3323,7 +3340,7 @@ async fn compact_receipts_require_the_registered_bind_admission_for_either_id() 
 }
 
 enum DeliveryWorkerRpcCase {
-    Receipt,
+    Receipt { recorded_before_disconnect: bool },
     CompactReceipt,
     NoInput,
     Closure,
@@ -3982,10 +3999,24 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(server.await.unwrap_err().is_cancelled());
         return;
     }
-    let first = received("before").await.unwrap();
-    assert_eq!(first.status(), StatusCode::OK);
-    let first =
-        RecordDeliveryReceiptResponseOwnedView::decode(first.bytes().await.unwrap()).unwrap();
+    let first = if matches!(
+        case,
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: true
+        }
+    ) {
+        let response = received("before")
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let receipt =
+            RecordDeliveryReceiptResponseOwnedView::decode(response.bytes().await.unwrap())
+                .unwrap();
+        Some(receipt.view().event_id.to_owned())
+    } else {
+        None
+    };
 
     transport
         .connections
@@ -4039,16 +4070,35 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .unwrap()
             .contains("worker_delivery_connection_expired")
     );
-    let retry = received("after").await.unwrap();
-    assert_eq!(retry.status(), StatusCode::OK);
-    let retry =
-        RecordDeliveryReceiptResponseOwnedView::decode(retry.bytes().await.unwrap()).unwrap();
-    assert_eq!(first.view().event_id, retry.view().event_id);
+    if first.is_none() {
+        let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert!(projection.delivery_receipts(&delivery).is_empty());
+    }
+    let received_on_replacement = async || {
+        let response = received("after").await.unwrap().error_for_status().unwrap();
+        let receipt =
+            RecordDeliveryReceiptResponseOwnedView::decode(response.bytes().await.unwrap())
+                .unwrap();
+        receipt.view().event_id.to_owned()
+    };
+    let recorded = received_on_replacement().await;
+    if let Some(first) = first {
+        assert_eq!(first, recorded);
+    }
+    assert_eq!(received_on_replacement().await, recorded);
     let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
     let [stored] = projection.delivery_receipts(&delivery) else {
         panic!("only one receipt should remain in the ledger");
     };
-    assert_eq!(stored.event_id, first.view().event_id);
+    assert_eq!(stored.event_id, recorded);
+    assert_eq!(
+        stored.stage,
+        azami_formation::DeliveryReceiptStage::Received
+    );
+    assert_eq!(
+        stored.source,
+        azami_formation::DeliveryReceiptSource::Worker
+    );
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
