@@ -883,6 +883,7 @@ cli-message-lookup-with-write-input =
         azami message write DESTINATION --team=TEAM < message.txt
     To look up the earlier write, use its original Team and Command ID.
         azami message write --team=TEAM --command-id=COMMAND </dev/null
+cli-message-invalid-destination = Use a Team name or Team ID as the destination. To address a Member, use member followed by the role, or member with --member-id.
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
 cli-message-body-too-large = The Message body exceeds 16 KiB. Shorten the UTF-8 text before sending.

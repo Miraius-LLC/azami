@@ -429,6 +429,8 @@ async fn run_invocation(
     match result {
         Ok(()) => 0,
         Err(failure) => {
+            #[cfg(unix)]
+            let failure = team_messages::complete_invalid_destination(failure).await;
             let report = if invocation.json {
                 let report = failure.report();
                 let _ = write_json(io::stderr().lock(), &report);

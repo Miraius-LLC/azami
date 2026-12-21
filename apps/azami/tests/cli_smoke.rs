@@ -8024,6 +8024,55 @@ mod worker_connection {
                 ),
                 after
             );
+            let long_id = format!("member-{}", "a".repeat(64));
+            let hint_team = "run:recipient-hints";
+            seed(
+                "recipient-hints",
+                [("lead", &long_id, "lead"), ("review", "reviewer", "review")],
+            )
+            .await;
+            let before_hints = count_events(hint_team, false).await;
+            let mut diagnostics = Vec::new();
+            for (destination, code, exit) in [
+                ("lead", "message_destination_unavailable", 5),
+                (long_id.as_str(), "invalid_arguments", 2),
+            ] {
+                let rejected = invoke(
+                    "review-pane",
+                    &["message", "write", destination, "--team", hint_team],
+                    Some("Fixture message"),
+                )
+                .await
+                .unwrap();
+                assert_eq!(rejected.status.code(), Some(exit), "{rejected:?}");
+                assert!(rejected.stdout.is_empty(), "{rejected:?}");
+                let diagnostic: serde_json::Value =
+                    serde_json::from_slice(&rejected.stderr).unwrap();
+                assert_eq!(diagnostic["code"], code, "{diagnostic}");
+                assert_eq!(diagnostic["retry_safe"], false, "{diagnostic}");
+                diagnostics.push(diagnostic);
+            }
+            let next_commands: Vec<_> = diagnostics.iter().map(|d| &d["next_commands"]).collect();
+            assert_eq!(
+                serde_json::json!(next_commands),
+                serde_json::json!([
+                    [format!(
+                        "azami message write member 'lead' --team='{hint_team}'"
+                    )],
+                    [format!(
+                        "azami message write member --member-id='{long_id}' --team='{hint_team}'"
+                    )]
+                ])
+            );
+            assert!(
+                !diagnostics[1]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("lookup"),
+                "{}",
+                diagnostics[1]
+            );
+            assert_eq!(count_events(hint_team, false).await, before_hints);
             sender_heartbeat.finish().await;
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());

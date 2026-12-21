@@ -42,8 +42,16 @@ in the sender's authorized scope and verify both endpoints at commit.
 
 - **WHEN** an address is missing, foreign, inactive, or outside the sender's authorized scope
 - **THEN** the Server refuses without a Message or a notice and uses the same outward failure for hidden and absent targets
-- **AND** when the CLI refuses a Team-addressed send, it explains that Members can message their own Team and offers a command to contact their own coordinator
+- **AND** when the CLI cannot identify a matching recipient in an explicitly selected sender Team, it keeps the guidance to contact the sender's coordinator for a refused Team-addressed send
 - **AND** an ambiguous source seat stops before dispatch and the CLI never substitutes Operator credentials
+
+#### Scenario: Correct a bare same-Team recipient
+
+- **WHEN** a fresh send supplies an explicit sender Team and a bare destination that fails Team resolution or Team selector validation
+- **AND** the authorized recipient list for that Team contains the destination as an exact Member ID or an unambiguous Role
+- **THEN** the CLI keeps the refusal and offers the matching explicit `message write member` command
+- **AND** the CLI does not submit the Message to that Member automatically
+- **AND** a Team selector validation error explains the destination syntax
 
 #### Scenario: The preparation response does not reach the sender
 

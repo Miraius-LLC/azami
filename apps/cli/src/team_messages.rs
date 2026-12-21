@@ -106,10 +106,25 @@ impl MessageCommand {
                         }
                     };
                 if !valid {
-                    return Err(message_failure(
+                    let mut failure = MessageFailure::new(
                         MessageCallError::InvalidInput,
                         "azami message write --help",
-                    ));
+                    );
+                    if recipient.is_none()
+                        && let Some(destination) = &args.destination
+                        && !matches!(destination.as_str(), "member" | "coordinator")
+                        && identifier(destination)
+                        && !team_selector(destination)
+                    {
+                        failure.invalid_destination = Some((
+                            destination.clone(),
+                            args.team
+                                .as_ref()
+                                .filter(|team| team_selector(team))
+                                .cloned(),
+                        ));
+                    }
+                    return Err(Failure::Message(Box::new(failure)));
                 }
                 (args.team.as_deref(), "azami message write --help")
             }
@@ -150,24 +165,31 @@ pub struct MessageFailure {
     pub next: String,
     pub lookup: bool,
     pub team_address: bool,
+    /// The rejected selector and its explicit, valid sender Team, if any.
+    pub invalid_destination: Option<(String, Option<String>)>,
     pub candidates: Vec<(String, String)>,
     pub skipped_unseated_teams: Box<[String]>,
 }
 
 pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Failure {
-    Failure::Message(Box::new(MessageFailure {
-        command_id: None,
-        prepare_timed_out: false,
-        error,
-        next: next.into(),
-        lookup: false,
-        team_address: false,
-        candidates: Vec::new(),
-        skipped_unseated_teams: Box::default(),
-    }))
+    Failure::Message(Box::new(MessageFailure::new(error, next)))
 }
 
 impl MessageFailure {
+    fn new(error: MessageCallError, next: impl Into<String>) -> Self {
+        Self {
+            command_id: None,
+            prepare_timed_out: false,
+            error,
+            next: next.into(),
+            lookup: false,
+            team_address: false,
+            invalid_destination: None,
+            candidates: Vec::new(),
+            skipped_unseated_teams: Box::default(),
+        }
+    }
+
     pub(crate) fn classification(&self) -> (&'static str, bool, &str, u8) {
         use MessageCallError as Error;
         let (code, retry, exit) = match self.error {
@@ -217,6 +239,9 @@ impl MessageFailure {
         .map(|seconds| seconds.to_string())
         .unwrap_or_default();
         let key = match self.error {
+            Error::InvalidInput if self.invalid_destination.is_some() => {
+                "cli-message-invalid-destination"
+            }
             Error::InvalidInput => "cli-message-invalid-input",
             Error::Blank => "cli-message-body-blank",
             Error::TooLarge => "cli-message-body-too-large",

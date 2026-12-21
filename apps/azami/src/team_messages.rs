@@ -315,11 +315,19 @@ async fn send(
         });
     let (actor, command_id, result) = match sent {
         Err(Failure::Message(mut failure))
-            if args.destination.as_deref() == Some("member")
-                && args.member_id.is_none()
-                && matches!(failure.error, MessageCallError::DestinationUnavailable) =>
+            if matches!(failure.error, MessageCallError::DestinationUnavailable) =>
         {
-            if let Some((scope, candidates)) = message_recipient_candidates(team).await {
+            if team_address {
+                if let (Some(team), Some(target)) = (team, args.destination.as_deref())
+                    && let Some(next) = same_team_recipient_hint(team, target).await
+                {
+                    failure.next = next;
+                    failure.team_address = false;
+                }
+            } else if args.destination.as_deref() == Some("member")
+                && args.member_id.is_none()
+                && let Some((scope, candidates)) = message_recipient_candidates(team).await
+            {
                 failure.next = format!("azami member list --team={}", quote_shell_word(&scope));
                 failure.candidates = candidates;
             }
@@ -345,6 +353,39 @@ async fn send(
         }
         _ => Err(message_failure(MessageCallError::Unknown, recovery)),
     }
+}
+
+#[cfg(unix)]
+pub(super) async fn complete_invalid_destination(mut failure: Failure) -> Failure {
+    if let Failure::Message(message) = &mut failure
+        && let Some((target, Some(team))) = &message.invalid_destination
+        && let Some(next) = same_team_recipient_hint(team, target).await
+    {
+        message.next = next;
+    }
+    failure
+}
+
+#[cfg(unix)]
+async fn same_team_recipient_hint(team: &str, target: &str) -> Option<String> {
+    let (team, candidates) = message_recipient_candidates(Some(team)).await?;
+    let (member, role) = azami_formation::select_member(
+        target,
+        candidates
+            .iter()
+            .map(|(member, role)| (member.as_str(), role.as_str(), (member, role))),
+    )?;
+    let recipient = if member == target {
+        format!("--member-id={}", quote_shell_word(member))
+    } else if role.starts_with('-') {
+        format!("--member={}", quote_shell_word(role))
+    } else {
+        quote_shell_word(role)
+    };
+    Some(format!(
+        "azami message write member {recipient} --team={}",
+        quote_shell_word(&team)
+    ))
 }
 
 #[cfg(unix)]
@@ -552,6 +593,7 @@ fn write_failure(
         prepare_timed_out: recovery.is_none()
             && matches!(error, Error::Connection(ClientError::DeadlineExceeded)),
         team_address,
+        invalid_destination: None,
         error,
         next: next.into(),
         lookup: false,
@@ -575,6 +617,7 @@ pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>, operator: 
         .into(),
         lookup: false,
         team_address: false,
+        invalid_destination: None,
         candidates: Vec::new(),
         skipped_unseated_teams: skipped_unseated_teams.into_boxed_slice(),
     }))
@@ -608,6 +651,7 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         prepare_timed_out: false,
         skipped_unseated_teams: Box::default(),
         team_address: false,
+        invalid_destination: None,
     }))
 }
 
