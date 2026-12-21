@@ -441,7 +441,7 @@ while :; do /bin/sleep 1; done
     eprintln!("Disposable LaunchAgent removed; exact test label absent from launchctl list.");
 }
 
-#[cfg(feature = "herdr")]
+#[cfg(feature = "bundled-herdr")]
 async fn serve_provider_snapshot(
     listener: &tokio::net::UnixListener,
     panes: serde_json::Value,
@@ -476,7 +476,7 @@ async fn serve_provider_snapshot(
     subscription
 }
 
-#[cfg(feature = "herdr")]
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 async fn implicit_install_verifies_current_pane_before_registration() {
     use serde_json::json;
@@ -537,7 +537,7 @@ async fn implicit_install_verifies_current_pane_before_registration() {
     ));
 }
 
-#[cfg(feature = "herdr")]
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 async fn install_reports_a_stalled_provider_as_unavailable() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -565,7 +565,7 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
     assert!(matches!(result, Err(Error::ProviderUnavailable)));
 }
 
-#[cfg(feature = "herdr")]
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_herdr() {
     use tokio::io::AsyncWriteExt;
@@ -844,7 +844,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
     );
 }
 
-#[cfg(feature = "herdr")]
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 async fn file_created_while_waiting_for_herdr_is_not_replaced() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
