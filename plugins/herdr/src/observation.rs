@@ -1406,10 +1406,6 @@ pub(crate) fn claude_binding(session: &str) -> SessionId {
     session_binding("herdr:claude", "claude", session)
 }
 
-pub(crate) fn matches_claude_session(binding: &SessionId, session: &str) -> bool {
-    !session.is_empty() && *binding == claude_binding(session)
-}
-
 fn session_binding(source: &str, agent: &str, session: &str) -> SessionId {
     SessionId(json!([source, agent, session]).to_string())
 }

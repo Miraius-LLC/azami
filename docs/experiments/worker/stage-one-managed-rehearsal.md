@@ -2,8 +2,8 @@
 
 ## Preregistration
 
-Exercise the [development-build replacement procedure](../../operations/upgrade-v0-0-3.md#rehearse-conversion-to-a-single-process-worker)
-with open Codex and Claude Code conversations. Verify the old Worker has a
+Exercise the development-build replacement procedure from the candidate
+revision below with open Codex and Claude Code conversations. Verify the old Worker has a
 delivery child and the new Worker runs in one process. After the executable
 is replaced, the old build must remain in `running_build` until
 `azami worker restart`. Require the new build, unchanged seats, and fresh
@@ -26,8 +26,8 @@ reference. Record the state and whether any reinput occurred.
 
 This is a correctness rehearsal with an injected outage. Hook wall time
 includes subprocess overhead. A/A and A/B performance comparisons are
-outside this rehearsal. The [startup RSS trial](stage-one-restoration-rss.md)
-records a matched baseline and candidate comparison.
+outside this rehearsal. The candidate revision also records a matched
+startup RSS comparison in `docs/experiments/worker/stage-one-restoration-rss.md`.
 
 ## Conditions
 
