@@ -782,8 +782,11 @@ async fn serve_connection(
             .await
         }
     };
-    let mut direct_deliveries =
-        DirectDeliveries::with_heartbeat(direct_windows.clone(), renewed_rx.clone());
+    let mut direct_deliveries = DirectDeliveries::with_heartbeat(
+        direct_windows.clone(),
+        renewed_rx.clone(),
+        Some(worker.clone()),
+    );
     let report = async {
         match reports {
             Some(reports) => {

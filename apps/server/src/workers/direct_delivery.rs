@@ -1190,16 +1190,15 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
                 DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
             );
-        let offer_outcome = if !failed {
-            DirectOfferOutcome::HandedOff
-        } else if message
+        let codex_unknown = message
             && request.outcome.as_known() == Some(DirectDeliveryOutcome::InputUnknown)
-            && request.reconciliation_pending.unwrap_or(true)
             && matches!(
                 reported_route,
                 Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)
-            )
-        {
+            );
+        let offer_outcome = if !failed {
+            DirectOfferOutcome::HandedOff
+        } else if codex_unknown && request.reconciliation_pending.unwrap_or(true) {
             DirectOfferOutcome::ReconcilingCodex
         } else {
             DirectOfferOutcome::Failed
@@ -1210,15 +1209,26 @@ impl DirectDeliveryService for WorkerTransport {
             ));
         };
         let dispatch = gate.lock().await;
-        let Some(placement) = self.connections.direct_offer_placement(
+        let placement = self.connections.direct_offer_placement(
             &node,
             generation,
             delivery,
             window,
             request.direct_offer_reference.as_deref(),
-        )?
-        else {
-            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        );
+        let placement = match placement {
+            Ok(Some(placement)) => placement,
+            Ok(None) => return Response::ok(ReportDirectDeliveryOutcomeResponse::default()),
+            Err(error)
+                if codex_unknown
+                    && request.reconciliation_pending == Some(false)
+                    && error.message.as_deref() == Some("direct_delivery_offer_unavailable") =>
+            {
+                // A concurrent withdrawal or cleanup may already have ended
+                // this offer. A repeated end report has no Ledger effect.
+                return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+            }
+            Err(error) => return Err(error),
         };
         let outcome = self
             .storage

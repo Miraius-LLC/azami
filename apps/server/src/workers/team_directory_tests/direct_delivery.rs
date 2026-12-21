@@ -832,11 +832,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             Some("handed_off")
         );
 
-        let id = send(
-            "run:b",
-            "Stop checking this offer after reading the history",
-        )
-        .await;
+        let id = send("run:b", "Close the window during an active history check").await;
         let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
         let report_check = async |pending: bool| {
             fixture
@@ -852,7 +848,8 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                         direct_offer_reference: offer.direct_offer_reference.clone(),
                         outcome: DirectDeliveryOutcome::InputUnknown.into(),
                         route: DirectDeliveryRoute::SessionQueue.into(),
-                        reason: "Could not confirm input in the original conversation.".into(),
+                        reason: "The recipient's window closed before input could be confirmed."
+                            .into(),
                         reconciliation_pending: Some(pending),
                         ..Default::default()
                     })
@@ -865,6 +862,14 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap();
         };
         report_check(true).await;
+        observe(
+            "codex-after-input",
+            2,
+            "unseated-pane",
+            "unrelated-session",
+            "unrelated-window",
+        )
+        .await;
         let deadline =
             azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
                 .await
@@ -909,6 +914,20 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .is_err(),
             "a finished history check must be collected after expiry"
         );
+        report_check(false).await;
+        fixture.transport.push_direct_node("node", None).await;
+        while let Some(frame) = replacement.next().now_or_never() {
+            let frame = frame
+                .expect("the original subscription remains open")
+                .unwrap();
+            if frame.delivery_id == offer.delivery_id {
+                assert_eq!(
+                    frame.action.as_known(),
+                    Some(DeliveryAction::WithdrawDirect)
+                );
+                assert!(frame.message.as_option().is_none());
+            }
+        }
         assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
         return;
     }
