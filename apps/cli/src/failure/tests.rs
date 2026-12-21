@@ -360,9 +360,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_pane_context_missing",
             "client_member_credential_rejected",
             15,
-            "azami member show",
-            "before observation",
-            "観察に進む前",
+            "azami help team",
+            "move to your seated agent pane before trying again",
+            "着席済みのエージェントの窓に移ってから",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing)),

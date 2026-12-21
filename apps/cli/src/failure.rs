@@ -1108,6 +1108,9 @@ impl Failure {
             | Self::CodexHookUninstallConflictAfterClaude => {
                 "cli-error-hook-settings-conflict-partial".to_owned()
             }
+            Self::InvalidSeatingSelection {
+                subcommand: "start",
+            } => "cli-error-invalid-initial-seating-selection".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
@@ -1566,7 +1569,7 @@ fn member_binding_guidance(
         Stage::NoPaneContext => (
             Reason::MemberPaneContextMissing,
             "cli-member-no-pane",
-            "azami member show",
+            "azami help team",
         ),
         Stage::ObservationMissing => (
             Reason::MemberObservationUnavailable,
