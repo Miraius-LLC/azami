@@ -37,7 +37,15 @@ pub(super) fn input_closed() -> io::Result<bool> {
     let input = io::stdin();
     // Darwin only reports a PTY hangup when polled for input.
     let mut fds = [PollFd::new(&input, PollFlags::IN)];
-    poll(&mut fds, Some(&Timespec::default()))?;
+    loop {
+        match poll(&mut fds, Some(&Timespec::default())) {
+            Err(rustix::io::Errno::INTR) => continue,
+            result => {
+                result?;
+                break;
+            }
+        }
+    }
     Ok(fds[0]
         .revents()
         .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
