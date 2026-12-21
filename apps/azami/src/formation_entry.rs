@@ -34,7 +34,10 @@ async fn prepare(
     .await
 }
 
-#[cfg(any(feature = "bundled-herdr", all(test, unix)))]
+#[cfg(all(
+    any(feature = "bundled-herdr", test),
+    any(target_os = "macos", target_os = "linux")
+))]
 async fn verify_picker_binding(
     host: &dyn azami_plugin::WorkerHost,
     origin: &MemberConnectionBinding,
@@ -51,7 +54,7 @@ async fn verify_picker_binding(
     .map_err(|reason| Failure::MemberConnection(ClientError::MemberBinding(reason)))
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn picker_distinguishes_missing_from_changed_member_observations() {
     use azami_plugin::{
@@ -101,7 +104,10 @@ async fn picker_distinguishes_missing_from_changed_member_observations() {
     }
 }
 
-#[cfg(feature = "bundled-herdr")]
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "macos", target_os = "linux")
+))]
 pub(super) async fn picker_statuses(
     client: Client,
     host: &dyn azami_plugin::WorkerHost,
