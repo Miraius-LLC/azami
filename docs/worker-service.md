@@ -203,6 +203,8 @@ Keep that terminal open and use Ctrl+C to stop it. If the service used a
 nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
 No re-enrollment or hook reinstall is needed.
 
+## Receipt during a Worker outage
+
 If a Worker exits with status 14 after the Server connection drops during
 a Receipt report, run `azami worker status` and restart the same
 installed Worker with `azami worker restart`. Inspect the original

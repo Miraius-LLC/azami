@@ -207,8 +207,12 @@ unknown notice and can check the current stage before sending a new Message.
 For Codex reconciliation, the Worker looks for positive pickup evidence in
 recent turn summaries when the App Server supports paginated reads. It
 checks the same client ID or final delivery reference used for full history.
-An unmatched summary is inconclusive. A Server without pagination still
-uses the bounded full-history read. The check never sends input.
+An unmatched summary or a scan stopped at the page limit leaves input
+unknown. A complete history with no match returns no pickup only when the
+queue is empty on both sides and the thread is idle. A Server without
+pagination still uses the bounded full-history read. The check never sends
+input. Up to two history scans are allowed per offer. Incomplete evidence
+ends local polling for that offer.
 
 ## Terminal fallback
 
