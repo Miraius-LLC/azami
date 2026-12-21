@@ -7,6 +7,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 ## Records
 
 - [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
+- [Fixed waits in Server delivery and report reads](fixed-wait-survey.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
 - [PostgreSQL CLI smoke timeout during input abandonment](postgresql-cli-smoke-input-abandonment-timeout.md)
 - [Report recovery across Server replacement](report-recovery-deadline.md)
@@ -33,6 +34,9 @@ Experiments for `apps/server` and its interfaces with Workers.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
+| 2026-12-21 | Diagnosis | Measure fixed waits in Server delivery and report reads | On hold | Four recovery intervals follow fixed timers. The five-second open report hold also accepts Reports from future Tasks by contract. | [Record](../server/fixed-wait-survey.md#results) |
+| 2026-12-21 | Latency | Wake eligible recovery and Message offers between scans | On hold | The Ready result wake is retained. Review found a Worker capacity issue in accelerated notices and required one bounded, registration-ordered recovery scan. | [Record](../server/fixed-wait-survey.md#linux-wake-comparison) |
+| 2026-12-21 | Latency | Wake a committed first Message notice through the Worker | On hold | Median write to provider input fell from 929.5 to 51.5 ms. The pacing change waits for Worker capacity accounting. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
 | 2026-12-20 | Latency | Discover deferred Tasks with an evidence index | On hold | The initial candidate scheduled all 16 samples in 10–31 ms. Review found that a fenced reoffer history read could still delay dispatch. | [Record](../server/deferred-recovery-index.md#recovery-schedule-latency) |
 | 2026-12-20 | Latency | Repeat recovery schedule timing after dispatch review | On hold | The reviewed candidate scheduled all 16 samples in 10–22 ms. Integration and deployment are pending. | [Record](../server/deferred-recovery-index.md#recovery-dispatch-review) |
 | 2026-12-20 | Latency | Verify schedule timing with independent recovery jobs | On hold | The independent recovery candidate scheduled all 16 samples in 10–31 ms. Integration and deployment are pending. | [Record](../server/deferred-recovery-index.md#independent-recovery-jobs) |
@@ -58,6 +62,9 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Compare recovery wakes using a shared Cargo build target | Stopped | Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts. | [Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt) |
+| 2026-12-21 | Latency | Warm the recovery wake comparison on macOS | Stopped | The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up. | [Record](../server/fixed-wait-survey.md#stopped-macos-warm-up) |
+| 2026-12-21 | Latency | Start the first Message fixture through the Bun shim | Stopped | The scripted provider did not accept warm-up input before the fixture deadline. No intervals were recorded. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
 | 2026-12-20 | Latency | Time a recovery subscription without the full native capability set | Stopped | The fixture omitted the Receipt capability. The Server did not open the recovery stream, so the samples cannot compare discovery speed. | [Record](../server/deferred-recovery-index.md#invalid-attempts) |
 | 2026-12-20 | Diagnosis | Prepare file-backed deferred recovery samples | Stopped | The first fixture exited before collecting samples because the SQLite file URL was incomplete. | [Record](../server/deferred-recovery-scan.md#invalid-file-url) |
 | 2026-12-15 | Latency | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
@@ -74,6 +81,12 @@ Experiments for `apps/server` and its interfaces with Workers.
 ## Revisit conditions
 
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
+- **Measure fixed waits in Server delivery and report reads** — Repeat the same SQLite fixtures with five samples per case after changing a wake or terminal-state condition. ([Record](../server/fixed-wait-survey.md#results))
+- **Compare recovery wakes using a shared Cargo build target** — Repeat the same fixture with distinct build targets and verify both binary identity and test inventory before timing. ([Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt))
+- **Warm the recovery wake comparison on macOS** — Repeat the full paired SQLite workload on macOS if platform-dependent timing needs to be established. ([Record](../server/fixed-wait-survey.md#stopped-macos-warm-up))
+- **Wake eligible recovery and Message offers between scans** — Recheck the recovery timings after preserving scan order and retest notices after adding Worker capacity accounting. ([Record](../server/fixed-wait-survey.md#linux-wake-comparison))
+- **Wake a committed first Message notice through the Worker** — Repeat the fixture after constraining notice offers to available Worker slots and confirm at least four pending notices do not cause capacity retries. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
+- **Start the first Message fixture through the Bun shim** — Run both arms with the actual Bun executable, which succeeded in the subsequent matched comparison. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
 - **Discover deferred Tasks with an evidence index** — Repeat the same two- and 15-second reconnect cohorts if schedule latency reaches two seconds on either backend. ([Record](../server/deferred-recovery-index.md#recovery-schedule-latency))
 - **Repeat recovery schedule timing after dispatch review** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a trial misses an inherited check or fenced reoffer. ([Record](../server/deferred-recovery-index.md#recovery-dispatch-review))
 - **Verify schedule timing with independent recovery jobs** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a blocked recovery job delays the other jobs. ([Record](../server/deferred-recovery-index.md#independent-recovery-jobs))

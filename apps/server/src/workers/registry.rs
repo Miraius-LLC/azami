@@ -2152,8 +2152,21 @@ impl DeliveryRecovery {
     }
 
     async fn wait_for_scan_or_observation(&mut self) -> bool {
+        let deadline = if self
+            .connections
+            .recovery_check_pending(&self.node, &self.generation)
+        {
+            self.next_scan
+        } else {
+            self.deferred
+                .next_first_check()
+                .map_or(self.next_scan, |due| {
+                    let remaining = due.saturating_duration_since(self.connections.recovery_now());
+                    self.next_scan.min(Instant::now() + remaining)
+                })
+        };
         tokio::select! {
-            () = sleep_until(self.next_scan) => true,
+            () = sleep_until(deadline.min(self.next_message_scan)) => true,
             changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }
@@ -2205,6 +2218,54 @@ mod tests {
         WORKER_DELIVERY_OFFERS_CAPABILITY,
     };
     use futures_util::StreamExt as _;
+
+    #[tokio::test]
+    async fn an_idle_recovery_stream_wakes_at_the_message_scan_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("ledger.db").display()
+        );
+        let storage = Arc::new(
+            Storage::open_ledger(&url, azami_storage::MigrationMode::Explicit)
+                .await
+                .unwrap(),
+        );
+        let (_observations, observations_changed) = watch::channel(());
+        tokio::time::pause();
+        let now = Instant::now();
+        let mut recovery = DeliveryRecovery {
+            connections: Arc::new(WorkerConnections::new(Duration::from_secs(10))),
+            lifecycle: Arc::new(RunLifecycle::new(Arc::clone(&storage))),
+            storage,
+            node: "node".into(),
+            generation: "generation".into(),
+            credential: (String::new(), [0; 32]),
+            observations_changed,
+            admission_wait: Duration::from_secs(1),
+            gate_retry: None,
+            candidates: VecDeque::new(),
+            scanned_through: 0,
+            unreadable_teams: HashSet::new(),
+            next_scan: now + Duration::from_secs(2),
+            in_flight: None,
+            deferred: DeferredRecovery::default(),
+            cancellation_cursor: 0,
+            next_cancellation_scan: now + Duration::from_secs(2),
+            next_message_scan: now + Duration::from_secs(1),
+        };
+        let woke = tokio::time::timeout_at(
+            now + Duration::from_millis(1_010),
+            recovery.wait_for_scan_or_observation(),
+        )
+        .await;
+        assert_eq!(
+            woke,
+            Ok(true),
+            "an eligible Message scan must wake the stream"
+        );
+        assert!(Instant::now() >= recovery.next_message_scan);
+    }
 
     #[test]
     fn continuity_preserves_existing_access_and_rejects_a_previous_picker_reference() {

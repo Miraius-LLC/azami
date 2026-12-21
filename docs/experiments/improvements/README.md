@@ -90,6 +90,9 @@ for the source format.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | server | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
+| 2026-12-21 | server | Measure fixed waits in Server delivery and report reads | On hold | Four recovery intervals follow fixed timers. The five-second open report hold also accepts Reports from future Tasks by contract. | [Record](../server/fixed-wait-survey.md#results) |
+| 2026-12-21 | server | Wake eligible recovery and Message offers between scans | On hold | The Ready result wake is retained. Review found a Worker capacity issue in accelerated notices and required one bounded, registration-ordered recovery scan. | [Record](../server/fixed-wait-survey.md#linux-wake-comparison) |
+| 2026-12-21 | server | Wake a committed first Message notice through the Worker | On hold | Median write to provider input fell from 929.5 to 51.5 ms. The pacing change waits for Worker capacity accounting. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
 | 2026-12-20 | check | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
 | 2026-12-20 | formation | Direct Message delivery to live agent windows | On hold | Both live providers received the full payload in a single-host acceptance run. There is no paired timing baseline. | [Record](../formation/direct-delivery-live-windows.md) |
 | 2026-12-20 | server | Discover deferred Tasks with an evidence index | On hold | The initial candidate scheduled all 16 samples in 10–31 ms. Review found that a fenced reoffer history read could still delay dispatch. | [Record](../server/deferred-recovery-index.md#recovery-schedule-latency) |
@@ -187,6 +190,9 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | server | Compare recovery wakes using a shared Cargo build target | Stopped | Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts. | [Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt) |
+| 2026-12-21 | server | Warm the recovery wake comparison on macOS | Stopped | The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up. | [Record](../server/fixed-wait-survey.md#stopped-macos-warm-up) |
+| 2026-12-21 | server | Start the first Message fixture through the Bun shim | Stopped | The scripted provider did not accept warm-up input before the fixture deadline. No intervals were recorded. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
 | 2026-12-20 | server | Time a recovery subscription without the full native capability set | Stopped | The fixture omitted the Receipt capability. The Server did not open the recovery stream, so the samples cannot compare discovery speed. | [Record](../server/deferred-recovery-index.md#invalid-attempts) |
 | 2026-12-20 | server | Prepare file-backed deferred recovery samples | Stopped | The first fixture exited before collecting samples because the SQLite file URL was incomplete. | [Record](../server/deferred-recovery-scan.md#invalid-file-url) |
 | 2026-12-20 | storage | Check for ended Teams for every candidate Event | Stopped | The SQLite warm-up stalled on the row-correlated ended-Team lookup. | [Record](../storage/active-team-directory.md#stopped-attempts) |
@@ -233,6 +239,12 @@ No recorded trials.
 ## Revisit conditions
 
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
+- **Measure fixed waits in Server delivery and report reads** — Repeat the same SQLite fixtures with five samples per case after changing a wake or terminal-state condition. ([Record](../server/fixed-wait-survey.md#results))
+- **Compare recovery wakes using a shared Cargo build target** — Repeat the same fixture with distinct build targets and verify both binary identity and test inventory before timing. ([Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt))
+- **Warm the recovery wake comparison on macOS** — Repeat the full paired SQLite workload on macOS if platform-dependent timing needs to be established. ([Record](../server/fixed-wait-survey.md#stopped-macos-warm-up))
+- **Wake eligible recovery and Message offers between scans** — Recheck the recovery timings after preserving scan order and retest notices after adding Worker capacity accounting. ([Record](../server/fixed-wait-survey.md#linux-wake-comparison))
+- **Wake a committed first Message notice through the Worker** — Repeat the fixture after constraining notice offers to available Worker slots and confirm at least four pending notices do not cause capacity retries. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
+- **Start the first Message fixture through the Bun shim** — Run both arms with the actual Bun executable, which succeeded in the subsequent matched comparison. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
 - **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))
 - **Direct Message delivery to live agent windows** — Before comparing speed, preregister a threshold and matched A/A and A/B runs using the same providers, payload, and acceptance-to-input boundary. ([Record](../formation/direct-delivery-live-windows.md))
 - **Discover deferred Tasks with an evidence index** — Repeat the same two- and 15-second reconnect cohorts if schedule latency reaches two seconds on either backend. ([Record](../server/deferred-recovery-index.md#recovery-schedule-latency))
