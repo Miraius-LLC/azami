@@ -6970,28 +6970,117 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .unwrap()
             .0
     );
-    let next_lost_window = "second-lost-storage-window";
-    apply_seating(seating_plan(event(
-        "move-loss-worker",
-        RunTransition::ChangeSeat(SeatingChange::Transfer {
-            role: assignee.placement.seat.role.clone(),
-            outgoing: member,
-            successor: MemberId("second-loss-worker".into()),
-            binding: SeatBinding {
-                window_id: Some(next_lost_window.into()),
-                pane_id: "second-loss-pane".into(),
-                session_id: "second-loss-session".into(),
-                node_id: node.into(),
-            },
-            tasks: vec![TaskId("task:lost-storage-work".into())],
-        }),
-    )))
+    let move_worker = async |command: &str, outgoing: MemberId, successor: &str| {
+        let binding = SeatBinding {
+            window_id: Some(format!("{successor}-window")),
+            pane_id: format!("{successor}-pane"),
+            session_id: format!("{successor}-session"),
+            node_id: node.into(),
+        };
+        apply_seating(seating_plan(event(
+            command,
+            RunTransition::ChangeSeat(SeatingChange::Transfer {
+                role: assignee_role.clone(),
+                outgoing,
+                successor: MemberId(successor.into()),
+                binding: binding.clone(),
+                tasks: vec![TaskId("task:lost-storage-work".into())],
+            }),
+        )))
+        .await;
+        binding
+    };
+    let admitted_binding = move_worker("move-loss-worker", member, "second-loss-worker").await;
+    let admitted_window = admitted_binding.window_id.as_deref().unwrap();
+    #[cfg(feature = "test-fixtures")]
+    storage.lose_next_prepared_commit_acknowledgement();
+    let publication = storage
+        .record_window_task_notices(node, admitted_window, std::future::ready(Some(())), render)
+        .await;
+    #[cfg(feature = "test-fixtures")]
+    assert_eq!(publication.unwrap_err(), MessageError::CommitUnknown);
+    #[cfg(not(feature = "test-fixtures"))]
+    assert_eq!(publication.unwrap().len(), 1);
+
+    let committed = status(true).await;
+    let admitted = committed
+        .iter()
+        .find(|notice| notice.state == "waiting_for_route")
+        .unwrap();
+    let committed_range = async |connection: &Storage| {
+        let mut read = connection.begin_ledger_read().await.unwrap();
+        let range = recorded_range(read.connection(), &admitted.notice_id)
+            .await
+            .unwrap()
+            .unwrap();
+        read.finish(Ok(())).await.unwrap();
+        (range.run_id, range.first_sequence, range.last_sequence)
+    };
+    let before_retry = committed_range(&storage).await;
+    assert_eq!(before_retry.0, run.0);
+    assert_eq!(before_retry.1, before_retry.2);
+    let reopened = Storage::connect(url).await.unwrap();
+    assert_eq!(
+        reopened
+            .record_window_task_notices(node, admitted_window, std::future::ready(Some(())), render)
+            .await
+            .unwrap(),
+        [MessageEndpoint {
+            team: run.clone(),
+            member: successor.clone()
+        }]
+    );
+    assert_eq!(committed_range(&reopened).await, before_retry);
+    assert_eq!(status(true).await, committed);
+    let admitted_delivery = format!("delivery:message:{}", admitted.notice_id);
+    let offers = reopened
+        .waiting_direct_messages(node, Some("later-pane"))
+        .await
+        .unwrap();
+    let mut recovered_offers = offers
+        .iter()
+        .filter(|offer| offer.delivery_id == admitted_delivery);
+    let offer = recovered_offers.next().unwrap();
+    assert!(recovered_offers.next().is_none());
+    assert_eq!(offer.recipient.member, successor);
+    assert_eq!(offer.body, "second-loss-worker task:lost-storage-work");
+    let (admitted_reference, _) = storage
+        .claim_direct_offer(
+            &admitted_delivery,
+            node,
+            lead_window,
+            "later-session",
+            (&successor, "later-pane"),
+            "abcdef27",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        storage
+            .record_direct_message_outcome(
+                &admitted_delivery,
+                node,
+                (lead_window, None),
+                (ORIGIN, &lead.digest),
+                direct::DirectMessageOutcome::CodexAwaitingPickup,
+            )
+            .await
+            .unwrap()
+            .0
+    );
+
+    let worker_binding = move_worker(
+        "move-loss-worker-again",
+        MemberId("second-loss-worker".into()),
+        "third-loss-worker",
+    )
     .await;
     assert_eq!(
         storage
             .record_window_task_notices(
                 node,
-                next_lost_window,
+                worker_binding.window_id.as_deref().unwrap(),
                 std::future::ready(Some(())),
                 render,
             )
@@ -7000,6 +7089,38 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
             .len(),
         1
     );
+    let author = MemberId("third-loss-worker".into());
+    let message_binding = SeatBinding {
+        window_id: None,
+        ..worker_binding.clone()
+    };
+    let author_scope = || MessageScope {
+        team: &run,
+        member: &author,
+        binding: &message_binding,
+        credential: (ORIGIN, &assignee.digest),
+        confirm_live: &|_| Ok(()),
+    };
+    let private_body = "Keep the author's private Message in history";
+    let prepared = storage
+        .prepare_message(
+            author_scope(),
+            MessageRoute::OwnCoordinator,
+            Sha256::digest(private_body).into(),
+        )
+        .await
+        .unwrap();
+    let private = storage
+        .submit_direct_message(
+            author_scope(),
+            &prepared.command_id,
+            private_body.as_bytes(),
+            || Ok(()),
+            &|_| false,
+        )
+        .await
+        .unwrap()
+        .receipt;
     let waiting = status(true).await;
     let proven = waiting
         .iter()
@@ -7051,7 +7172,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     );
     apply_seating(seating_plan(rotate)).await;
     let final_status = status(true).await;
-    assert_eq!(final_status.len(), 2);
+    assert_eq!(final_status.len(), 3);
     let restarted = Storage::connect(url).await.unwrap();
     let through = restarted
         .read_run_latest_sequence(&run)
@@ -7079,6 +7200,56 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     read.finish(Ok(())).await.unwrap();
     assert_eq!(original_member, "window-loss-successor");
     assert_eq!(reference, original_reference);
+    let mut read = restarted.begin_ledger_read().await.unwrap();
+    let (member, reference, reason, unknown) = query!(&mut read, |conn| {
+        sqlx::query_as::<_, (String, String, String, i32)>(
+            "SELECT d.member_id, r.direct_reference, d.reason, d.input_unknown
+             FROM azami_direct_deliveries d JOIN azami_delivery_references r USING (delivery_id)
+             WHERE d.delivery_id = $1 AND d.state = 'waiting' AND d.outcome_ms IS NULL",
+        )
+        .bind(&admitted_delivery)
+        .fetch_one(conn)
+    })
+    .unwrap();
+    read.finish(Ok(())).await.unwrap();
+    assert_eq!(member, "window-loss-successor");
+    assert_eq!(reference, admitted_reference);
+    assert_eq!(reason, direct::CODEX_QUEUED);
+    assert_eq!(
+        unknown, 0,
+        "Codex confirmed acceptance, distinct from an unknown outcome"
+    );
+    assert!(
+        restarted
+            .claim_direct_offer(
+                &admitted_delivery,
+                node,
+                "next-window",
+                "next-session",
+                (&MemberId("window-loss-next".into()), "next-pane"),
+                "abcdef28",
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let history = restarted
+        .sent_messages(author_scope(), false)
+        .await
+        .unwrap();
+    assert_eq!(history.messages.len(), 1);
+    assert_eq!(history.messages[0].message_id, private.id);
+    assert_eq!(
+        history.messages[0].recipient.member.0,
+        "window-loss-successor"
+    );
+    let read_back = restarted
+        .read_message(author_scope(), &private.id)
+        .await
+        .unwrap();
+    assert_eq!(read_back.receipt, private);
+    assert_eq!(read_back.body.as_deref(), Some(private_body));
+
     assert!(
         final_status
             .iter()
@@ -7160,16 +7331,9 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     insert_pending(will_end, 0).await;
 
     let task = TaskId("task:lost-storage-work".into());
-    let assignee = MemberId("second-loss-worker".into());
-    let worker_binding = SeatBinding {
-        window_id: Some(next_lost_window.into()),
-        pane_id: "second-loss-pane".into(),
-        session_id: "second-loss-session".into(),
-        node_id: node.into(),
-    };
     let result = NewLedgerEvent {
         actor: LedgerActor {
-            member: Some(assignee.clone()),
+            member: Some(author.clone()),
             role: Some(assignee_role),
             session_id: Some(worker_binding.session_id.clone()),
             ..LedgerActor::default()
@@ -7181,7 +7345,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
                 report: azami_formation::Report {
                     id: azami_formation::ReportId("result-after-window-loss".into()),
                     kind: azami_formation::ReportKind::Result,
-                    by: assignee,
+                    by: author,
                 },
             },
         )
@@ -7240,7 +7404,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         .unwrap();
     assert_eq!(
         history.len(),
-        4,
+        5,
         "failure, expiry and Team end create no extra notices"
     );
     let pending = history

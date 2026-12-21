@@ -39,9 +39,13 @@ preservation of the previous recipient and input reference on unknown
 outcome. It also covers expiry before addressing, Team closure with a
 pending fact, and absence of a second notice about an unsuccessful
 notice. The Server fixture compares the coordinator and Operator status
-views. A fault injected immediately after COMMIT, a distinct admitted
-input case, and the original author history view still require
-dedicated verification.
+views. The storage fixture discards the acknowledgement after an
+addressed notice commits, opens a new connection, and verifies the
+original Command range and one waiting Message. A confirmed Codex
+queue admission before turn start keeps its old recipient and input
+reference across Role rotation. The original Member can still read
+the sent Message and its body after that rotation, and the Server
+fixture reads the original author's Report body through Task history.
 
 ## 2. Unanswered published Task recovery check
 

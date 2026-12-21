@@ -221,7 +221,16 @@ impl Storage {
             Ok(recipients)
         }
         .await;
-        finish(tx, result, true).await
+        let recipients = finish(tx, result, true).await?;
+        #[cfg(feature = "test-fixtures")]
+        if !recipients.is_empty()
+            && self
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(MessageError::CommitUnknown);
+        }
+        Ok(recipients)
     }
 
     /// Resume pending notices for Teams seated at this observed placement.

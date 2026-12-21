@@ -953,7 +953,46 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
     .unwrap();
     assert_ne!(native_offer.delivery_id, offer.delivery_id);
     assert_eq!(native_offer.member_id, "lead");
+    let author = RunPrincipal::Member {
+        run: run.clone(),
+        role: RoleId("work-5".into()),
+        member: MemberId("work-5".into()),
+        binding: SeatBinding {
+            node_id: "node".into(),
+            pane_id: "work-5".into(),
+            window_id: Some("window-work-5".into()),
+            session_id: "session-work-5".into(),
+        },
+        placement_event: None,
+    };
+    let task = TaskId("task:loss-work-5".into());
+    let report_id = azami_formation::ReportId("window-loss-author-progress".into());
+    let body = "The author's progress is available in Task history";
+    let written = lifecycle
+        .report_with_body(
+            &RunCommand {
+                run: &run,
+                command_id: "window-loss-author-progress",
+                occurred_at: super::now_ms().unwrap(),
+            },
+            &author,
+            &task,
+            report_id.clone(),
+            azami_formation::ReportKind::Progress,
+            body,
+        )
+        .await
+        .unwrap();
     report_observation("replacement", 422, removed(), true).await;
+    let history = lifecycle
+        .read_task_reports(&author, &run, &task, 0)
+        .await
+        .unwrap();
+    assert_eq!(history.entries.len(), 1);
+    assert_eq!(history.entries[0].report.id, report_id);
+    assert_eq!(history.entries[0].report.by.0, "work-5");
+    assert_eq!(history.entries[0].sequence, written.sequences[0]);
+    assert_eq!(history.entries[0].body.as_deref(), Some(body));
 
     let coordinator = lifecycle.read_status(&principal, &run).await.unwrap();
     let operator = lifecycle
@@ -967,7 +1006,11 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
         .unwrap();
     assert_eq!(coordinator.window_notices.len(), 2);
     assert_eq!(coordinator.window_notices, operator.window_notices);
-    let messages = pending().await;
+    let messages: Vec<_> = pending()
+        .await
+        .into_iter()
+        .filter(|row| row.report.is_none())
+        .collect();
     assert_eq!(messages.len(), 2);
     assert!(
         messages
