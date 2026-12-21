@@ -138,7 +138,8 @@ struct Connection {
     generation: String,
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
-    observations_changed: watch::Sender<()>,
+    // Observation signals advance the watch version without invalidating the Message scan.
+    observations_changed: watch::Sender<u64>,
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
@@ -271,7 +272,7 @@ impl WorkerConnections {
             generation: generation.to_owned(),
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
-            observations_changed: watch::Sender::new(()),
+            observations_changed: watch::Sender::new(0),
             resources,
             capabilities,
             deliveries: None,
@@ -290,7 +291,7 @@ impl WorkerConnections {
             .is_some_and(|pause| !pause.active(now))
         {
             connection.retirement = None;
-            connection.observations_changed.send_replace(());
+            connection.observations_changed.send_modify(|_| {});
         }
         connection.deadline.send_replace(now + self.lease_timeout);
         Ok(())
@@ -347,7 +348,7 @@ impl WorkerConnections {
             }
             _ => return Err(ConnectError::failed_precondition("worker_retirement_stale")),
         }
-        connection.observations_changed.send_replace(());
+        connection.observations_changed.send_modify(|_| {});
         Ok(())
     }
 
@@ -417,6 +418,7 @@ impl WorkerConnections {
             generation,
             credential,
             observations_changed,
+            message_revision: 0,
             admission_wait,
             gate_retry: None,
             candidates: VecDeque::new(),
@@ -428,6 +430,7 @@ impl WorkerConnections {
             cancellation_cursor: 0,
             next_cancellation_scan: Instant::now(),
             next_message_scan: Instant::now(),
+            message_notices: VecDeque::new(),
         };
         Box::pin(futures_util::stream::try_unfold(
             recovery,
@@ -440,13 +443,26 @@ impl WorkerConnections {
         ))
     }
 
-    fn recovery_observations(&self, node: &str, generation: &str) -> Option<watch::Receiver<()>> {
+    fn recovery_observations(&self, node: &str, generation: &str) -> Option<watch::Receiver<u64>> {
         let mut nodes = self.nodes();
         let connection = current(&mut nodes, node, generation).ok()?;
         if !connection.supports_delivery_recovery() {
             return None;
         }
         Some(connection.observations_changed.subscribe())
+    }
+
+    pub(super) fn message_committed(&self, node: &str) {
+        if let Some(connection) = self
+            .nodes()
+            .get(node)
+            .and_then(|node| node.connection.as_ref())
+            && connection.is_live(Instant::now())
+        {
+            connection.observations_changed.send_modify(|revision| {
+                *revision = revision.wrapping_add(1);
+            });
+        }
     }
 
     fn recovery_ready(&self, node: &str, generation: &str) -> Option<bool> {
@@ -1223,7 +1239,7 @@ impl WorkerConnections {
             }
         };
         if let Some(connection) = &node.connection {
-            connection.observations_changed.send_replace(());
+            connection.observations_changed.send_modify(|_| {});
         }
         Ok(ReportObservationsResponse {
             outcome: Some(outcome),
@@ -1456,7 +1472,8 @@ struct DeliveryRecovery {
     node: String,
     generation: String,
     credential: (String, [u8; 32]),
-    observations_changed: watch::Receiver<()>,
+    observations_changed: watch::Receiver<u64>,
+    message_revision: u64,
     admission_wait: Duration,
     gate_retry: Option<Duration>,
     candidates: VecDeque<DeliveryReoffer>,
@@ -1468,6 +1485,7 @@ struct DeliveryRecovery {
     cancellation_cursor: i64,
     next_cancellation_scan: Instant,
     next_message_scan: Instant,
+    message_notices: VecDeque<azami_storage::MessageNoticeOffer>,
 }
 
 impl DeliveryRecovery {
@@ -1475,7 +1493,11 @@ impl DeliveryRecovery {
         // A Worker subscribes before sending observations. Keep the ordinary
         // stream responsive while waiting for its new generation to settle.
         loop {
-            self.observations_changed.borrow_and_update();
+            let message_revision = *self.observations_changed.borrow_and_update();
+            if message_revision != self.message_revision {
+                self.message_revision = message_revision;
+                self.next_message_scan = Instant::now();
+            }
             match self
                 .connections
                 .recovery_ready(&self.node, &self.generation)
@@ -1692,8 +1714,21 @@ impl DeliveryRecovery {
     }
 
     async fn wait_for_scan_or_observation(&mut self) -> bool {
+        let deadline = if self
+            .connections
+            .recovery_check_pending(&self.node, &self.generation)
+        {
+            self.next_scan
+        } else {
+            self.deferred
+                .next_first_check()
+                .map_or(self.next_scan, |due| {
+                    let remaining = due.saturating_duration_since(self.connections.recovery_now());
+                    self.next_scan.min(Instant::now() + remaining)
+                })
+        };
         tokio::select! {
-            () = sleep_until(self.next_scan) => true,
+            () = sleep_until(deadline) => true,
             changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }
