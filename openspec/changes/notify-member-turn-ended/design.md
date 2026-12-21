@@ -23,7 +23,7 @@ Require an ordinary-terminal positive case and a disconnect/recovery
 negative case before declaring this stage complete.
 [Worker observation](../../../apps/worker/src/host.rs#L330-L357),
 [optional host contract](../../../packages/plugin/src/worker.rs#L688-L692),
-[ADR 0018](../../../docs/adr/0018-keep-azami-independent-of-host-plugins.md).
+[Worker and provider responsibilities](../../../docs/adr/0002-layout-and-boundaries.md#worker-modules).
 
 The first native observer is the Linux ordinary-terminal Claude Code
 route. While the route is verified, the Worker holds the matching PTY
@@ -172,7 +172,7 @@ is set. It alone cannot prove completion. Interrupted, failed,
 unmatched or overlapping turns yield no notice. Keep ordinary Claude
 Code and unowned Codex configurations disabled until equivalent final
 evidence is demonstrated.
-[Owned Codex turn events](../../../apps/azami/src/owned_codex.rs#L1145-L1179).
+[Owned Codex turn observations](../../../docs/experiments/worker/codex-owned-turn.md#results).
 
 Observe only attachment and turn identifiers and structured state.
 Establish the Report boundary through an existing or asynchronous
@@ -241,5 +241,5 @@ edge, but it still needs a provider request identity and evidence the
 request remains current. Repeated observations would use the same
 notice identity. Keep this outside the first implementation, where
 the structured wait only suppresses a completion notice.
-[Owned approval input](../../../apps/azami/src/owned_codex.rs#L449-L460),
+[Codex approval-wait observations](../../../docs/experiments/worker/codex-active-turn-attention.md#results),
 [Delivery evidence](../../../docs/adr/0004-delivery-and-state.md#worker-and-delivery).
