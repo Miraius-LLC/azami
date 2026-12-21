@@ -224,7 +224,7 @@ impl WorkerConnections {
                             window_id: observation.window_id.clone(),
                             session: session.map(|session| session.session_id.clone()),
                             native_claude: session.is_some_and(|session| {
-                                session.agent_runtime_id.as_deref() == Some("claude")
+                                session.agent_runtime_id.as_deref() == Some("claude-code")
                             }),
                             foreground_launch: session
                                 .and_then(|session| session.foreground_launch.clone()),

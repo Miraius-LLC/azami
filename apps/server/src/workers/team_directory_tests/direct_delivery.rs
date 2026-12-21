@@ -3207,7 +3207,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
                     .or_else(|| Some(format!("window-{}", seat.pane_id))),
                 session: ObservedSession {
                     agent_runtime_id: (changed_window.is_some() && seat.pane_id == "lead")
-                        .then(|| "claude".into()),
+                        .then(|| "claude-code".into()),
                     session_id: if changed_window.is_some() && seat.pane_id == "lead" {
                         "new-conversation".into()
                     } else {

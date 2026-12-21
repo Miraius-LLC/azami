@@ -36,7 +36,8 @@ if child:
 signal.signal(signal.SIGTTOU, signal.SIG_IGN)
 os.tcsetpgrp(0, os.getpgrp())
 pid = os.getpid()
-endpoint = root / "claude.sock"
+endpoint = Path("/private/tmp/cc-socks") / f"{pid}.sock"
+endpoint.parent.mkdir(mode=0o700, exist_ok=True)
 registration = sessions / f"{pid}.json"
 temporary = registration.with_suffix(".next")
 with socket.socket(socket.AF_UNIX) as listener:

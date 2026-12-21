@@ -7,7 +7,10 @@ use azami_formation::{DeliveryId, DeliveryReceiptStage, MemberId, RunId};
 const A: &str = MANAGED_REVIEW_SESSION;
 const B: &str = "20000000-0000-4000-8000-000000000002";
 
-async fn start_peer(fixture: &Fixture, record_receipts: bool) -> (Child, FixtureClaudeProcess) {
+async fn start_peer(
+    fixture: &Fixture,
+    record_receipts: bool,
+) -> (ManagedFixtureChild, FixtureClaudeProcess) {
     use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
 
     let root = fixture.directory.path();
@@ -50,9 +53,13 @@ async fn start_peer(fixture: &Fixture, record_receipts: bool) -> (Child, Fixture
     let uid = worker_effective_uid().unwrap();
     let (registration, modified) =
         read_claude_registration(&root.join("home/.claude"), pid, uid).unwrap();
-    let endpoint = root.join("claude.sock");
-    verify_registered_socket(&registration, modified, &endpoint, uid).unwrap();
-    let socket = tokio::net::UnixStream::connect(endpoint).await.unwrap();
+    let endpoint = managed_fixture_socket_name(root, pid);
+    let peer = ManagedFixtureChild {
+        process: peer,
+        socket: endpoint,
+    };
+    verify_registered_socket(&registration, modified, &peer.socket, uid).unwrap();
+    let socket = tokio::net::UnixStream::connect(&peer.socket).await.unwrap();
     verify_claude_peer(&socket, pid, uid).unwrap();
     let target = rustix::process::Pid::from_raw(pid.try_into().unwrap()).unwrap();
     let leader = u32::try_from(
@@ -331,7 +338,7 @@ async fn legacy_tty_seat_rebind_preview_and_target_restore_claude_input() {
     assert_eq!(received.len(), 1);
     assert_eq!(received[0]["session_id"], B);
     stop(&mut new_worker).await;
-    stop(&mut peer).await;
+    stop(&mut peer.process).await;
     stop(&mut fixture.server).await;
 }
 
@@ -484,7 +491,7 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
     }
 
     stop(&mut second).await;
-    stop(&mut peer).await;
+    stop(&mut peer.process).await;
     stop(&mut fixture.server).await;
     herdr.abort();
 }
