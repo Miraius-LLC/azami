@@ -1,10 +1,20 @@
 +++
+[[trials]]
 date = "2026-12-21"
 topic = "server"
 trial_kind = "latency"
 title = "Accept eight Tasks on one Worker subscription"
 status = "Adopted"
 reason = "Eight initial offers in all three pairs; median simulated handoff wait fell from 14.07 s to 28.56 ms."
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Resume the ninth through twelfth Tasks on capacity release"
+status = "Adopted"
+reason = "All four overflow offers skipped scheduled recovery in each pair; median simulated handoff wait fell from 8.06 s to 45.39 ms."
+anchor = "capacity-wake-twelve-tasks"
 +++
 
 # Accept eight Tasks on one Worker subscription
@@ -121,6 +131,8 @@ memory profiling shows a cost from buffering these payloads. Repeat this
 fixture at matched burst sizes and measure live submission separately
 before using the fixture's timings to predict production wait.
 
+<a id="capacity-wake-twelve-tasks"></a>
+
 ## Follow-up preregistration
 
 Use the same in-memory SQLite Ledger and Task submission path with twelve
@@ -134,3 +146,82 @@ warm-up and three A/A and A/B pairs, serially, alternating A/B order.
 The regression freezes the recovery clock and requires Items 9–12 to
 reach handoff in order and without a scheduled timestamp. Real terminals
 and agents are outside this fixture.
+
+### Follow-up conditions
+
+The target is the capacity-triggered check in
+`apps/server/src/workers/registry/recovery.rs:194` and the twelve-Task
+fixture in `apps/server/src/workers/tests/capacity.rs:32`. Baseline
+`2b6a86b2` and candidate `0c4cfad9` submit Tasks through the same
+Server command path with an initially unread subscription. Invoke
+the fixture with `cargo test --locked -p azami-server --lib
+twelve_task_capacity_burst_trial -- --ignored --nocapture`.
+The baseline overlays the twelve-Task measurement fixture. Correctness
+tests freeze the recovery clock separately from the measurement. The
+subscription-side test creates and completes 33 earlier Tasks on the same
+Node so the post-commit wake must reach past the first historical page.
+The Worker-side test simulates four pre-input capacity deferrals and
+signals the same progress handler used by the Worker RPCs.
+
+Paired samples used the shared test slot on an Apple M5 Pro Mac with
+18 logical CPUs, macOS 27.3 (Darwin 27.3.0), Rust 1.100.1, the default
+Cargo test profile, and an in-memory SQLite Ledger. The samples ran
+serially without CPU pinning, and load outside the slot was uncontrolled.
+
+The comparison moved to macOS when the Linux slot was busy. The first
+Linux attempt stopped before sampling because the workspace shim did not
+trust the archived checkout. The baselines and candidate were rebuilt
+on macOS. Their binary SHA-256 values are
+`8bac6cc1d29f91dd0d5eddff8c164aa8ea86f91ba13f6b05f119efc3429f2e7b` and
+`138e3a45164790f68913512b5e4f02aae7bffd5cc9cfcde87743d3f5bb3ce303`,
+respectively.
+
+### Follow-up correctness
+
+The unmodified scheduler handed off the first eight and then could not
+complete the frozen-clock test. The candidate completed both twelve-Task
+tests, with the original Task IDs in order, one handoff each and no
+scheduled time for checks 9–12. The macOS Server library suite passed
+132 tests with 20 ignored, including external-database and manual-trial
+cases. Both paths use the existing read-only readiness check, successor
+transaction, and fenced admission. An unsuccessful check retains
+ordinary backoff. The Server holds an event sequence hint rather than a
+second in-memory copy of queued Tasks. The eight pending slots at each
+layer are retained. Real terminal input, multiple concurrent Teams and
+production load were outside the fixture.
+
+### Follow-up results and decision
+
+| A/B pair | Baseline handoff time | Capacity wake handoff time | Checks with scheduled times (baseline / capacity wake) |
+| --- | ---: | ---: | ---: |
+| 1 | 8,057.75 ms | 49.44 ms | 4 / 0 |
+| 2 | 8,057.82 ms | 45.39 ms | 4 / 0 |
+| 3 | 8,049.76 ms | 32.78 ms | 4 / 0 |
+
+All three A/A and three A/B pairs completed after the specified warm-ups.
+All arms initially offered eight Tasks and recorded twelve distinct
+handoffs. No timed sample was excluded. The largest within-pair A/A
+difference was 24.57 ms, and the paired differences ranged from
+8,008.31 to 8,016.99 ms. Baseline p50 was 8,057.75 ms, with p95 and p99
+both 8,057.82 ms. Capacity wake p50 was 45.39 ms, with p95 and p99 both
+49.44 ms. The tails are descriptive nearest ranks from three samples.
+The one-minute load in the recorded runs ranged from 19.20 to 21.78.
+
+Adopt the capacity wake. All four overflow Tasks avoided their first
+scheduled retry in every pair and the effects exceeded A/A variation.
+The exact wait is machine- and workload-dependent. The same result in the
+frozen-clock tests does not depend on elapsed wall time. On missed
+notifications or failed checks the existing recovery scan remains
+available. Revisit with multiple Teams and real terminal submissions if
+those paths still report waits after the Worker makes progress.
+
+The [paired rows](eight-task-worker-burst/capacity-wake-samples.tsv) and
+[checksums](eight-task-worker-burst/SHA256SUMS) include the warm-ups.
+Authorized readers can request the restricted raw archives from the
+maintainers with SHA-256
+`2c8ffd20ad8ba97e4b350d27c090ea77c554c03d7abdca3a06efe2b1b36b5126`
+(macOS samples and harness) and
+`2afec181a137e2aa637a49531dcf9607308a94260293f8c80232638d26aea000`
+(Linux red test and stopped attempt). The fixtures' processes exited
+with no persistent Ledger or listener. Rebuildable binaries remain in
+the shared test workspace.
