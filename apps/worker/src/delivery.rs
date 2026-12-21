@@ -1404,14 +1404,14 @@ pub mod native_input {
                             {
                                 return Ok(DirectInput::Native(
                                     Route::CodexQueued,
-                                    direct_handoff(),
+                                    confirmed_handoff(),
                                 ));
                             }
                             Ok(codex::QueueReply::AwaitingPickup | codex::QueueReply::Accepted) => {
                                 return Ok(DirectInput::CodexAwaitingPickup);
                             }
                             Ok(codex::QueueReply::Busy) => return Ok(DirectInput::CodexBusy),
-                            Ok(codex::QueueReply::FoundInHistory) => direct_handoff(),
+                            Ok(codex::QueueReply::FoundInHistory) => confirmed_handoff(),
                             Ok(codex::QueueReply::NoPickup | codex::QueueReply::ReconciliationIncomplete) => {
                                 return Ok(DirectInput::CodexRecheckOnReconnect);
                             }
@@ -1505,7 +1505,7 @@ pub mod native_input {
         }
     }
 
-    fn direct_handoff() -> SubmissionOutcome {
+    fn confirmed_handoff() -> SubmissionOutcome {
         SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
             receipt_id: None,
             observed_at: None,
@@ -1558,7 +1558,7 @@ pub mod native_input {
         }
         Ok(
             match until(deadline, stream.write_all(payload.as_bytes())).await {
-                Some(Ok(())) => direct_handoff(),
+                Some(Ok(())) => confirmed_handoff(),
                 _ => SubmissionOutcome::Uncertain,
             },
         )
@@ -2074,8 +2074,12 @@ pub mod native_input {
                             InputOutcome::RefusedBeforeInput,
                         );
                     }
+                    disposition.persist_deferral(worker).await?;
+                } else if let DeliveryDisposition::Confirmed { delivery_id, .. } = &disposition {
+                    disposition
+                        .persist_receipt(worker, &format!("worker-received:{delivery_id}"))
+                        .await?;
                 }
-                disposition.persist_deferral(worker).await?;
                 Ok(())
             }
             Err(error) if error.code() == "delivery_observation_unavailable" => {
@@ -3518,8 +3522,9 @@ pub mod native_input {
         permit_expired: impl Fn() -> bool,
         stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
-        use tokio::{io::AsyncWriteExt as _, net::UnixStream};
-        let mut stream = match until(request.deadline, UnixStream::connect(&socket.path)).await {
+        use tokio::net::UnixStream;
+
+        let stream = match until(request.deadline, UnixStream::connect(&socket.path)).await {
             Some(Ok(stream)) => stream,
             Some(Err(_)) => return SubmissionOutcome::Unavailable,
             None => return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired),
@@ -3552,12 +3557,28 @@ pub mod native_input {
                 NonSubmissionReason::DeadlineExpired,
             );
         }
-        let _ = until(request.deadline, async {
-            stream.write_all(payload.as_bytes()).await?;
-            stream.shutdown().await
-        })
-        .await;
-        SubmissionOutcome::Uncertain
+        finish_claude_write(stream, payload.as_bytes(), request.deadline).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn finish_claude_write(
+        mut stream: tokio::net::UnixStream,
+        remaining: &[u8],
+        deadline: Instant,
+    ) -> SubmissionOutcome {
+        use tokio::io::AsyncWriteExt as _;
+
+        if !remaining.is_empty()
+            && !matches!(
+                until(deadline, stream.write_all(remaining)).await,
+                Some(Ok(()))
+            )
+        {
+            return SubmissionOutcome::Uncertain;
+        }
+        // The complete frame is already written. Close the write side for the peer.
+        let _ = stream.shutdown().await;
+        confirmed_handoff()
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3700,15 +3721,13 @@ pub mod native_input {
     #[cfg(target_os = "macos")]
     async fn write_verified_macos_claude(
         offer: &Delivery,
-        mut stream: tokio::net::UnixStream,
+        stream: tokio::net::UnixStream,
         uid: u32,
         expected: &NativeSocket,
         observed: Option<&NativeSocket>,
         payload: &[u8],
         (deadline, permit_expired): (Instant, impl FnOnce() -> bool),
     ) -> SubmissionOutcome {
-        use tokio::io::AsyncWriteExt as _;
-
         let Some(observed) = observed else {
             return defer_claude_input(offer, NativeRouteRejection::SocketMissing);
         };
@@ -3721,15 +3740,9 @@ pub mod native_input {
         if Instant::now() >= deadline || permit_expired() {
             return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired);
         }
-        // Reconcile once any input may have reached the verified stream.
         match stream.try_write(payload) {
             Ok(written) if written > 0 => {
-                let _ = until(deadline, async {
-                    stream.write_all(&payload[written..]).await?;
-                    stream.shutdown().await
-                })
-                .await;
-                SubmissionOutcome::Uncertain
+                finish_claude_write(stream, &payload[written..], deadline).await
             }
             _ => defer_claude_input(offer, NativeRouteRejection::NoBytesWritten),
         }
@@ -3887,7 +3900,7 @@ pub mod native_input {
                 let received = buffered_input(peer.into_std().unwrap());
                 drop(connected);
                 if name == "matched" {
-                    assert_eq!(outcome, SubmissionOutcome::Uncertain);
+                    assert_eq!(outcome, confirmed_handoff());
                     assert_eq!(received, b"fixture input");
                 } else if name == "partial" {
                     assert!(!received.is_empty());
@@ -5539,6 +5552,16 @@ done
             )
         }
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        fn receipt_ack() -> Response {
+            (
+                "/azami.v1.WorkerService/RecordDeliveryReceipt",
+                "200 OK",
+                "application/proto",
+                b"\x0a\x08received".to_vec(),
+            )
+        }
+
         pub(super) fn admit() -> Response {
             admit_with_validity(5_000)
         }
@@ -7161,7 +7184,8 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
             // A full-size body also exceeds the default macOS socket buffer.
             let body = "x".repeat(16 * 1024 - 1);
             append_fixture_field(&mut admission.3, 0x1a, body.as_bytes());
-            let (worker, server) = connect_fixture_worker(vec![bind, admission]).await;
+            let (worker, server) =
+                connect_fixture_worker(vec![bind, admission, receipt_ack()]).await;
 
             let mut offer = offer();
             offer.assignment_id.clear();
@@ -7517,13 +7541,15 @@ azami message write member --member-id='{sender}' --team='{team}'
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         #[tokio::test]
-        async fn claude_writes_once_to_the_verified_peer_and_reconciles_without_an_ack() {
+        async fn claude_records_one_worker_receipt_after_a_complete_socket_write() {
+            use buffa::Message as _;
             use tokio::net::UnixListener;
 
             let dir = tempfile::tempdir_in("/tmp").unwrap();
             let path = dir.path().join("peer.sock");
             let listener = UnixListener::bind(&path).unwrap();
-            let (worker, server) = connect_fixture_worker(vec![bind_ack(), admit()]).await;
+            let (worker, server) =
+                connect_fixture_worker(vec![bind_ack(), admit(), receipt_ack()]).await;
             let offer = offer();
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
@@ -7600,7 +7626,18 @@ azami message write member --member-id='{sender}' --team='{team}'
                 std::io::ErrorKind::WouldBlock,
                 "the completed offers must have opened only one connection"
             );
-            server.await.unwrap();
+            let requests = server.await.unwrap();
+            let [_, _, request] = requests.as_slice() else {
+                panic!("expected one bind, one admission, and one Receipt");
+            };
+            let request =
+                RecordDeliveryReceiptRequest::decode_from_slice(request.as_slice()).unwrap();
+            assert_eq!(request.command_id, "worker-received:delivery");
+            assert!(request.hook_evidence.as_option().is_none());
+            let receipt = request.receipt.as_option().unwrap();
+            assert_eq!(receipt.delivery_id, "delivery");
+            assert_eq!(receipt.stage.as_known(), Some(ReceiptStage::Received));
+            assert_eq!(receipt.source.as_known(), Some(ReceiptSource::Worker));
         }
 
         #[tokio::test]

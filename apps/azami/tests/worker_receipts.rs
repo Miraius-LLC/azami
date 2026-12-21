@@ -998,13 +998,13 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
 #[cfg(unix)]
 #[tokio::test]
 async fn observation_loss_at_begin_input_recovers_on_the_same_worker() {
-    verify_begin_input_recovery(None, false).await;
+    verify_begin_input_recovery(None, BeginInputCase::ObservationLoss).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn retirement_pause_at_begin_input_recovers_on_the_same_worker() {
-    verify_begin_input_recovery(None, true).await;
+    verify_begin_input_recovery(None, BeginInputCase::Retirement).await;
 }
 
 #[cfg(unix)]
@@ -1013,11 +1013,24 @@ async fn retirement_pause_at_begin_input_recovers_on_the_same_worker() {
 async fn postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker() {
     let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_REPORT_E2E_URL")
         .expect("the PostgreSQL check requires an isolated database URL");
-    verify_begin_input_recovery(Some(&url), true).await;
+    verify_begin_input_recovery(Some(&url), BeginInputCase::Retirement).await;
 }
 
 #[cfg(unix)]
-async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: bool) {
+#[tokio::test]
+async fn codex_queue_ack_remains_unconfirmed_when_its_hook_receipt_is_rejected() {
+    verify_begin_input_recovery(None, BeginInputCase::RejectedHook).await;
+}
+
+#[cfg(unix)]
+enum BeginInputCase {
+    ObservationLoss,
+    Retirement,
+    RejectedHook,
+}
+
+#[cfg(unix)]
+async fn verify_begin_input_recovery(database_url: Option<&str>, case: BeginInputCase) {
     use azami_client::{
         CreateAssignmentRequest, DeliveryAction, DeliveryHookEvidence, DeliveryReceipt,
         MemberCredentialBinding, ObservedPane, ObservedSession, ReceiptSource, ReceiptStage,
@@ -1030,6 +1043,8 @@ async fn verify_begin_input_recovery(database_url: Option<&str>, retirement: boo
 
     const MARKER: &str = "AZAMI_TEST_RECOVERED_QUEUE_INPUT";
     const SUMMARY: &str = "Check recovery after input refusal";
+    let retirement = matches!(case, BeginInputCase::Retirement);
+    let reject_hook = matches!(case, BeginInputCase::RejectedHook);
     let root = tempfile::tempdir().unwrap();
     let Some(marker) = std::env::var_os(MARKER) else {
         let codex = root.path().join("codex");
@@ -1051,13 +1066,20 @@ printf '%s\n' '{"id":2,"result":{}}'
         )
         .unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let case = match (database_url.is_some(), retirement) {
+        let test = match (database_url.is_some(), case) {
             (true, _) => "postgres_retirement_pause_at_begin_input_recovers_on_the_same_worker",
-            (false, true) => "retirement_pause_at_begin_input_recovers_on_the_same_worker",
-            (false, false) => "observation_loss_at_begin_input_recovers_on_the_same_worker",
+            (false, BeginInputCase::Retirement) => {
+                "retirement_pause_at_begin_input_recovers_on_the_same_worker"
+            }
+            (false, BeginInputCase::ObservationLoss) => {
+                "observation_loss_at_begin_input_recovers_on_the_same_worker"
+            }
+            (false, BeginInputCase::RejectedHook) => {
+                "codex_queue_ack_remains_unconfirmed_when_its_hook_receipt_is_rejected"
+            }
         };
         let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", case, "--include-ignored", "--nocapture"])
+            .args(["--exact", test, "--include-ignored", "--nocapture"])
             .env("PATH", root.path())
             .env("CODEX_HOME", root.path())
             .env(MARKER, root.path().join("submitted"))
@@ -1211,7 +1233,13 @@ printf '%s\n' '{"id":2,"result":{}}'
                 let frame = azami_message::DeliveryFrame::parse(text).unwrap();
                 assert_eq!(frame.delivery_id().len(), 8);
                 assert_eq!(frame.delivery_id(), frame.correlation_token());
-                let event = worker
+                assert_eq!(request["method"], "thread/queue/add");
+                let hook_session = if reject_hook {
+                    "00000000-0000-4000-8000-000000000002"
+                } else {
+                    "00000000-0000-4000-8000-000000000001"
+                };
+                let receipt = worker
                     .record_delivery_receipt(RecordDeliveryReceiptRequest {
                         command_id: "recovered-observation-receipt".into(),
                         receipt: DeliveryReceipt {
@@ -1222,7 +1250,7 @@ printf '%s\n' '{"id":2,"result":{}}'
                         }
                         .into(),
                         hook_evidence: DeliveryHookEvidence {
-                            session_id: "00000000-0000-4000-8000-000000000001".into(),
+                            session_id: hook_session.into(),
                             token_digest: Sha256::digest(frame.correlation_token().as_bytes())
                                 .to_vec(),
                             ..Default::default()
@@ -1230,14 +1258,22 @@ printf '%s\n' '{"id":2,"result":{}}'
                         .into(),
                         ..Default::default()
                     })
-                    .await
-                    .unwrap();
+                    .await;
+                let receipt_event = if reject_hook {
+                    assert_eq!(
+                        receipt.unwrap_err().code(),
+                        "delivery_receipt_evidence_invalid"
+                    );
+                    None
+                } else {
+                    Some(receipt.unwrap())
+                };
                 completed
                     .lock()
                     .unwrap()
                     .take()
                     .unwrap()
-                    .send(event)
+                    .send((id, receipt_event))
                     .unwrap();
             }
             Ok(())
@@ -1264,7 +1300,7 @@ printf '%s\n' '{"id":2,"result":{}}'
             })
             .await
             .unwrap();
-        let event = received.await.unwrap();
+        let (delivery, receipt_event) = received.await.unwrap();
         let events = storage.read_run_events(&run).await.unwrap();
         let receipts: Vec<_> = events
             .iter()
@@ -1276,7 +1312,9 @@ printf '%s\n' '{"id":2,"result":{}}'
             })
             .map(|row| row.entry.event_id.as_str())
             .collect();
-        assert_eq!(receipts, [event.as_str()]);
+        if let Some(event) = receipt_event.as_deref() {
+            assert_eq!(receipts, [event]);
+        }
         assert_eq!(
             events
                 .iter()
@@ -1287,6 +1325,20 @@ printf '%s\n' '{"id":2,"result":{}}'
                 .count(),
             1
         );
+        if reject_hook {
+            assert!(receipts.is_empty(), "queue insertion is not a Receipt");
+            let status = lifecycle
+                .read_status(&RunPrincipal::deployment_operator(), &run)
+                .await
+                .unwrap();
+            let current = status
+                .delivery_recovery
+                .iter()
+                .find(|summary| summary.current_delivery_id == delivery)
+                .expect("the sender can inspect the submitted delivery");
+            assert_eq!(current.state, "uncertain");
+            assert_eq!(current.reason_code, "input_outcome_unknown");
+        }
     };
     tokio::select! {
         result = &mut worker => panic!("Worker stopped before recovery: {result:?}"),
