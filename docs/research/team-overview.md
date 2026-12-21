@@ -38,8 +38,8 @@ these four commands do not reconstruct a complete current ownership/activity map
 Seats, current Task ownership and report metadata exist in Run replay
 (`packages/application/src/run_reads.rs:136-240`; `domain/formation/src/run.rs:317-336,495-506`).
 Herdr `agent_status` passes into session activity only when session identity is
-available (`plugins/herdr/src/observation.rs:325-357`). The Herdr observation
-fixtures exercise idle and working states (`plugins/herdr/src/observation.rs:667`).
+available (`plugins/herdr/src/observation.rs:582`). The Herdr observation
+fixtures exercise idle and working states (`plugins/herdr/src/observation.rs:999`).
 Real provider reliability still requires a live check.
 
 The adapter subscribes to pane events, refreshes snapshots and sends differences,
