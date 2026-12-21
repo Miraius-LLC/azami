@@ -116,7 +116,7 @@ pub async fn task_offer_fixture_url() -> String {
     .await
 }
 
-async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
+pub(crate) async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
     use sqlx::Connection as _;
 
     let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
@@ -569,6 +569,39 @@ pub async fn reject_window_session_attachment(
     tx.finish(result).await
 }
 
+/// Inject a failure after insertion of an automatic rebind in the SQLite fixture.
+pub async fn reject_fixture_observed_rebind(
+    storage: &Storage,
+    reject: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_ledger_write().await?;
+    let result = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        if reject {
+            sqlx::query(
+                "CREATE TRIGGER reject_fixture_observed_rebind BEFORE INSERT ON azami_ledger_events
+                 WHEN NEW.event_type = 'member_rebound'
+                 BEGIN SELECT RAISE(ABORT, 'fixture rejects window rebind'); END",
+            )
+            .execute(connection)
+            .await
+        } else {
+            sqlx::query("DROP TRIGGER reject_fixture_observed_rebind")
+                .execute(connection)
+                .await
+        }
+        .map_err(|error| {
+            eprintln!("could not change the window rebind fixture: {error}");
+            LedgerError::Write
+        })?;
+        Ok(())
+    }
+    .await;
+    tx.finish(result).await
+}
+
 /// Expire the fixture's reader and make its subsequent explicit retirement fail.
 ///
 /// # Errors
@@ -769,4 +802,16 @@ pub async fn with_rejected_fixture_display_name_write<T>(
         .await
         .map_err(|_| LedgerError::Write)?;
     Ok(result)
+}
+
+/// Create the automatic window rebind fixture in an isolated PostgreSQL schema.
+///
+/// # Panics
+/// Panics if the disposable database is missing or the schema cannot be created.
+pub async fn observed_window_rebind_fixture_url() -> String {
+    direct_delivery_fixture_url(
+        "azami_observed_window_rebind_fixture",
+        "CREATE SCHEMA azami_observed_window_rebind_fixture",
+    )
+    .await
 }

@@ -331,6 +331,7 @@ mod tests {
             window_id: Some(window_id.into()),
             label: None,
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 id: SessionId(format!("session-{pid}")),
                 agent_label: Some("claude".into()),
                 activity: None,

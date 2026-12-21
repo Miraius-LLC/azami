@@ -344,6 +344,7 @@ fn observed_pane(
     launch: Option<(u32, std::num::NonZeroU64)>,
 ) -> ObservedPane {
     let session = pane.session.as_ref().map(|session| ObservedSession {
+        window_rebind_verified: session.window_rebind_verified,
         session_id: session.id.0.clone(),
         agent_runtime_id: session
             .agent_label
@@ -407,6 +408,7 @@ mod tests {
             window_id: None,
             label: Some("window".into()),
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 id: SessionId(format!("session-{id}")),
                 agent_label: Some(agent.into()),
                 activity: Some("idle".into()),

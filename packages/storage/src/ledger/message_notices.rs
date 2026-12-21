@@ -1224,7 +1224,8 @@ impl Storage {
                     "SELECT EXISTS (SELECT 1 FROM azami_message_notices n
                                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending'
                                   AND NOT EXISTS (SELECT 1 FROM azami_direct_deliveries d
-                                      WHERE d.delivery_id = n.delivery_id AND d.offer_route = 'direct')
+                                      JOIN azami_messages m ON m.sequence = d.message_sequence
+                                      WHERE m.command_id = n.command_id AND d.offer_route = 'direct')
                         UNION ALL SELECT 1 FROM azami_continuation_notices
                                 WHERE delivery_id = $1 AND deadline_ms > $2 AND state = 'pending')"
                 )
@@ -1240,7 +1241,9 @@ impl Storage {
                 tx,
                 |conn| sqlx::query(
                     "UPDATE azami_direct_deliveries SET offer_route = 'legacy'
-                     WHERE delivery_id = $1 AND offer_route IS NULL"
+                     WHERE offer_route IS NULL AND message_sequence IN (
+                         SELECT m.sequence FROM azami_messages m
+                         JOIN azami_message_notices n USING (command_id) WHERE n.delivery_id = $1)"
                 )
                 .bind(&offer.delivery.0)
                 .execute(conn),
@@ -1301,19 +1304,17 @@ impl Storage {
             let Some(team) = delivery_run_for_node(tx.connection(), delivery, node).await? else {
                 return Ok(None);
             };
-            let history = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
+            let history = tx.0.current_writer_history(&team).await?;
             let event_id = format!("message-notice-retry:{}:{generation}:{attempt}", delivery.0);
-            if history.iter().any(|event| event.entry.event_id == event_id) {
+            if history
+                .events()
+                .iter()
+                .any(|event| event.entry.event_id == event_id)
+            {
                 confirm_live()?;
                 return Ok(Some(event_id));
             }
-            let mut run = Run::replay(
-                &history
-                    .into_iter()
-                    .map(|event| event.entry.event)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| LedgerError::InvalidEvent)?;
+            let mut run = history.projection()?.clone();
             let kind = GatedEventKind::MessageNoticeRetryScheduled.name();
             require_active(&mut tx, kind, SCHEMA_VERSION).await?;
             let codex_thread_missing = if codex_thread_missing {

@@ -321,7 +321,7 @@ impl WorkerTransport {
         }
     }
 
-    pub(super) async fn retry_pending_window_sessions(
+    pub(super) async fn retry_window_sessions(
         &self,
         node: &str,
         generation: &str,
@@ -336,9 +336,9 @@ impl WorkerTransport {
         {
             return;
         }
-        // A stable observation may never change after a failed attachment.
-        // Recheck only placements still waiting in the Ledger.
-        let pending = match self.storage.pending_window_sessions(node).await {
+        // A stable observation can outlive a failed write. Retry only when
+        // the current placement still differs from the observed window.
+        let pending = match self.storage.observed_window_seats(node).await {
             Ok(pending) => pending,
             Err(error) => {
                 tracing::debug!(
@@ -348,15 +348,25 @@ impl WorkerTransport {
                 return;
             }
         };
-        for (pane, window_id) in pending {
-            if let Some(window) = windows.get(&pane)
-                && window.window_id.as_deref() == Some(&window_id)
-                && window.session.is_some()
-            {
+        let mut rebound = std::collections::HashSet::new();
+        for (pane, window_id, saved_session) in pending {
+            let Some(window) = windows.get(&pane) else {
+                continue;
+            };
+            let Some(session) = window.session.as_deref() else {
+                continue;
+            };
+            if window.window_id.as_deref() != Some(&window_id) || session == saved_session {
+                continue;
+            }
+            if saved_session.is_empty() {
                 self.complete_observed_window(node, generation, &pane, window, credential)
                     .await;
-                self.push_direct_node(node, Some(&pane)).await;
+            } else if rebound.insert(pane.clone()) {
+                self.rebind_observed_window(node, generation, &pane, session, credential)
+                    .await;
             }
+            self.push_direct_node(node, Some(&pane)).await;
         }
     }
 
@@ -804,7 +814,7 @@ impl DirectDispatcher {
                             node,
                             window,
                             session,
-                            &message.recipient.member,
+                            (&message.recipient.member, pane),
                             &reference,
                         )
                         .await

@@ -50,6 +50,73 @@ impl Target {
 }
 
 impl WorkerTransport {
+    pub(super) async fn rebind_observed_window(
+        &self,
+        node: &str,
+        generation: &str,
+        pane: &str,
+        session: &str,
+        credential: (&str, &[u8; 32]),
+    ) {
+        let destination = SeatBinding {
+            node_id: node.into(),
+            pane_id: pane.into(),
+            session_id: session.into(),
+            window_id: None,
+        };
+        let Some(observation) = self
+            .connections
+            .observed_seat_identity(&destination)
+            .filter(|(current, _, _)| current == generation)
+        else {
+            return;
+        };
+        let (_, revision, window) = &observation;
+        let verified = self
+            .connections
+            .observed_window_rebind_verified(&destination);
+        let result = self
+            .storage
+            .rebind_observed_window(
+                &destination,
+                (window.as_deref(), revision, verified),
+                credential,
+                async {
+                    let guard = self
+                        .connections
+                        .create_observations
+                        .clone()
+                        .read_owned()
+                        .await;
+                    (self
+                        .connections
+                        .observed_seat_identity(&destination)
+                        .as_ref()
+                        == Some(&observation)
+                        && self
+                            .connections
+                            .observed_window_rebind_verified(&destination)
+                            == verified)
+                        .then_some(guard)
+                },
+            )
+            .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(%error, "Could not rebind the observed window");
+                return;
+            }
+        };
+        for outcome in &result.moved {
+            self.withdraw_moved_direct_offers(outcome.projection.id())
+                .await;
+        }
+        for recipient in &result.notices {
+            self.push_direct_to(recipient).await;
+        }
+    }
+
     pub(super) async fn preview_rebind(
         &self,
         team: &RunId,

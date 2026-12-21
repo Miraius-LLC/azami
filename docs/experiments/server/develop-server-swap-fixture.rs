@@ -37,6 +37,7 @@ impl azami_plugin::WorkerHost for SwapHost {
                         target: azami_plugin::TargetId("pane".into()),
                         label: Some("lead".into()),
                         session: Some(azami_plugin::SessionObservation {
+                            window_rebind_verified: false,
                             id: azami_plugin::SessionId(SESSION_ID.into()),
                             agent_label: Some("claude".into()),
                             activity: None,
