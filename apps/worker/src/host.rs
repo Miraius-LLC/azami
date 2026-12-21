@@ -316,7 +316,6 @@ impl ObservationReports {
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),
-                        observations.foreground_claude_conversation(&pane.target),
                         observations.owned_launch(&pane.target),
                         &self.connection_generation,
                     )
@@ -334,7 +333,6 @@ impl ObservationReports {
                         &self.catalog,
                         observations.continuity_only(&pane.target),
                         observations.qualified_foreground_process(&pane.target),
-                        observations.foreground_claude_conversation(&pane.target),
                         observations.owned_launch(&pane.target),
                         &self.connection_generation,
                     )))
@@ -481,7 +479,6 @@ impl MixedObservations {
                 catalog,
                 false,
                 None,
-                None,
                 Some(launch),
                 generation,
             );
@@ -594,7 +591,6 @@ impl MixedObservations {
                 catalog,
                 observations.continuity_only(&pane.target),
                 observations.qualified_foreground_process(&pane.target),
-                observations.foreground_claude_conversation(&pane.target),
                 observations.owned_launch(&pane.target),
                 generation,
             )
@@ -677,7 +673,6 @@ fn observed_pane(
     catalog: &AgentCatalog,
     continuity_only: bool,
     launch: Option<(u32, std::num::NonZeroU64)>,
-    conversation: Option<&str>,
     owned: Option<azami_plugin::worker::OwnedLaunch>,
     connection_generation: &str,
 ) -> ObservedPane {
@@ -722,17 +717,6 @@ fn observed_pane(
         .into();
         return result;
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let reconnect_source = conversation
-        .filter(|_| {
-            !continuity_only && launch.is_some_and(crate::claude::uses_account_claude_store)
-        })
-        .map(str::to_owned);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let reconnect_source = {
-        let _ = conversation;
-        None
-    };
     result.session = pane
         .session
         .as_ref()
@@ -747,7 +731,6 @@ fn observed_pane(
             activity: session.activity.clone(),
             continuity_only,
             foreground_launch: launch.and_then(foreground_launch),
-            reconnect_source,
             ..ObservedSession::default()
         })
         .into();

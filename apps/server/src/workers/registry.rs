@@ -1595,45 +1595,6 @@ impl WorkerConnections {
         .unwrap_or(false)
     }
 
-    pub(crate) fn observed_create_source(
-        &self,
-        node: &str,
-        pane: &str,
-        session: &str,
-    ) -> Option<azami_storage::ObservedCreateSource> {
-        self.with_active_projection(node, |_, projection| {
-            if !projection.is_current() {
-                return None;
-            }
-            let PaneView::Current(current) = projection.pane(pane) else {
-                return None;
-            };
-            current.observation.foreground_launch()?;
-            projection.current_input_binding_revision(node, pane, session)?;
-            let window = unique_seating_window(projection, pane)?;
-            if projection
-                .panes()
-                .any(|pane| pane.observation.may_hide_window())
-            {
-                return None;
-            }
-            let current_windows = projection
-                .panes()
-                .filter_map(|pane| pane.observation.window_id.clone())
-                .collect();
-            Some(azami_storage::ObservedCreateSource {
-                binding: SeatBinding {
-                    node_id: node.into(),
-                    pane_id: pane.into(),
-                    session_id: session.into(),
-                    window_id: Some(window),
-                },
-                current_windows,
-            })
-        })
-        .flatten()
-    }
-
     pub(super) fn observed_seat_identity(
         &self,
         binding: &SeatBinding,
@@ -1899,9 +1860,7 @@ impl WorkerConnections {
                     .map(project)
                     .collect::<Result<_, _>>()?,
             ),
-            Some(Report::PaneUpdated(pane)) => {
-                ObservationReport::PaneUpdated(Box::new(project(*pane)?))
-            }
+            Some(Report::PaneUpdated(pane)) => ObservationReport::PaneUpdated(project(*pane)?),
             Some(Report::PaneRemovedId(id)) if request.native_window_closed => {
                 ObservationReport::NativeWindowClosed(id)
             }
@@ -2115,7 +2074,6 @@ fn projectable_pane(
             activity: session.activity,
             continuity_only: session.continuity_only,
             foreground_launch: session.foreground_launch,
-            reconnect_source: session.reconnect_source,
         });
     }
     Ok(projection)
@@ -2665,7 +2623,6 @@ mod tests {
                             agent_runtime_id: None,
                             activity: None,
                             foreground_launch: None,
-                            reconnect_source: None,
                             continuity_only,
                         }),
                     }]),
@@ -2740,7 +2697,6 @@ mod tests {
                 agent_runtime_id: None,
                 activity: None,
                 foreground_launch: None,
-                reconnect_source: None,
             }),
         }]);
         connections
@@ -2807,7 +2763,6 @@ mod tests {
                             activity: None,
                             continuity_only: false,
                             foreground_launch: None,
-                            reconnect_source: None,
                         }),
                     }]),
                 );
@@ -2833,14 +2788,14 @@ mod tests {
         for (sequence, report) in [
             (
                 2,
-                ObservationReport::PaneUpdated(Box::new(PaneObservation {
+                ObservationReport::PaneUpdated(PaneObservation {
                     owned_launch: None,
                     pane_id: old.pane_id.clone(),
                     window_id: None,
                     workspace_id: None,
                     label: None,
                     session: None,
-                })),
+                }),
             ),
             (3, ObservationReport::PaneRemoved(old.pane_id.clone())),
         ] {
@@ -2907,7 +2862,6 @@ mod tests {
                             activity: None,
                             continuity_only: false,
                             foreground_launch: None,
-                            reconnect_source: None,
                         }),
                     }]),
                 );
@@ -2932,14 +2886,14 @@ mod tests {
         for (sequence, report) in [
             (
                 2,
-                ObservationReport::PaneUpdated(Box::new(PaneObservation {
+                ObservationReport::PaneUpdated(PaneObservation {
                     window_id: None,
                     workspace_id: None,
                     pane_id: old.pane_id.clone(),
                     label: None,
                     owned_launch: None,
                     session: None,
-                })),
+                }),
             ),
             (3, ObservationReport::PaneRemoved(old.pane_id.clone())),
         ] {
@@ -3073,7 +3027,6 @@ mod tests {
                         agent_runtime_id: None,
                         activity: None,
                         foreground_launch: None,
-                        reconnect_source: None,
                     }),
                 }]),
             );
@@ -3158,7 +3111,6 @@ mod tests {
                         agent_runtime_id: None,
                         activity: None,
                         foreground_launch: None,
-                        reconnect_source: None,
                     }),
                 }]),
             );
@@ -3848,7 +3800,6 @@ mod member_status_tests {
                         agent_runtime_id: None,
                         activity: None,
                         foreground_launch: None,
-                        reconnect_source: None,
                     }),
                 }]),
             );

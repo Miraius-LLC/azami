@@ -130,9 +130,7 @@ impl RunLifecycle {
         initial: InitialSeating,
         name: azami_formation::TeamName,
         credential: (&str, &[u8; 32]),
-        confirm: impl Future<
-            Output = Result<(G, bool, Option<azami_storage::ObservedCreateSource>), LedgerError>,
-        > + Send,
+        confirm: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
         confirm_commit: Option<SeatingCommitCheck<'_>>,
     ) -> Result<LedgerCommandResult, LedgerError> {
         let header = RunTransition::StartWithSeating {
@@ -181,10 +179,9 @@ impl RunLifecycle {
         node: &str,
         credential: (&str, &[u8; 32]),
         candidates: &[(String, String)],
-        observation: Option<&azami_storage::ObservedCreateSource>,
     ) -> Result<std::collections::HashSet<(String, String)>, LedgerError> {
         self.storage
-            .enrolled_vacancies(node, credential.0, credential.1, candidates, observation)
+            .enrolled_vacancies(node, credential.0, credential.1, candidates)
             .await
     }
 

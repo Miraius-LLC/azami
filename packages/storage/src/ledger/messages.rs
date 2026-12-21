@@ -425,9 +425,7 @@ async fn source_placement(
     let current = placement(&team, &history, scope.member).ok_or(MessageError::Source)?;
     if team.is_ended()
         || team.occupant(&current.role) != Some(scope.member)
-        || !team
-            .seat_binding(scope.member)
-            .is_some_and(|saved| saved.matches_member_observation(scope.binding))
+        || team.seat_binding(scope.member) != Some(scope.binding)
     {
         return Err(MessageError::Source);
     }
@@ -461,23 +459,9 @@ async fn current_message_source(
     .await?;
     let seat = current_member_seat(tx, scope.team, scope.member)
         .await?
-        .filter(|seat| seat.binding().matches_member_observation(scope.binding))
+        .filter(|seat| &seat.binding() == scope.binding)
         .ok_or(MessageError::Source)?;
-    let (role, recorded_window) = seat.role_with_window(tx).await?;
-    if recorded_window
-        .as_ref()
-        .is_some_and(|window| scope.binding.window_id.as_ref() != Some(window))
-    {
-        return Err(MessageError::Source);
-    }
-    Ok(MessagePlacement {
-        endpoint: MessageEndpoint {
-            team: RunId(seat.team_id),
-            member: MemberId(seat.member_id),
-        },
-        role,
-        epoch: seat.placement_event_id,
-    })
+    member_placement(tx, &seat).await
 }
 
 async fn other_member_destination(

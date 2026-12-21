@@ -107,9 +107,7 @@ impl RunPrincipal {
                 binding,
                 ..
             } if run.occupant(role) == Some(member)
-                && run
-                    .seat_binding(member)
-                    .is_some_and(|saved| saved.matches_member_observation(binding)) =>
+                && run.seat_binding(member) == Some(binding) =>
             {
                 SeatingActor::Member {
                     member: member.clone(),
