@@ -604,8 +604,38 @@ async fn managed_host_admission_compares_canonical_origins() {
     }
 }
 
+#[cfg(target_os = "linux")]
+async fn run_pin_test_in_own_process() -> bool {
+    const PIN_TEST_CHILD: &str = "AZAMI_PIN_TEST_CHILD";
+    if std::env::var_os(PIN_TEST_CHILD).is_some() {
+        return false;
+    }
+    // The real supervisor orders its process launches. Other tests sharing
+    // this test runner can fork while an image's writer is still open.
+    let thread = std::thread::current();
+    let name = thread.name().expect("named pinned-image test");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(PIN_TEST_CHILD, "1")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+        "{output:?}"
+    );
+    true
+}
+
 #[tokio::test]
 async fn installer_disconnect_before_commit_leaves_the_old_child() {
+    #[cfg(target_os = "linux")]
+    if run_pin_test_in_own_process().await {
+        return;
+    }
+
     let fixture = Fixture::new();
     let activation = fixture.activation();
     let (child, mut peer) = fixture.child();
@@ -695,6 +725,11 @@ fn new_child_defaults_to_v1_for_old_hosts() {
 
 #[tokio::test]
 async fn host_negotiates_supported_protocols_and_falls_back_from_v4() {
+    #[cfg(target_os = "linux")]
+    if run_pin_test_in_own_process().await {
+        return;
+    }
+
     let fixture = Fixture::new();
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -793,6 +828,11 @@ async fn reconnect_child_parks_owned_receipts_until_a_v6_child_can_read_them() {
 
 #[tokio::test]
 async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
+    #[cfg(target_os = "linux")]
+    if run_pin_test_in_own_process().await {
+        return;
+    }
+
     const LATE_LIMIT: usize = 64;
     let fixture = Fixture::new();
     let (mut current, mut peer) = fixture.child();
