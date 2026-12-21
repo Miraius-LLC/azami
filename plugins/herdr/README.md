@@ -6,6 +6,10 @@ your PATH. For a new Codex integration, run `herdr integration install codex`.
 Run `herdr` in its own terminal and leave it open. Select the Herdr plugin in
 `azami setup`.
 
+To enable the integration from Azami, run `azami config plugin enable herdr`.
+For Herdr's own plugin commands, use its registered ID `azami`, for example
+`herdr plugin list --plugin azami`.
+
 If you are following the local SQLite trial, launch the foreground Worker
 from the trial directory with Herdr's socket. Stop any foreground Worker
 you started for that trial first.
