@@ -9406,24 +9406,25 @@ mod worker_connection {
                 "work-c-pane",
                 "work-d-pane",
             ]);
-            timeout(Duration::from_secs(2), async {
-                while !remaining.is_empty() {
-                    let notice = offers.receive().await.unwrap().unwrap();
-                    assert_eq!(
-                        notice.purpose.as_known(),
-                        Some(azami_client::DeliveryPurpose::TeamMessage)
-                    );
-                    assert!(
-                        notice
-                            .delivery_id
-                            .starts_with("delivery:message:formation-notice:"),
-                        "{notice:?}"
-                    );
-                    assert!(remaining.remove(notice.pane_id.as_str()), "{notice:?}");
-                }
-            })
-            .await
-            .expect("all four formation notice offers should be reserved before replay");
+            while !remaining.is_empty() {
+                // The Worker receives one Message offer per recovery scan.
+                let notice = timeout(Duration::from_secs(2), offers.receive())
+                    .await
+                    .expect("the next formation notice offer should be reserved before replay")
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    notice.purpose.as_known(),
+                    Some(azami_client::DeliveryPurpose::TeamMessage)
+                );
+                assert!(
+                    notice
+                        .delivery_id
+                        .starts_with("delivery:message:formation-notice:"),
+                    "{notice:?}"
+                );
+                assert!(remaining.remove(notice.pane_id.as_str()), "{notice:?}");
+            }
         }
         for field in [
             "open_tasks",
