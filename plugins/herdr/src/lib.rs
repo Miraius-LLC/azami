@@ -54,6 +54,9 @@ impl Plugin for HerdrPlugin {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use worker::codex_launch_directory_at;
+
 #[cfg(all(test, unix))]
 fn report_latency(name: &str, mut samples: Vec<u128>) {
     samples.sort_unstable();
@@ -87,5 +90,3 @@ mod tests {
         assert!(skill.policy.contains("allow_implicit_invocation: false"));
     }
 }
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use worker::codex_launch_directory_at;

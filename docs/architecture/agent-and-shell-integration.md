@@ -65,7 +65,7 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 Use a dedicated Herdr pane with a connected, enrolled Worker. On Linux
 and macOS, select the owned conversation with
 `azami agent run codex --team TEAM-ID`. On Windows, run
-`azami agent run codex`. On Windows 11 x64, run
+`azami agent run codex`. On Windows 11 x64, start the Worker with
 `azami worker start` as a standard user in a separate pane in the same Herdr
 session. When the pane reports that the conversation is ready, use the
 Formation picker from a separate coordinator seat on Linux or macOS to

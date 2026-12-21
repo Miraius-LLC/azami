@@ -58,7 +58,7 @@ in a pane named `lead` and a new shell pane named `receiver`.
 
 | Receiver OS | Worker and receiver commands |
 | --- | --- |
-| Linux | In the fixture profile run `herdr --session "$HERDR_SESSION"`. In a second fixture shell run `herdr status server --json`, confirm the named session, and use its socket in `AZAMI_WORKER_PROVIDER_SOCKET="$socket" azami worker start`. Run `azami agent run codex` in the new receiver pane. |
+| Linux | In the fixture profile run `herdr --session "$HERDR_SESSION"`. In a second fixture shell run `herdr status server --json`, confirm the named session, and use its socket in `AZAMI_WORKER_PROVIDER_SOCKET="$socket" azami worker start`. Run `azami agent run codex --team TEAM-ID` in the new receiver pane with the intended Team ID. |
 | macOS | Use the same Unix commands from the disposable login with the installed build and real terminal. |
 | Windows 11 x64 | In a standard user's disposable interactive login, use matching native Azami, Herdr and Codex. Use the exact fixture origin through a loopback forward to the Unix Server. In PowerShell set `$env:AZAMI_SERVER_URL = 'https://localhost:PORT'` to that origin and `$env:CODEX_HOME = Join-Path $HOME 'azami-acceptance-codex'`. Transfer only `trust.json`. Run `azami.exe worker trust-import .\trust.json` and `azami.exe worker join $env:AZAMI_SERVER_URL --code`, and approve from the fixture Operator. Run `azami.exe worker start` and `azami.exe agent run codex` in separate panes of the same Herdr session. Use the Unix coordinator. |
 

@@ -29,6 +29,8 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-21 | Latency | Measure history reads for Member listing | Adopted | The enrolled Member list stopped rereading complete warm histories on both backends, with equivalent responses. | [Record](../storage/member-list-history-reads.md#results) |
 | 2026-12-21 | Diagnosis | Count complete history reads at seated command entry | Adopted | A retained Team now serves Member show and waited Reports without a full history read, with the same authority checks. | [Record](../storage/member-show-and-entry-history-reads.md) |
 | 2026-12-21 | Diagnosis | Exclude unavailable Reports from coordinator handovers | Adopted | The same fixture returned one deliverable Report instead of three waiting rows on both backends, and left the two unavailable rows untouched. | [Record](../storage/report-retarget-rows.md) |
+| 2026-12-21 | Diagnosis | Diagnose the direct delivery waiting query on reconnect | Adopted | Adopted the Team-start CASE guard after it removed the per-Message scans and preserved ordered results on the isolated PostgreSQL 19 fixture. | [Record](../storage/waiting-delivery-sql.md) |
+| 2026-12-21 | Memory | Reuse writer history under mixed Formation writes | Adopted | All six storage regressions passed. The candidate retained 70–85 MiB less anonymous memory in two matched isolated mixed-write runs. | [Record](../storage/writer-history-reuse.md) |
 | 2026-12-20 | Diagnosis | Verify active Team directory reads on the retained Ledger | Adopted | SQLite and PostgreSQL both return 95,793 Event rows instead of 136,399, with the same active placements and visible Team IDs. | [Record](../storage/active-team-directory-retained-ledger.md#results) |
 | 2026-12-20 | Wall | Skip ended Teams and share replay in the active directory | Adopted | Both backends reduced prepared directory Event reads from 136,399 to 95,793 with unchanged fixture output. | [Record](../storage/active-team-directory.md#results) |
 | 2026-12-20 | CPU | Reuse committed Team history in wait and directory reads | Adopted | Held waits and Team directory Execute decoded fewer Events and used less CPU while preserving the existing wait SQL budget. | [Record](../storage/committed-history-reads.md) |
@@ -94,6 +96,8 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Member listing with a changing observation timestamp | Stopped | The byte comparison included the receipt time of the refreshed observation. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
+| 2026-12-21 | Latency | Member listing with a short fixture Worker lease | Stopped | The Worker lease expired before the baseline sampling finished. | [Record](../storage/member-list-history-reads.md#stopped-attempts) |
 | 2026-12-20 | Wall | Check for ended Teams for every candidate Event | Stopped | The SQLite warm-up stalled on the row-correlated ended-Team lookup. | [Record](../storage/active-team-directory.md#stopped-attempts) |
 | 2026-12-20 | Diagnosis | Validate the cancellation index probe | Stopped | Two probes stopped before valid comparison: direct index-name lookup missed the bitmap node and the next probe exposed a mismatch in the counted boundary. | [Record](../storage/cancellation-notice-index.md#stopped-index-probes) |
 | 2026-12-20 | Diagnosis | Capture conditions for Message notice replay samples | Stopped | Localized CPU headers interrupted the first queued run before samples. | [Record](../storage/idle-message-notice-replays.md#stopped-environment-capture) |
@@ -110,6 +114,8 @@ Experiments for the storage adapter in `packages/storage`.
 ## Revisit conditions
 
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
+- **Member listing with a changing observation timestamp** — Compare the same enrolled Prepare and Execute responses after excluding the two volatile observation fields. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
+- **Member listing with a short fixture Worker lease** — Repeat the same 12 warm requests per command with a lease longer than the timed cohort. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
 - **Check for ended Teams for every candidate Event** — Rerun the 29-Team prepared directory trial only with a plan that checks once per candidate Team. ([Record](../storage/active-team-directory.md#stopped-attempts))
 - **Limit cancellation notice discovery to matching Events** — Run the same bound query on a representative Ledger. Before deployment, time the combined index build with writers stopped. ([Record](../storage/cancellation-notice-index.md))
 - **Validate the cancellation index probe** — Repeat the same bound query with recursive plan inspection and separate matching and returned row counts. ([Record](../storage/cancellation-notice-index.md#stopped-index-probes))
