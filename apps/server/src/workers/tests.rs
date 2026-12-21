@@ -2143,6 +2143,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         member_id: member.0.clone(),
         pane_id: caller_binding.pane_id,
         session_id: caller_binding.session_id,
+        window_id: caller_binding.window_id,
         placement_event: placement_event.unwrap(),
     };
     assert!(transport.recheck_member_credential(&caller_headers, &caller_seat));

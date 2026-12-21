@@ -1645,6 +1645,7 @@ fn confirm_role_add_actor(
                 node_id: binding.node_id.clone(),
                 pane_id: binding.pane_id.clone(),
                 session_id: binding.session_id.clone(),
+                window_id: binding.window_id.clone(),
                 placement_event,
             };
             crate::workers_for_member(context.extensions())

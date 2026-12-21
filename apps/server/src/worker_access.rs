@@ -65,6 +65,7 @@ pub struct MemberBinding {
     pub member_id: String,
     pub pane_id: String,
     pub session_id: String,
+    pub window_id: Option<String>,
     pub placement_event: String,
 }
 
@@ -107,11 +108,18 @@ impl MemberBinding {
             member_id: member.0.clone(),
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
+            window_id: binding.window_id.clone(),
             placement_event: placement_event.into(),
         })
     }
 
     fn revision<'a>(&self, observations: &'a ObservationProjection) -> Option<&'a BindingRevision> {
+        if let Some(window) = &self.window_id
+            && !matches!(observations.pane(&self.pane_id), crate::observations::PaneView::Current(pane)
+                if pane.observation.window_id.as_ref() == Some(window))
+        {
+            return None;
+        }
         observations.current_binding_revision(&self.node_id, &self.pane_id, &self.session_id)
     }
 }
