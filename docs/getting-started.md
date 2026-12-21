@@ -20,28 +20,44 @@ Codex panes and exchange a Task and Result.
 
 ## Register with a live approval code
 
-Use an HTTPS server that supports code enrollment. Ask its administrator
-for the verified origin, including any nondefault port, and arrange for
-an Operator to approve your request.
+Ask the HTTPS Server administrator for its verified origin, including any
+nondefault port. Arrange for an enrolled Operator to approve Worker access
+or a Server administrator to approve Operator access. If you are replacing
+an older deployment, follow the [cutover guide](operations/upgrade-v0-0-3.md).
 
-If the server uses a private CA, follow the
-[export and import procedure](operations/server.md#provision-private-ca-trust)
-before setup. Use the same verified origin on both terminals.
+If the server uses a private CA, the administrator exports its
+[configured public CA](conventions/cli.md#setup-and-remote-access) on the
+server host. Replace the example with the verified HTTPS origin:
 
-1. Clear any inherited `AZAMI_TOKEN` in the requesting terminal so an
-   Operator login can select the newly enrolled credential. Run `azami setup`
-   and select your agent's skills and receipt hooks and the Worker service,
+```sh
+azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
+```
+
+Transfer `azami-trust.json` through a trusted channel. Import it as each
+requesting or approving OS account that needs the private CA:
+
+```sh
+azami worker trust-import azami-trust.json
+```
+
+1. Unset `AZAMI_TOKEN` in the shell where you will register, even if its
+   value is empty. Run `azami setup` in that terminal. Select the Codex
+   skills and receipt hooks and the Worker service,
    then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
    Choose Operator and Worker if this account also needs Operator access.
 2. For a Worker-only request, run `azami approve https://server.example:8443`
-   with the saved Operator credential for that origin. For a request that
-   includes Operator access, the Server administrator runs
+   with the saved Operator credential for that exact origin. For a request
+   containing Operator access, ask the Server administrator to run
    `azami server admin approve --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
-   verification phrase from the requesting terminal's live screen. Confirm
-   approval and wait for registration to finish on the requesting terminal.
-3. Check the Worker service with `azami worker status`. Check the
+   verification phrase from the requesting terminal's live screen.
+3. If you registered an Operator, run `azami --json config explain` and
+   confirm `result.settings.server_url.value` is the verified HTTPS origin
+   and `result.credential_source` is `keyring` or `protected_file`.
+   Then verify a read with `azami --json team list --operator </dev/null`.
+   Check the Worker service with `azami worker status`, then
+   [start a Team](#start-a-team-with-herdr). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
