@@ -28,6 +28,24 @@ fn env(root: &Path, agents: &[&str]) -> Command {
     setup_env(Command::new(env!("CARGO_BIN_EXE_azami")), root, agents)
 }
 
+#[cfg(unix)]
+fn install_herdr_fixture(package: &Path) -> (PathBuf, PathBuf) {
+    let executable = package.join("bin/azami");
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    let compiled = env!("CARGO_BIN_EXE_azami");
+    if fs::hard_link(compiled, &executable).is_err() {
+        fs::copy(compiled, &executable).unwrap();
+    }
+    let manifest = package.join("share/azami/herdr/herdr-plugin.toml");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    fs::write(
+        &manifest,
+        include_bytes!("../../../plugins/herdr/popup/herdr-plugin.toml"),
+    )
+    .unwrap();
+    (executable, manifest.canonicalize().unwrap())
+}
+
 fn setup_env(mut command: Command, root: &Path, agents: &[&str]) -> Command {
     let home = root.join("home");
     let bin = root.join("bin");
@@ -665,8 +683,9 @@ fn review_can_cancel_a_checked_install_and_changed_language_without_writing() {
 #[cfg(unix)]
 fn non_interactive_herdr_link_preserves_explicit_enablement_and_converges() {
     let root = setup_root();
+    let (executable, _) = install_herdr_fixture(&root.path().join("package"));
     let run = || {
-        env(root.path(), &[])
+        setup_env(Command::new(&executable), root.path(), &[])
             .args(["setup", "-y", "--json"])
             .output()
             .unwrap()
@@ -721,7 +740,7 @@ esac
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
         "--disabled\n"
     );
-    let mut command = env(root.path(), &[]);
+    let mut command = setup_env(Command::new(&executable), root.path(), &[]);
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
@@ -993,7 +1012,8 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
 #[cfg(unix)]
 fn herdr_registry_lookup_waits_for_confirmation() {
     let root = setup_root();
-    let mut command = env(root.path(), &["claude"]);
+    let (executable, _) = install_herdr_fixture(&root.path().join("package"));
+    let mut command = setup_env(Command::new(&executable), root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
     fs::write(
         &herdr,
@@ -1021,7 +1041,8 @@ esac
 #[cfg(unix)]
 fn invalid_herdr_status_reports_the_read_operation_on_apply() {
     let root = setup_root();
-    let mut command = env(root.path(), &["claude"]);
+    let (executable, _) = install_herdr_fixture(&root.path().join("package"));
+    let mut command = setup_env(Command::new(&executable), root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
     fs::write(
         &herdr,
@@ -1139,19 +1160,8 @@ fn narrow_review_shows_controls_and_scrolls_to_settings_in_both_languages() {
 fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state() {
     let root = setup_root();
     let root_path = root.path();
-    let installed = |version: &str| {
-        let package = root_path.join("Cellar/azami").join(version);
-        let executable = package.join("bin/azami");
-        fs::create_dir_all(executable.parent().unwrap()).unwrap();
-        let compiled = env!("CARGO_BIN_EXE_azami");
-        if fs::hard_link(compiled, &executable).is_err() {
-            fs::copy(compiled, &executable).unwrap();
-        }
-        let manifest = package.join("share/azami/herdr/herdr-plugin.toml");
-        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-        fs::write(&manifest, "id = 'azami'\n").unwrap();
-        (executable, manifest.canonicalize().unwrap())
-    };
+    let installed =
+        |version: &str| install_herdr_fixture(&root_path.join("Cellar/azami").join(version));
     let (_, old_manifest) = installed("0.0.3");
     let (current, current_manifest) = installed("0.0.4");
     fs::remove_file(&old_manifest).unwrap();
