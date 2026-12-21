@@ -464,22 +464,26 @@ async fn recv<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
-async fn send<T: Serialize>(
-    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
-    value: &T,
-) -> io::Result<()> {
+fn encode_frame(value: &impl Serialize) -> io::Result<([u8; 4], Vec<u8>)> {
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     if bytes.len() > FRAME_LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    stream
-        .write_u32(u32::try_from(bytes.len()).map_err(io::Error::other)?)
-        .await?;
+    let size = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    Ok((size.to_be_bytes(), bytes))
+}
+
+async fn send<T: Serialize>(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    value: &T,
+) -> io::Result<()> {
+    let (size, bytes) = encode_frame(value)?;
+    stream.write_all(&size).await?;
     stream.write_all(&bytes).await
 }
 
 struct Link<In> {
-    writer: OwnedWriteHalf,
+    writer: Option<OwnedWriteHalf>,
     incoming: mpsc::Receiver<In>,
     closed: watch::Receiver<bool>,
     reader: tokio::task::JoinHandle<()>,
@@ -508,7 +512,7 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
             close.send_replace(true);
         });
         Self {
-            writer,
+            writer: Some(writer),
             incoming,
             closed,
             reader,
@@ -516,10 +520,37 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
     }
 
     async fn send(&mut self, value: &impl Serialize) -> Result<(), Error> {
-        timeout(Duration::from_secs(2), send(&mut self.writer, value))
+        // A timeout or cancellation may leave a partial frame in the peer's
+        // reader. Dropping the write half makes that peer see EOF.
+        let mut writer = self.writer.take().ok_or(Error::Protocol)?;
+        timeout(Duration::from_secs(2), send(&mut writer, value))
             .await
             .map_err(|_| Error::Timeout)??;
+        self.writer = Some(writer);
         Ok(())
+    }
+
+    fn try_send_hint(&mut self, value: &ToChild) -> Result<(), Error> {
+        let Ok((size, bytes)) = encode_frame(value) else {
+            return Ok(());
+        };
+        let writer = self.writer.as_ref().ok_or(Error::Protocol)?;
+        let frame = [io::IoSlice::new(&size), io::IoSlice::new(&bytes)];
+        let error = match writer.try_write_vectored(&frame) {
+            Ok(written) if written == size.len() + bytes.len() => return Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                return Ok(());
+            }
+            Ok(_) => Error::Protocol,
+            Err(error) => error.into(),
+        };
+        self.writer = None;
+        Err(error)
     }
 
     async fn next(&mut self, limit: Duration) -> Result<In, Error> {
@@ -1821,7 +1852,7 @@ async fn serve_host(
                         && current.opened && current.committing.is_none()
                         && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
                 }) {
-                    let _ = current.link.send(&ToChild::SessionStart { target, session }).await;
+                    current.link.try_send_hint(&ToChild::SessionStart { target, session })?;
                 }
             }
         }

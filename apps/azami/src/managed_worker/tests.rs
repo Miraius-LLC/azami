@@ -14,6 +14,13 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
     let (_installs, mut requests) = mpsc::channel(1);
     let (mut initial, mut peer) = fixture.child();
     initial.protocol_version = SESSION_START_CHILD_VERSION;
+    timeout(
+        Duration::from_secs(2),
+        initial.link.writer.as_ref().unwrap().writable(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let mut child = Some(initial);
     let (sender, mut hints) = mpsc::channel(2);
     let (_seat, mut seat) = mpsc::channel(1);
@@ -36,6 +43,138 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
                 if target == "pane" && session == "session"));
         }
     }
+}
+
+#[tokio::test]
+async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
+    let fixture = Fixture::new();
+    let (_installs, mut requests) = mpsc::channel(1);
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let (send_hint, mut hints) = mpsc::channel(1);
+    let (send_seat, mut seat) = mpsc::channel(1);
+    let activation = fixture.activation();
+
+    timeout(Duration::from_secs(3), async {
+        let writer = initial.link.writer.as_ref().unwrap();
+        writer.writable().await.unwrap();
+        let mut filled = 0;
+        loop {
+            match writer.try_write(&[0; 4096]) {
+                Ok(size) if size > 0 => filled += size,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                other => panic!("could not fill the control link: {other:?}"),
+            }
+        }
+        assert!(filled > 0);
+        let mut child = Some(initial);
+        send_hint
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                target: "busy-pane".into(),
+                session: "session".into(),
+            })
+            .ok()
+            .unwrap();
+
+        let caller = async {
+            // Keep the child from reading until the host has picked up the hint.
+            drop(send_hint.reserve().await.unwrap());
+            let evidence = serde_json::from_value(serde_json::json!({
+                "generation": "old-generation", "order": 1, "prompt": "test-prompt",
+                "expires": {"secs": 1, "nanos": 0}, "prompt_expires_at_ms": 1000,
+                "source_process": [1, 1], "source_transcript": [1, 2, 3, 4],
+                "target_transcript": [5, 6, 7, 8], "source_pane": "source-pane",
+                "source_binding": "source-binding", "target_pane": "target-pane",
+                "target_binding": "target-binding", "target_session": "test-session",
+                "target_pid": 1, "target_process": 1,
+            }))
+            .unwrap();
+            send_seat
+                .send(LocalSeatRequest::Continuation(evidence))
+                .await
+                .ok()
+                .unwrap();
+            let mut padding = vec![1; filled];
+            peer.read_exact(&mut padding).await.unwrap();
+            assert!(padding.iter().all(|byte| *byte == 0));
+            assert!(matches!(
+                recv::<ToChild>(&mut peer).await.unwrap(),
+                ToChild::Continuation(evidence) if evidence.generation == "old-generation"
+            ));
+
+            let proof = serde_json::from_value(serde_json::json!({
+                "command": "test-reconnect", "generation": "old-generation",
+                "team": null, "lookup": true, "pane": "target-pane",
+                "binding": "target-binding", "native_session": "test-session",
+                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+            }))
+            .unwrap();
+            let (reply, result) = oneshot::channel();
+            send_seat
+                .send(LocalSeatRequest::Reconnect(proof, reply))
+                .await
+                .ok()
+                .unwrap();
+            let ToChild::Reconnect { attempt, .. } = recv(&mut peer).await.unwrap() else {
+                panic!("expected reconnect after continuation");
+            };
+            send(
+                &mut peer,
+                &FromChild::Reconnected {
+                    generation: "old-generation".into(),
+                    attempt,
+                    reply: ReconnectReply::NoPlacement,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result.await.unwrap(), ReconnectReply::NoPlacement));
+
+            fixture.stop.send_replace(true);
+        };
+        let (host, ()) = tokio::join!(
+            serve_host(
+                &mut requests,
+                &mut seat,
+                &mut hints,
+                &mut child,
+                &activation
+            ),
+            caller
+        );
+        host.unwrap();
+    })
+    .await
+    .expect("seat operations must survive a full hint write buffer");
+}
+
+#[tokio::test]
+async fn an_incomplete_hint_closes_the_write_half_before_the_next_frame() {
+    let (local, mut peer) = UnixStream::pair().unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(&local, 4096).unwrap();
+    let mut link = Link::<FromChild>::new(local);
+    timeout(Duration::from_secs(3), async {
+        link.writer.as_ref().unwrap().writable().await.unwrap();
+        let hint = ToChild::SessionStart {
+            target: "x".repeat(FRAME_LIMIT / 2),
+            session: "test-session".into(),
+        };
+        let (header, body) = encode_frame(&hint).unwrap();
+        assert!(link.try_send_hint(&hint).is_err());
+        assert!(link.send(&ToChild::Stop).await.is_err());
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).await.unwrap();
+        assert!(received.len() > header.len());
+        assert!(received.len() < header.len() + body.len());
+        assert_eq!(&received[..header.len()], &header);
+        assert_eq!(
+            &received[header.len()..],
+            &body[..received.len() - header.len()]
+        );
+    })
+    .await
+    .expect("a truncated hint must end with EOF");
 }
 
 #[tokio::test]
