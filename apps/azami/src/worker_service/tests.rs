@@ -496,6 +496,7 @@ while :; do /bin/sleep 1; done
     assert!(first.loaded);
     assert_eq!(first.pid, Some(first_pid));
     assert_eq!(first.selected_build.as_deref(), Some("azami 0.0.3-dev"));
+    assert_eq!(first.running_build.unwrap().version, "0.0.3-dev");
     start(&paths, &manager).await.unwrap();
     assert_eq!(
         manager.inspect(&paths).unwrap().unwrap().pid,
@@ -511,6 +512,9 @@ while :; do /bin/sleep 1; done
     restart(&paths, &manager).await.unwrap();
     let restarted_pid = running("0.0.3-dev-new").await;
     assert_ne!(restarted_pid, first_pid);
+    let restarted = status(&paths, &manager).await.unwrap();
+    assert_eq!(restarted.pid, Some(restarted_pid));
+    assert_eq!(restarted.running_build.unwrap().version, "0.0.3-dev-new");
     uninstall(&paths, &manager).await.unwrap();
     assert!(manager.inspect(&paths).unwrap().is_none());
     assert!(paths.log("stderr").exists());
