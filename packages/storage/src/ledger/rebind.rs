@@ -26,6 +26,7 @@ pub struct RebindPreviewSeat {
     pub team_name: Option<String>,
     pub member_id: String,
     pub pane_id: String,
+    pub session_id: String,
     pub window_id: Option<String>,
 }
 
@@ -201,7 +202,7 @@ impl Storage {
         owner: Option<&str>,
     ) -> Result<Vec<RebindPreviewSeat>, LedgerError> {
         const SQL: &str =
-            "SELECT s.team_id, n.name AS team_name, s.member_id, s.pane_id, s.window_id
+            "SELECT s.team_id, n.name AS team_name, s.member_id, s.pane_id, s.session_id, s.window_id
              FROM azami_delivery_seats s LEFT JOIN azami_active_team_names n ON n.run_id = s.team_id
              WHERE s.node_id = $1 AND (s.team_id = $2 OR n.operator_id = $3 OR n.run_id IS NULL)
              ORDER BY s.team_id, s.member_id";

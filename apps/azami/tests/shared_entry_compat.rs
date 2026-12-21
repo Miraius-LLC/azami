@@ -1390,17 +1390,34 @@ fn start_fake_herdr_with_reviewer_and_process(
                         } else {
                             serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":review})
                         };
+                        let rebind_fixture = review_session == "review-replacement";
+                        let review_workspace = if rebind_fixture {
+                            "reused-workspace"
+                        } else {
+                            "team-workspace"
+                        };
+                        let successor_session = if rebind_fixture {
+                            "replacement-successor-session"
+                        } else {
+                            "successor-session"
+                        };
                         let mut panes = vec![
                             serde_json::json!({"pane_id":PANE,"terminal_id":terminal_ids.then_some("terminal-leader"),"workspace_id":"team-workspace","agent_session":(!leader.is_empty()).then(|| serde_json::json!({"source":session_source,"agent":agent,"kind":"id","value":leader}))}),
-                            serde_json::json!({"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"workspace_id":"team-workspace","label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity}),
-                            serde_json::json!({"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"workspace_id":"other-workspace","label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"successor-session"}}),
+                            serde_json::json!({"pane_id":REVIEW_PANE,"terminal_id":terminal_ids.then_some("terminal-reviewer"),"workspace_id":review_workspace,"label":(review_session != REVIEW_SESSION).then_some("duplicate"),"agent_session":review_identity}),
+                            serde_json::json!({"pane_id":SUCCESSOR_PANE,"terminal_id":terminal_ids.then_some("terminal-successor"),"workspace_id":"other-workspace","label":if review_session != REVIEW_SESSION {"duplicate"} else {"successor"},"agent_session":{"source":session_source,"agent":agent,"kind":"id","value":successor_session}}),
                         ];
-                        if review_session == "review-replacement" {
+                        if rebind_fixture {
                             panes.push(serde_json::json!({
                                 "pane_id":"zz-team-workspace",
                                 "terminal_id":"terminal-team-workspace",
                                 "workspace_id":"team-workspace",
                                 "agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"same-workspace-session"}
+                            }));
+                            panes.push(serde_json::json!({
+                                "pane_id":"aa-reused-workspace",
+                                "terminal_id":"terminal-reused-workspace",
+                                "workspace_id":"reused-workspace",
+                                "agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"reused-workspace-session"}
                             }));
                         }
                         serde_json::json!({"type":"session_snapshot","snapshot":{"panes":panes}})
@@ -7566,6 +7583,45 @@ async fn check_member_rebind(database: Option<&str>) {
         .await;
     assert_eq!(denied.0.code(), Some(6));
 
+    let legacy_successor = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|view| view.pane.pane_id == SUCCESSOR_PANE)
+        .unwrap();
+    assert!(legacy_successor.pane.window_id.is_none());
+    let legacy_team = operator
+        .start_run(StartRunRequest {
+            team_name: "legacy-shared-target".into(),
+            command_id: "legacy-shared-target".into(),
+            formation_toml:
+                "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                    .into(),
+            initial_seats: vec![SeatAdd {
+                role_id: "lead".into(),
+                member_id: "legacy-leader".into(),
+                target: SeatTarget {
+                    node_id: legacy_successor.node_id.clone(),
+                    pane_id: SUCCESSOR_PANE.into(),
+                    session_id: legacy_successor.pane.session.session_id.clone(),
+                    binding_revision: legacy_successor.binding_revision.unwrap(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let legacy_seats = storage
+        .direct_seats_for_team(&azami_formation::RunId(legacy_team.run_id))
+        .await
+        .unwrap();
+    assert!(legacy_seats["legacy-leader"].2.is_none());
+
     stop(&mut worker).await;
     herdr.abort();
     let _ = herdr.await;
@@ -7600,6 +7656,10 @@ async fn check_member_rebind(database: Option<&str>) {
         .iter()
         .find(|view| view.pane.pane_id == SUCCESSOR_PANE)
         .unwrap();
+    assert_ne!(
+        successor.pane.session.session_id,
+        legacy_successor.pane.session.session_id
+    );
     let successor_window = successor
         .pane
         .window_id
@@ -7634,7 +7694,19 @@ async fn check_member_rebind(database: Option<&str>) {
             .iter()
             .map(|row| row["target_id"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        [REVIEW_PANE, "zz-team-workspace", SUCCESSOR_PANE],
+        [
+            REVIEW_PANE,
+            "zz-team-workspace",
+            "aa-reused-workspace",
+            SUCCESSOR_PANE
+        ],
+    );
+    assert_eq!(
+        candidates
+            .iter()
+            .find(|row| row["target_id"] == SUCCESSOR_PANE)
+            .unwrap()["other_team_seats"],
+        serde_json::json!([]),
     );
     assert_eq!(
         candidates

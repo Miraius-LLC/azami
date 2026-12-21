@@ -138,11 +138,11 @@ NOT acknowledge a successor or authorize another submission.
 
 ### Requirement: Rank verified replacement candidates by context
 
-The preview SHALL order candidates by previous window or exact Role label,
-then by observed workspace of a current seat in the selected Team on that
-Node, then by remaining candidates. It SHALL identify current seats of
-other active same-owner Teams in each candidate window. Ranking and
-annotations SHALL affect only the preview.
+The preview SHALL rank the verified previous window first, then an exact
+Role label or the previous target when no window is stored, then same-Team
+workspaces and remaining candidates. Workspace grouping and other same-owner
+Team seat annotations SHALL require the recorded window, or a matching
+target and session for older seats. This context affects only the preview.
 
 #### Scenario: Another Team has a seat in a verified replacement window
 
@@ -154,3 +154,8 @@ annotations SHALL affect only the preview.
 
 - **WHEN** a candidate neither matches the previous window or Role label nor has a workspace observed for the selected Team
 - **THEN** the preview shows it with the remaining candidates
+
+#### Scenario: A legacy target now belongs to another session
+
+- **WHEN** a seat recorded only a target and session, and the host reports that target with a different session
+- **THEN** that seat does not establish a Team workspace or appear as a current occupant of the new window

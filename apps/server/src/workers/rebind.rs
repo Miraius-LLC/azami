@@ -10,7 +10,8 @@ use azami_protocol::azami::v1::{
 use azami_protocol::owned_session::ExternalSession;
 use azami_storage::RebindDelivery;
 use azami_storage::{
-    LedgerError, MemberRebind, RebindAuthority, RebindOutcome, RebindReferenceTarget,
+    LedgerError, MemberRebind, RebindAuthority, RebindOutcome, RebindPreviewSeat,
+    RebindReferenceTarget,
 };
 use connectrpc::ConnectError;
 use hmac::{Hmac, KeyInit, Mac};
@@ -31,31 +32,40 @@ struct Target {
     revision: String,
 }
 
-fn matches_window(pane: &ObservedPane, target: &str, window: Option<&str>) -> bool {
-    match window {
-        Some(window) => pane.window_id.as_deref() == Some(window),
-        None => pane.pane_id == target,
+fn seat_matches_observation(
+    seat: &RebindPreviewSeat,
+    target: &str,
+    session: Option<&str>,
+    window: Option<&str>,
+) -> bool {
+    match seat.window_id.as_deref() {
+        Some(seated_window) => window == Some(seated_window),
+        None => seat.pane_id == target && session == Some(seat.session_id.as_str()),
     }
 }
 
 fn candidate_rank(
     pane: &ObservedPane,
+    verified_window: Option<&str>,
     previous_target: &str,
     previous_window: Option<&str>,
     role: &str,
     team_workspaces: &HashSet<&str>,
 ) -> u8 {
-    if matches_window(pane, previous_target, previous_window) || pane.label.as_deref() == Some(role)
-    {
+    if previous_window.is_some() && verified_window == previous_window {
         0
+    } else if (previous_window.is_none() && pane.pane_id == previous_target)
+        || pane.label.as_deref() == Some(role)
+    {
+        1
     } else if pane
         .workspace_id
         .as_deref()
         .is_some_and(|workspace| team_workspaces.contains(workspace))
     {
-        1
-    } else {
         2
+    } else {
+        3
     }
 }
 
@@ -67,11 +77,11 @@ fn rebind_candidate_rank_uses_window_role_and_workspace_evidence() {
             candidate_rank(
                 &ObservedPane {
                     pane_id: target.into(),
-                    window_id: window.map(str::to_owned),
                     label: label.map(str::to_owned),
                     workspace_id: workspace.map(str::to_owned),
                     ..Default::default()
                 },
+                window,
                 "old-target",
                 Some("old-window"),
                 "review",
@@ -79,13 +89,27 @@ fn rebind_candidate_rank_uses_window_role_and_workspace_evidence() {
             )
         };
     assert_eq!(rank("moved", Some("old-window"), None, None), 0);
-    assert_eq!(rank("other", None, Some("review"), Some("elsewhere")), 0);
+    assert_eq!(rank("other", None, Some("review"), Some("elsewhere")), 1);
     assert_eq!(
         rank("other", None, Some("reviewer"), Some("team-workspace")),
+        2
+    );
+    assert_eq!(rank("old-target", Some("reused-window"), None, None), 3);
+    assert_eq!(rank("other", None, None, Some("elsewhere")), 3);
+    assert_eq!(
+        candidate_rank(
+            &ObservedPane {
+                pane_id: "old-target".into(),
+                ..Default::default()
+            },
+            None,
+            "old-target",
+            None,
+            "review",
+            &workspaces,
+        ),
         1
     );
-    assert_eq!(rank("old-target", Some("reused-window"), None, None), 2);
-    assert_eq!(rank("other", None, None, Some("elsewhere")), 2);
 }
 
 impl Target {
@@ -206,9 +230,16 @@ impl WorkerTransport {
             .iter()
             .filter_map(|observation| observation.pane.as_option())
             .filter(|pane| {
-                team_seats
-                    .iter()
-                    .any(|seat| matches_window(pane, &seat.pane_id, seat.window_id.as_deref()))
+                team_seats.iter().any(|seat| {
+                    seat_matches_observation(
+                        seat,
+                        &pane.pane_id,
+                        pane.session
+                            .as_option()
+                            .map(|session| session.session_id.as_str()),
+                        pane.window_id.as_deref(),
+                    )
+                })
             })
             .filter_map(|pane| pane.workspace_id.as_deref())
             .collect();
@@ -243,9 +274,13 @@ impl WorkerTransport {
                 let other_team_seats = seats
                     .iter()
                     .filter(|seat| seat.team_id != team.0)
-                    .filter(|seat| match seat.window_id.as_deref() {
-                        Some(seated_window) => window.as_deref() == Some(seated_window),
-                        None => seat.pane_id == target.pane,
+                    .filter(|seat| {
+                        seat_matches_observation(
+                            seat,
+                            &target.pane,
+                            Some(&target.session),
+                            window.as_deref(),
+                        )
                     })
                     .map(|seat| RebindCandidateSeat {
                         team_id: seat.team_id.clone(),
@@ -257,6 +292,7 @@ impl WorkerTransport {
                 candidates.push((
                     candidate_rank(
                         pane,
+                        window.as_deref(),
                         &old.pane_id,
                         previous_window,
                         &role.0,
