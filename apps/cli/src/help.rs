@@ -78,6 +78,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
+        (Some("server"), "admin") => "cli-command-server-admin".to_owned(),
+        (Some("admin"), _) => format!("cli-command-server-admin-{name}"),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
         (Some("config"), "plugin") => "cli-command-config-plugin".to_owned(),
         (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
@@ -360,6 +362,39 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn server_admin_cancel_help_targets_enrollment_in_both_languages() {
+        for (language, enrollment, task) in [
+            (
+                Language::English,
+                "enrollment attempt",
+                "Cancel an explicit Task",
+            ),
+            (Language::Japanese, "登録の試行", "明示した Task を取り消し"),
+        ] {
+            let cli = command(language);
+            let admin = cli
+                .clone()
+                .try_get_matches_from(["azami", "server", "admin", "cancel", "--help"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                admin.contains(enrollment) && !admin.contains(task),
+                "{admin}"
+            );
+            assert!(admin.contains("<ATTEMPT_ID>"), "{admin}");
+            let task_help = cli
+                .try_get_matches_from(["azami", "task", "cancel", "--help"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                task_help.contains(task) && !task_help.contains(enrollment),
+                "{task_help}"
+            );
+        }
+    }
 
     #[test]
     fn japanese_help_explains_delivery_queries_and_plugin_actions() {
