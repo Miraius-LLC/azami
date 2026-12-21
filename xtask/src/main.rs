@@ -270,6 +270,10 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
+        "azami-storage",
+        "ledger::messages::direct::waiting_tests::waiting_delivery_large_postgres_plan",
+    ),
+    (
         "azami::shared_entry_compat",
         "stock_claude_receives_reports_once_with_a_waiting_coordinator",
     ),

@@ -3,9 +3,8 @@ date = "2026-12-21"
 topic = "storage"
 trial_kind = "diagnosis"
 title = "Diagnose the direct delivery waiting query on reconnect"
-status = "On hold"
-reason = "After ANALYZE, the first-Event subquery scanned all 93,256 Events once per Message. A two-line guard removed that work with identical ordered results."
-revisit_when = "Apply the query-only guard to the deployment branch that still uses this path and confirm the Server's reconnect tests before deployment."
+status = "Adopted"
+reason = "Adopted the Team-start CASE guard after it removed the per-Message scans and preserved ordered results on the isolated PostgreSQL 19 fixture."
 +++
 
 # Waiting direct delivery SQL on reconnect
@@ -31,6 +30,9 @@ rows and order in any diagnostic rewrite. All data is isolated copy
 created from synthetic fixture sources.
 
 ## Results
+
+All timings below come from isolated PostgreSQL 19. SQLite and everyday
+deployments were not measured.
 
 The logged statement is the unscoped Node query from
 [waiting_direct_messages_for_window](../../../packages/storage/src/ledger/messages/direct.rs).
@@ -94,8 +96,8 @@ The original and guarded queries returned byte-identical ordered
 rows for the whole Node (722) and a pane filtered with its window
 (8). The guarded mixed plan ran the lookup twice. These are
 PostgreSQL query checks on the disposable fixture. They establish
-formation of rows and ordering; the product reconnect test
-remains a step for implementing the fix.
+formation of rows and ordering. The implementation keeps small ordered
+all-column comparisons in the regular SQLite and PostgreSQL suites.
 
 The same query shape can run on an everyday Node reconnect.
 Collecting normal table statistics can choose this plan, and
@@ -107,14 +109,26 @@ selection remain unmeasured.
 
 ## Evidence and reproduction
 
+The opt-in plan regression uses a simpler seed with the same number of
+Events and asserts the returned row count and Team-start lookup loops.
+Point the URL below to a dedicated empty PostgreSQL 19 database. The test
+creates its schema and runs ANALYZE and EXPLAIN there.
+
+```sh
+AZAMI_TEST_POSTGRES_DISPOSABLE=1 \
+AZAMI_TEST_POSTGRES_WAITING_SQL_TRIAL_URL=postgres://postgres@127.0.0.1:5432/azami_waiting_sql_trial \
+  cargo nextest run --locked -p azami-storage --lib --run-ignored only \
+  -E 'test(waiting_delivery_large_postgres_plan)'
+```
+
 The query comes from the existing failure log for the writer
 history trial. Its bound Node was the synthetic fixture Node,
 the pane and window were both absent, and the two cutoffs used
 the fixture clock and the Server's 30-day Report retention rule.
 The `substr` position for `non-delivery:` was 14. The work used
-the matching PG19 fixture and release seed in
-[the earlier record](writer-history-reuse.md). The complete
-plans include buffer use, estimate and actual counts.
+the PostgreSQL 19 fixture and release seed from the earlier writer-history
+reuse trial. The restricted archive below includes those seed inputs.
+The complete plans include buffer use, estimate and actual counts.
 
 - [Exact query](waiting-delivery-sql/query.sql)
 - [Query with the guard](waiting-delivery-sql/query-with-guard.sql)

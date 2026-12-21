@@ -6,12 +6,13 @@ const FIXTURE: &str = "
     INSERT INTO azami_ledger_events (event_id, run_id, event_type, schema_version, occurred_at, transition)
     VALUES ('waiting-fixture-start', 'run:waiting-fixture', 'run_started', 1, 1, '{}');
     WITH RECURSIVE ordinal(n) AS (
-        VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < 93255
+        VALUES (1) UNION ALL SELECT n + 1 FROM ordinal WHERE n < EVENT_COUNT
     )
     INSERT INTO azami_ledger_events (event_id, run_id, event_type, schema_version, occurred_at, transition)
     SELECT 'waiting-fixture-' || n,
-           CASE WHEN n <= 722 THEN 'run:waiting-fixture' ELSE 'run:waiting-history-' || (n % 28) END,
-           CASE n WHEN 721 THEN 'assignment_reported' WHEN 722 THEN 'assignment_issued'
+           CASE WHEN n <= MESSAGE_COUNT + 2 THEN 'run:waiting-fixture' ELSE 'run:waiting-history-' || (n % 28) END,
+           CASE n WHEN MESSAGE_COUNT + 1 THEN 'assignment_reported'
+                WHEN MESSAGE_COUNT + 2 THEN 'assignment_issued'
                 ELSE 'message_recorded' END,
            1, 10, '{}'
     FROM ordinal ORDER BY n;
@@ -35,31 +36,42 @@ const FIXTURE: &str = "
 
     INSERT INTO azami_report_content (event_sequence, body, redaction_state, retention_class)
     SELECT sequence, 'Report body', 'screened', 'report' FROM azami_ledger_events
-    WHERE event_id = 'waiting-fixture-721';
+    WHERE run_id = 'run:waiting-fixture' AND event_type = 'assignment_reported';
     INSERT INTO azami_direct_deliveries (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
-    SELECT event_id, CASE WHEN event_type = 'assignment_issued' THEN 'non_delivery' ELSE 'report' END,
+    SELECT CASE WHEN event_type = 'assignment_issued' THEN 'non-delivery:task-notice:waiting-fixture'
+                ELSE event_id END,
+           CASE WHEN event_type = 'assignment_issued' THEN 'non_delivery' ELSE 'report' END,
            run_id, 'first', sequence, 'Notice body'
-    FROM azami_ledger_events WHERE event_id IN ('waiting-fixture-721', 'waiting-fixture-722');
+    FROM azami_ledger_events WHERE run_id = 'run:waiting-fixture'
+       AND event_type IN ('assignment_reported', 'assignment_issued');
 ";
 
-#[tokio::test]
-async fn sqlite_waiting_delivery_keeps_all_columns_in_order() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
-    waiting_delivery_team_start(storage, false).await;
+const TASK_NOTICE: &str = "non-delivery:task-notice:waiting-fixture";
+
+macro_rules! bind_waiting {
+    ($query:expr, $pane:expr) => {
+        $query
+            .bind("waiting-fixture-node")
+            .bind($pane)
+            .bind(20_i64)
+            .bind(None::<&str>)
+            .bind(0_i64)
+            .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).unwrap())
+            .bind(CODEX_THREAD_MISSING)
+    };
 }
 
-#[tokio::test]
-#[ignore = "requires a disposable PostgreSQL database"]
-async fn postgres_waiting_delivery_only_looks_up_reports_and_notices() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let storage = Storage::connect(&url).await.unwrap();
-    waiting_delivery_team_start(storage, true).await;
-}
-
-async fn waiting_delivery_team_start(storage: Storage, postgres: bool) {
+async fn waiting_fixture(storage: &Storage, events: u32, messages: u32) -> LedgerWriteTx {
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let mut tx = storage.begin_ledger_write().await.unwrap();
-    execute!(&mut tx, |conn| sqlx::raw_sql(FIXTURE).execute(conn)).unwrap();
+    let fixture = FIXTURE
+        .replace("EVENT_COUNT", &(events - 1).to_string())
+        .replace("MESSAGE_COUNT", &messages.to_string());
+    execute!(&mut tx, |conn| sqlx::raw_sql(sqlx::AssertSqlSafe(
+        fixture.as_str()
+    ))
+    .execute(conn))
+    .unwrap();
     execute!(&mut tx, |conn| sqlx::query(
         "INSERT INTO azami_message_bodies (sequence, body)
          SELECT sequence, $1 FROM azami_messages WHERE recipient_team = 'run:waiting-fixture'"
@@ -67,10 +79,34 @@ async fn waiting_delivery_team_start(storage: Storage, postgres: bool) {
     .bind(b"Message body".as_slice())
     .execute(conn))
     .unwrap();
-    execute!(&mut tx, |conn| sqlx::query("ANALYZE azami_ledger_events")
-        .execute(conn))
-    .unwrap();
+    tx
+}
 
+async fn waiting_rows(tx: &mut LedgerWriteTx, sql: &str, pane: Option<&str>) -> Vec<WaitingRow> {
+    query!(tx, |conn| bind_waiting!(
+        sqlx::query_as(sqlx::AssertSqlSafe(sql)),
+        pane
+    )
+    .fetch_all(conn))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn sqlite_waiting_delivery_keeps_all_columns_in_order() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    compare_waiting_rows(storage, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_waiting_delivery_keeps_all_columns_in_order() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    compare_waiting_rows(storage, true).await;
+}
+
+async fn compare_waiting_rows(storage: Storage, postgres: bool) {
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
     let sql = waiting_statement(postgres);
     let old_sql = sql
         .replace(
@@ -78,50 +114,15 @@ async fn waiting_delivery_team_start(storage: Storage, postgres: bool) {
             "",
         )
         .replace(") END AS team_start", ") AS team_start");
+    assert_ne!(sql, old_sql);
 
-    macro_rules! bind_waiting {
-        ($query:expr, $pane:expr) => {
-            $query
-                .bind("waiting-fixture-node")
-                .bind($pane)
-                .bind(20_i64)
-                .bind(None::<&str>)
-                .bind(0_i64)
-                .bind(14_i32)
-                .bind(CODEX_THREAD_MISSING)
-        };
-    }
-
-    if let LedgerConnection::Postgres(conn) = tx.connection() {
-        let explain = format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}");
-        let plan: Value = bind_waiting!(
-            sqlx::query_scalar(sqlx::AssertSqlSafe(explain)),
-            None::<&str>
-        )
-        .fetch_one(conn)
-        .await
-        .unwrap();
-        // Only the Report and the non-delivery notice need the Team's first event.
-        assert_eq!(team_start_loops(&plan[0]["Plan"]), Some(2), "{plan}");
-    }
-
-    for (pane, expected_rows) in [(None, 722), (Some("pane-1"), 362)] {
-        let rows: Vec<WaitingRow> = query!(&mut tx, |conn| bind_waiting!(
-            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())),
-            pane
-        )
-        .fetch_all(conn))
-        .unwrap();
-        let old_rows: Vec<WaitingRow> = query!(&mut tx, |conn| bind_waiting!(
-            sqlx::query_as(sqlx::AssertSqlSafe(old_sql.as_str())),
-            pane
-        )
-        .fetch_all(conn))
-        .unwrap();
+    for (pane, expected_rows) in [(None, 6), (Some("pane-1"), 4)] {
+        let rows = waiting_rows(&mut tx, &sql, pane).await;
+        let old_rows = waiting_rows(&mut tx, &old_sql, pane).await;
         assert_eq!(rows.len(), expected_rows);
         assert_eq!(rows, old_rows);
         assert_eq!(rows[rows.len() - 2].kind, "report");
-        assert_eq!(rows[rows.len() - 1].kind, "non_delivery");
+        assert_eq!(rows[rows.len() - 1].delivery_id, TASK_NOTICE);
         assert!(
             rows[..rows.len() - 2]
                 .iter()
@@ -133,7 +134,95 @@ async fn waiting_delivery_team_start(storage: Storage, postgres: bool) {
                 .all(|row| row.team_start.as_deref() == Some("{}"))
         );
     }
+    tx.0.complete(false).await.unwrap();
+}
 
+#[tokio::test]
+async fn sqlite_waiting_delivery_skips_resolved_message_notices() {
+    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    assert_waiting_notices(storage, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_waiting_delivery_skips_resolved_message_notices() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let storage = Storage::connect(&url).await.unwrap();
+    assert_waiting_notices(storage, true).await;
+}
+
+async fn assert_waiting_notices(storage: Storage, postgres: bool) {
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
+    execute!(&mut tx, |conn| sqlx::raw_sql(
+        "UPDATE azami_direct_deliveries SET state = 'handed_off'
+         WHERE delivery_id = 'delivery:waiting-fixture-1';
+         UPDATE azami_direct_deliveries SET started_ms = 12
+         WHERE delivery_id = 'delivery:waiting-fixture-2';
+         INSERT INTO azami_direct_deliveries
+             (delivery_id, kind, team_id, member_id, message_sequence, notice_body)
+         SELECT 'non-delivery:' || delivery_id, 'non_delivery', team_id, 'first',
+                message_sequence, 'Message notice'
+         FROM azami_direct_deliveries WHERE delivery_id IN (
+             'delivery:waiting-fixture-1', 'delivery:waiting-fixture-2',
+             'delivery:waiting-fixture-3'
+         );"
+    )
+    .execute(conn))
+    .unwrap();
+    let rows = waiting_rows(&mut tx, &waiting_statement(postgres), Some("pane-1")).await;
+    let notices: Vec<_> = rows
+        .iter()
+        .filter(|row| row.kind == "non_delivery")
+        .map(|row| row.delivery_id.as_str())
+        .collect();
+    assert_eq!(
+        notices,
+        ["non-delivery:delivery:waiting-fixture-3", TASK_NOTICE]
+    );
+    tx.0.complete(false).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "explicit trial on a dedicated empty PostgreSQL database"]
+async fn waiting_delivery_large_postgres_plan() {
+    use sqlx::Connection as _;
+
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_WAITING_SQL_TRIAL_URL").unwrap();
+    let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+    let empty: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM information_schema.tables
+                            WHERE table_schema NOT IN ('information_schema', 'pg_catalog'))",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(
+        empty,
+        "the waiting SQL trial requires an empty database schema"
+    );
+    connection.close().await.unwrap();
+
+    let storage = Storage::connect(&url).await.unwrap();
+    let mut tx = waiting_fixture(&storage, 93_256, 720).await;
+    let LedgerConnection::Postgres(conn) = tx.connection() else {
+        panic!("the waiting SQL trial requires PostgreSQL");
+    };
+    sqlx::query("ANALYZE azami_ledger_events")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let sql = waiting_statement(true);
+    let explain = format!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}");
+    let plan: Value = bind_waiting!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(explain)),
+        None::<&str>
+    )
+    .fetch_one(conn)
+    .await
+    .unwrap();
+    // Only the Report and the Task failure notice need the Team's first event.
+    assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(722.0));
+    assert_eq!(team_start_loops(&plan[0]["Plan"]), Some(2), "{plan}");
     tx.0.complete(false).await.unwrap();
 }
 
