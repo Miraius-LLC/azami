@@ -103,6 +103,7 @@ Raw JSON lines and inputs are adjacent to this record.
 | `fixtures/notice-gap/run.ts` at revision `6e8c8d74e` | `5856f6dcb6a50f7bed02b0bc42cab3b7d19be5114378eb89b298b9ac25ac6134` |
 | [Bun fixture with ordering control](fixtures/notice-gap/run.ts) | `a2387fca416766f003b438b83782695da73a9899216479695370ab08477a0783` |
 | [Targeted-read ordering samples](fixtures/notice-gap/targeted-read-samples.jsonl) | `ba253d5a9331f5345bfc65d6596770881300677d866cbb8a79f43fef0f675146` |
+| [First Claude session-start trial](fixtures/notice-gap/session-start-first.jsonl) | `d11f0384bdc647835782f896afc1a3c7f90d2224579f111f627eb8eda6b2b41c` |
 | [Rust probe patch](fixtures/notice-gap/plugin-probe.patch) | `f317be88d5817e820af92ac9f3ce848bfad23815a4d158cdde63bad8b34161c5` |
 
 ## Results
@@ -187,6 +188,24 @@ The
 [2026-12-05 preview](https://github.com/herdrdev/herdr/releases/tag/preview-2026-12-05-47171967debc)
 retains the [same report handler structure](https://github.com/herdrdev/herdr/blob/preview-2026-12-05-47171967debc/src/app/api/panes.rs#L1544-L1587).
 It was read as source and was not executed.
+
+### Claude session-start signals
+
+With a one-second window and seven reads at nominal offsets of
+0, 25, 75, 175, 325, 575 and 925 ms, the first matched run published all
+five hinted sessions early. Its median of 137.505 ms missed the under-100 ms
+condition. The five quiet controls took 4,939.700 ms median. The report
+withheld for 1.2 seconds was still observed 3,797.289 ms after reporting.
+The debug probe binary SHA-256 was
+`683a3836b68a59418489594dcaa845b969cfb15270e2502f6eebe882b00334ec`.
+This host was the one used for the original shell-pane measurements.
+
+For the next run, keep the one-second bound, make the first six reads
+25 ms apart, and space the final three farther apart. This moves a read
+into the 75–175 ms gap that included the report in the first run.
+Start waiting for the plugin publication concurrently with the report
+and retain the independent snapshot check. Keep the original acceptance
+threshold and repeat all eleven samples.
 
 ## Revisit conditions
 

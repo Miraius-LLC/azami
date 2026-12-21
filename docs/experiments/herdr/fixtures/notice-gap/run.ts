@@ -243,6 +243,7 @@ try {
         // Start the hook-side read before Herdr receives the report.
         if (sessionStart) await Bun.sleep(cohort === "withheld" ? 1200 : 75);
         const at = clock();
+        const publication = waitFor("GAP_OBSERVED");
         const agent = sessionStart ? "claude" : "codex";
         await cli(["pane", "report-agent-session", "--agent", agent,
           "--source", "herdr:" + agent, "--agent-session-id", id, pane]);
@@ -250,7 +251,7 @@ try {
         const wanted = panes(await request("session.snapshot"))
           .find(candidate => candidate.pane_id === pane)?.agent_session;
         if (wanted?.value !== id) throw Error("probe snapshot lacks the reported identity");
-        const observed = await waitFor("GAP_OBSERVED");
+        const observed = await publication;
         if (await observer.exited !== 0) throw Error("plugin probe failed");
         console.log(JSON.stringify({ mode, index, kind: sessionStart ? "claude-session-start" : "plugin-silent-identity",
           ...(sessionStart ? { cohort } : {}),
