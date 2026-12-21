@@ -22,6 +22,16 @@ negative case before declaring this stage complete.
 [optional host contract](../../../packages/plugin/src/worker.rs#L688-L692),
 [ADR 0018](../../../docs/adr/0018-keep-azami-independent-of-host-plugins.md).
 
+The first native observer is the Linux ordinary-terminal Claude Code
+route. While the route is verified, the Worker holds the matching PTY
+slave without reading it or acquiring a controlling terminal. The
+existing observation refresh can report a verified hangup on that
+descriptor. A lost Claude process or messaging socket can remove its
+route without producing a hangup. The Worker adds this evidence to the
+existing pane-removal report; the Server uses it only for a native
+window seen during the same continuous observation. Other native
+configurations stay disabled until they can supply equivalent evidence.
+
 Under the existing writer, recheck the current Member placement, active
 Team and unfinished Tasks. A window move or a completed rebind, vacate
 or Team end makes the old candidate ineligible. A confirmed close can
@@ -88,6 +98,12 @@ entry points to wake eligible work. An ambiguous write or a lost wake
 after COMMIT is resolved through the original identity. Suppress
 delivery-failure notices about automated notices. The supplemental
 facts add neither a separate queue nor a scan of Teams or windows.
+
+SQLite 0024 and PostgreSQL 0020 add the empty pending-fact table and
+its Team index. The addressed path keeps the existing Operator Message
+Event and payload version. Sweeping a body leaves the addressed
+Message and Delivery evidence available to Team status, so that path
+does not write supplemental rows.
 
 ## Stage 2: An unanswered Task recovery check
 

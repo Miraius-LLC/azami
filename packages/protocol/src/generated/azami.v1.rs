@@ -12122,6 +12122,10 @@ pub struct ReportObservationsRequest {
     ///
     /// Field 2: `sequence`
     pub sequence: u64,
+    /// A verified native terminal hangup. Only valid with pane_removed_id.
+    ///
+    /// Field 7: `native_window_closed`
+    pub native_window_closed: bool,
     pub report: ::core::option::Option<
         __buffa::oneof::report_observations_request::Report,
     >,
@@ -12133,6 +12137,7 @@ impl ::core::fmt::Debug for ReportObservationsRequest {
         f.debug_struct("ReportObservationsRequest")
             .field("connection_generation", &self.connection_generation)
             .field("sequence", &self.sequence)
+            .field("native_window_closed", &self.native_window_closed)
             .field("report", &self.report)
             .finish()
     }
@@ -12208,6 +12213,9 @@ impl ::buffa::Message for ReportObservationsRequest {
                 }
             }
         }
+        if self.native_window_closed {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12258,6 +12266,9 @@ impl ::buffa::Message for ReportObservationsRequest {
                     x.write_to(__cache, buf);
                 }
             }
+        }
+        if self.native_window_closed {
+            ::buffa::types::put_bool_field(7u32, self.native_window_closed, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12363,6 +12374,13 @@ impl ::buffa::Message for ReportObservationsRequest {
                     );
                 }
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.native_window_closed = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12374,6 +12392,7 @@ impl ::buffa::Message for ReportObservationsRequest {
         self.connection_generation.clear();
         self.sequence = 0u64;
         self.report = ::core::option::Option::None;
+        self.native_window_closed = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -21979,6 +21998,8 @@ pub struct ReadRunStatusResponse {
     ///
     /// Field 38: `closure_seating_revision`
     pub closure_seating_revision: ::core::option::Option<u64>,
+    /// Field 39: `window_loss_notices`
+    pub window_loss_notices: ::buffa::alloc::vec::Vec<WindowLossNotice>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -22018,6 +22039,7 @@ impl ::core::fmt::Debug for ReadRunStatusResponse {
             .field("close_ready", &self.close_ready)
             .field("close_unresolved_input", &self.close_unresolved_input)
             .field("closure_seating_revision", &self.closure_seating_revision)
+            .field("window_loss_notices", &self.window_loss_notices)
             .finish()
     }
 }
@@ -22251,6 +22273,14 @@ impl ::buffa::Message for ReadRunStatusResponse {
         if let Some(v) = self.closure_seating_revision {
             size += 2u64 + ::buffa::types::uint64_encoded_len(v) as u64;
         }
+        for v in &self.window_loss_notices {
+            let __slot = __cache.reserve();
+            let inner_size = v.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -22395,6 +22425,14 @@ impl ::buffa::Message for ReadRunStatusResponse {
         }
         if let Some(v) = self.closure_seating_revision {
             ::buffa::types::put_uint64_field(38u32, v, buf);
+        }
+        for v in &self.window_loss_notices {
+            ::buffa::types::put_len_delimited_header(
+                39u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            v.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -22685,6 +22723,18 @@ impl ::buffa::Message for ReadRunStatusResponse {
                     ::buffa::types::decode_uint64(buf)?,
                 );
             }
+            39u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let mut elem = ::core::default::Default::default();
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&elem),
+                )?;
+                ::buffa::Message::merge_length_delimited(&mut elem, buf, ctx)?;
+                self.window_loss_notices.push(elem);
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -22723,11 +22773,226 @@ impl ::buffa::Message for ReadRunStatusResponse {
         self.close_ready = ::core::option::Option::None;
         self.close_unresolved_input = ::core::option::Option::None;
         self.closure_seating_revision = ::core::option::Option::None;
+        self.window_loss_notices.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
 impl ::buffa::ExtensionSet for ReadRunStatusResponse {
     const PROTO_FQN: &'static str = "azami.v1.ReadRunStatusResponse";
+    fn unknown_fields(&self) -> &::buffa::UnknownFields {
+        &self.__buffa_unknown_fields
+    }
+    fn unknown_fields_mut(&mut self) -> &mut ::buffa::UnknownFields {
+        &mut self.__buffa_unknown_fields
+    }
+}
+/// A notice's delivery evidence or its retained pre-addressing facts.
+#[derive(Clone, PartialEq, Default)]
+pub struct WindowLossNotice {
+    /// Field 1: `notice_id`
+    pub notice_id: ::buffa::alloc::string::String,
+    /// Field 2: `state`
+    pub state: ::buffa::alloc::string::String,
+    /// Field 3: `observed_ms`
+    pub observed_ms: i64,
+    /// Field 4: `member_id`
+    pub member_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Field 5: `task_count`
+    pub task_count: ::core::option::Option<u64>,
+    /// Field 6: `task_ids`
+    pub task_ids: ::buffa::alloc::vec::Vec<::buffa::alloc::string::String>,
+    #[doc(hidden)]
+    pub __buffa_unknown_fields: ::buffa::UnknownFields,
+}
+impl ::core::fmt::Debug for WindowLossNotice {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("WindowLossNotice")
+            .field("notice_id", &self.notice_id)
+            .field("state", &self.state)
+            .field("observed_ms", &self.observed_ms)
+            .field("member_id", &self.member_id)
+            .field("task_count", &self.task_count)
+            .field("task_ids", &self.task_ids)
+            .finish()
+    }
+}
+impl WindowLossNotice {
+    /// Protobuf type URL for this message, for use with `Any::pack` and
+    /// `Any::unpack_if`.
+    ///
+    /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
+    pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WindowLossNotice";
+}
+impl WindowLossNotice {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::member_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_member_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.member_id = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::task_count`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_task_count(mut self, value: u64) -> Self {
+        self.task_count = Some(value);
+        self
+    }
+}
+::buffa::impl_default_instance!(WindowLossNotice);
+impl ::buffa::MessageName for WindowLossNotice {
+    const PACKAGE: &'static str = "azami.v1";
+    const NAME: &'static str = "WindowLossNotice";
+    const FULL_NAME: &'static str = "azami.v1.WindowLossNotice";
+    const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WindowLossNotice";
+}
+impl ::buffa::Message for WindowLossNotice {
+    /// Returns the total encoded size in bytes.
+    ///
+    /// Accumulates in `u64` (which cannot overflow for in-memory
+    /// data) and saturates to `u32` at return, so a message whose
+    /// encoded size exceeds the 2 GiB protobuf limit yields a value
+    /// above [`::buffa::MAX_MESSAGE_BYTES`] that the encode entry
+    /// points reject, never a silently wrapped size.
+    #[allow(clippy::let_and_return)]
+    fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        let mut size = 0u64;
+        if !self.notice_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.notice_id) as u64;
+        }
+        if !self.state.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.state) as u64;
+        }
+        if self.observed_ms != 0i64 {
+            size += 1u64 + ::buffa::types::int64_encoded_len(self.observed_ms) as u64;
+        }
+        if let Some(ref v) = self.member_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        if let Some(v) = self.task_count {
+            size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+        }
+        for v in &self.task_ids {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
+        size += self.__buffa_unknown_fields.encoded_len() as u64;
+        ::buffa::saturate_size(size)
+    }
+    fn write_to(
+        &self,
+        _cache: &mut ::buffa::SizeCache,
+        buf: &mut impl ::buffa::EncodeSink,
+    ) {
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        if !self.notice_id.is_empty() {
+            ::buffa::types::put_string_field(1u32, &self.notice_id, buf);
+        }
+        if !self.state.is_empty() {
+            ::buffa::types::put_string_field(2u32, &self.state, buf);
+        }
+        if self.observed_ms != 0i64 {
+            ::buffa::types::put_int64_field(3u32, self.observed_ms, buf);
+        }
+        if let Some(ref v) = self.member_id {
+            ::buffa::types::put_string_field(4u32, v, buf);
+        }
+        if let Some(v) = self.task_count {
+            ::buffa::types::put_uint64_field(5u32, v, buf);
+        }
+        for v in &self.task_ids {
+            ::buffa::types::put_string_field(6u32, v, buf);
+        }
+        self.__buffa_unknown_fields.write_to(buf);
+    }
+    fn merge_field(
+        &mut self,
+        tag: ::buffa::encoding::Tag,
+        buf: &mut impl ::buffa::bytes::Buf,
+        ctx: ::buffa::DecodeContext<'_>,
+    ) -> ::core::result::Result<(), ::buffa::DecodeError> {
+        #[allow(unused_imports)]
+        use ::buffa::bytes::Buf as _;
+        #[allow(unused_imports)]
+        use ::buffa::Enumeration as _;
+        match tag.field_number() {
+            1u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.notice_id, buf)?;
+            }
+            2u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.state, buf)?;
+            }
+            3u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.observed_ms = ::buffa::types::decode_int64(buf)?;
+            }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .member_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.task_count = ::core::option::Option::Some(
+                    ::buffa::types::decode_uint64(buf)?,
+                );
+            }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                let __elem = ::buffa::types::decode_string(buf)?;
+                ctx.register_element_memory(
+                    ::buffa::__private::element_footprint(&__elem),
+                )?;
+                self.task_ids.push(__elem);
+            }
+            _ => {
+                self.__buffa_unknown_fields
+                    .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
+            }
+        }
+        ::core::result::Result::Ok(())
+    }
+    fn clear(&mut self) {
+        self.notice_id.clear();
+        self.state.clear();
+        self.observed_ms = 0i64;
+        self.member_id = ::core::option::Option::None;
+        self.task_count = ::core::option::Option::None;
+        self.task_ids.clear();
+        self.__buffa_unknown_fields.clear();
+    }
+}
+impl ::buffa::ExtensionSet for WindowLossNotice {
+    const PROTO_FQN: &'static str = "azami.v1.WindowLossNotice";
     fn unknown_fields(&self) -> &::buffa::UnknownFields {
         &self.__buffa_unknown_fields
     }
@@ -55097,6 +55362,10 @@ pub mod __buffa {
             ///
             /// Field 2: `sequence`
             pub sequence: u64,
+            /// A verified native terminal hangup. Only valid with pane_removed_id.
+            ///
+            /// Field 7: `native_window_closed`
+            pub native_window_closed: bool,
             pub report: ::core::option::Option<
                 super::super::__buffa::view::oneof::report_observations_request::Report<
                     'a,
@@ -55155,6 +55424,15 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::Varint,
                         )?;
                         view.sequence = ::buffa::types::decode_uint64(&mut cur)?;
+                    }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.native_window_closed = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
                     }
                     3u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -55291,6 +55569,7 @@ pub mod __buffa {
                 ::core::result::Result::Ok(super::super::ReportObservationsRequest {
                     connection_generation: self.connection_generation.to_string(),
                     sequence: self.sequence,
+                    native_window_closed: self.native_window_closed,
                     report: match self.report.as_ref() {
                         ::core::option::Option::Some(v) => {
                             ::core::option::Option::Some(
@@ -55399,6 +55678,9 @@ pub mod __buffa {
                         }
                     }
                 }
+                if self.native_window_closed {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -55458,6 +55740,9 @@ pub mod __buffa {
                             x.write_to(__cache, buf);
                         }
                     }
+                }
+                if self.native_window_closed {
+                    ::buffa::types::put_bool_field(7u32, self.native_window_closed, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -55570,6 +55855,13 @@ pub mod __buffa {
             #[must_use]
             pub fn sequence(&self) -> u64 {
                 self.0.reborrow().sequence
+            }
+            /// A verified native terminal hangup. Only valid with pane_removed_id.
+            ///
+            /// Field 7: `native_window_closed`
+            #[must_use]
+            pub fn native_window_closed(&self) -> bool {
+                self.0.reborrow().native_window_closed
             }
             /// Oneof `report`.
             #[must_use]
@@ -74466,6 +74758,11 @@ pub mod __buffa {
             ///
             /// Field 38: `closure_seating_revision`
             pub closure_seating_revision: ::core::option::Option<u64>,
+            /// Field 39: `window_loss_notices`
+            pub window_loss_notices: ::buffa::RepeatedView<
+                'a,
+                super::super::__buffa::view::WindowLossNoticeView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadRunStatusResponseView<'a> {
@@ -74891,6 +75188,26 @@ pub mod __buffa {
                         )?;
                         view.vacant_role_ids.push(__elem);
                     }
+                    39u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::core::mem::size_of::<
+                                super::super::__buffa::view::WindowLossNoticeView,
+                            >(),
+                        )?;
+                        view.window_loss_notices
+                            .push(
+                                <super::super::__buffa::view::WindowLossNoticeView as ::buffa::MessageView>::decode_view_ctx(
+                                    sub,
+                                    __sub_ctx,
+                                )?,
+                            );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -75032,6 +75349,11 @@ pub mod __buffa {
                         .close_unresolved_input
                         .map(|s| s.to_string()),
                     closure_seating_revision: self.closure_seating_revision,
+                    window_loss_notices: self
+                        .window_loss_notices
+                        .iter()
+                        .map(|v| v.to_owned_from_source(__buffa_src))
+                        .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -75224,6 +75546,14 @@ pub mod __buffa {
                 if let Some(v) = self.closure_seating_revision {
                     size += 2u64 + ::buffa::types::uint64_encoded_len(v) as u64;
                 }
+                for v in &self.window_loss_notices {
+                    let __slot = __cache.reserve();
+                    let inner_size = v.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -75397,6 +75727,14 @@ pub mod __buffa {
                 }
                 if let Some(v) = self.closure_seating_revision {
                     ::buffa::types::put_uint64_field(38u32, v, buf);
+                }
+                for v in &self.window_loss_notices {
+                    ::buffa::types::put_len_delimited_header(
+                        39u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    v.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -75688,6 +76026,16 @@ pub mod __buffa {
             pub fn closure_seating_revision(&self) -> ::core::option::Option<u64> {
                 self.0.reborrow().closure_seating_revision
             }
+            /// Field 39: `window_loss_notices`
+            #[must_use]
+            pub fn window_loss_notices(
+                &self,
+            ) -> &::buffa::RepeatedView<
+                '_,
+                super::super::__buffa::view::WindowLossNoticeView<'_>,
+            > {
+                &self.0.reborrow().window_loss_notices
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<ReadRunStatusResponseView<'static>>,
@@ -75714,6 +76062,354 @@ pub mod __buffa {
         impl ::buffa::HasMessageView for super::super::ReadRunStatusResponse {
             type View<'a> = ReadRunStatusResponseView<'a>;
             type ViewHandle = ReadRunStatusResponseOwnedView;
+        }
+        /// A notice's delivery evidence or its retained pre-addressing facts.
+        #[derive(Clone, Debug, Default)]
+        pub struct WindowLossNoticeView<'a> {
+            /// Field 1: `notice_id`
+            pub notice_id: &'a str,
+            /// Field 2: `state`
+            pub state: &'a str,
+            /// Field 3: `observed_ms`
+            pub observed_ms: i64,
+            /// Field 4: `member_id`
+            pub member_id: ::core::option::Option<&'a str>,
+            /// Field 5: `task_count`
+            pub task_count: ::core::option::Option<u64>,
+            /// Field 6: `task_ids`
+            pub task_ids: ::buffa::RepeatedView<'a, &'a str>,
+            pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
+        }
+        impl<'a> ::buffa::MessageView<'a> for WindowLossNoticeView<'a> {
+            type Owned = super::super::WindowLossNotice;
+            fn decode_view(
+                buf: &'a [u8],
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                let __limit = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_UNKNOWN_FIELD_LIMIT,
+                );
+                let __elem = ::core::cell::Cell::new(
+                    ::buffa::DEFAULT_ELEMENT_MEMORY_LIMIT,
+                );
+                <Self as ::buffa::MessageView>::decode_view_ctx(
+                    buf,
+                    ::buffa::DecodeContext::new(::buffa::RECURSION_LIMIT, &__limit)
+                        .with_element_memory(&__elem),
+                )
+            }
+            fn decode_view_with_ctx(
+                buf: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                <Self as ::buffa::MessageView>::decode_view_ctx(buf, ctx)
+            }
+            #[inline]
+            fn merge_view_field(
+                &mut self,
+                tag: ::buffa::encoding::Tag,
+                cur: &'a [u8],
+                before_tag: &'a [u8],
+                ctx: ::buffa::DecodeContext<'_>,
+            ) -> ::core::result::Result<&'a [u8], ::buffa::DecodeError> {
+                let _ = ctx;
+                #[allow(unused_variables)]
+                let view = self;
+                let mut cur = cur;
+                match tag.field_number() {
+                    1u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.notice_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    2u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.state = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    3u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.observed_ms = ::buffa::types::decode_int64(&mut cur)?;
+                    }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.member_id = Some(::buffa::types::borrow_str(&mut cur)?);
+                    }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.task_count = Some(::buffa::types::decode_uint64(&mut cur)?);
+                    }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __elem = ::buffa::types::borrow_str(&mut cur)?;
+                        ctx.register_element_memory(
+                            ::buffa::__private::element_footprint(&__elem),
+                        )?;
+                        view.task_ids.push(__elem);
+                    }
+                    _ => {
+                        ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
+                        let span_len = before_tag.len() - cur.len();
+                        view.__buffa_unknown_fields
+                            .push_record(before_tag, span_len, ctx)?;
+                    }
+                }
+                ::core::result::Result::Ok(cur)
+            }
+            fn to_owned_message(
+                &self,
+            ) -> ::core::result::Result<
+                super::super::WindowLossNotice,
+                ::buffa::DecodeError,
+            > {
+                self.to_owned_from_source(None)
+            }
+            #[allow(clippy::useless_conversion, clippy::needless_update)]
+            fn to_owned_from_source(
+                &self,
+                __buffa_src: ::core::option::Option<&::buffa::bytes::Bytes>,
+            ) -> ::core::result::Result<
+                super::super::WindowLossNotice,
+                ::buffa::DecodeError,
+            > {
+                #[allow(unused_imports)]
+                use ::buffa::alloc::string::ToString as _;
+                let _ = __buffa_src;
+                ::core::result::Result::Ok(super::super::WindowLossNotice {
+                    notice_id: self.notice_id.to_string(),
+                    state: self.state.to_string(),
+                    observed_ms: self.observed_ms,
+                    member_id: self.member_id.map(|s| s.to_string()),
+                    task_count: self.task_count,
+                    task_ids: self.task_ids.iter().map(|s| s.to_string()).collect(),
+                    __buffa_unknown_fields: self
+                        .__buffa_unknown_fields
+                        .to_owned()?
+                        .into(),
+                    ..::core::default::Default::default()
+                })
+            }
+        }
+        impl<'a> ::buffa::ViewEncode<'a> for WindowLossNoticeView<'a> {
+            #[allow(clippy::needless_borrow, clippy::let_and_return)]
+            fn compute_size(&self, _cache: &mut ::buffa::SizeCache) -> u32 {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                let mut size = 0u64;
+                if !self.notice_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.notice_id) as u64;
+                }
+                if !self.state.is_empty() {
+                    size
+                        += 1u64 + ::buffa::types::string_encoded_len(&self.state) as u64;
+                }
+                if self.observed_ms != 0i64 {
+                    size
+                        += 1u64
+                            + ::buffa::types::int64_encoded_len(self.observed_ms) as u64;
+                }
+                if let Some(ref v) = self.member_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                if let Some(v) = self.task_count {
+                    size += 1u64 + ::buffa::types::uint64_encoded_len(v) as u64;
+                }
+                for v in &self.task_ids {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
+                size += self.__buffa_unknown_fields.encoded_len() as u64;
+                ::buffa::saturate_size(size)
+            }
+            #[allow(clippy::needless_borrow)]
+            fn write_to(
+                &self,
+                _cache: &mut ::buffa::SizeCache,
+                buf: &mut impl ::buffa::EncodeSink,
+            ) {
+                #[allow(unused_imports)]
+                use ::buffa::Enumeration as _;
+                if !self.notice_id.is_empty() {
+                    ::buffa::types::put_string_field(1u32, &self.notice_id, buf);
+                }
+                if !self.state.is_empty() {
+                    ::buffa::types::put_string_field(2u32, &self.state, buf);
+                }
+                if self.observed_ms != 0i64 {
+                    ::buffa::types::put_int64_field(3u32, self.observed_ms, buf);
+                }
+                if let Some(ref v) = self.member_id {
+                    ::buffa::types::put_string_field(4u32, v, buf);
+                }
+                if let Some(v) = self.task_count {
+                    ::buffa::types::put_uint64_field(5u32, v, buf);
+                }
+                for v in &self.task_ids {
+                    ::buffa::types::put_string_field(6u32, v, buf);
+                }
+                self.__buffa_unknown_fields.write_to(buf);
+            }
+        }
+        impl<'a> ::buffa::MessageName for WindowLossNoticeView<'a> {
+            const PACKAGE: &'static str = "azami.v1";
+            const NAME: &'static str = "WindowLossNotice";
+            const FULL_NAME: &'static str = "azami.v1.WindowLossNotice";
+            const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.WindowLossNotice";
+        }
+        ::buffa::impl_default_view_instance!(WindowLossNoticeView);
+        ::buffa::impl_view_reborrow!(WindowLossNoticeView);
+        /** Self-contained, `'static` owned view of a `WindowLossNotice` message.
+
+ Wraps [`::buffa::OwnedView`]`<`[`WindowLossNoticeView`]`<'static>>`: the decoded view and the [`::buffa::bytes::Bytes`] buffer it borrows from travel together, so the handle is `'static` and `Send + Sync` — suitable for async handlers, spawned tasks, and anywhere a `'static` bound is required.
+
+ Field accessors return borrows tied to `&self`. Use [`Self::view`] to get the full [`WindowLossNoticeView`] when you need struct patterns, iteration helpers, or to pass the view to lifetime-parameterised code.*/
+        #[derive(Clone, Debug)]
+        pub struct WindowLossNoticeOwnedView(
+            ::buffa::OwnedView<WindowLossNoticeView<'static>>,
+        );
+        impl WindowLossNoticeOwnedView {
+            /// Decode an owned view from a [`::buffa::bytes::Bytes`] buffer.
+            ///
+            /// The view borrows directly from the buffer's data; the buffer is
+            /// retained inside the returned handle.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer contains invalid
+            /// protobuf data.
+            pub fn decode(
+                bytes: ::buffa::bytes::Bytes,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WindowLossNoticeOwnedView(::buffa::OwnedView::decode(bytes)?),
+                )
+            }
+            /// Decode with custom [`::buffa::DecodeOptions`] (recursion limit,
+            /// max message size).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError`] if the buffer is invalid or
+            /// exceeds the configured limits.
+            pub fn decode_with_options(
+                bytes: ::buffa::bytes::Bytes,
+                opts: &::buffa::DecodeOptions,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WindowLossNoticeOwnedView(
+                        ::buffa::OwnedView::decode_with_options(bytes, opts)?,
+                    ),
+                )
+            }
+            /// Build from an owned message via an encode → decode round-trip.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`::buffa::DecodeError::MessageTooLarge`] if the
+            /// message's encoded size exceeds the 2 GiB protobuf limit, or
+            /// another [`::buffa::DecodeError`] if the re-encoded bytes are
+            /// somehow invalid (should not happen for well-formed messages).
+            pub fn from_owned(
+                msg: &super::super::WindowLossNotice,
+            ) -> ::core::result::Result<Self, ::buffa::DecodeError> {
+                ::core::result::Result::Ok(
+                    WindowLossNoticeOwnedView(::buffa::OwnedView::from_owned(msg)?),
+                )
+            }
+            /// Borrow the full [`WindowLossNoticeView`] with its lifetime tied to `&self`.
+            #[must_use]
+            pub fn view(&self) -> &WindowLossNoticeView<'_> {
+                self.0.reborrow()
+            }
+            /// Convert to the owned message type.
+            ///
+            /// Infallible: this type's constructors wire-decode their
+            /// buffer, and a view produced by wire decoding always
+            /// converts. Delegates to [`::buffa::OwnedView::to_owned_message`],
+            /// whose contract also governs handles converted from a raw
+            /// [`::buffa::OwnedView`].
+            #[must_use]
+            pub fn to_owned_message(&self) -> super::super::WindowLossNotice {
+                self.0.to_owned_message()
+            }
+            /// The underlying bytes buffer.
+            #[must_use]
+            pub fn bytes(&self) -> &::buffa::bytes::Bytes {
+                self.0.bytes()
+            }
+            /// Consume the handle, returning the underlying bytes buffer.
+            #[must_use]
+            pub fn into_bytes(self) -> ::buffa::bytes::Bytes {
+                self.0.into_bytes()
+            }
+            /// Field 1: `notice_id`
+            #[must_use]
+            pub fn notice_id(&self) -> &'_ str {
+                self.0.reborrow().notice_id
+            }
+            /// Field 2: `state`
+            #[must_use]
+            pub fn state(&self) -> &'_ str {
+                self.0.reborrow().state
+            }
+            /// Field 3: `observed_ms`
+            #[must_use]
+            pub fn observed_ms(&self) -> i64 {
+                self.0.reborrow().observed_ms
+            }
+            /// Field 4: `member_id`
+            #[must_use]
+            pub fn member_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().member_id
+            }
+            /// Field 5: `task_count`
+            #[must_use]
+            pub fn task_count(&self) -> ::core::option::Option<u64> {
+                self.0.reborrow().task_count
+            }
+            /// Field 6: `task_ids`
+            #[must_use]
+            pub fn task_ids(&self) -> &::buffa::RepeatedView<'_, &'_ str> {
+                &self.0.reborrow().task_ids
+            }
+        }
+        impl ::core::convert::From<::buffa::OwnedView<WindowLossNoticeView<'static>>>
+        for WindowLossNoticeOwnedView {
+            fn from(inner: ::buffa::OwnedView<WindowLossNoticeView<'static>>) -> Self {
+                WindowLossNoticeOwnedView(inner)
+            }
+        }
+        impl ::core::convert::From<WindowLossNoticeOwnedView>
+        for ::buffa::OwnedView<WindowLossNoticeView<'static>> {
+            fn from(wrapper: WindowLossNoticeOwnedView) -> Self {
+                wrapper.0
+            }
+        }
+        impl ::core::convert::AsRef<::buffa::OwnedView<WindowLossNoticeView<'static>>>
+        for WindowLossNoticeOwnedView {
+            fn as_ref(&self) -> &::buffa::OwnedView<WindowLossNoticeView<'static>> {
+                &self.0
+            }
+        }
+        impl ::buffa::HasMessageView for super::super::WindowLossNotice {
+            type View<'a> = WindowLossNoticeView<'a>;
+            type ViewHandle = WindowLossNoticeOwnedView;
         }
         /// A verified Member's recipients in the selected Team.
         #[derive(Clone, Debug, Default)]
@@ -104142,6 +104838,10 @@ pub use self::__buffa::view::ReadRunStatusRequestOwnedView;
 pub use self::__buffa::view::ReadRunStatusResponseView;
 #[doc(inline)]
 pub use self::__buffa::view::ReadRunStatusResponseOwnedView;
+#[doc(inline)]
+pub use self::__buffa::view::WindowLossNoticeView;
+#[doc(inline)]
+pub use self::__buffa::view::WindowLossNoticeOwnedView;
 #[doc(inline)]
 pub use self::__buffa::view::MessageRecipientsView;
 #[doc(inline)]

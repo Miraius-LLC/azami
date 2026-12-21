@@ -58,6 +58,7 @@ fn open_wait_history<'a>(
 /// The current state of an authorized Run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RunStatus {
+    pub window_notices: Vec<azami_storage::messages::WindowNoticeStatus>,
     pub member_overview: crate::MemberOverview,
     pub cancellation_notices: Vec<azami_formation::CancellationNoticeSummary>,
     pub delivery_recovery: Vec<azami_formation::DeliveryRecoverySummary>,
@@ -311,10 +312,20 @@ impl RunLifecycle {
         id: &RunId,
         entry: Option<MemberReadScope<'_>>,
     ) -> Result<RunStatus, ReadRunError> {
-        self.inspect_read_projection(principal, id, RunIntent::Status, entry, |run, events| {
-            self.project_status(principal, run, events)
-        })
-        .await
+        let (status, show_notices, has_coordinator) = self
+            .inspect_read_projection(principal, id, RunIntent::Status, entry, |run, events| {
+                let coordinator = &run.start_facts().definition.coordinator;
+                let show_notices = matches!(principal, RunPrincipal::Operator { .. })
+                    || (!run.is_ended() && matches!(principal, RunPrincipal::Member { role, .. } if role == coordinator));
+                Ok((
+                    self.project_status(principal, run, events)?,
+                    show_notices,
+                    run.occupant(coordinator).is_some(),
+                ))
+            })
+            .await?;
+        self.include_window_notices(status, show_notices, has_coordinator)
+            .await
     }
 
     /// Read the current Message recipient seats for a verified Member.
@@ -366,7 +377,33 @@ impl RunLifecycle {
             .load_operator_named_team(principal, name)
             .await?
             .ok_or(ReadRunError::TeamNameNotFound)?;
-        self.project_status(principal, &run, HistoryEvents::from_slice(&events))
+        let status = self.project_status(principal, &run, HistoryEvents::from_slice(&events))?;
+        let has_coordinator = run
+            .occupant(&run.start_facts().definition.coordinator)
+            .is_some();
+        self.include_window_notices(status, true, has_coordinator)
+            .await
+    }
+
+    async fn include_window_notices(
+        &self,
+        mut status: RunStatus,
+        show: bool,
+        has_coordinator: bool,
+    ) -> Result<RunStatus, ReadRunError> {
+        if show {
+            status.window_notices = self
+                .storage
+                .window_notice_status(
+                    &status.run,
+                    status.ledger_sequence,
+                    status.ended,
+                    has_coordinator,
+                )
+                .await
+                .map_err(LoadRunError::from)?;
+        }
+        Ok(status)
     }
 
     fn project_status(
@@ -457,6 +494,7 @@ impl RunLifecycle {
             _ => None,
         };
         Ok(RunStatus {
+            window_notices: Vec::new(),
             member_overview: crate::member_status::member_overview(run, events, principal),
             cancellation_notices,
             delivery_recovery: if can_see_delivery_state {

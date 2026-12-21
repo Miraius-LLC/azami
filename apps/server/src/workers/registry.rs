@@ -1827,6 +1827,9 @@ impl WorkerConnections {
                     .collect::<Result<_, _>>()?,
             ),
             Some(Report::PaneUpdated(pane)) => ObservationReport::PaneUpdated(project(*pane)?),
+            Some(Report::PaneRemovedId(id)) if request.native_window_closed => {
+                ObservationReport::NativeWindowClosed(id)
+            }
             Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
             Some(Report::ContinuityLost(lost))
                 if matches!(

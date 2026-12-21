@@ -53,6 +53,7 @@ pub enum ObservationPayload {
     Snapshot(Vec<ObservedPane>),
     PaneUpdated(Box<ObservedPane>),
     PaneRemoved(String),
+    NativeWindowClosed(String),
     ContinuityLost(ContinuityLost),
 }
 
@@ -216,6 +217,8 @@ impl ObservationReports {
             };
             on_report(&report.payload);
             let snapshot = matches!(&report.payload, ObservationPayload::Snapshot(_));
+            let native_window_closed =
+                matches!(&report.payload, ObservationPayload::NativeWindowClosed(_));
             let payload = match report.payload {
                 ObservationPayload::Snapshot(panes) => {
                     WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
@@ -224,7 +227,10 @@ impl ObservationReports {
                     }))
                 }
                 ObservationPayload::PaneUpdated(pane) => WorkerObservationReport::PaneUpdated(pane),
-                ObservationPayload::PaneRemoved(id) => WorkerObservationReport::PaneRemovedId(id),
+                ObservationPayload::PaneRemoved(id)
+                | ObservationPayload::NativeWindowClosed(id) => {
+                    WorkerObservationReport::PaneRemovedId(id)
+                }
                 ObservationPayload::ContinuityLost(reason) => {
                     let reason = match reason {
                         ContinuityLost::Disconnected => ObservationContinuityReason::Disconnected,
@@ -236,7 +242,10 @@ impl ObservationReports {
                     }))
                 }
             };
-            match worker.report_observations(report.sequence, payload).await {
+            match worker
+                .report_terminal_observation(report.sequence, payload, native_window_closed)
+                .await
+            {
                 Ok(WorkerObservationOutcome::Accepted) => {
                     if snapshot && !accepted_snapshot {
                         accepted_snapshot = true;
@@ -334,6 +343,9 @@ impl ObservationReports {
                 }
                 Ok(ObservationChange::PaneRemoved(target)) => {
                     ObservationPayload::PaneRemoved(target.0)
+                }
+                Ok(ObservationChange::NativeWindowClosed(target)) => {
+                    ObservationPayload::NativeWindowClosed(target.0)
                 }
                 Err(reason) => {
                     self.snapshot = Some(SnapshotSource::FreshSubscription);
@@ -610,6 +622,10 @@ impl MixedObservations {
                 .adapter
                 .remove(&target.0)
                 .map(|_| ObservationPayload::PaneRemoved(target.0)),
+            Some(ObservationChange::NativeWindowClosed(target)) => {
+                self.adapter.remove(&target.0);
+                Some(ObservationPayload::NativeWindowClosed(target.0))
+            }
             Some(_) => None,
         }
     }

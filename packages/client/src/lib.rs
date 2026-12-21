@@ -1329,7 +1329,18 @@ impl ConnectedWorker {
     pub async fn report_observations(
         &self,
         sequence: u64,
+        report: WorkerObservationReport,
+    ) -> Result<WorkerObservationOutcome, ClientError> {
+        self.report_terminal_observation(sequence, report, false)
+            .await
+    }
+
+    /// Report an observation, optionally carrying a verified native terminal hangup.
+    pub async fn report_terminal_observation(
+        &self,
+        sequence: u64,
         mut report: WorkerObservationReport,
+        native_window_closed: bool,
     ) -> Result<WorkerObservationOutcome, ClientError> {
         if !self.supports_observations() {
             return Err(ClientError::ProtocolIncompatible);
@@ -1342,6 +1353,7 @@ impl ConnectedWorker {
         let request = ReportObservationsRequest {
             connection_generation: self.generation.clone(),
             sequence,
+            native_window_closed,
             report: Some(report),
             ..Default::default()
         };

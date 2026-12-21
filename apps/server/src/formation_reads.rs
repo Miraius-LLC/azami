@@ -231,6 +231,19 @@ pub(super) async fn read_status_with_entry(
     let more = recovery.len() > 50;
     Response::ok(ReadRunStatusResponse {
         member_overview: Some(member_overview).into(),
+        window_loss_notices: status
+            .window_notices
+            .into_iter()
+            .map(|notice| azami_protocol::azami::v1::WindowLossNotice {
+                notice_id: notice.notice_id,
+                state: notice.state,
+                observed_ms: notice.observed_ms,
+                member_id: notice.member_id,
+                task_count: notice.task_count,
+                task_ids: notice.task_ids,
+                ..Default::default()
+            })
+            .collect(),
         cancellation_notices: status
             .cancellation_notices
             .into_iter()

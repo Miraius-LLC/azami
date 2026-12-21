@@ -60,7 +60,7 @@ fn apply(
         ObservationChange::PaneUpdated(pane) => {
             panes.insert(pane.target.clone(), Pane::read(pane, source));
         }
-        ObservationChange::PaneRemoved(target) => {
+        ObservationChange::PaneRemoved(target) | ObservationChange::NativeWindowClosed(target) => {
             panes.remove(&target);
         }
         _ => return Err(ContinuityLost::Gap),
@@ -302,7 +302,13 @@ impl ObservationUpdates for Updates {
                     return Ok(change);
                 }
                 tokio::select! {
-                    change = self.native.next() => apply(&mut self.native_panes, change?, &*self.native)?,
+                    change = self.native.next() => {
+                        let change = change?;
+                        if let ObservationChange::NativeWindowClosed(target) = &change {
+                            self.pending.push_back(ObservationChange::NativeWindowClosed(target.clone()));
+                        }
+                        apply(&mut self.native_panes, change, &*self.native)?;
+                    }
                     panes = self.plugin.recv() => self.plugin_panes = panes.ok_or(ContinuityLost::Disconnected)?,
                 }
                 let view = self.windows.merge(&self.native_panes, &self.plugin_panes);

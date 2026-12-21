@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 mod waiting_tests;
+mod window_notices;
+pub use window_notices::{WindowNoticeStatus, WindowTaskNoticeRenderer};
 
 #[derive(sqlx::FromRow)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
@@ -440,43 +442,48 @@ pub(in crate::ledger) async fn retarget_coordinator_deliveries(
         return Err(LedgerError::InvalidEvent);
     };
     let cutoff = crate::ledger::report_content::retention_cutoff().ok_or(LedgerError::Write)?;
-    // Keep the digest reserved so a late hook cannot match a fresh offer,
-    // even if the Team returns to an earlier window.
+    let now = database_time_ms(tx).await.map_err(|_| LedgerError::Write)?;
+    const MOVABLE: &str = "d.team_id = $1 AND d.state = 'waiting' AND (
+        (d.kind = 'report' AND e.occurred_at > $2 AND EXISTS (
+            SELECT 1 FROM azami_report_content r WHERE r.event_sequence = e.sequence))
+        OR (
+            d.started_ms IS NULL AND (d.input_unknown = 2 OR
+                (d.input_unknown = 0 AND d.offer_route IS NULL AND d.outcome_ms IS NULL))
+            AND ((d.kind = 'non_delivery' AND e.event_type = 'assignment_issued' AND e.occurred_at > $2)
+                OR (d.kind = 'message' AND EXISTS (
+                    SELECT 1 FROM azami_messages m WHERE m.sequence = d.message_sequence
+                      AND m.command_id LIKE 'window-task-notice:%' AND m.expires_ms > $3))))
+    )";
+    let ids = format!(
+        "SELECT d.delivery_id FROM azami_direct_deliveries d
+         JOIN azami_ledger_events e ON e.sequence = COALESCE(d.event_sequence, d.message_sequence)
+         WHERE {MOVABLE}"
+    );
+    let references = format!(
+        "UPDATE azami_delivery_references SET direct_reference = NULL
+         WHERE direct_reference IS NOT NULL AND delivery_id IN ({ids})"
+    );
     execute!(tx, |conn| {
-        sqlx::query(
-            "UPDATE azami_delivery_references SET direct_reference = NULL
-             WHERE direct_reference IS NOT NULL AND delivery_id IN (
-                 SELECT d.delivery_id FROM azami_direct_deliveries d
-                 JOIN azami_ledger_events e ON e.sequence = d.event_sequence
-                 WHERE d.team_id = $1 AND d.state = 'waiting' AND e.occurred_at > $2
-                   AND ((d.kind = 'report' AND EXISTS (SELECT 1 FROM azami_report_content r
-                         WHERE r.event_sequence = e.sequence))
-                        OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'))
-             )",
-        )
-        .bind(&run.id().0)
-        .bind(cutoff)
-        .execute(conn)
+        sqlx::query(sqlx::AssertSqlSafe(references.as_str()))
+            .bind(&run.id().0)
+            .bind(cutoff)
+            .bind(now)
+            .execute(conn)
     })
     .map_err(|_| LedgerError::Write)?;
+    let deliveries = format!(
+        "UPDATE azami_direct_deliveries
+         SET member_id = $4, offer_route = NULL, reason = NULL, outcome_ms = NULL,
+             input_unknown = 0
+         WHERE delivery_id IN ({ids})"
+    );
     execute!(tx, |conn| {
-        sqlx::query(
-            "UPDATE azami_direct_deliveries AS d
-             SET member_id = $3, offer_route = NULL, reason = NULL, outcome_ms = NULL,
-                 input_unknown = 0
-             WHERE d.team_id = $1 AND d.state = 'waiting'
-               AND EXISTS (
-                   SELECT 1 FROM azami_ledger_events e
-                   WHERE e.sequence = d.event_sequence AND e.occurred_at > $2
-                     AND ((d.kind = 'report' AND EXISTS (SELECT 1 FROM azami_report_content r
-                           WHERE r.event_sequence = e.sequence))
-                          OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'))
-               )",
-        )
-        .bind(&run.id().0)
-        .bind(cutoff)
-        .bind(&coordinator.0)
-        .execute(conn)
+        sqlx::query(sqlx::AssertSqlSafe(deliveries.as_str()))
+            .bind(&run.id().0)
+            .bind(cutoff)
+            .bind(now)
+            .bind(&coordinator.0)
+            .execute(conn)
     })
     .map_err(|_| LedgerError::Write)?;
     Ok(())
@@ -603,122 +610,6 @@ impl Storage {
         Ok(windows.into_iter().collect())
     }
 
-    /// Record notices for open work at a seated window confirmed absent by its Worker.
-    ///
-    /// # Errors
-    /// Returns a storage or Message validation error if recording fails.
-    pub async fn record_window_task_notices<G: Send>(
-        &self,
-        node: &str,
-        window: &str,
-        confirm_absent: impl Future<Output = Option<G>> + Send,
-        render: impl Fn(Option<&str>, &RunId, &MemberId, &[&azami_formation::TaskId]) -> Option<String>
-        + Send,
-    ) -> Result<Vec<MessageEndpoint>, MessageError> {
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let mut observation = None;
-        let result = async {
-            let seats = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, String, String)>(
-                    "SELECT team_id, member_id, placement_event_id FROM azami_delivery_seats
-                     WHERE node_id = $1 AND window_id = $2",
-                )
-                .bind(node)
-                .bind(window)
-                .fetch_all(conn)
-            })?;
-            if seats.is_empty() {
-                return Ok(Vec::new());
-            }
-            observation = confirm_absent.await;
-            if observation.is_none() {
-                return Ok(Vec::new());
-            }
-            let mut recipients = Vec::new();
-            for (team, member, placement) in seats {
-                let team = RunId(team);
-                let member = MemberId(member);
-                let Some((run, _)) = load_team(&mut tx.0, &team).await? else {
-                    continue;
-                };
-                let tasks = run.open_tasks_for(&member);
-                let (Some(owner), Some(coordinator)) = (
-                    run.operator_id(),
-                    run.occupant(&run.start_facts().definition.coordinator),
-                ) else {
-                    continue;
-                };
-                if run.is_ended() || tasks.is_empty() || run.seat_binding(coordinator).is_none() {
-                    continue;
-                }
-
-                let mut digest = Sha256::new();
-                for part in [&team.0, &member.0, &placement, window] {
-                    digest.update((part.len() as u64).to_be_bytes());
-                    digest.update(part.as_bytes());
-                }
-                let command = format!("window-task-notice:{}", hex::encode(digest.finalize()));
-                if recorded_range(tx.connection(), &command).await?.is_some() {
-                    continue;
-                }
-                let Some(body) = render(run.communication_tag(), &team, &member, &tasks) else {
-                    continue;
-                };
-                if let Err(error) = validate_message_body(body.as_bytes()) {
-                    tracing::warn!(%error, "Could not render a window loss notice");
-                    continue;
-                }
-                let now = database_time_ms(&mut tx).await?;
-                let recipient = MessageEndpoint {
-                    team,
-                    member: coordinator.clone(),
-                };
-                let event = NewLedgerEvent {
-                    event_id: message_id(&command),
-                    occurred_at: now,
-                    source_at: None,
-                    actor: LedgerActor::default(),
-                    node_id: None,
-                    command_id: Some(command.clone()),
-                    causation_id: None,
-                    event: RunEvent {
-                        run: recipient.team.clone(),
-                        transition: RunTransition::RecordOperatorMessage {
-                            operator_id: owner.into(),
-                        },
-                    },
-                };
-                let actor = SeatingActor::Operator {
-                    operator_id: owner.into(),
-                };
-                let sequence = record_message(
-                    &mut tx,
-                    &event,
-                    Some(&actor),
-                    MessageRecord {
-                        command: &command,
-                        now,
-                        sender: SenderColumns {
-                            team: "",
-                            member: "",
-                            operator: Some(owner),
-                        },
-                        recipient: &recipient,
-                        encoded: "{}",
-                        body: body.as_bytes(),
-                        announcement: 0,
-                    },
-                )
-                .await?;
-                register(&mut tx, sequence, &command, &recipient).await?;
-                recipients.push(recipient);
-            }
-            Ok(recipients)
-        }
-        .await;
-        finish(tx, result, true).await
-    }
-
     /// Read current placements for withdrawing stale direct offers after seating changes.
     ///
     /// # Errors
@@ -756,25 +647,54 @@ impl Storage {
         let mut read = self.begin_ledger_read().await?;
         let cutoff =
             crate::ledger::report_content::retention_cutoff().ok_or(MessageError::Storage)?;
-        let result = query!(&mut read, |conn| {
-            sqlx::query_as::<_, (String, String, bool)>(
-                "SELECT d.delivery_id, d.member_id, d.offer_route IS NOT NULL
-                 FROM azami_direct_deliveries d
-                 JOIN azami_ledger_events e ON e.sequence = d.event_sequence
-                 WHERE d.team_id = $1 AND d.state = 'waiting' AND e.occurred_at > $2
-                   AND ((d.kind = 'report' AND EXISTS (SELECT 1 FROM azami_report_content r
-                         WHERE r.event_sequence = e.sequence))
-                        OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'))",
-            )
-            .bind(&team.0)
-            .bind(cutoff)
-            .fetch_all(conn)
-        });
+        let result = async {
+            let rows = query!(&mut read, |conn| {
+                sqlx::query_as::<_, (String, String, bool, bool)>(
+                    "SELECT d.delivery_id, d.member_id, d.offer_route IS NOT NULL, FALSE
+                     FROM azami_direct_deliveries d
+                     JOIN azami_ledger_events e ON e.sequence = d.event_sequence
+                     WHERE d.team_id = $1 AND d.state = 'waiting' AND e.occurred_at > $2
+                       AND ((d.kind = 'report' AND EXISTS (SELECT 1 FROM azami_report_content r
+                             WHERE r.event_sequence = e.sequence))
+                            OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'))
+                     UNION ALL
+                     SELECT d.delivery_id, d.member_id, d.offer_route IS NOT NULL, TRUE
+                     FROM azami_direct_deliveries d
+                     JOIN azami_messages m ON m.sequence = d.message_sequence
+                     WHERE d.team_id = $1 AND d.state = 'waiting' AND d.kind = 'message'
+                       AND m.command_id LIKE 'window-task-notice:%'",
+                )
+                .bind(&team.0)
+                .bind(cutoff)
+                .fetch_all(conn)
+            })?;
+            let current = if rows
+                .iter()
+                .any(|(_, _, _, is_window_notice)| *is_window_notice)
+            {
+                load_team(&mut read.0, team).await?.and_then(|(run, _)| {
+                    if run.is_ended() {
+                        None
+                    } else {
+                        run.occupant(&run.start_facts().definition.coordinator)
+                            .cloned()
+                    }
+                })
+            } else {
+                None
+            };
+            Ok(rows
+                .into_iter()
+                .map(|(id, member, offered, is_window_notice)| {
+                    let still_addressed = !is_window_notice
+                        || current.as_ref().is_some_and(|current| current.0 == member);
+                    (id, (member, offered && still_addressed))
+                })
+                .collect())
+        }
+        .await;
         read.finish(Ok(())).await?;
-        Ok(result?
-            .into_iter()
-            .map(|(id, member, offered)| (id, (member, offered)))
-            .collect())
+        result
     }
 
     /// Recognize a late start hook even after the Worker reconnects. The
@@ -957,6 +877,24 @@ impl Storage {
         };
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
+            if delivery.strip_prefix("delivery:message:")
+                .is_some_and(|command| command.starts_with(window_notices::PREFIX))
+            {
+                let team = query!(&mut tx, |conn| {
+                    sqlx::query_scalar::<_, String>(
+                        "SELECT team_id FROM azami_direct_deliveries WHERE delivery_id = $1",
+                    )
+                    .bind(delivery)
+                    .fetch_optional(conn)
+                })?;
+                let Some(team) = team else { return Ok(None) };
+                let Some((run, _)) = load_team(&mut tx.0, &RunId(team)).await? else {
+                    return Ok(None);
+                };
+                if run.is_ended() || run.occupant(&run.start_facts().definition.coordinator) != Some(member) {
+                    return Ok(None);
+                }
+            }
             let now = database_time_ms(&mut tx).await?;
             let report_cutoff = crate::ledger::report_content::retention_cutoff()
                 .ok_or(MessageError::Storage)?;
@@ -1812,6 +1750,13 @@ async fn register_non_delivery(
     delivery: &str,
     reason: &str,
 ) -> Result<Option<MessageEndpoint>, MessageError> {
+    if delivery
+        .strip_prefix("delivery:message:")
+        .is_some_and(|command| command.starts_with(window_notices::PREFIX))
+    {
+        return Ok(None);
+    }
+
     let endpoint = query!(tx, |conn| {
         sqlx::query_as::<_, (String, String)>(
             "INSERT INTO azami_direct_deliveries

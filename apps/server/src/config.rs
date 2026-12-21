@@ -71,12 +71,7 @@ impl Config {
 }
 
 /// Render a same-Team notice in the product's communication catalog.
-pub type WindowTaskNoticeRenderer = fn(
-    Option<&str>,
-    &azami_formation::RunId,
-    &azami_formation::MemberId,
-    &[&azami_formation::TaskId],
-) -> Option<String>;
+pub use azami_storage::messages::WindowTaskNoticeRenderer;
 
 pub(crate) struct EnrollmentAdmin {
     #[cfg(any(target_os = "linux", target_os = "macos"))]

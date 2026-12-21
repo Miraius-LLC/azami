@@ -760,6 +760,8 @@ pub struct SessionObservation {
 pub enum ObservationChange {
     PaneUpdated(PaneObservation),
     PaneRemoved(TargetId),
+    /// A native observer verified hangup on this exact terminal instance.
+    NativeWindowClosed(TargetId),
 }
 
 /// Why a subscription requires a new snapshot.

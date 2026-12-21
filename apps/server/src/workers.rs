@@ -1381,7 +1381,7 @@ impl WorkerService for WorkerTransport {
             request.report,
             Some(azami_protocol::azami::v1::report_observations_request::Report::Snapshot(_))
         );
-        let notice_transport = snapshot
+        let notice_transport = (snapshot || request.native_window_closed)
             .then(|| ctx.extensions().get::<Arc<WorkerTransport>>())
             .flatten()
             .filter(|transport| transport.window_task_notice_renderer.is_some());

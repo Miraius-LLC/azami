@@ -98,8 +98,10 @@ impl WorkerObservations {
             match updates.next().await {
                 Ok(ObservationChange::PaneUpdated(pane))
                     if !terminal_target_allowed(&pane.target.0) => {}
-                Ok(ObservationChange::PaneRemoved(target))
-                    if !terminal_target_allowed(&target.0) => {}
+                Ok(
+                    ObservationChange::PaneRemoved(target)
+                    | ObservationChange::NativeWindowClosed(target),
+                ) if !terminal_target_allowed(&target.0) => {}
                 result => break result,
             }
         };
@@ -108,7 +110,10 @@ impl WorkerObservations {
                 require_native_qualification(pane, updates.as_ref());
                 self.panes.insert(pane.target.clone(), pane.clone());
             }
-            Ok(ObservationChange::PaneRemoved(target)) => {
+            Ok(
+                ObservationChange::PaneRemoved(target)
+                | ObservationChange::NativeWindowClosed(target),
+            ) => {
                 self.panes.remove(target);
             }
             Ok(_) => return self.invalidate(ContinuityLost::Gap),

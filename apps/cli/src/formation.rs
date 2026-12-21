@@ -1032,9 +1032,21 @@ fn render_status(
     language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
+    struct WindowNotice<'a> {
+        notice_id: &'a str,
+        state: &'a str,
+        observed_ms: i64,
+        member_id: Option<&'a str>,
+        task_count: Option<u64>,
+        task_ids: &'a [String],
+    }
+
+    #[derive(Serialize)]
     struct Status<'a> {
         member_overview: serde_json::Value,
         cancellation_notices: Vec<NoticeOutput<'a>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        window_loss_notices: Vec<WindowNotice<'a>>,
         delivery_recovery: Vec<RecoveryOutput<'a>>,
         waiting_recoveries: u64,
         blocked_recoveries: u64,
@@ -1076,6 +1088,18 @@ fn render_status(
             .cancellation_notices
             .iter()
             .map(NoticeOutput::from)
+            .collect(),
+        window_loss_notices: result
+            .window_loss_notices
+            .iter()
+            .map(|notice| WindowNotice {
+                notice_id: &notice.notice_id,
+                state: &notice.state,
+                observed_ms: notice.observed_ms,
+                member_id: notice.member_id.as_deref(),
+                task_count: notice.task_count,
+                task_ids: &notice.task_ids,
+            })
             .collect(),
         delivery_recovery: result
             .delivery_recovery
@@ -1207,6 +1231,19 @@ fn render_status(
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
+    }
+    for notice in &status.window_loss_notices {
+        let label = render_run_message(
+            language,
+            "cli-window-loss-notice",
+            &[
+                ("id", MessageValue::Text(notice.notice_id)),
+                ("state", MessageValue::Text(notice.state)),
+            ],
+        );
+        if let Some(label) = label {
+            writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
+        }
     }
     for notice in &status.cancellation_notices {
         notice.write(&mut output, language)?;

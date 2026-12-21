@@ -1554,3 +1554,17 @@ cli-error-reconnect-ambiguous = More than one Team qualifies. Select the intende
 cli-error-reconnect-cannot-confirm = The result could not be confirmed. Inspect the original Command ID without repeating the write.
 
 cli-error-reconnect-no-response = The Worker closed the connection without a reply. An older Worker or managed service may be running. Update the Worker and restart its managed service, then inspect the original Command ID without repeating the write.
+
+cli-window-loss-notice = Window loss notice { $id } — { $state ->
+    [waiting_for_coordinator] waiting for a coordinator
+    [waiting_for_placement] waiting for the coordinator's seat
+    [waiting_for_route] waiting for a verified delivery route
+    [expired_before_address] expired before a recipient was available
+    [expired_before_input] expired before input
+    [in_flight] awaiting input confirmation
+    [input_outcome_unknown] input outcome unknown
+    [unavailable] delivery unavailable
+    [team_ended] Team ended before a recipient was available
+    [handed_off] handed off
+   *[other] outcome unavailable
+}

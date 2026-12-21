@@ -6711,3 +6711,332 @@ async fn idle_message_notice_replays(url: &str) {
     assert_eq!(rows, EVENTS);
     println!("seat_history_rows delivery_current rows={rows}");
 }
+
+#[tokio::test]
+async fn sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices() {
+    window_loss_waits_for_a_coordinator("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database"]
+async fn postgres_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices() {
+    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    window_loss_waits_for_a_coordinator(&url).await;
+}
+
+async fn window_loss_waits_for_a_coordinator(url: &str) {
+    use azami_formation::{Task, TaskId};
+
+    let storage = Storage::connect(url).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "window-loss-storage";
+    worker(&storage, node, 18).await;
+    let [lead, assignee] = seed_team(&storage, "run:window-loss-storage", "owner", node, 18).await;
+    let run = lead.team();
+    let owner = SeatingActor::Operator {
+        operator_id: "owner".into(),
+    };
+    let lost_window = "lost-storage-window";
+    let lead_window = "lead-storage-window";
+    for (seat, window) in [(&lead, lead_window), (&assignee, lost_window)] {
+        storage
+            .remember_direct_window(
+                node,
+                &seat.binding.pane_id,
+                &seat.binding.session_id,
+                window,
+            )
+            .await
+            .unwrap();
+    }
+    let event = |id: &str, transition| NewLedgerEvent {
+        event_id: id.into(),
+        occurred_at: 2,
+        source_at: None,
+        actor: LedgerActor::default(),
+        node_id: None,
+        command_id: Some(id.into()),
+        causation_id: None,
+        event: RunEvent {
+            run: run.clone(),
+            transition,
+        },
+    };
+    let member = assignee.placement.seat.member.clone();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    append(
+        tx.connection(),
+        &event(
+            "window-loss-work",
+            RunTransition::IssueTask {
+                by: lead.placement.seat.member.clone(),
+                task: Task {
+                    id: TaskId("task:lost-storage-work".into()),
+                    member: member.clone(),
+                    summary: "Preserve the notice".into(),
+                    touching: vec![],
+                    acceptance: vec!["Recover the work".into()],
+                },
+            },
+        ),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    let without_session = MemberId("coordinator-awaiting-session".into());
+    let seating_plan = |change: NewLedgerEvent| {
+        let command = change.command_id.as_deref().unwrap();
+        [
+            event(command, RunTransition::SeatingPlanApplied { entries: 1 }),
+            NewLedgerEvent {
+                event_id: format!("{command}-seat"),
+                ..change
+            },
+        ]
+    };
+    let seating = |id: &str, outgoing: &MemberId, incoming: &MemberId, session: &str| {
+        seating_plan(event(
+            id,
+            RunTransition::ChangeSeat(SeatingChange::Transfer {
+                role: RoleId("lead".into()),
+                outgoing: outgoing.clone(),
+                successor: incoming.clone(),
+                binding: SeatBinding {
+                    pane_id: "later-pane".into(),
+                    window_id: Some(lead_window.into()),
+                    session_id: session.into(),
+                    node_id: node.into(),
+                },
+                tasks: vec![],
+            }),
+        ))
+    };
+    storage
+        .append_seating_command(
+            &seating(
+                "window-loss-pending-seat",
+                &lead.placement.seat.member,
+                &without_session,
+                "",
+            ),
+            &owner,
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+
+    let render: WindowTaskNoticeRenderer = |_, _, member, count, tasks| {
+        assert_eq!(count, 1);
+        Some(format!("{} {}", member.0, tasks[0].0))
+    };
+    for _ in 0..2 {
+        assert!(
+            storage
+                .record_window_task_notices(node, lost_window, std::future::ready(Some(())), render)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let status = async |has_coordinator| {
+        let through = storage
+            .read_run_latest_sequence(&run)
+            .await
+            .unwrap()
+            .unwrap();
+        storage
+            .window_notice_status(&run, through, false, has_coordinator)
+            .await
+            .unwrap()
+    };
+    let waiting = status(true).await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].state, "waiting_for_placement");
+    assert_eq!(waiting[0].task_ids, ["task:lost-storage-work"]);
+    let successor = MemberId("window-loss-successor".into());
+    storage
+        .append_seating_command(
+            &seating(
+                "window-loss-recover",
+                &without_session,
+                &successor,
+                "later-session",
+            ),
+            &owner,
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        storage
+            .address_pending_window_notices(node, Some("later-pane"), render)
+            .await
+            .unwrap();
+    }
+    let addressed = status(true).await;
+    assert_eq!(addressed.len(), 1);
+    assert_eq!(addressed[0].notice_id, waiting[0].notice_id);
+    assert_eq!(addressed[0].observed_ms, waiting[0].observed_ms);
+    assert_eq!(addressed[0].state, "waiting_for_route");
+    assert!(
+        addressed[0].task_ids.is_empty(),
+        "addressed outcome comes from the existing Delivery"
+    );
+    let delivery = format!("delivery:message:{}", addressed[0].notice_id);
+    let claim = storage
+        .claim_direct_offer(
+            &delivery,
+            node,
+            lead_window,
+            "later-session",
+            (&successor, "later-pane"),
+            "abcdef23",
+        )
+        .await
+        .unwrap();
+    assert!(claim.is_some());
+    assert!(
+        storage
+            .record_direct_message_outcome(
+                &delivery,
+                node,
+                (lead_window, None),
+                (ORIGIN, &lead.digest),
+                direct::DirectMessageOutcome::InputUnknown("The input result was lost"),
+            )
+            .await
+            .unwrap()
+            .0
+    );
+    let next_lost_window = "second-lost-storage-window";
+    storage
+        .remember_direct_window(
+            node,
+            &assignee.binding.pane_id,
+            &assignee.binding.session_id,
+            next_lost_window,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .record_window_task_notices(
+                node,
+                next_lost_window,
+                std::future::ready(Some(())),
+                render,
+            )
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let waiting = status(true).await;
+    let proven = waiting
+        .iter()
+        .find(|notice| notice.state == "waiting_for_route")
+        .unwrap();
+    let proven_delivery = format!("delivery:message:{}", proven.notice_id);
+    assert!(
+        storage
+            .claim_direct_offer(
+                &proven_delivery,
+                node,
+                lead_window,
+                "later-session",
+                (&successor, "later-pane"),
+                "abcdef25",
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        storage
+            .record_direct_message_outcome(
+                &proven_delivery,
+                node,
+                (lead_window, None),
+                (ORIGIN, &lead.digest),
+                direct::DirectMessageOutcome::NotHandedOff("Native input never began"),
+            )
+            .await
+            .unwrap()
+            .0
+    );
+    let rotate = event(
+        "window-loss-rotate",
+        RunTransition::ChangeSeat(SeatingChange::Transfer {
+            role: RoleId("lead".into()),
+            outgoing: successor,
+            successor: MemberId("window-loss-next".into()),
+            tasks: vec![],
+
+            binding: SeatBinding {
+                window_id: Some("next-window".into()),
+                pane_id: "next-pane".into(),
+                session_id: "next-session".into(),
+                node_id: node.into(),
+            },
+        }),
+    );
+    storage
+        .append_seating_command(&seating_plan(rotate), &owner, None, |_| true)
+        .await
+        .unwrap();
+    let final_status = status(true).await;
+    assert_eq!(final_status.len(), 2);
+    assert!(
+        final_status
+            .iter()
+            .any(|notice| notice.notice_id == addressed[0].notice_id
+                && notice.state == "input_outcome_unknown")
+    );
+    assert!(
+        storage
+            .claim_direct_offer(
+                &proven_delivery,
+                node,
+                "next-window",
+                "next-session",
+                (&MemberId("window-loss-next".into()), "next-pane"),
+                "abcdef26",
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    execute!(&mut tx, |conn| {
+        sqlx::query("UPDATE azami_messages SET expires_ms = 0 WHERE command_id = $1")
+            .bind(&addressed[0].notice_id)
+            .execute(conn)
+    })
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+    assert_eq!(storage.sweep_messages().await.unwrap().1, 1);
+    assert!(status(true).await.iter().any(|notice| {
+        notice.notice_id == addressed[0].notice_id && notice.state == "input_outcome_unknown"
+    }));
+
+    assert!(
+        storage
+            .claim_direct_offer(
+                &delivery,
+                node,
+                "next-window",
+                "next-session",
+                (&MemberId("window-loss-next".into()), "next-pane"),
+                "abcdef24",
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

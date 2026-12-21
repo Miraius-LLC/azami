@@ -123,7 +123,7 @@ impl WorkerTransport {
                 .storage
                 .record_window_task_notices(node, window, confirm(), render)
                 .await;
-            finish(false);
+            finish(result.is_err());
             match result {
                 Ok(recipients) => {
                     for recipient in recipients {
@@ -465,6 +465,14 @@ impl WorkerTransport {
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
+        if let Some(render) = self.window_task_notice_renderer
+            && let Err(error) = self
+                .storage
+                .address_pending_window_notices(node, pane, render)
+                .await
+        {
+            tracing::warn!(%error, "Could not address pending window loss notices");
+        }
         self.direct_dispatcher().push_node(node, pane, None).await;
     }
 

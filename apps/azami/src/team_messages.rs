@@ -35,6 +35,7 @@ pub(super) fn window_task_notice(
     tag: Option<&str>,
     team: &azami_formation::RunId,
     member: &azami_formation::MemberId,
+    task_count: usize,
     tasks: &[&azami_formation::TaskId],
 ) -> Option<String> {
     use azami_i18n::MessageValue;
@@ -46,8 +47,8 @@ pub(super) fn window_task_notice(
         azami_cli::quote_shell_word(&team.0),
         azami_cli::quote_shell_word(&member.0),
     );
-    let count = tasks.len().to_string();
-    let remaining = tasks.len().saturating_sub(5);
+    let count = task_count.to_string();
+    let remaining = task_count.saturating_sub(5);
     let listed = tasks
         .iter()
         .take(5)
@@ -1303,7 +1304,7 @@ mod tests {
             (None, "The seated window for reader could not be found"),
             (Some("ja-JP"), "reader の席の窓が見つかりません"),
         ] {
-            let body = window_task_notice(tag, &team, &member, &[&task]).unwrap();
+            let body = window_task_notice(tag, &team, &member, 1, &[&task]).unwrap();
             assert_eq!(body.lines().count(), 1);
             assert!(body.contains(expected));
             assert!(body.contains("task:review"));
@@ -1323,7 +1324,7 @@ mod tests {
             ("en", "Remaining Tasks (600)", "and 595 more"),
             ("ja", "残っている Task 600 件", "ほか 595 件"),
         ] {
-            let body = window_task_notice(Some(tag), &team, &member, &tasks).unwrap();
+            let body = window_task_notice(Some(tag), &team, &member, tasks.len(), &tasks).unwrap();
             assert!(body.contains(total));
             assert!(body.contains(remaining));
             for task in &tasks[..5] {

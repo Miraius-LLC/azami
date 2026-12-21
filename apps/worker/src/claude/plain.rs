@@ -41,6 +41,8 @@ struct Route {
     config: PathBuf,
     path: PathBuf,
     conversation: ProcessConversation,
+    #[cfg(target_os = "linux")]
+    window: TerminalWindow,
     socket_file: (u64, u64),
 }
 
@@ -81,7 +83,8 @@ impl Route {
 
 fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     let start = process_stamp(pid, uid)?.0;
-    let target = TargetId(TerminalWindow::foreground(pid, uid)?.id());
+    let window = TerminalWindow::foreground(pid, uid)?;
+    let target = TargetId(window.id());
     let (registration, modified) = read_claude_registration(config, pid, uid).ok()?;
     let path = registration.messaging_socket_path.as_ref()?;
     let socket_file = verify_registered_socket(&registration, modified, path, uid).ok()?;
@@ -99,6 +102,8 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
         config: config.to_owned(),
         path: path.clone(),
         conversation: registration.conversation(start),
+        #[cfg(target_os = "linux")]
+        window,
         socket_file,
     })
 }
@@ -286,10 +291,19 @@ impl PlainClaude {
             self.recover_configs().await?;
             let routes = self.verified_routes(&HashMap::new()).await?;
             let panes = routes.values().map(Route::pane).collect();
+            #[cfg(target_os = "linux")]
+            let hangups = routes
+                .iter()
+                .filter_map(|(target, route)| {
+                    terminal_hangup(route).map(|watch| (target.clone(), watch))
+                })
+                .collect();
             Ok(ObservationSubscription {
                 initial: ObservationSnapshot { panes },
                 updates: Box::new(Updates {
                     host: self.clone(),
+                    #[cfg(target_os = "linux")]
+                    hangups,
                     routes,
                     pending: VecDeque::new(),
                 }),
@@ -338,8 +352,16 @@ impl PlainClaude {
 
 struct Updates {
     host: PlainClaude,
+    #[cfg(target_os = "linux")]
+    hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
     pending: VecDeque<ObservationChange>,
+}
+
+#[cfg(target_os = "linux")]
+fn terminal_hangup(route: &Route) -> Option<super::terminal::TerminalHangup> {
+    let uid = worker_effective_uid()?;
+    super::terminal::TerminalHangup::open(route.window, route.conversation.pid, uid)
 }
 
 impl ObservationUpdates for Updates {
@@ -363,6 +385,26 @@ impl ObservationUpdates for Updates {
                     .verified_routes(&self.routes)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
+                #[cfg(target_os = "linux")]
+                {
+                    self.hangups.retain(|target, watch| {
+                        if watch.closed() {
+                            self.pending
+                                .push_back(ObservationChange::NativeWindowClosed(target.clone()));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for (target, route) in &next {
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.hangups.entry(target.clone())
+                            && let Some(watch) = terminal_hangup(route)
+                        {
+                            entry.insert(watch);
+                        }
+                    }
+                }
                 self.pending.extend(
                     self.routes
                         .keys()
