@@ -28,6 +28,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Measure Worker delivery, seating, and return paths | On hold | Quiet Herdr reconciliation and the Message notice scan account for the longest observed waits. | [Record](../worker/end-to-end-wait-survey.md) |
 | 2026-12-20 | Latency | Compare Codex attention during an active turn | On hold | The protocol probe does not establish a safe production handoff. | [Record](../worker/codex-active-turn-attention.md) |
 | 2026-12-20 | Diagnosis | Attribute stock Codex first-delivery timeouts | On hold | A Begin writer wait, reobservation, and App Server setup each reproduced confirmed non-submission. Operational attribution remains open. | [Record](../worker/stock-codex-first-delivery-timeout.md#preregistration) |
 | 2026-12-18 | Diagnosis | Observe steady-state Member read deadlines | On hold | No Team show probe timed out. The Member seat lacked permission to sample successful Team Directory reads. | [Record](../worker/managed-reconnect-stages.md#steady-state-read-probes) |
@@ -49,6 +50,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Revisit conditions
 
+- **Measure Worker delivery, seating, and return paths** — Repeat the same SQLite fixture with five or more samples per condition after changing the owning wait. ([Record](../worker/end-to-end-wait-survey.md))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Establish the active-turn observation fixture** — Repeat the same gated tool and response fixture with confirmed thread history before measuring input visibility. ([Record](../worker/codex-active-turn-attention.md#preliminary-attempts))
 - **Attribute stock Codex first-delivery timeouts** — Correlate the original Delivery with bounded stage diagnostics before changing the permit or route. ([Record](../worker/stock-codex-first-delivery-timeout.md#preregistration))
