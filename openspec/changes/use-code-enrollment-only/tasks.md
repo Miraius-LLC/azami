@@ -99,13 +99,12 @@ database.
 
 ## 3. Retire legacy interfaces with the new Ledger baseline
 
-- [x] 3.1 Preserve the SQLite 0020 and PostgreSQL 0016 baselines. Apply
-  the approved authentication removals in SQLite 0021 and PostgreSQL
-  0017. Compare retained schema and seeds and verify the bootstrap
-  retirement history, credential reopen and reset behavior on both
-  backends. Verify startup refuses a baseline-only Ledger before an
-  explicit migration. Fresh initialization copies no prior
-  registration, attempt, or result.
+- [x] 3.1 Fold the approved authentication removals into the single SQLite
+  0027 and PostgreSQL 0023 baselines. Compare retained schema and seeds
+  and verify credential reopen and reset behavior on both backends.
+  Verify startup refuses a Ledger with an earlier migration history
+  without modifying it. Fresh initialization copies no prior registration,
+  attempt, or result.
 - [x] 3.2 Remove pairing issuance and redemption, its capability and
   TTL, static Client and Worker authentication, manual token save/input, the
   environment credential source, both legacy rebind formats and result
@@ -133,8 +132,8 @@ database.
   skills, explicit Operator selection, `config explain`, and Worker-only
   join. Verify matching text and JSON classification and exit 78 with
   `retry_safe: false` for set values, no input/RPC/state changes,
-  no secret output, and normal behavior when unset. Rehearse rollback
-  with the original deployment set and reconcile superseded specs before
+  no secret output, and normal behavior when unset. Keep the original
+  deployment available to its Ledger and reconcile superseded specs before
   archiving.
 
 ### Stage 3 verification
