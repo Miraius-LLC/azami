@@ -413,6 +413,9 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::DestinationUnavailable => {
             ConnectError::failed_precondition("message_destination_unavailable")
         }
+        MessageError::CrossTeamCoordinatorRequired => {
+            ConnectError::failed_precondition("message_cross_team_coordinator_required")
+        }
         MessageError::DestinationChanged => {
             ConnectError::failed_precondition("message_destination_changed")
         }

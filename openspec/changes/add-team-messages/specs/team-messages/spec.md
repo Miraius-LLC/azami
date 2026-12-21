@@ -38,6 +38,13 @@ in the sender's authorized scope and verify both endpoints at commit.
 - **WHEN** a current coordinator explicitly addresses another active Team in the same Server and Operator by name or immutable Team ID
 - **THEN** the Server addresses that Team's current coordinator regardless of Node
 
+#### Scenario: A seated Member needs a coordinator to relay a Message
+
+- **WHEN** a seated sender without the coordinator Role starts a fresh Message addressed to a different Team by ID or name
+- **THEN** Prepare returns Connect `FailedPrecondition` with code `message_cross_team_coordinator_required` before resolving the destination, with the same refusal regardless of its existence or state
+- **AND** a CLI that recognizes this code exits 5 with `retry_safe: false` and offers `azami message write coordinator` scoped to the selected source Team when explicitly supplied
+- **AND** the exit value and relay guidance require a CLI that recognizes the code. Older CLI builds report `client_server_error_unknown` with exit 14 and stop at Prepare
+
 #### Scenario: Refuse an unavailable or unauthorized address
 
 - **WHEN** an address is missing, foreign, inactive, or outside the sender's authorized scope

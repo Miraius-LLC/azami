@@ -27,6 +27,8 @@ pub enum MessageCallError {
     Source,
     #[error("the Message destination is unavailable")]
     DestinationUnavailable,
+    #[error("only a coordinator can message another Team")]
+    CrossTeamCoordinatorRequired,
     #[error("the Message destination changed")]
     DestinationChanged,
     #[error("the announcement audience exceeds the limit")]
@@ -142,6 +144,12 @@ const REFUSALS: &[(ErrorCode, &str, u8, MessageCallError)] = {
             "message_destination_unavailable",
             5,
             Failure::DestinationUnavailable,
+        ),
+        (
+            FailedPrecondition,
+            "message_cross_team_coordinator_required",
+            5,
+            Failure::CrossTeamCoordinatorRequired,
         ),
         (
             FailedPrecondition,

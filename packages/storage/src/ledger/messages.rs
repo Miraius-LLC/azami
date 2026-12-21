@@ -64,6 +64,8 @@ pub enum MessageError {
     ObservationUnavailable,
     #[error("the destination is unavailable")]
     DestinationUnavailable,
+    #[error("only a coordinator can message another Team")]
+    CrossTeamCoordinatorRequired,
     #[error("the verified destination has changed")]
     DestinationChanged,
     #[error("the announcement has too many active Teams or eligible coordinators")]
@@ -613,6 +615,14 @@ async fn reserve_message(
     address: MessageDestination,
     body_sha256: [u8; 32],
 ) -> Result<MessagePreparation, MessageError> {
+    let crosses_team = match &address {
+        MessageDestination::Route(route) => route.team(team.id()) != team.id(),
+        MessageDestination::TeamName(name) => team.name() != Some(name),
+        MessageDestination::AllCoordinators { .. } => false,
+    };
+    if crosses_team && actor.role != team.start_facts().definition.coordinator {
+        return Err(MessageError::CrossTeamCoordinatorRequired);
+    }
     let (route, name, target) = match address {
         MessageDestination::AllCoordinators { .. } => {
             return Err(MessageError::DestinationUnavailable);

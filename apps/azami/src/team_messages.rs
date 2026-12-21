@@ -447,6 +447,7 @@ fn write_failure(
         | Error::EmptyAudience
         | Error::AnnouncementExpired
         | Error::DestinationUnavailable
+        | Error::CrossTeamCoordinatorRequired
         | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
         Error::Unknown | Error::Conflict => recovery.map_or(WRITE_HELP, |(_, command)| command),

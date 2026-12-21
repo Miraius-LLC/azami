@@ -6442,16 +6442,16 @@ mod worker_connection {
             .await
             .unwrap();
             assert!(started.status.success(), "{started:?}");
-            for (format, guidance, same_team) in [
+            for (format, reason, guidance) in [
                 (
                     &["--json"][..],
-                    "Ask your own Team's coordinator to contact another Team.",
-                    "You can message seated Members of your own Team directly.",
+                    "Only coordinators can send Messages to another Team.",
+                    "Ask your own Team's coordinator to relay your Message.",
                 ),
                 (
                     &["--lang", "ja"][..],
-                    "別の Team への連絡は、自分の Team のコーディネーターに頼んでください。",
-                    "同じ Team の着席中の Member へは直接送れます。",
+                    "別の Team に直接送信できるのはコーディネーターだけです。",
+                    "自分の Team のコーディネーターにメッセージの転送を頼んでください。",
                 ),
             ] {
                 let rejection = |target| async move {
@@ -6468,20 +6468,37 @@ mod worker_connection {
                     String::from_utf8(output.stderr).unwrap()
                 };
                 let hidden = rejection(target).await;
-                assert_eq!(hidden, rejection("run:missing-target").await);
+                for destination in ["run:missing-target", "message-target", "missing-target"] {
+                    assert_eq!(hidden, rejection(destination).await);
+                }
                 let next = format!("azami message write coordinator --team='{run}'");
                 if format == ["--json"] {
                     let diagnostic: serde_json::Value = serde_json::from_str(&hidden).unwrap();
-                    assert_eq!(diagnostic["code"], "message_destination_unavailable");
+                    assert_eq!(
+                        diagnostic["code"],
+                        "message_cross_team_coordinator_required"
+                    );
+                    assert_eq!(diagnostic["retry_safe"], false);
                     assert_eq!(diagnostic["next_commands"], serde_json::json!([next]));
                 } else {
                     assert!(hidden.lines().any(|line| line == format!("next: {next}")));
                 }
+                assert!(hidden.contains(reason), "{hidden}");
                 assert!(hidden.contains(guidance), "{hidden}");
-                assert!(hidden.contains(same_team), "{hidden}");
                 assert!(!hidden.contains("azami team list"), "{hidden}");
                 assert!(!hidden.contains("message-target"), "{hidden}");
             }
+            let missing = invoke(
+                "lead-pane",
+                &["message", "write", "run:missing-target", "--team", run],
+                Some("Fixture message"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(missing.status.code(), Some(5), "{missing:?}");
+            assert!(missing.stdout.is_empty(), "{missing:?}");
+            let missing: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
+            assert_eq!(missing["code"], "message_destination_unavailable");
             let sql = tracing::dispatcher::get_default(|dispatcher| {
                 dispatcher.downcast_ref::<SqlExchanges>().cloned()
             });

@@ -540,19 +540,28 @@ async fn contract(storage: Storage) {
     )
     .await;
 
-    for (sender, route) in [
-        (&member, MessageRoute::TeamCoordinator(other.team())),
-        (&lead, MessageRoute::TeamCoordinator(foreign.team())),
+    for (sender, route, expected) in [
+        (
+            &member,
+            MessageRoute::TeamCoordinator(other.team()),
+            MessageError::CrossTeamCoordinatorRequired,
+        ),
+        (
+            &lead,
+            MessageRoute::TeamCoordinator(foreign.team()),
+            MessageError::DestinationUnavailable,
+        ),
         (
             &lead,
             MessageRoute::TeamCoordinator(RunId("run:missing".into())),
+            MessageError::DestinationUnavailable,
         ),
     ] {
         assert_eq!(
             storage
                 .prepare_message(sender.scope(), route, [0; 32])
                 .await,
-            Err(MessageError::DestinationUnavailable)
+            Err(expected)
         );
     }
     for address in ["foreign", "missing"] {
