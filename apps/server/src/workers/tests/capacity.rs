@@ -1,13 +1,35 @@
 use super::*;
-use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+use azami_application::{InitialSeating, SeatingCommand};
 use azami_formation::{
     DeliveryRecoveryOutcome, FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange,
-    Task, TaskId,
 };
-use azami_protocol::azami::v1::DeliveryAction;
+use azami_protocol::azami::v1::{
+    CreateAssignmentRequest, DeliveryAction, TaskCreateDeliveryStatus,
+};
+use std::collections::VecDeque;
 
 #[tokio::test]
 async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
+    capacity_burst(8, false, false).await;
+}
+
+#[tokio::test]
+async fn subscription_capacity_drains_waiting_tasks_without_a_scheduled_retry() {
+    capacity_burst(12, true, false).await;
+}
+
+#[tokio::test]
+async fn worker_capacity_drains_waiting_tasks_after_a_handoff() {
+    capacity_burst(12, true, true).await;
+}
+
+#[tokio::test]
+#[ignore = "manual matched burst measurement"]
+async fn twelve_task_capacity_burst_trial() {
+    capacity_burst(12, false, false).await;
+}
+
+async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow: bool) {
     let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
@@ -36,7 +58,7 @@ async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
     let run = RunId("run:burst".into());
     let generation = "burst-generation";
     let roles: Vec<_> = std::iter::once("lead".into())
-        .chain((1..=8).map(|i| format!("member-{i}")))
+        .chain((1..=count).map(|i| format!("member-{i}")))
         .collect();
     let mut definition = "version = 1\nid = 'burst'\ncoordinator = 'lead'\n".to_owned();
     let mut seats = Vec::new();
@@ -126,59 +148,98 @@ async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
         )
         .unwrap();
 
+    let create = async |role: &str, command_id: String| {
+        crate::run_commands::create_task_with_authority(
+            &transport.lifecycle,
+            connections,
+            RunPrincipal::Member {
+                placement_event: None,
+                run: run.clone(),
+                member: MemberId("lead".into()),
+                role: RoleId("lead".into()),
+                binding: bindings[0].clone(),
+            },
+            CreateAssignmentRequest {
+                run_id: run.0.clone(),
+                command_id,
+                member_id: role.to_owned(),
+                summary: format!("Task for {role}"),
+                acceptance_criteria: vec!["Receive the original Task".into()],
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .body
+    };
+    if no_scheduled_retry && !worker_overflow {
+        // The capacity wake must reach work beyond the first recovery scan page.
+        for index in 0..33 {
+            let response = create("member-1", format!("history-{index}")).await;
+            assert_eq!(
+                response.delivery_status.as_known(),
+                Some(TaskCreateDeliveryStatus::Queued)
+            );
+            let offer = subscription.next().await.unwrap().unwrap();
+            transport
+                .lifecycle
+                .record_delivery_receipt(
+                    node,
+                    &DeliveryCommand {
+                        delivery: &DeliveryId(offer.delivery_id),
+                        command_id: &format!("earlier-handoff-{index}"),
+                        occurred_at: 3,
+                    },
+                    None,
+                    DeliveryReceiptEvidence::PaneHandoff,
+                )
+                .await
+                .unwrap();
+        }
+    }
+    if no_scheduled_retry {
+        *connections.recovery_clock.lock().unwrap() = Some(tokio::time::Instant::now());
+    }
     let start = std::time::Instant::now();
     let mut initial = Vec::new();
-    for (role, binding) in roles.iter().zip(&bindings).skip(1) {
-        let command = format!("issue-{role}");
-        let task = Task {
-            id: TaskId(format!("task:{role}")),
-            member: MemberId(role.clone()),
-            summary: format!("Task for {role}"),
-            touching: vec![],
-            acceptance: vec!["Receive the original Task".into()],
-        };
-        let mut reservation = None;
-        transport
-            .lifecycle
-            .create_task_with_fenced_delivery(
-                &RunCommand {
-                    run: &run,
-                    command_id: &command,
-                    occurred_at: 2,
-                },
-                &RunPrincipal::Member {
-                    placement_event: None,
-                    run: run.clone(),
-                    member: MemberId("lead".into()),
-                    role: RoleId("lead".into()),
-                    binding: bindings[0].clone(),
-                },
-                task.clone(),
-                |destination, previous| {
-                    let reserved = connections.reserve_task_offer(destination, previous)?;
-                    let generation = reserved.generation.clone();
-                    reservation = Some(reserved);
-                    Ok((generation, true))
-                },
-            )
-            .await
-            .unwrap();
-        if let Some(reservation) = reservation {
-            let offer = crate::run_commands::task_offer(
-                &run,
-                &command,
-                &task.id.0,
-                role,
-                binding,
-                task.summary,
-            );
-            assert_eq!(
-                connections
-                    .dispatch_task_offer(&transport.lifecycle, reservation, offer, |_| {})
-                    .await,
-                super::registry::TaskOfferDispatch::Queued
-            );
-            initial.push(task.id.0);
+    let mut worker_queue = VecDeque::new();
+    for role in roles.iter().skip(1) {
+        let response = create(role, role.clone()).await;
+        assert_eq!(response.assignment_id, format!("task:{role}"));
+        match response.delivery_status.as_known() {
+            Some(TaskCreateDeliveryStatus::Queued) if worker_overflow => {
+                let offer = subscription.next().await.unwrap().unwrap();
+                if initial.len() < 8 {
+                    initial.push(response.assignment_id);
+                    worker_queue.push_back(offer);
+                } else {
+                    let delivery = DeliveryId(offer.delivery_id);
+                    transport
+                        .lifecycle
+                        .defer_delivery(
+                            node,
+                            &DeliveryCommand {
+                                delivery: &delivery,
+                                command_id: &format!("defer-{role}"),
+                                occurred_at: 3,
+                            },
+                            generation,
+                            DeliveryDeferralReason::WorkerAtCapacity,
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                    connections.delivery_capacity_progress(node, generation, &delivery, true);
+                }
+            }
+            Some(TaskCreateDeliveryStatus::Queued) => initial.push(response.assignment_id),
+            Some(TaskCreateDeliveryStatus::Deferred) => assert_eq!(
+                response.delivery_deferral_reason.as_known(),
+                Some(azami_protocol::azami::v1::DeliveryDeferralReason::WorkerAtCapacity)
+            ),
+            status => panic!("unexpected Task delivery status: {status:?}"),
         }
     }
     let mut recovered = connections.recover_deliveries(
@@ -190,15 +251,27 @@ async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
         Duration::from_millis(100),
     );
     let mut delivered = std::collections::HashSet::new();
-    for index in 0..8 {
+    let mut scheduled = 0;
+    for index in 0..count {
         let offer = tokio::time::timeout(Duration::from_secs(15), async {
             if index < initial.len() {
-                let offer = subscription.next().await.unwrap().unwrap();
+                let offer = if worker_overflow {
+                    worker_queue.pop_front().unwrap()
+                } else {
+                    subscription.next().await.unwrap().unwrap()
+                };
                 assert_eq!(offer.assignment_id, initial[index]);
                 return offer;
             }
             loop {
                 let offer = recovered.next().await.unwrap().unwrap();
+                if offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
+                    && connections
+                        .recovery_next_retry(&offer.delivery_id)
+                        .is_some()
+                {
+                    scheduled += 1;
+                }
                 if offer.action.as_known() != Some(DeliveryAction::CheckRecovery) {
                     return offer;
                 }
@@ -217,6 +290,9 @@ async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
         .await
         .unwrap();
         assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        if no_scheduled_retry {
+            assert_eq!(offer.assignment_id, format!("task:member-{}", index + 1));
+        }
         assert!(
             delivered.insert(offer.assignment_id.clone()),
             "duplicate offer"
@@ -236,6 +312,9 @@ async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
             )
             .await
             .unwrap();
+        if worker_overflow {
+            connections.delivery_capacity_progress(node, generation, &delivery, false);
+        }
     }
     assert_eq!(
         delivered,
@@ -246,14 +325,14 @@ async fn eight_tasks_reach_one_worker_without_capacity_recovery() {
             .collect()
     );
     println!(
-        "azami_burst {} {} {}",
+        "azami_burst {} {} {} {}",
         start.elapsed().as_nanos(),
         initial.len(),
-        delivered.len()
+        delivered.len(),
+        scheduled
     );
-    assert_eq!(
-        initial.len(),
-        8,
-        "the burst must not enter capacity recovery"
-    );
+    assert_eq!(initial.len(), 8);
+    if no_scheduled_retry {
+        assert_eq!(scheduled, 0);
+    }
 }

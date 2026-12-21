@@ -120,3 +120,17 @@ Revisit the limit if measured larger Teams regularly exceed it, or if
 memory profiling shows a cost from buffering these payloads. Repeat this
 fixture at matched burst sizes and measure live submission separately
 before using the fixture's timings to predict production wait.
+
+## Follow-up preregistration
+
+Use the same in-memory SQLite Ledger and Task submission path with twelve
+distinct Members on one subscribed Node. Hold the subscription while
+creating the Tasks. Compare `2b6a86b2` and capacity-triggered recovery,
+holding the eight initial slots fixed. After draining the initial offers,
+simulate the established readiness check and record each handoff in the
+Ledger. Track initial offers, ordered recovered Tasks, checks with a
+scheduled timestamp, and elapsed time through the last handoff. Run one
+warm-up and three A/A and A/B pairs, serially, alternating A/B order.
+The regression freezes the recovery clock and requires Items 9–12 to
+reach handoff in order and without a scheduled timestamp. Real terminals
+and agents are outside this fixture.

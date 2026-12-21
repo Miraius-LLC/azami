@@ -1967,6 +1967,12 @@ impl WorkerService for WorkerTransport {
         if admission_event_id.is_some() {
             self.connections.forget_input_admission(&id);
         }
+        self.connections.delivery_capacity_progress(
+            &node,
+            &request.connection_generation,
+            &id,
+            reason == DeliveryDeferralReason::WorkerAtCapacity,
+        );
         drop(_admission);
         if let Some(notice) = notice {
             self.push_direct_to(&notice).await;
@@ -2157,6 +2163,8 @@ impl WorkerService for WorkerTransport {
                 error => delivery_receipt_error(error),
             })?;
         self.connections.forget_input_admission(&delivery);
+        self.connections
+            .delivery_capacity_progress(&node, generation, &delivery, false);
         Response::ok(RecordDeliveryReceiptResponse {
             event_id,
             ..Default::default()

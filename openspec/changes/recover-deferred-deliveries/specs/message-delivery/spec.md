@@ -63,6 +63,12 @@ Azami SHALL automatically retry recoverable non-submission for an open Task usin
 - **AND** recovery continues on the same Worker connection after capacity returns, eventually handing off each once while it remains eligible
 - **AND** neither cancellation nor Task recreation is required
 
+#### Scenario: Resume a Task as the subscription drains
+
+- **WHEN** a Task could not reserve a slot on a full Server subscription or the Worker reported capacity before input
+- **THEN** draining the Server subscription or recording Worker progress, respectively, SHALL make the next eligible queued Task available to the existing Worker readiness check without waiting for its first scheduled retry
+- **AND** the readiness check and fenced input rules SHALL still apply, with the existing backoff after an unsuccessful check
+
 #### Scenario: Capacity recovery has no scheduled time yet
 
 - **WHEN** a Task is waiting for automatic capacity recovery and no next check time is available

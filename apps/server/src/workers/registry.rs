@@ -163,12 +163,23 @@ impl RetirementPause {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum WorkerCapacity {
+    #[default]
+    Idle,
+    Waiting,
+    Released,
+}
+
 struct Connection {
     disconnect_pending: bool,
     generation: String,
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
+    capacity_reoffer: Option<DeliveryId>,
+    queued_task_scan_after: Option<i64>,
+    worker_capacity: WorkerCapacity,
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
@@ -501,6 +512,9 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
+            capacity_reoffer: None,
+            queued_task_scan_after: None,
+            worker_capacity: WorkerCapacity::default(),
             resources,
             capabilities,
             deliveries: None,
@@ -672,6 +686,60 @@ impl WorkerConnections {
                     .map(|offer| offer.map(|item| (item, recovery)))
             },
         ))
+    }
+
+    pub(crate) fn wake_delivery_recovery(&self, node: &str, generation: Option<&str>) {
+        if let Some(connection) = self
+            .nodes()
+            .get(node)
+            .and_then(|node| node.connection.as_ref())
+            && generation.is_none_or(|generation| connection.generation == generation)
+        {
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(crate) fn wake_queued_task_recovery(&self, node: &str, first_sequence: Option<i64>) {
+        if let Some(connection) = self
+            .nodes()
+            .get_mut(node)
+            .and_then(|node| node.connection.as_mut())
+        {
+            if let Some(after) = first_sequence.map(|sequence| sequence.saturating_sub(1)) {
+                connection.queued_task_scan_after = Some(
+                    connection
+                        .queued_task_scan_after
+                        .map_or(after, |pending| pending.min(after)),
+                );
+            }
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(super) fn delivery_capacity_progress(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &DeliveryId,
+        worker_queue_busy: bool,
+    ) {
+        let mut nodes = self.nodes();
+        let Ok(connection) = current(&mut nodes, node, generation) else {
+            return;
+        };
+        let recovered = connection.capacity_reoffer.as_ref() == Some(delivery);
+        if recovered {
+            connection.capacity_reoffer = None;
+        }
+        let released = !worker_queue_busy && connection.worker_capacity == WorkerCapacity::Waiting;
+        if released {
+            connection.worker_capacity = WorkerCapacity::Released;
+        } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
+            connection.worker_capacity = WorkerCapacity::Waiting;
+        }
+        if recovered || released {
+            connection.observations_changed.send_replace(());
+        }
     }
 
     pub(super) fn recovery_observations(
@@ -2178,7 +2246,14 @@ impl DeliveryRecovery {
                 let remaining = prior
                     .deadline
                     .saturating_duration_since(self.connections.recovery_now());
-                sleep(prior.retry.min(remaining)).await;
+                tokio::select! {
+                    () = sleep(prior.retry.min(remaining)) => {}
+                    changed = self.observations_changed.changed() => {
+                        if changed.is_err() {
+                            return Ok(None);
+                        }
+                    }
+                }
                 prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                 continue;
             }
@@ -2387,7 +2462,12 @@ impl Subscription {
                 changed = self.deadline.changed() => changed.ok()?,
                 () = sleep_until(deadline) => return None,
                 offer = direct::receive(&mut self.direct) => return offer,
-                offer = self.receiver.recv() => return offer,
+                offer = self.receiver.recv() => {
+                    if self.receiver.capacity() == 1 {
+                        self.owner.wake_delivery_recovery(&self.node_id, Some(&self.generation));
+                    }
+                    return offer;
+                }
             }
         }
     }

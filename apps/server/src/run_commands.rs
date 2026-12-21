@@ -8,8 +8,9 @@ use azami_application::{
     RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    DeliveryId, EnrolledCreate, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, Run,
-    RunId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task, TaskId, TransitionError,
+    DeliveryDeferralReason, DeliveryId, EnrolledCreate, FormationDefinition, MemberId, ReportId,
+    ReportKind, RoleId, Run, RunId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
+    TaskId, TransitionError,
 };
 use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
@@ -985,10 +986,15 @@ pub(super) async fn create_task_with_authority(
         }
     };
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
-    let (projection, reoffer_error, commit_unknown) = match result {
-        Ok(result) => (result.projection, result.delivery_reoffer_error, false),
+    let (projection, reoffer_error, commit_unknown, first_sequence) = match result {
+        Ok(result) => (
+            result.projection,
+            result.delivery_reoffer_error,
+            false,
+            result.sequences.first().copied(),
+        ),
         Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
-            (*projection, None, true)
+            (*projection, None, true, None)
         }
         Err(error) => return Err(command_error(error)),
     };
@@ -1042,6 +1048,11 @@ pub(super) async fn create_task_with_authority(
         )
     } else {
         let reason = projection.current_task_delivery_deferral(&delivery);
+        if reason == Some(DeliveryDeferralReason::WorkerQueueFull)
+            && let Some(destination) = projection.delivery_destination(&delivery)
+        {
+            workers.wake_queued_task_recovery(&destination.node_id, first_sequence);
+        }
         if reason.is_some()
             && let Some(dispatcher) = dispatcher
             && let Some(member) =
