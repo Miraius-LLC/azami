@@ -1444,51 +1444,71 @@ fn server_startup_reports_unavailable_ledger_before_readiness() {
     assert!(!String::from_utf8_lossy(&output.stdout).contains("Server listening"));
 }
 
-#[test]
-#[ignore = "requires an isolated PostgreSQL server configured for password authentication"]
-fn postgres_ledger_authentication_failure_is_redacted() {
-    let url = if std::env::var_os("AZAMI_TEST_POSTGRES_BAD_PASSWORD_URL").is_some() {
-        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_BAD_PASSWORD_URL")
-            .expect("expected a disposable PostgreSQL authentication fixture")
-    } else {
-        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ADMIN_URL")
-            .expect("expected the disposable PostgreSQL CI database");
-        let (scheme, address) = base.split_once("://").expect("database URL scheme");
-        let (credentials, endpoint) = address.split_once('@').expect("database credentials");
-        let username = credentials.split(':').next().expect("database user");
-        format!("{scheme}://{username}:private-value@{endpoint}")
-    };
-    assert_ledger_connection_failure(&url, "authentication_rejected", false);
+fn postgres_failure_fixture_url(
+    database: &azami_storage::PostgresDatabase,
+    replaced_options: &[&str],
+) -> url::Url {
+    let mut url = url::Url::parse(database.url()).unwrap();
+    let options = url
+        .query_pairs()
+        .into_owned()
+        .filter(|(key, _)| !replaced_options.contains(&key.as_str()))
+        .collect::<Vec<_>>();
+    url.set_query(None);
+    if !options.is_empty() {
+        url.query_pairs_mut().extend_pairs(options);
+    }
+    url
 }
 
-#[test]
-#[ignore = "requires an isolated PostgreSQL server with an untrusted TLS certificate"]
-fn postgres_ledger_tls_failure_is_redacted() {
-    let url = if std::env::var_os("AZAMI_TEST_POSTGRES_UNTRUSTED_TLS_URL").is_some() {
-        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_UNTRUSTED_TLS_URL")
-            .expect("expected a disposable PostgreSQL TLS fixture")
-    } else {
-        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ADMIN_URL")
-            .expect("expected the disposable PostgreSQL CI database");
-        let separator = if base.contains('?') { '&' } else { '?' };
-        format!("{base}{separator}sslmode=verify-full")
-    };
-    assert_ledger_connection_failure(&url, "tls_failed", false);
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service with SCRAM authentication"]
+async fn postgres_ledger_authentication_failure_is_redacted() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let mut url = postgres_failure_fixture_url(&database, &["password"]);
+    if url.password().is_some() {
+        url.set_password(None).unwrap();
+    }
+    let bad_password = format!("private-value-{}", url.path().trim_start_matches('/'));
+    url.query_pairs_mut().append_pair("password", &bad_password);
+    assert_ledger_connection_failure(url.as_str(), "authentication_rejected", false);
 }
 
-#[test]
-#[ignore = "requires an isolated PostgreSQL database"]
-fn postgres_ledger_missing_database_is_redacted() {
-    let url = if std::env::var_os("AZAMI_TEST_POSTGRES_MISSING_DB_URL").is_some() {
-        azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MISSING_DB_URL")
-            .expect("expected a disposable PostgreSQL missing database fixture")
-    } else {
-        let base = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ADMIN_URL")
-            .expect("expected the disposable PostgreSQL CI database");
-        let (base, query) = base.split_once('?').unwrap_or((base.as_str(), ""));
-        let (authority, _) = base.rsplit_once('/').expect("database path");
-        format!("{authority}/private-value?{query}")
-    };
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_ledger_tls_failure_is_redacted() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let mut url = postgres_failure_fixture_url(
+        &database,
+        &[
+            "sslmode",
+            "ssl-mode",
+            "sslrootcert",
+            "ssl-root-cert",
+            "ssl-ca",
+        ],
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    // SQLx adds an explicit CA to the default roots. A different valid CA
+    // alone would therefore not fail against a publicly trusted server.
+    let invalid_ca = scratch.path().join("invalid-ca.pem");
+    std::fs::write(
+        &invalid_ca,
+        "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    url.query_pairs_mut()
+        .append_pair("sslmode", "verify-full")
+        .append_pair("sslrootcert", invalid_ca.to_str().unwrap());
+    assert_ledger_connection_failure(url.as_str(), "tls_failed", false);
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_ledger_missing_database_is_redacted() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
+    drop(database);
     assert_ledger_connection_failure(&url, "database_missing", false);
 }
 

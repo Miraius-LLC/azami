@@ -74,6 +74,7 @@ azami-formation.workspace = true
 azami-message = { path = "../../packages/message" }
 azami-storage = { workspace = true, features = ["test-fixtures"] }
 tempfile = "3"
+url = "2"
 
 [lints]
 workspace = true

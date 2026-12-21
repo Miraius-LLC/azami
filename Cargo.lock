@@ -427,6 +427,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-width",
+ "url",
  "uuid",
  "widestring",
  "winsafe",

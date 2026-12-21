@@ -45,24 +45,34 @@ pub fn test_postgres_url(variable: &'static str) -> Result<String, PostgresTestT
 
 /// An empty, independently owned database on the disposable PostgreSQL service.
 pub struct PostgresDatabase {
-    admin_url: String,
     name: String,
     url: String,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    worker: Option<std::thread::JoinHandle<Result<(), PostgresDatabaseError>>>,
 }
 
 const POSTGRES_ADMIN_URL: &str = "AZAMI_TEST_POSTGRES_ADMIN_URL";
+const POSTGRES_FIXTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Failure to provision an isolated PostgreSQL fixture.
+/// Failure to provision or remove an isolated PostgreSQL fixture.
 #[derive(Debug, thiserror::Error)]
 pub enum PostgresDatabaseError {
     #[error(transparent)]
-    Target(#[from] crate::PostgresTestTargetError),
+    Target(#[from] PostgresTestTargetError),
     #[error("could not generate a PostgreSQL fixture database name")]
     Name,
+    #[error("could not start the PostgreSQL fixture worker")]
+    Worker(#[source] std::io::Error),
+    #[error("the PostgreSQL fixture worker stopped unexpectedly")]
+    WorkerExited,
+    #[error("could not connect to or lock the PostgreSQL fixture")]
+    Connect(#[source] sqlx::Error),
     #[error("could not create the disposable PostgreSQL database")]
     Create(#[source] sqlx::Error),
-    #[error("creating the disposable PostgreSQL database timed out")]
-    Timeout,
+    #[error("could not remove the disposable PostgreSQL database")]
+    Drop(#[source] sqlx::Error),
+    #[error("the PostgreSQL fixture operation {0} timed out")]
+    Timeout(&'static str),
 }
 
 impl PostgresDatabase {
@@ -73,35 +83,57 @@ impl PostgresDatabase {
     /// The administrative URL must point to a disposable cluster, and its
     /// user must be allowed to create databases.
     pub async fn create() -> Result<Self, PostgresDatabaseError> {
-        let admin_url = crate::test_postgres_url(POSTGRES_ADMIN_URL)?;
+        let admin_url = test_postgres_url(POSTGRES_ADMIN_URL)?;
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| PostgresDatabaseError::Name)?;
         // SQL identifiers cannot be bound. The suffix is always lowercase hex.
         let name = format!("azami_test_{}", hex::encode(random));
         let mut url =
-            url::Url::parse(&admin_url).map_err(|_| crate::PostgresTestTargetError::InvalidUrl)?;
+            url::Url::parse(&admin_url).map_err(|_| PostgresTestTargetError::InvalidUrl)?;
         url.set_path(&format!("/{name}"));
-        // An explicit dbname query parameter overrides the URL path in SQLx.
         if url.query_pairs().any(|(key, _)| key == "dbname") {
-            url.query_pairs_mut().append_pair("dbname", &name);
+            // SQLx applies query parameters after the path.
+            let options = url
+                .query_pairs()
+                .into_owned()
+                .filter(|(key, _)| key != "dbname")
+                .collect::<Vec<_>>();
+            url.set_query(None);
+            if !options.is_empty() {
+                url.query_pairs_mut().extend_pairs(options);
+            }
         }
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let mut admin = PgConnection::connect(&admin_url).await?;
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "CREATE DATABASE {name} TEMPLATE template0"
-            )))
-            .execute(&mut admin)
-            .await?;
-            Ok::<_, sqlx::Error>(())
-        })
-        .await
-        .map_err(|_| PostgresDatabaseError::Timeout)?
-        .map_err(PostgresDatabaseError::Create)?;
-        Ok(Self {
-            admin_url,
+        let (ready, created) = tokio::sync::oneshot::channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        // Hold a maintenance connection from creation through cleanup. A
+        // separate runtime can finish the DROP while the test unwinds.
+        let worker_name = name.clone();
+        let worker = std::thread::Builder::new()
+            .name("postgres-fixture".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(PostgresDatabaseError::Worker)?;
+                runtime.block_on(maintain_postgres_fixture(
+                    &admin_url,
+                    &worker_name,
+                    ready,
+                    stopped,
+                ))
+            })
+            .map_err(PostgresDatabaseError::Worker)?;
+        let mut fixture = Self {
             name,
             url: url.into(),
-        })
+            stop: Some(stop),
+            worker: Some(worker),
+        };
+        if created.await.is_err() {
+            fixture.finish()?;
+            return Err(PostgresDatabaseError::WorkerExited);
+        }
+        Ok(fixture)
     }
 
     /// The fixture URL, for use by pools and test subprocesses.
@@ -109,40 +141,124 @@ impl PostgresDatabase {
     pub fn url(&self) -> &str {
         &self.url
     }
+
+    fn finish(&mut self) -> Result<(), PostgresDatabaseError> {
+        drop(self.stop.take());
+        if let Some(worker) = self.worker.take() {
+            worker
+                .join()
+                .map_err(|_| PostgresDatabaseError::WorkerExited)??;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for PostgresDatabase {
     fn drop(&mut self) {
-        // Nextest stops the test runtime when the test returns. Run cleanup
-        // on a separate runtime so it also completes during panic unwinding.
-        let removed = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .ok()?;
-                    runtime.block_on(async {
-                        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                            let mut admin = PgConnection::connect(&self.admin_url).await?;
-                            sqlx::query(sqlx::AssertSqlSafe(format!(
-                                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
-                                self.name
-                            )))
-                            .execute(&mut admin)
-                            .await
-                        })
-                        .await
-                        .ok()?
-                        .ok()
-                    })
-                })
-                .join()
-        });
-        if !matches!(removed, Ok(Some(_))) {
-            eprintln!("Could not remove PostgreSQL test database {}", self.name);
+        if let Err(error) = self.finish() {
+            if std::thread::panicking() {
+                eprintln!(
+                    "PostgreSQL fixture {} cleanup also failed: {error}",
+                    self.name
+                );
+            } else {
+                panic!("PostgreSQL fixture {} cleanup failed: {error}", self.name);
+            }
         }
     }
+}
+
+async fn connect_fixture_admin(
+    url: &str,
+    name: &str,
+) -> Result<PgConnection, PostgresDatabaseError> {
+    tokio::time::timeout(POSTGRES_FIXTURE_TIMEOUT, async {
+        let mut admin = PgConnection::connect(url).await?;
+        // Recovery waits for the old session's CREATE to settle before
+        // looking up this exact fixture name.
+        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+            .bind(name)
+            .execute(&mut admin)
+            .await?;
+        Ok(admin)
+    })
+    .await
+    .map_err(|_| PostgresDatabaseError::Timeout("connect"))?
+    .map_err(PostgresDatabaseError::Connect)
+}
+
+async fn maintain_postgres_fixture(
+    url: &str,
+    name: &str,
+    ready: tokio::sync::oneshot::Sender<()>,
+    stopped: tokio::sync::oneshot::Receiver<()>,
+) -> Result<(), PostgresDatabaseError> {
+    use PostgresDatabaseError as Error;
+
+    let mut admin = connect_fixture_admin(url, name).await?;
+    let created = tokio::time::timeout(
+        POSTGRES_FIXTURE_TIMEOUT,
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {name} TEMPLATE template0"
+        )))
+        .execute(&mut admin),
+    )
+    .await;
+    let original_error = match created {
+        Ok(Ok(_)) => {
+            let _ = ready.send(());
+            let _ = stopped.await;
+            return drop_postgres_fixture(&mut admin, name).await;
+        }
+        Ok(Err(sqlx::Error::Database(error))) if error.code().as_deref() == Some("42P04") => {
+            return Err(Error::Create(sqlx::Error::Database(error)));
+        }
+        Ok(Err(error)) => Error::Create(error),
+        Err(_) => Error::Timeout("create"),
+    };
+
+    drop(admin);
+    recover_postgres_fixture(url, name).await?;
+    Err(original_error)
+}
+
+async fn recover_postgres_fixture(url: &str, name: &str) -> Result<(), PostgresDatabaseError> {
+    use PostgresDatabaseError as Error;
+
+    let mut admin = connect_fixture_admin(url, name).await?;
+    let owned = tokio::time::timeout(
+        POSTGRES_FIXTURE_TIMEOUT,
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_catalog.pg_database
+                             WHERE datname = $1 AND pg_get_userbyid(datdba) = current_user)",
+        )
+        .bind(name)
+        .fetch_one(&mut admin),
+    )
+    .await
+    .map_err(|_| Error::Timeout("identify a database after failed CREATE"))?
+    .map_err(Error::Drop)?;
+    if owned {
+        drop_postgres_fixture(&mut admin, name).await?;
+    }
+    Ok(())
+}
+
+async fn drop_postgres_fixture(
+    admin: &mut PgConnection,
+    name: &str,
+) -> Result<(), PostgresDatabaseError> {
+    tokio::time::timeout(
+        POSTGRES_FIXTURE_TIMEOUT,
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {name} WITH (FORCE)"
+        )))
+        .execute(admin),
+    )
+    .await
+    .map_err(|_| PostgresDatabaseError::Timeout("drop"))?
+    .map_err(PostgresDatabaseError::Drop)?;
+    Ok(())
 }
 
 fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTargetError> {
@@ -245,6 +361,53 @@ mod target_tests {
         .await
         .unwrap();
         assert!(ready, "expected an empty database owned by the test user");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL service"]
+    async fn postgres_fixture_cleanup_failure_fails_the_test() {
+        use sqlx::{Connection, PgConnection};
+
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let admin_url = crate::test_postgres_url(super::POSTGRES_ADMIN_URL).unwrap();
+        let mut admin = PgConnection::connect(&admin_url).await.unwrap();
+        // Force the fixture's own DROP to fail without leaving a database behind.
+        super::drop_postgres_fixture(&mut admin, &database.name)
+            .await
+            .unwrap();
+        let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(database)));
+        let message = cleanup.unwrap_err().downcast::<String>().unwrap();
+        assert!(message.contains("cleanup failed"), "{message}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL service"]
+    async fn postgres_fixture_recovers_only_the_uncertain_create() {
+        use sqlx::Connection as _;
+
+        let peer = crate::PostgresDatabase::create().await.unwrap();
+        let name = format!("{}_uncertain", peer.name);
+        let url = crate::test_postgres_url(super::POSTGRES_ADMIN_URL).unwrap();
+        let mut admin = super::connect_fixture_admin(&url, &name).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE {name} TEMPLATE template0"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        admin.close().await.unwrap();
+
+        super::recover_postgres_fixture(&url, &name).await.unwrap();
+        let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT datname::text FROM pg_catalog.pg_database WHERE datname IN ($1, $2)",
+        )
+        .bind(&name)
+        .bind(&peer.name)
+        .fetch_all(&mut admin)
+        .await
+        .unwrap();
+        assert_eq!(remaining, [peer.name.as_str()]);
     }
 
     #[test]

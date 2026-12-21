@@ -218,9 +218,11 @@ Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 
 The preflight checks that the test user owns its new database and can
 create objects in its empty public schema. Each test creates its own
-database from `template0` and removes it on exit. Tests that restart
-processes reuse their database for the duration of the test. Discard the
-cluster after the run to remove any fixtures left by interrupted test processes.
+database from `template0` and keeps one maintenance connection for cleanup.
+The four CI slots therefore reserve up to four maintenance connections.
+Tests that restart processes reuse their database for the duration of the
+test. Cleanup errors fail the test. Discard the cluster after the run to
+remove any fixtures left by interrupted test processes.
 Pull requests from forks need no repository secrets.
 
 The Worker connection smoke tests in the Linux workspace job put their
