@@ -15,12 +15,12 @@
 | Make a contribution | [Contributing](../CONTRIBUTING.md) |
 | Write a Formation file | [Formation file guide](formation-file.md) |
 | Install or remove agent receipt hooks | [Delivery receipt hooks](architecture/agent-and-shell-integration.md#delivery-receipt-hooks) |
-| Find a version's scope, acceptance status, and upgrade guidance | [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
-| Plan work for a release | [v0.0.2 roadmap](roadmap/v0-0-2.md) · [v0.0.3 roadmap](roadmap/v0-0-3.md) |
+| Find a version's scope, acceptance status, and upgrade guidance | [v0.0.3 preview](release/v0-0-3.md) · [v0.0.2 release record](release/v0-0-2.md) · [v0.0.1 release record](release/v0-0-1.md) |
+| Plan work for the next release | [v0.0.3 roadmap](roadmap/v0-0-3.md) |
 | Run or reproduce Formation acceptance checks | [Single-host procedure](experiments/formation/single-host-acceptance.md) · [Direct TLS trials](experiments/worker/direct-tls-worker-acceptance.md) |
 | Look up an Azami term | [Context glossary](../CONTEXT.md) |
 | Understand a design decision and its trade-offs | [Architecture decision records](adr/README.md) |
-| Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/changes/establish-formation-run-lifecycle/specs/formation-run-lifecycle/spec.md) · [Native Delivery with admission](../openspec/specs/message-delivery/spec.md) · [Direct window Delivery](../openspec/changes/deliver-directly/specs/direct-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |
+| Look up the contracts for Teams and Message delivery | [Team lifecycle](../openspec/specs/formation-run-lifecycle/spec.md) · [Native Delivery with admission](../openspec/specs/message-delivery/spec.md) · [Direct Delivery change](../openspec/changes/deliver-directly/specs/direct-delivery/spec.md) · [Historical integration design](adr/0008-separate-formation-from-integration.md) |
 | Wait for Task reports | [Task wait](task-wait.md) |
 | Set up development tools and run checks | [Development](development.md) |
 | Publish a release as a maintainer | [Releasing](release.md) |
@@ -36,11 +36,13 @@
   - [Metrics](architecture/metrics.md)
   - [Nodes and checks](architecture/nodes-and-checks.md)
   - [Agent and shell integration](architecture/agent-and-shell-integration.md)
+  - [Team directory API design and verification](architecture/team-directory.md)
 - [conventions/](conventions/) describes shared CLI and naming conventions.
   - [CLI conventions](conventions/cli.md)
   - [Naming conventions](conventions/naming.md)
 - [operations/](operations/) contains the [server deployment guide](operations/server.md).
-- [roadmap/](roadmap/) records release plans, starting with the [v0.0.2 roadmap](roadmap/v0-0-2.md).
+- [roadmap/](roadmap/) records current and past release plans. See the
+  [v0.0.2 roadmap](roadmap/v0-0-2.md) for that release's historical scope.
 - [research/](research/) records investigations and their sources.
 - [Live agent clearing and compaction](research/agent-live-clear-compact.md), [Claude interruption](research/claude-interrupt-delivery.md), and [Codex clear delivery](research/codex-clear-delivery.md).
 - [Claude Remote Control](research/claude-remote-control-session.md), [Claude spare attachment](research/claude-spare-attachment.md), and [Codex exit and fresh restart](research/codex-managed-exit-clear.md).
@@ -49,6 +51,7 @@
 - [Claude Code receipt envelope verification](reviews/claude-receipt-envelope.md).
   - [Codex CLI implementation references](research/codex-cli-references.md)
   - [Orchestration references](research/orchestration-references.md)
+  - [Herdr orchestration survey](research/herdr-orchestration-survey.md) and [orchestration outside Herdr](research/orchestration-survey.md)
   - [Shepherdr and Azami](research/shepherdr-comparison.md)
   - [Cancellation visibility to a working Member](research/cancellation-visibility.md)
   - [Cross-team discovery and contact: source research](research/cross-team-discovery.md)
@@ -58,6 +61,7 @@
   - [Codex App Server turn-start frames](research/codex-app-server-turn-order.md)
   - [Herdr picker and seated pane labels](research/herdr-picker-and-labels.md)
   - [Historical seats and command retry](research/historical-seat-retry.md)
+  - [Actor identity for historical retries](research/retry-identity.md)
   - [Multi-machine validation results](research/phase1-acceptance.md)
   - [Reserved Member ID research](research/reserved-member-ids.md)
   - [Run overview: research only](research/team-overview.md)
@@ -68,6 +72,13 @@
   - [Same-Task questions and answers: research only](research/task-questions-and-replies.md)
   - [Rust CI and test speedups in other repositories](research/rust-ci-and-test-speed-in-other-repositories.md)
   - [CLI and client command-path audit](research/cli-pattern-sweep.md)
+  - [CLI selector defaults and shorter commands](research/cli-defaults.md)
+  - [Coordinator announcement design](research/coordinator-announcements.md)
+  - [Consolidated diagnostic decisions](research/error-explanations-2026-12-15.md)
+  - [Ledger renewal reviews for slow commits](research/slow-commit-lease-need-review-a.md) and [availability trade-offs](research/slow-commit-lease-need-review-b.md)
+  - [Task title design](research/task-title.md)
+  - [Team history read approaches](research/team-history-reader.md)
+  - [Worker observation gaps and command refusals](research/worker-observation-refusals.md)
   - [Whole-system review, 2026-12-15: decisions](research/whole-system-review-2026-12-15.md)
     - [Workspace boundaries](research/boundary-audit-a.md) and [runtime boundaries](research/boundary-audit-b.md)
     - [CLI and application bugs](research/bug-survey-a.md) and [runtime and storage bugs](research/bug-survey-b.md)
@@ -77,6 +88,15 @@
   - [Seated Team commands: validation](reviews/stage-b-seated-team-acceptance.md)
   - [Seats after restarting the host — research only](reviews/seat-restoration-fixture.md)
   - [Clearing an agent conversation while keeping its Azami seat](reviews/seat-continuity-after-clear.md)
+  - [Compatibility cleanup scope](reviews/2026-12-15-compat-cleanup-scope-review.md) and [removal review](reviews/2026-12-15-compat-cleanup-removal-review.md)
+  - [Formation command entry design follow-up](reviews/2026-12-15-formation-command-entry-design-follow-up.md)
+  - [Managed Claude restart need review](reviews/2026-12-16-managed-claude-restart-need-review.md) and [safety review](reviews/2026-12-16-managed-claude-restart-safety-review.md)
+  - [Owned Codex launch review](reviews/2026-12-16-owned-codex-launch-need-review.md) and [first Task review](reviews/2026-12-16-owned-codex-first-task-review.md)
+  - [Installed owned Codex delivery acceptance](reviews/owned-codex-delivery-acceptance.md)
+  - [Member observations under load](reviews/observation-under-load.md)
+  - [Release candidate implementation evidence](reviews/release-candidates.md)
+  - [Shipped OpenSpec closeout](reviews/shipped-openspec-closeout.md) and [Stage 1 command surface verification](reviews/stage1-command-surface.md)
+  - [Worker login status regression](reviews/worker-login-status.md) and [saved PATH verification](reviews/worker-service-path.md)
 - [experiments/](experiments/README.md) holds experiment plans, measurement conditions, and results.
   - [Ledger reader expiry incident](experiments/server/ledger-reader-expiry-incident.md)
   - [Worker diagnostic pipe backpressure](experiments/worker/diagnostic-pipe-backpressure.md)
