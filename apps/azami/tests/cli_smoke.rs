@@ -5685,7 +5685,9 @@ mod worker_connection {
                 ("task list", 7, 2),
                 ("member show", 7, 3),
                 ("team show", 5, 2),
-                ("team show --operator", 1, 1),
+                // Negotiation and the Operator read each verify the enrolled
+                // Client once, outside the Ledger transaction.
+                ("team show --operator", 3, 1),
                 ("task wait", 12, 5),
             ];
             if keep_active {
