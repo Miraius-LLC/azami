@@ -762,6 +762,35 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
+    async fn session_start_gives_up_when_the_target_never_reports_the_session() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = directory.path().join("herdr.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let target = TargetId("target".into());
+        let serve_old_session = async {
+            loop {
+                let mut wire = accept(&listener).await;
+                let request = wire.frame().await.unwrap();
+                assert_eq!(request["method"], "pane.get");
+                assert_eq!(request["params"], json!({"pane_id": "target"}));
+                send(&mut wire, json!({"id": request["id"], "result": {
+                    "type": "pane_info",
+                    "pane": {"pane_id": "target", "agent_session": {
+                        "agent": "claude", "source": "herdr:claude", "kind": "id", "value": "old"
+                    }}
+                }})).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                result = wait_for_session(&socket, &target, "claude", "expected") => assert!(!result),
+                () = serve_old_session => unreachable!(),
+            }
+        }).await.expect("the hint must end even while the provider reports the old session");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
     async fn session_start_reads_only_its_pane_until_the_expected_session_appears() {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
         let path = directory.path().join("herdr.sock");
@@ -782,10 +811,15 @@ mod tests {
                 }
             };
         let target = TargetId("target".into());
-        let (observed, ()) = tokio::join!(
-            wait_for_session(&path, &target, "claude", "expected"),
-            provider
-        );
+        let (observed, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                wait_for_session(&path, &target, "claude", "expected"),
+                provider
+            )
+        })
+        .await
+        .expect("targeted probe and listener did not finish");
+
         assert!(observed);
     }
 

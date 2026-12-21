@@ -40,6 +40,7 @@ pub(super) struct ClaudeLaunches {
     clears: std::sync::Mutex<VecDeque<(ClaudeLaunch, ClaudeLaunch)>>,
     clear_ends: std::sync::Mutex<VecDeque<(ClaudeLaunch, std::time::Instant)>>,
     changed: tokio::sync::Notify,
+    observed: std::sync::Mutex<BTreeMap<String, SessionId>>,
 }
 
 impl ClaudeLaunches {
@@ -101,6 +102,13 @@ impl ClaudeLaunches {
     }
 
     fn record(&self, panes: &Panes, evidence: &BTreeMap<String, ClaudeEvidence>) {
+        let mut observed = self.observed.lock().expect("observed Claude sessions");
+        observed.retain(|target, _| {
+            evidence
+                .get(target)
+                .is_some_and(|stamp| !stamp.continuity_only)
+                && panes.get(target).is_some_and(|pane| pane.session.is_some())
+        });
         const MAX_LAUNCHES: usize = 512;
         let mut history = self.history.lock().expect("Claude launches");
         for (pane, stamp) in evidence {
@@ -108,6 +116,9 @@ impl ClaudeLaunches {
                 continue;
             }
             if let Some(session) = panes.get(pane).and_then(|pane| pane.session.as_ref()) {
+                if observed.get(pane) != Some(&session.id) {
+                    observed.insert(pane.clone(), session.id.clone());
+                }
                 let seen = history.launches.iter().position(|seen| {
                     seen.target.0 == *pane
                         && seen.binding == session.id
@@ -207,6 +218,14 @@ impl ClaudeLaunches {
                     && known.process == (destination.process_id, destination.process_generation)
             })
             .map(|(_, anchor)| anchor.clone())
+    }
+
+    pub fn observes(&self, target: &TargetId, session: &str) -> bool {
+        self.observed
+            .lock()
+            .expect("observed Claude sessions")
+            .get(&target.0)
+            .is_some_and(|binding| matches_claude_session(binding, session))
     }
 
     pub fn refresh(&self) {

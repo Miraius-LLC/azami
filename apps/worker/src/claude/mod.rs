@@ -52,10 +52,11 @@ impl ClaudeHost {
     /// Ask the observer to refresh after the pane provider sees the reported session.
     pub async fn refresh_session_start(&self, target: &str, session: &str) {
         let target = TargetId(target.to_owned());
-        if self
-            .terminal
-            .wait_for_session(&target, "claude", session)
-            .await
+        if !self.launches.observes(&target, session)
+            && self
+                .terminal
+                .wait_for_session(&target, "claude", session)
+                .await
         {
             self.launches.refresh();
         }

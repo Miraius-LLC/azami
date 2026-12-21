@@ -76,6 +76,17 @@ must publish every UUID before the five-second fallback and reach under
 100 ms median post-report latency. The native hook's process validation
 and full delivery are outside this timing boundary.
 
+For the isolation follow-up, record one end-to-end timing from launching
+real Claude Code in an isolated Herdr pane to the start of a delivered
+synthetic Message in that conversation. Use the everyday candidate and
+an empty loopback SQLite deployment. Record when the Worker exposes the
+target, when seating finishes, and when the Message is written. A
+loopback fixture serves fixed Claude responses, with network access to
+remote model endpoints disabled. Keep a bounded deadline per milestone
+and record any stop at its actual boundary. This single sample checks
+reachability and elapsed time. A paired comparison is needed to
+attribute any part of that time to the startup hint.
+
 ## Conditions
 
 - Baseline Azami revision `6a711055fb1b771f015abb192b711d498bcd5058`,

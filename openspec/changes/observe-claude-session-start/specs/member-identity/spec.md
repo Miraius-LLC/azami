@@ -18,6 +18,8 @@ the verified foreground identity over conflicting provider metadata.
 
 - **WHEN** the Worker receives a local Claude session-start hook for a pane
 - **THEN** it can check that pane for the expected session for at most one second and wake the existing observation when the session is visible
+- **AND** an already observed session requires no targeted read, and duplicate in-flight hints share one check for the same connection generation, target and session
+- **AND** observation hints use separate capacity from continuation and reconnect
 - **AND** the hook does not replace foreground or seating verification and quiet reconciliation still works without the hook
 
 #### Scenario: The native socket is temporarily unavailable for a matching seat

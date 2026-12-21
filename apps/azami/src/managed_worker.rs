@@ -1440,13 +1440,14 @@ fn parse_host_origin(origin: &str) -> Result<String, Error> {
     azami_config::canonical_worker_origin(origin).ok_or(Error::Protocol)
 }
 
+struct SessionStartHint {
+    generation: String,
+    target: String,
+    session: String,
+}
+
 enum LocalSeatRequest {
     Continuation(VerifiedContinuationUse),
-    SessionStart {
-        generation: String,
-        target: String,
-        session: String,
-    },
     Reconnect(VerifiedReconnect, oneshot::Sender<ReconnectReply>),
 }
 
@@ -1474,6 +1475,7 @@ pub(crate) async fn run_host(
         )
     };
     let (uses, mut continuation_uses) = mpsc::channel::<LocalSeatRequest>(8);
+    let (hints, mut session_starts) = mpsc::channel(8);
     let observation_task = provider.clone().map(|provider| {
         tokio::spawn(async move {
             loop {
@@ -1498,7 +1500,7 @@ pub(crate) async fn run_host(
                         |report, peer, child| match (report, provider.clone()) {
                             (LocalHookReport::Use(report), Some(provider)) => {
                                 if let Some((target, session)) = report.session_start_hint(&peer) {
-                                    let _ = uses.try_send(LocalSeatRequest::SessionStart {
+                                    let _ = hints.try_send(SessionStartHint {
                                         generation: child.generation,
                                         target: target.to_owned(),
                                         session: session.to_owned(),
@@ -1581,7 +1583,12 @@ pub(crate) async fn run_host(
         status: &status,
         stop,
     };
-    let host = supervise_host(&mut requests, &mut continuation_uses, &activation);
+    let host = supervise_host(
+        &mut requests,
+        &mut continuation_uses,
+        &mut session_starts,
+        &activation,
+    );
     tokio::pin!(host);
     let host = tokio::select! {
         biased;
@@ -1646,6 +1653,7 @@ async fn serve_control(
 async fn supervise_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
+    session_starts: &mut mpsc::Receiver<SessionStartHint>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let plan = activation.plan;
@@ -1659,7 +1667,14 @@ async fn supervise_host(
     // when a stop request races startup.
     let mut child =
         Some(spawn_child(plan, activation.child_socket, &selected, image, false).await?);
-    let outcome = serve_host(requests, continuation_uses, &mut child, activation).await;
+    let outcome = serve_host(
+        requests,
+        continuation_uses,
+        session_starts,
+        &mut child,
+        activation,
+    )
+    .await;
     activation.mark_stopping();
     if let Some(mut child) = child {
         child.stop(EXIT_BUDGET).await;
@@ -1670,6 +1685,7 @@ async fn supervise_host(
 async fn serve_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
+    session_starts: &mut mpsc::Receiver<SessionStartHint>,
     child: &mut Option<DeliveryChild>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
@@ -1750,7 +1766,6 @@ async fn serve_host(
             Some(request) = continuation_uses.recv() => {
                 let generation = match &request {
                     LocalSeatRequest::Continuation(evidence) => &evidence.generation,
-                    LocalSeatRequest::SessionStart { generation, .. } => generation,
                     LocalSeatRequest::Reconnect(evidence, _) => &evidence.generation,
                 };
                 let current = child.as_mut().filter(|current| {
@@ -1762,11 +1777,6 @@ async fn serve_host(
                         if current.protocol_version >= CONTINUATION_CHILD_VERSION =>
                     {
                         current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
-                    }
-                    (LocalSeatRequest::SessionStart { target, session, .. }, Some(current))
-                        if current.protocol_version >= SESSION_START_CHILD_VERSION =>
-                    {
-                        let _ = current.link.send(&ToChild::SessionStart { target, session }).await;
                     }
                     (LocalSeatRequest::Reconnect(evidence, reply), Some(current))
                         if current.protocol_version >= CHILD_VERSION =>
@@ -1803,6 +1813,15 @@ async fn serve_host(
                         AdmissionState::Open => AdmissionState::ChildDisconnected,
                         other => other,
                     });
+                }
+            }
+            Some(SessionStartHint { generation, target, session }) = session_starts.recv() => {
+                if let Some(current) = child.as_mut().filter(|current| {
+                    current.protocol_version >= SESSION_START_CHILD_VERSION
+                        && current.opened && current.committing.is_none()
+                        && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
+                }) {
+                    let _ = current.link.send(&ToChild::SessionStart { target, session }).await;
                 }
             }
         }
@@ -1941,6 +1960,7 @@ async fn child_bridge(
         &watch::Sender<Option<azami_client::ConnectedWorker>>,
     ),
 ) -> Result<(), Error> {
+    let hints = azami_worker::continuation::SessionStartHints::default();
     let mut uses = tokio::task::JoinSet::new();
     let mut worker: Option<azami_client::ConnectedWorker> = None;
     let mut pending_commit = None;
@@ -2030,11 +2050,10 @@ async fn child_bridge(
                     }
                 }
                 Some(ToChild::SessionStart { target, session }) => {
-                    if version >= SESSION_START_CHILD_VERSION && worker.is_some() && uses.len() < 8 {
+                    if version >= SESSION_START_CHILD_VERSION && let Some(worker) = &worker {
                         let provider = Arc::clone(&provider);
-                        uses.spawn(async move {
+                        hints.schedule(worker.generation().into(), target, session, move |target, session| async move {
                             provider.refresh_session_start(&target, &session).await;
-                            None
                         });
                     }
                 }

@@ -13,6 +13,14 @@ mod worker;
 #[cfg(unix)]
 pub use worker::{HerdrSocketError, HerdrWorkerHost, HerdrWorkerProvider, herdr_socket_path};
 
+/// Read the target of a hook launched from a Herdr pane.
+#[cfg(unix)]
+pub fn hook_target() -> Option<String> {
+    std::env::var("HERDR_PANE_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+}
+
 use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin, SkillBundle};
 
 const SKILLS: [SkillBundle; 1] = [SkillBundle {

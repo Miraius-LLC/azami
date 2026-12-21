@@ -16,9 +16,10 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
     initial.protocol_version = SESSION_START_CHILD_VERSION;
     let mut child = Some(initial);
     let (sender, mut hints) = mpsc::channel(2);
+    let (_seat, mut seat) = mpsc::channel(1);
     for (generation, target) in [("stale-generation", "stale"), ("old-generation", "pane")] {
         sender
-            .try_send(LocalSeatRequest::SessionStart {
+            .try_send(SessionStartHint {
                 generation: generation.into(),
                 target: target.into(),
                 session: "session".into(),
@@ -27,7 +28,7 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
     }
     let activation = fixture.activation();
     tokio::select! {
-        result = serve_host(&mut requests, &mut hints, &mut child, &activation) => {
+        result = serve_host(&mut requests, &mut seat, &mut hints, &mut child, &activation) => {
             panic!("host exited before forwarding its observation hint: {result:?}");
         }
         message = timeout(Duration::from_secs(2), recv::<ToChild>(&mut peer)) => {
@@ -54,7 +55,14 @@ async fn status_reports_open_confirmation_while_the_child_has_not_acknowledged()
         &fixture.intake_fault,
     );
     let (_use_sender, mut uses) = mpsc::channel(1);
-    let supervise = serve_host(&mut requests, &mut uses, &mut child, &activation);
+    let (_hints, mut hints) = mpsc::channel(1);
+    let supervise = serve_host(
+        &mut requests,
+        &mut uses,
+        &mut hints,
+        &mut child,
+        &activation,
+    );
     let stage = std::cell::Cell::new("starting inspection");
     let inspect = async {
         send(
@@ -949,14 +957,36 @@ async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
 #[tokio::test]
 async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
     let fixture = Fixture::new();
-    let (initial, mut peer) = fixture.child();
+    let (mut initial, mut peer) = fixture.child();
+    initial.protocol_version = SESSION_START_CHILD_VERSION;
     let mut child = Some(initial);
     let (keep_installs_open, mut installs) = mpsc::channel(1);
     let (calls, mut incoming) = mpsc::channel(1);
     let activation = fixture.activation();
-    let supervise = serve_host(&mut installs, &mut incoming, &mut child, &activation);
+    let (hints_tx, mut hints) = mpsc::channel(1);
+    let supervise = serve_host(
+        &mut installs,
+        &mut incoming,
+        &mut hints,
+        &mut child,
+        &activation,
+    );
     let caller = async {
         let _keep_installs_open = keep_installs_open;
+        hints_tx
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                target: "test-pane".into(),
+                session: "test-session".into(),
+            })
+            .ok()
+            .unwrap();
+        assert!(matches!(
+            recv::<ToChild>(&mut peer).await.unwrap(),
+            ToChild::SessionStart { .. }
+        ));
+        // Leave the observation without a reply while the child handles reconnect.
+
         let proof = |lookup| {
             serde_json::from_value(serde_json::json!({
                 "command": "same-command", "generation": "old-generation",
