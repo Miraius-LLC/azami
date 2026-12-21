@@ -1133,7 +1133,9 @@ mod tests {
         let registry = directory.path().join("sessions");
         fs::create_dir(&registry).unwrap();
         fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
-        let extra_pid = pid + 1;
+        // Synthetic helpers must stay outside the OS PID range. Another
+        // parallel test can register a real Claude process with a nearby PID.
+        let extra_pid = u32::MAX - 7;
         let sockets = [pid, extra_pid]
             .into_iter()
             .zip(socket_modes.iter().copied())
