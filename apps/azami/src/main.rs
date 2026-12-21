@@ -12,6 +12,7 @@ mod herdr_picker;
 mod open_wait_checkpoint;
 #[cfg(unix)]
 mod private_state;
+mod server_copy;
 mod setup;
 mod team_messages;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1350,12 +1351,10 @@ async fn run_command(
                 .with_span_list(false)
                 .log_internal_errors(!json)
                 .init();
-            let mut config =
+            let config = server_copy::configure_server(
                 azami_server::Config::load(config.as_deref(), listen.clone(), bind_address)
-                    .map_err(|error| log_server_failure(error, None, None))?
-                    .with_report_header(render_direct_report_header)
-                    .with_window_task_notice_renderer(team_messages::window_task_notice);
-            config.set_formation_notice_renderer(formation_copy::for_server);
+                    .map_err(|error| log_server_failure(error, None, None))?,
+            );
             let config_path = config.deployment_file();
             let command = if config.database_url_from_environment() {
                 // Pass the original override through the shell without printing its value.
@@ -3849,46 +3848,6 @@ fn worker_config_failure(_: impl std::error::Error) -> Failure {
 fn readiness_retry_command(config: Option<&Path>) -> String {
     server_retry_command("azami server check-ready", config, None, None)
         .unwrap_or_else(|| "azami server --help".to_owned())
-}
-
-fn render_direct_report_header(
-    tag: &str,
-    team: &str,
-    task: &str,
-    member: &str,
-    kind: azami_server::formation::ReportKind,
-) -> Option<String> {
-    use azami_i18n::{Catalog, Language, MessageValue};
-    use azami_server::formation::ReportKind;
-    use std::sync::OnceLock;
-    static ENGLISH: OnceLock<Option<Catalog>> = OnceLock::new();
-    static JAPANESE: OnceLock<Option<Catalog>> = OnceLock::new();
-    let language = Language::from_locale(tag).unwrap_or_default();
-    let cache = match language {
-        Language::English => &ENGLISH,
-        Language::Japanese => &JAPANESE,
-    };
-    let catalog = cache
-        .get_or_init(|| azami_cli::product_catalog(language).ok())
-        .as_ref()?;
-    let mut values = vec![
-        ("task", MessageValue::Text(task)),
-        ("member", MessageValue::Text(member)),
-    ];
-    let close;
-    let key = match kind {
-        ReportKind::Progress => "direct-report-progress",
-        ReportKind::Result => {
-            close = format!(
-                "azami task close {} --team={}",
-                azami_cli::quote_shell_word(task),
-                azami_cli::quote_shell_word(team)
-            );
-            values.push(("close", MessageValue::Text(&close)));
-            "direct-report-result"
-        }
-    };
-    catalog.render(key, &values).ok()
 }
 
 fn server_retry_command(

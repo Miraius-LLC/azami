@@ -3,12 +3,25 @@
 use std::{
     collections::VecDeque,
     net::{SocketAddr, TcpListener},
-    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
+    os::{
+        fd::{AsFd as _, OwnedFd},
+        unix::{
+            fs::{DirBuilderExt as _, PermissionsExt as _},
+            net::UnixStream,
+        },
+    },
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+#[allow(dead_code)]
+#[path = "../src/formation_copy.rs"]
+mod formation_copy;
+
+#[path = "../src/server_copy.rs"]
+mod server_copy;
 
 use azami_client::{
     Client, ClientError, Credential, ObservationSnapshot, ObservedPane, ObservedSession, SeatAdd,
@@ -38,6 +51,7 @@ struct Fixture {
     socket: PathBuf,
     server: Child,
     health: SocketAddr,
+    listeners: Option<[TcpListener; 2]>,
     database_url: String,
     trace: Option<RpcTrace>,
 }
@@ -62,6 +76,25 @@ impl Fixture {
         database_url: Option<&str>,
         traced: bool,
         reader_lifetime_ms: Option<u64>,
+    ) -> Self {
+        Self::start_before_spawn(
+            binary,
+            release,
+            database_url,
+            traced,
+            reader_lifetime_ms,
+            |_, _| {},
+        )
+        .await
+    }
+
+    async fn start_before_spawn(
+        binary: &Path,
+        release: bool,
+        database_url: Option<&str>,
+        traced: bool,
+        reader_lifetime_ms: Option<u64>,
+        before_spawn: impl FnOnce(SocketAddr, SocketAddr),
     ) -> Self {
         // Task wait checks the permissions of every checkpoint ancestor.
         let directory = tempfile::Builder::new()
@@ -121,14 +154,17 @@ impl Fixture {
             .await
             .expect("fixture Ledger migration");
         }
-        drop((api, health));
-        let server = Self::spawn(path, binary, release, health_address).await;
+        // Older commands cannot receive bound listeners and require explicit ports.
+        let listeners = (binary == Path::new(CURRENT)).then_some([api, health]);
+        before_spawn(address, health_address);
+        let server = Self::spawn(path, binary, release, health_address, listeners.as_ref()).await;
         Self {
             directory,
             origin,
             socket,
             server,
             health: health_address,
+            listeners,
             database_url,
             trace,
         }
@@ -136,17 +172,48 @@ impl Fixture {
 
     async fn restart(&mut self, binary: &Path) {
         stop(&mut self.server).await;
-        self.server = Self::spawn(self.directory.path(), binary, false, self.health).await;
+        self.start_server(binary).await;
     }
 
-    async fn spawn(path: &Path, binary: &Path, release: bool, health_address: SocketAddr) -> Child {
-        let mut command = fixture_command(path, binary);
-        command
-            .args(["server", "--config"])
-            .arg(path.join("server.toml"));
-        if !release {
-            command.arg("start");
+    async fn start_server(&mut self, binary: &Path) {
+        if binary != Path::new(CURRENT) {
+            // A rollback to the preceding binary must bind its own ports.
+            self.listeners = None;
         }
+        self.server = Self::spawn(
+            self.directory.path(),
+            binary,
+            false,
+            self.health,
+            self.listeners.as_ref(),
+        )
+        .await;
+    }
+
+    async fn spawn(
+        path: &Path,
+        binary: &Path,
+        release: bool,
+        health_address: SocketAddr,
+        listeners: Option<&[TcpListener; 2]>,
+    ) -> Child {
+        let (mut command, channel) = match listeners {
+            Some(listeners) => {
+                let (command, channel) = bound_server_command(path, listeners);
+                (command, Some(channel))
+            }
+            None => {
+                let mut command = fixture_command(path, binary);
+                command
+                    .args(["server", "--config"])
+                    .arg(path.join("server.toml"))
+                    .stdin(Stdio::null());
+                if !release {
+                    command.arg("start");
+                }
+                (command, None)
+            }
+        };
         let log = path.join("native-delivery-server.log");
         let lost_outcome = path.join("lose-direct-outcome-ack");
         if lost_outcome.exists() {
@@ -158,12 +225,21 @@ impl Fixture {
             Stdio::null()
         };
         let mut server = command
-            .stdin(Stdio::null())
             .stdout(output)
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        drop(command);
+        if let Some(mut channel) = channel {
+            let ready = async { assert_eq!(channel.read_u8().await.unwrap(), 1) };
+            tokio::select! {
+                biased;
+                status = server.wait() => panic!("fixture Server exited before readiness: {status:?}"),
+                result = timeout(Duration::from_secs(10), ready) => result.expect("fixture Server ready"),
+            }
+            return server;
+        }
         timeout(Duration::from_secs(10), async {
             while !ready(health_address).await {
                 assert!(
@@ -232,6 +308,142 @@ impl Fixture {
             panic!("{args:?}: {reason}: {}", String::from_utf8_lossy(data))
         });
         (output.status, value)
+    }
+}
+
+fn bound_server_command(
+    path: &Path,
+    listeners: &[TcpListener; 2],
+) -> (Command, tokio::net::UnixStream) {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::{io::IoSlice, mem::MaybeUninit};
+
+    let (parent, child) = UnixStream::pair().unwrap();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    let descriptors = listeners.each_ref().map(|listener| listener.as_fd());
+    assert!(control.push(SendAncillaryMessage::ScmRights(&descriptors)));
+    assert_eq!(
+        sendmsg(
+            &parent,
+            &[IoSlice::new(&[1])],
+            &mut control,
+            SendFlags::empty()
+        )
+        .unwrap(),
+        1
+    );
+    parent.set_nonblocking(true).unwrap();
+    let mut command = fixture_command(path, &std::env::current_exe().unwrap());
+    command
+        .args([
+            "--ignored",
+            "--exact",
+            "serve_fixture_with_bound_listeners",
+            "--nocapture",
+        ])
+        .stdin(Stdio::from(OwnedFd::from(child)));
+    (command, tokio::net::UnixStream::from_std(parent).unwrap())
+}
+
+#[test]
+#[ignore = "child process launched by the compatibility fixture"]
+fn serve_fixture_with_bound_listeners() {
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
+    use std::{
+        io::{IoSliceMut, Write as _},
+        mem::MaybeUninit,
+    };
+
+    let channel = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let mut marker = [0];
+    let received = recvmsg(
+        &channel,
+        &mut [IoSliceMut::new(&mut marker)],
+        &mut control,
+        RecvFlags::empty(),
+    )
+    .unwrap();
+    assert_eq!((received.bytes, marker), (1, [1]));
+    let mut messages = control.drain();
+    let Some(RecvAncillaryMessage::ScmRights(mut descriptors)) = messages.next() else {
+        panic!("fixture Server requires both bound listeners");
+    };
+    let api = TcpListener::from(descriptors.next().unwrap());
+    let health = TcpListener::from(descriptors.next().unwrap());
+    assert!(descriptors.next().is_none());
+    tracing_subscriber::fmt()
+        .json()
+        .with_writer(std::io::stdout)
+        .with_current_span(false)
+        .with_span_list(false)
+        .init();
+    let config = server_copy::configure_server(
+        azami_server::Config::load(Some(Path::new("server.toml")), None, None).unwrap(),
+    );
+    let mut hooks = azami_core::Hooks::with_plugins(&[&azami_plugin_herdr::HerdrPlugin]);
+    hooks.server_started.add(
+        0,
+        Box::new(move |_| {
+            (&channel)
+                .write_all(&[1])
+                .expect("signal fixture Server readiness");
+        }),
+    );
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            api.set_nonblocking(true).unwrap();
+            health.set_nonblocking(true).unwrap();
+            azami_server::serve_with_listeners(
+                config,
+                &hooks,
+                tokio::net::TcpListener::from_std(api).unwrap(),
+                tokio::net::TcpListener::from_std(health).unwrap(),
+            )
+            .await
+            .unwrap();
+        });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_fixture_starts_keep_both_ports_owned_at_handoff() {
+    fn assert_reserved(address: SocketAddr) {
+        let error = TcpListener::bind(address).expect_err("fixture released its listener");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    let mut fixtures = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        fixtures.spawn(async {
+            let mut fixture = Fixture::start_before_spawn(
+                Path::new(CURRENT),
+                false,
+                None,
+                false,
+                None,
+                |api, health| {
+                    assert_reserved(api);
+                    assert_reserved(health);
+                },
+            )
+            .await;
+            let address = fixture.listeners.as_ref().unwrap()[0].local_addr().unwrap();
+            assert!(ready(fixture.health).await);
+            stop(&mut fixture.server).await;
+            assert_reserved(address);
+            assert_reserved(fixture.health);
+            fixture.start_server(Path::new(CURRENT)).await;
+            assert!(ready(fixture.health).await);
+            stop(&mut fixture.server).await;
+        });
+    }
+    while let Some(fixture) = fixtures.join_next().await {
+        fixture.unwrap();
     }
 }
 
@@ -8193,7 +8405,7 @@ async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
         .unwrap()
         .unwrap();
     assert_eq!(pane, REVIEW_PANE);
-    fixture.server = Fixture::spawn(fixture.directory.path(), current, false, fixture.health).await;
+    fixture.start_server(current).await;
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     timeout(Duration::from_secs(12), async {
