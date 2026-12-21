@@ -165,9 +165,10 @@ told once with the reason.
 
 #### Scenario: An offer outlasts the input settlement window
 
-- **WHEN** a registered direct offer remains after its body deadline and the input settlement window
+- **WHEN** a registered direct offer remains past its body deadline by more than the longer of a Worker connection lease and one direct delivery attempt budget
 - **THEN** the Server SHALL discard the registration on the Worker's next heartbeat
 - **AND** discarding the registration SHALL leave the recorded outcome alone and SHALL NOT offer the body again
+- **AND** if the Server reports that the offer is unavailable, the Worker SHALL stop retrying that reconciliation and keep the subscription open
 
 #### Scenario: A local retry follows a definitive pre-input refusal
 

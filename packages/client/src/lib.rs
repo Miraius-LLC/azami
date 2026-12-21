@@ -3541,6 +3541,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
             Some("run_ended") => "run_ended",
             Some("delivery_input_already_admitted") => "delivery_input_already_admitted",
             Some("worker_delivery_connection_expired") => "worker_delivery_connection_expired",
+            Some("direct_delivery_offer_unavailable") => "direct_delivery_offer_unavailable",
             Some("ledger_event_kind_unavailable") => "ledger_event_kind_unavailable",
             _ => return worker_rpc_error(error),
         },

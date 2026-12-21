@@ -25,9 +25,28 @@ struct DirectOffer {
     outcome: Option<DirectOfferOutcome>,
     retry_ready: bool,
     codex_waiting: bool,
-    expires_ms: Option<i64>,
+    expiry: Option<DirectOfferExpiry>,
     withdrawn: bool,
     superseded_windows: HashSet<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::workers) struct DirectOfferExpiry {
+    deadline_ms: i64,
+    remaining: Duration,
+    sampled_at: Instant,
+}
+
+impl DirectOfferExpiry {
+    pub(in crate::workers) fn new(deadline_ms: i64, as_of_ms: i64, sampled_at: Instant) -> Self {
+        let remaining =
+            Duration::from_millis(deadline_ms.saturating_sub(as_of_ms).max(0).unsigned_abs());
+        Self {
+            deadline_ms,
+            remaining,
+            sampled_at,
+        }
+    }
 }
 
 impl DirectOffer {
@@ -331,7 +350,7 @@ impl WorkerConnections {
         generation: &str,
         placement: String,
         mut offer: Delivery,
-        expires_ms: Option<i64>,
+        expiry: Option<DirectOfferExpiry>,
     ) {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
@@ -374,7 +393,7 @@ impl WorkerConnections {
                 current.outcome = None;
                 current.retry_ready = false;
                 current.codex_waiting = codex_retry;
-                current.expires_ms = expires_ms;
+                current.expiry = expiry;
                 current.withdrawn = false;
             }
         }
@@ -495,6 +514,7 @@ impl WorkerConnections {
         (node, generation): (&str, &str),
         item: &azami_storage::messages::DirectMessage,
         (pane, window, session): (&str, &str, &str),
+        expiry: Option<DirectOfferExpiry>,
     ) -> bool {
         let mut nodes = self.nodes();
         let Some(direct) = current(&mut nodes, node, generation)
@@ -522,7 +542,7 @@ impl WorkerConnections {
         offer.outcome = Some(DirectOfferOutcome::Failed);
         offer.retry_ready = false;
         offer.codex_waiting = true;
-        offer.expires_ms = item.expires_ms;
+        offer.expiry = expiry;
         offer.withdrawn = false;
         false
     }
@@ -531,16 +551,22 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
-        now_ms: i64,
-        retain_from_ms: i64,
+        now: Instant,
     ) -> HashMap<String, (String, String, String)> {
+        // A short connection lease must still allow one reconciliation attempt.
+        let grace = self.lease_timeout.max(Duration::from_millis(
+            azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get(),
+        ));
         current(&mut self.nodes(), node, generation)
             .ok()
             .and_then(|connection| connection.direct.as_mut())
             .map(|direct| {
                 let before = direct.offered.len();
                 direct.offered.retain(|_, offer| {
-                    offer.expires_ms.is_none_or(|deadline| deadline >= retain_from_ms)
+                    offer.expiry.is_none_or(|expiry| {
+                        now.saturating_duration_since(expiry.sampled_at)
+                            <= expiry.remaining.saturating_add(grace)
+                    })
                 });
                 let removed = before - direct.offered.len();
                 if removed != 0 {
@@ -553,7 +579,9 @@ impl WorkerConnections {
                         if !offer.codex_waiting
                             || offer.outcome != Some(DirectOfferOutcome::Failed)
                             || offer.withdrawn
-                            || offer.expires_ms.is_some_and(|deadline| deadline <= now_ms)
+                            || offer.expiry.is_some_and(|expiry| {
+                                now.saturating_duration_since(expiry.sampled_at) >= expiry.remaining
+                            })
                         {
                             return None;
                         }
@@ -683,8 +711,8 @@ impl WorkerConnections {
                 // report a handoff for input submitted before the deadline.
                 if id.starts_with("delivery:message:")
                     && offer
-                        .expires_ms
-                        .is_some_and(|deadline| deadline <= as_of_ms)
+                        .expiry
+                        .is_some_and(|expiry| expiry.deadline_ms <= as_of_ms)
                     && (offer.withdrawn
                         || matches!(
                             offer.outcome,

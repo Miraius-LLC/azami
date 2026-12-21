@@ -713,6 +713,16 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         assert_eq!(expired.message.message_id, expired_id);
         outcome("codex-after-input", &expired, State::HeldBeforeInput, "").await;
         assert!(replacement.next().now_or_never().is_none());
+        let storage = &fixture.transport.storage;
+        let body_time = |deadline: i64, as_of_ms: i64| {
+            Instant::now()
+                + Duration::from_millis(deadline.saturating_sub(as_of_ms).max(0).unsigned_abs())
+        };
+        let as_of = storage
+            .waiting_direct_messages_for_window("node", None, None)
+            .await
+            .unwrap()
+            .as_of_ms;
         let original_deadline = azami_storage::test_fixtures::expire_fixture_message(
             &fixture.transport.storage,
             &expired.delivery_id,
@@ -726,7 +736,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .load(Ordering::Relaxed);
         fixture
             .transport
-            .maintain_direct_offers_at("node", "codex-after-input", original_deadline)
+            .maintain_direct_offers_at(
+                "node",
+                "codex-after-input",
+                body_time(original_deadline, as_of) + Duration::from_secs(2),
+            )
             .await;
         assert_eq!(
             fixture
@@ -784,7 +798,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             notice.delivery_id,
             format!("non-delivery:{}", offer.delivery_id)
         );
-        let storage = &fixture.transport.storage;
+        let as_of = storage
+            .waiting_direct_messages_for_window("node", None, None)
+            .await
+            .unwrap()
+            .as_of_ms;
         let deadline =
             azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
                 .await
@@ -816,17 +834,37 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 "expiry must neither withdraw the in-progress history check nor offer new input"
             );
         }
-        report_with_reference(
-            "codex-after-input",
-            &offer.delivery_id,
-            "recipient-window",
-            DirectDeliveryOutcome::HandedOff,
-            "",
-            reference,
-        )
-        .await
-        .error_for_status()
-        .unwrap();
+        fixture
+            .transport
+            .maintain_direct_offers_at(
+                "node",
+                "codex-after-input",
+                body_time(deadline, as_of) + Duration::from_secs(7),
+            )
+            .await;
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: "codex-after-input".into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: DirectDeliveryRoute::SessionQueue.into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
         assert_eq!(
             lookup(&id).await.delivery_stage.as_deref(),
             Some("handed_off")
@@ -988,12 +1026,18 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap()
                 .contains("direct_delivery_offer_unavailable")
         );
+        let as_of = storage
+            .waiting_direct_messages_for_window("node", None, None)
+            .await
+            .unwrap()
+            .as_of_ms;
         let deadline =
             azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
                 .await
                 .unwrap();
-        let (lease_ms, grace_ms) = fixture.transport.delivery_input_timing.millis();
-        let cutoff = deadline + lease_ms + grace_ms;
+        let elapsed_at_body_deadline = body_time(deadline, as_of);
+        let lease = fixture.transport.connections.lease_timeout;
+        let after_cutoff = elapsed_at_body_deadline + lease + Duration::from_secs(1);
         let placement = || {
             fixture.transport.connections.direct_offer_placement(
                 "node",
@@ -1005,12 +1049,16 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         };
         fixture
             .transport
-            .maintain_direct_offers_at("node", "codex-after-input", cutoff)
+            .maintain_direct_offers_at(
+                "node",
+                "codex-after-input",
+                elapsed_at_body_deadline + lease / 2,
+            )
             .await;
         assert!(placement().unwrap().is_some());
         fixture
             .transport
-            .maintain_direct_offers_at("node", "codex-after-input", cutoff + 1)
+            .maintain_direct_offers_at("node", "codex-after-input", after_cutoff)
             .await;
         assert!(placement().is_err(), "an unresolved offer must age out");
         assert!(
@@ -1066,7 +1114,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     action: DeliveryAction::DirectHandOff.into(),
                     ..Default::default()
                 },
-                deadline,
+                deadline.map(|deadline| {
+                    super::super::registry::DirectOfferExpiry::new(deadline, 0, Instant::now())
+                }),
             );
             assert_eq!(next(&mut subscription).await.delivery_id, id);
         }

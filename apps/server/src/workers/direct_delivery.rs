@@ -17,7 +17,7 @@ use std::{
     pin::Pin,
 };
 
-use super::registry::DirectWindow;
+use super::registry::{DirectOfferExpiry, DirectWindow};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DirectOfferOutcome {
@@ -273,17 +273,17 @@ impl WorkerTransport {
     }
 
     pub(super) async fn maintain_direct_offers(&self, node: &str, generation: &str) {
-        let Ok(now) = now_ms() else {
-            return;
-        };
-        self.maintain_direct_offers_at(node, generation, now).await;
+        self.maintain_direct_offers_at(node, generation, Instant::now())
+            .await;
     }
 
-    pub(super) async fn maintain_direct_offers_at(&self, node: &str, generation: &str, now: i64) {
-        let (lease_ms, grace_ms) = self.delivery_input_timing.millis();
-        let waiting =
-            self.connections
-                .codex_waits(node, generation, now, now - lease_ms - grace_ms);
+    pub(super) async fn maintain_direct_offers_at(
+        &self,
+        node: &str,
+        generation: &str,
+        now: Instant,
+    ) {
+        let waiting = self.connections.codex_waits(node, generation, now);
         if waiting.is_empty() {
             return;
         }
@@ -740,6 +740,8 @@ impl DirectDispatcher {
                 return false;
             }
         };
+        // Start the remaining time after the read so query time cannot shorten it.
+        let sampled_at = Instant::now();
         for row in &waiting.malformed {
             if self
                 .state
@@ -787,6 +789,9 @@ impl DirectDispatcher {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
                 };
+                let expiry = message
+                    .expires_ms
+                    .map(|deadline| DirectOfferExpiry::new(deadline, waiting.as_of_ms, sampled_at));
                 if message.require_loaded_codex
                     && (!self
                         .connections
@@ -796,6 +801,7 @@ impl DirectDispatcher {
                                 (node, generation),
                                 &message,
                                 (pane, window, session),
+                                expiry,
                             )))
                 {
                     continue;
@@ -901,13 +907,12 @@ impl DirectDispatcher {
                 {
                     message.body = body;
                 }
-                let expires_ms = message.expires_ms;
                 self.connections.send_direct(
                     node,
                     generation,
                     placement,
                     wire_offer(message, session, reference, retransmission, action),
-                    expires_ms,
+                    expiry,
                 );
             } else if !blocked {
                 let notice = async {

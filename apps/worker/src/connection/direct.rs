@@ -360,7 +360,16 @@ async fn report_attempt(
         report.reconciliation_pending = Some(false);
         *end_report.lock().unwrap() = report;
     } else {
-        worker.report_direct_delivery_outcome(report).await?;
+        match worker.report_direct_delivery_outcome(report).await {
+            Err(error)
+                if reconciliation_pending == Some(true)
+                    && error.code() == "direct_delivery_offer_unavailable" =>
+            {
+                // The Server no longer tracks this read-only offer.
+                return Ok(AttemptOutcome::Complete);
+            }
+            result => result?,
+        }
     }
     Ok(disposition)
 }
@@ -2456,6 +2465,128 @@ mod tests {
                 assert_eq!(request.window_id.as_deref(), Some("window"));
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_expired_reconciliation_leaves_other_delivery_work_running() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+            .collect();
+        let accepted = (RPC, "200 OK", "application/proto", Vec::new());
+        let (worker, server) = connect_fixture_worker_with_capabilities(
+            vec![
+                accepted.clone(),
+                (RPC, "400 Bad Request", "application/json",
+                    br#"{"code":"failed_precondition","message":"direct_delivery_offer_unavailable"}"#.to_vec()),
+                accepted.clone(),
+                accepted,
+            ],
+            &capabilities,
+        ).await;
+        let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut deliveries =
+            DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
+        let other_started = Arc::new(Notify::new());
+        let finish_other = Arc::new(Notify::new());
+        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            let worker = worker.clone();
+            let other_started = other_started.clone();
+            let finish_other = finish_other.clone();
+            async move {
+                let outcome = if offer.pane_id == "other-pane" {
+                    other_started.notify_one();
+                    finish_other.notified().await;
+                    assert!(!*tracking.cancelled.borrow());
+                    Ok(())
+                } else {
+                    if retrying {
+                        assert!(offer.message.body.is_empty());
+                    }
+                    Err(DirectFailure::CodexEndpointUnavailable)
+                };
+                report_attempt(
+                    &worker,
+                    offer,
+                    retrying,
+                    &tracking,
+                    (DirectDeliveryRoute::SessionQueue, outcome),
+                )
+                .await
+            }
+        };
+        for (id, pane) in [("expired", "pane"), ("other", "other-pane")] {
+            let mut offer = Delivery {
+                delivery_id: format!("delivery:message:{id}"),
+                pane_id: pane.into(),
+                window_id: Some(pane.into()),
+                direct_offer_reference: Some(id.into()),
+                ..Default::default()
+            };
+            let message = offer.message.get_or_insert_default();
+            message.message_id = format!("message:{id}");
+            message.body = id.into();
+            deliveries.push(offer, &submit);
+            if id == "expired" {
+                deliveries.advance(&submit).await.unwrap();
+            }
+        }
+        other_started.notified().await;
+        heartbeat.send_replace(true);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert!(!deliveries.offers.contains_key("delivery:message:expired"));
+        assert!(deliveries.offers.contains_key("delivery:message:other"));
+        deliveries.advance(&submit).await.unwrap();
+        finish_other.notify_one();
+        while deliveries.has_work() {
+            deliveries.advance(&submit).await.unwrap();
+        }
+        let requests = server.await.unwrap();
+        let reports: Vec<_> = requests
+            .into_iter()
+            .map(|bytes| {
+                let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+                (
+                    report.direct_offer_reference.unwrap(),
+                    report.reconciliation_pending,
+                    report.outcome.as_known(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reports,
+            [
+                (
+                    "expired".into(),
+                    Some(true),
+                    Some(DirectDeliveryOutcome::InputUnknown)
+                ),
+                (
+                    "expired".into(),
+                    Some(true),
+                    Some(DirectDeliveryOutcome::InputUnknown)
+                ),
+                (
+                    "expired".into(),
+                    Some(false),
+                    Some(DirectDeliveryOutcome::InputUnknown)
+                ),
+                (
+                    "other".into(),
+                    Some(false),
+                    Some(DirectDeliveryOutcome::HandedOff)
+                ),
+            ]
+        );
     }
 
     #[cfg(unix)]

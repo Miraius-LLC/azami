@@ -23,6 +23,46 @@ fn worker_clock_error_is_unavailable() {
 }
 
 #[tokio::test]
+async fn direct_offer_expiry_uses_db_remaining_time_and_a_full_attempt() {
+    let connections = Arc::new(WorkerConnections::new(azami_config::worker_lease_timeout(
+        None,
+    )));
+    connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let _subscription = connections.subscribe("node", "generation").unwrap();
+    let sampled_at = Instant::now();
+    let delivery_id = "delivery:message:expires";
+    connections.send_direct(
+        "node",
+        "generation",
+        "placement".into(),
+        Delivery {
+            delivery_id: delivery_id.into(),
+            window_id: Some("window".into()),
+            ..Default::default()
+        },
+        // The database epoch can differ from the Server's wall clock.
+        Some(registry::DirectOfferExpiry::new(1_010, 1_000, sampled_at)),
+    );
+    let placement =
+        || connections.direct_offer_placement("node", "generation", delivery_id, "window", None);
+    let budget = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get());
+    assert!(budget > connections.lease_timeout);
+    let cutoff = sampled_at + Duration::from_millis(10) + budget;
+    connections.codex_waits("node", "generation", cutoff);
+    assert!(placement().unwrap().is_some());
+    connections.codex_waits("node", "generation", cutoff + Duration::from_millis(1));
+    assert!(placement().is_err());
+}
+
+#[tokio::test]
 async fn legacy_direct_outcomes_require_an_unambiguous_window() {
     let connections = Arc::new(WorkerConnections::new(Duration::from_secs(30)));
     connections.connect(

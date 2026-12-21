@@ -3,7 +3,7 @@
 mod cancellation;
 mod direct;
 
-pub(super) use direct::DirectWindow;
+pub(super) use direct::{DirectOfferExpiry, DirectWindow};
 mod messages;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
