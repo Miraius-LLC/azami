@@ -290,11 +290,11 @@ told once with the reason.
 - **THEN** the Server SHALL wait for a current observation with a verified conversation before offering input
 - **AND** the Server SHALL withhold missing-window notices until a current observation shows the window is absent
 
-#### Scenario: An older Worker connects during replacement
+#### Scenario: The deployment moves to v0.0.3
 
-- **WHEN** a Worker supports direct delivery without read-only reconciliation
-- **THEN** the Server SHALL hold reconciliation offers for a capable Worker
-- **AND** the Worker remains eligible for ordinary first offers
+- **WHEN** the deployment moves to v0.0.3
+- **THEN** direct delivery SHALL use matching Server, Worker, and CLI builds under the v0.0.3 cutover procedure
+- **AND** a reconciliation offer SHALL wait for a Worker that supports read-only reconciliation
 
 #### Scenario: A definitively unsent Message follows a conversation change
 
