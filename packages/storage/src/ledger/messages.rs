@@ -507,39 +507,51 @@ async fn message_team_start(
     }
 }
 
+async fn check_own_member_route(
+    tx: &mut LedgerTransaction,
+    actor: &MessagePlacement,
+    route: &MessageRoute,
+) -> Result<(), MessageError> {
+    let sender = &actor.endpoint.member;
+    // The common peer case does not need to read the Team's coordinator Role.
+    if route.allows(true, true, false, sender) {
+        return Ok(());
+    }
+    let (coordinator, _) = message_team_start(tx, &actor.endpoint.team).await?;
+    if route.allows(true, true, actor.role == coordinator, sender) {
+        Ok(())
+    } else {
+        Err(MessageError::DestinationUnavailable)
+    }
+}
+
 async fn projected_destination(
     tx: &mut LedgerTransaction,
     actor: &MessagePlacement,
     route: &MessageRoute,
 ) -> Result<(MessagePlacement, SeatBinding), MessageError> {
     let source_team = &actor.endpoint.team;
-    if let MessageRoute::OwnMember(member) = route
-        && member != &actor.endpoint.member
-    {
+    if let MessageRoute::OwnMember(member) = route {
+        check_own_member_route(tx, actor, route).await?;
         return other_member_destination(tx, source_team, member).await;
     }
     let target_team = route.team(source_team);
     let same_team = target_team == source_team;
     let (coordinator, owner) = message_team_start(tx, source_team).await?;
     let is_coordinator = actor.role == coordinator;
+    let sender = &actor.endpoint.member;
+    if !route.allows(same_team, owner.is_some(), is_coordinator, sender) {
+        return Err(MessageError::DestinationUnavailable);
+    }
     let target_coordinator = if same_team {
         coordinator
     } else {
-        if !is_coordinator || owner.is_none() {
-            return Err(MessageError::DestinationUnavailable);
-        }
         let (target_coordinator, target_owner) = message_team_start(tx, target_team).await?;
-        if owner != target_owner {
+        if !route.allows(same_team, owner == target_owner, is_coordinator, sender) {
             return Err(MessageError::DestinationUnavailable);
         }
         target_coordinator
     };
-    if !route.allows(same_team, true, is_coordinator, &actor.endpoint.member) {
-        return Err(MessageError::DestinationUnavailable);
-    }
-    if let MessageRoute::OwnMember(member) = route {
-        return other_member_destination(tx, target_team, member).await;
-    }
     for seat in current_team_seats(tx, target_team).await? {
         let placement = member_placement(tx, &seat).await?;
         if placement.role == target_coordinator {
@@ -725,15 +737,11 @@ async fn reserve_message(
         MessageDestination::Route(MessageRoute::OwnMember(selector)) => {
             let team = &actor.endpoint.team;
             let seat = member_selector(&mut tx.0, team, &selector).await?;
-            let member = MemberId(seat.member_id.clone());
-            if member == actor.endpoint.member
-                && message_team_start(&mut tx.0, team).await?.0 != actor.role
-            {
-                return Err(MessageError::DestinationUnavailable);
-            }
+            let route = MessageRoute::OwnMember(MemberId(seat.member_id.clone()));
+            check_own_member_route(&mut tx.0, actor, &route).await?;
             let placement = member_placement(&mut tx.0, &seat).await?;
             let (recipient, _) = seat_destination(&mut tx.0, &seat, placement).await?;
-            (MessageRoute::OwnMember(member), None, recipient)
+            (route, None, recipient)
         }
         MessageDestination::ExactOwnMember(member) => {
             let route = MessageRoute::OwnMember(member);
