@@ -2,7 +2,7 @@
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "bundled-herdr"))]
 #[path = "support/socket.rs"]
 mod socket_fixture;
 mod support;
