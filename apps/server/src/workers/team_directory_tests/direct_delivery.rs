@@ -1356,11 +1356,20 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .error_for_status()
         .unwrap();
     }
+    let withdrawn = next(&mut unrelated).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(
+        withdrawn.delivery_id,
+        format!("non-delivery:{}", returned.delivery_id)
+    );
     assert!(
         tokio::time::timeout(Duration::from_millis(50), unrelated.next())
             .await
             .is_err(),
-        "settlement must not enqueue another notice"
+        "settlement withdraws the existing notice once"
     );
     assert!(
         list_sent("a", false)
@@ -1556,6 +1565,12 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     let notice = next(&mut unrelated).await;
     assert_eq!(notice.pane_id, "a");
     assert!(notice.message.body.contains(&started.delivery_id));
+    let notice_evidence = azami_storage::test_fixtures::direct_input_evidence(
+        &fixture.transport.storage,
+        &notice.delivery_id,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         fixture
             .transport
@@ -1581,6 +1596,39 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .error_for_status()
         .unwrap();
     }
+    let withdrawn = next(&mut unrelated).await;
+    assert_eq!(
+        withdrawn.action.as_known(),
+        Some(DeliveryAction::WithdrawDirect)
+    );
+    assert_eq!(withdrawn.delivery_id, notice.delivery_id);
+    assert!(
+        fixture
+            .transport
+            .storage
+            .claim_direct_offer(
+                &notice.delivery_id,
+                "node",
+                "sender-window",
+                "a",
+                &MemberId("leader".into()),
+                &notice.short_reference,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "a notice selected before the handoff cannot be claimed afterwards"
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::direct_input_evidence(
+            &fixture.transport.storage,
+            &notice.delivery_id
+        )
+        .await
+        .unwrap(),
+        notice_evidence,
+        "withdrawing a notice preserves its Ledger row and input evidence"
+    );
     assert!(
         fixture
             .transport
@@ -1824,10 +1872,9 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .unwrap();
     let original_notice = format!("non-delivery:{}", previous.delivery_id);
     assert!(
-        confirmed
+        !confirmed
             .iter()
-            .any(|row| row.delivery_id == original_notice
-                && row.notice.as_ref().is_some_and(|notice| notice.delivered))
+            .any(|row| row.delivery_id == original_notice)
     );
     fixture.transport.withdraw_moved_direct_offers(&team).await;
     for id in [&previous.delivery_id, &unnotified.delivery_id] {
@@ -1838,21 +1885,18 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         );
         assert_eq!(&withdrawal.delivery_id, id);
     }
-    let mut notices = std::collections::HashMap::new();
-    for _ in 0..2 {
-        let notice = next(&mut restarted).await;
-        assert_eq!(notice.pane_id, "a");
-        assert!(
-            notices
-                .insert(notice.delivery_id, notice.message.body.clone())
-                .is_none()
-        );
-    }
+    let notice = next(&mut restarted).await;
+    assert_eq!(notice.pane_id, "a");
+    assert_eq!(
+        notice.delivery_id,
+        format!("non-delivery:{}", unnotified.delivery_id)
+    );
     assert!(
-        notices[&format!("non-delivery:{}", unnotified.delivery_id)]
+        notice
+            .message
+            .body
             .contains("delivery could not be confirmed")
     );
-    assert!(notices.contains_key(&format!("non-delivery:{}", previous.delivery_id)));
     fixture.transport.withdraw_moved_direct_offers(&team).await;
     observe(
         "restarted",

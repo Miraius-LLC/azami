@@ -114,6 +114,11 @@ successors. The v1 event still requires confirmed non-submission after admission
   The sender can receive one unknown notice through the existing
   non-delivery path and check the current stage with `azami message list --sent`.
 
+When a Message is handed off or its turn starts, the Server excludes its
+pending failure notice from selection and claim. The Server withdraws an
+outstanding notice offer so the Worker can stop before input. Delivery rows
+stay in the Ledger.
+
 For Codex, an offer whose previous submission was unconfirmed carries the
 thread and the existing short delivery reference. The Worker reads that
 thread's queue, history, and queue again without writing input. A matching client

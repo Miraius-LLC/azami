@@ -71,7 +71,8 @@ pub struct DirectDeliveryNotice {
     pub delivered: bool,
 }
 
-const NON_DELIVERY_PREFIX: &str = "non-delivery:";
+/// Prefix for the sender notice associated with a direct delivery ID.
+pub const NON_DELIVERY_PREFIX: &str = "non-delivery:";
 const TASK_FAILURE_PREFIX: &str = "non-delivery:task-notice:";
 const NON_DELIVERY_REASON: &str = " is waiting. It could not reach the recipient's window: ";
 const NON_DELIVERY_UNCONFIRMED: &str = ": delivery could not be confirmed. ";
@@ -946,6 +947,10 @@ impl Storage {
                              WHEN input_unknown = 2 THEN 0
                              ELSE input_unknown END
                      WHERE delivery_id = $1 AND state = 'waiting' AND member_id = $8
+                       AND (kind <> 'non_delivery' OR NOT EXISTS (
+                           SELECT 1 FROM azami_direct_deliveries original
+                           WHERE original.delivery_id = substr($1, $12) AND original.kind = 'message'
+                             AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL)))
                        AND (offer_route = 'direct' OR (offer_route IS NULL
                          AND NOT EXISTS (SELECT 1 FROM azami_ledger_events
                              WHERE event_id >= $5 AND event_id < $6 AND causation_id = azami_direct_deliveries.delivery_id)
@@ -1257,7 +1262,7 @@ impl Storage {
         // from turning the optional lookup into a scan of all delivery rows.
         let postgres = matches!(tx.0.connection(), LedgerConnection::Postgres(_));
         let original = if postgres {
-            "LATERAL (SELECT delivery_id, team_id, member_id, input_unknown, state, started_ms, offer_route, reason
+            "LATERAL (SELECT delivery_id, team_id, member_id, kind, input_unknown, state, started_ms, offer_route, reason
                 FROM azami_direct_deliveries WHERE delivery_id =
                     CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END
                 OFFSET 0) original ON TRUE"
@@ -1305,6 +1310,8 @@ impl Storage {
                  LEFT JOIN azami_ledger_events e ON e.sequence = d.event_sequence
                  WHERE s.node_id = $1 AND (CAST($2 AS TEXT) IS NULL OR s.pane_id = $2 OR s.window_id = $4)
                    AND d.state = 'waiting' AND s.session_id <> ''
+                   AND NOT COALESCE(original.kind = 'message'
+                       AND (original.state = 'handed_off' OR original.started_ms IS NOT NULL), FALSE)
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
                      OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
                      OR (d.kind = 'non_delivery' AND original.reason = $7 AND m.expires_ms > $5)
@@ -1448,7 +1455,8 @@ impl Storage {
         Ok(checks)
     }
 
-    /// Apply the reported outcome and create at most one waiting sender notice.
+    /// Apply the outcome, returning whether it was recorded, any sender to
+    /// notify, and whether a waiting failure notice now needs withdrawal.
     ///
     /// # Errors
     /// Returns the credential or storage failure when the outcome cannot be recorded.
@@ -1459,7 +1467,7 @@ impl Storage {
         (window, placement): (&str, Option<&str>),
         credential: (&str, &[u8; 32]),
         outcome: DirectMessageOutcome<'_>,
-    ) -> Result<(bool, Option<MessageEndpoint>), MessageError> {
+    ) -> Result<(bool, Option<MessageEndpoint>, bool), MessageError> {
         // A fresh offer can establish queue evidence after an earlier unknown outcome.
         let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let (failure, detail, input_unknown) = match outcome {
@@ -1492,7 +1500,7 @@ impl Storage {
                 "handed_off"
             };
             let row = query!(&mut tx, |conn| {
-                sqlx::query_scalar::<_, String>(
+                sqlx::query_as::<_, (String, bool)>(
                     "UPDATE azami_direct_deliveries AS d SET state = $2,
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          reason = CASE WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
@@ -1513,7 +1521,10 @@ impl Storage {
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                            AND s.node_id = $5 AND s.window_id = $6
                            AND s.placement_event_id = COALESCE($12, s.placement_event_id))
-                     RETURNING kind",
+                     RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN EXISTS (
+                         SELECT 1 FROM azami_direct_deliveries notice
+                         WHERE notice.delivery_id = $13 AND notice.state = 'waiting')
+                         ELSE FALSE END",
                 )
                 .bind(delivery)
                 .bind(state)
@@ -1527,10 +1538,11 @@ impl Storage {
                 .bind(queued)
                 .bind(delivery.starts_with(TASK_FAILURE_PREFIX))
                 .bind(placement)
+                .bind(format!("{NON_DELIVERY_PREFIX}{delivery}"))
                 .fetch_optional(conn)
             })?;
-            let Some(kind) = row else {
-                return Ok((false, None));
+            let Some((kind, withdraw_notice)) = row else {
+                return Ok((false, None, false));
             };
             if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
                 && let Some(reason) = failure
@@ -1539,9 +1551,10 @@ impl Storage {
                 return Ok((
                     true,
                     register_non_delivery(&mut tx, delivery, reason).await?,
+                    false,
                 ));
             }
-            Ok((true, None))
+            Ok((true, None, withdraw_notice))
         }
         .await;
         finish(tx, result, true).await

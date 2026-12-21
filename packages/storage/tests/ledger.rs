@@ -513,7 +513,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             )
             .await
             .unwrap(),
-        (false, None),
+        (false, None, false),
     );
     assert_eq!(
         f.storage
@@ -526,7 +526,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             )
             .await
             .unwrap(),
-        (true, None),
+        (true, None, false),
     );
 }
 

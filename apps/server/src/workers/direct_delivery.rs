@@ -238,10 +238,14 @@ impl WorkerTransport {
         }
     }
 
-    pub(super) async fn withdraw_started_direct_offer(&self, delivery: &str) {
+    pub(super) async fn withdraw_confirmed_direct_offer(&self, delivery: &str) {
         let _dispatch = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
-        self.connections
-            .withdraw_direct_where(|id, _, _, _, _, _| id == delivery);
+        self.connections.withdraw_direct_where(|id, _, _, _, _, _| {
+            id == delivery
+                || (delivery.starts_with("delivery:message:")
+                    && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
+                        == Some(delivery))
+        });
     }
 
     async fn lock_direct_dispatch(
@@ -1016,7 +1020,7 @@ impl WorkerTransport {
                     .connections
                     .is_waiting_codex(node, generation, &id, window, session)
             {
-                let (_, sender) = self
+                let (_, sender, _) = self
                     .storage
                     .record_direct_message_outcome(
                         &id,
@@ -1177,7 +1181,7 @@ impl DirectDeliveryService for WorkerTransport {
         else {
             return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
         };
-        let (recorded, pending) = self
+        let (recorded, pending, withdraw_notice) = self
             .storage
             .record_direct_message_outcome(
                 delivery,
@@ -1216,6 +1220,9 @@ impl DirectDeliveryService for WorkerTransport {
             }
         }
         drop(dispatch);
+        if withdraw_notice {
+            self.withdraw_confirmed_direct_offer(delivery).await;
+        }
         if let Some(recipient) = pending {
             self.push_direct_to(&recipient).await;
         }
