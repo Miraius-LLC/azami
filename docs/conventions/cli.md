@@ -652,7 +652,15 @@ Use `azami message write coordinator` for the current Team's coordinator,
 `azami message write member --member MEMBER_ID` for a Member on the same Team,
 or `azami message write TEAM_ID` as coordinator to contact another Team's
 coordinator. Write the private body on standard input. Use `--team` to select
-your own verified seat when needed. Use `azami message read` for the latest
+your own verified seat when needed. If you are seated as a Member and need to
+contact another Team, use `azami message write coordinator` and ask your
+coordinator to relay the Message. The cross-Team refusal is
+`message_cross_team_coordinator_required` (exit 5, unsafe to retry). It is
+based on your source seat and appears regardless of the target's existence
+or state. Unavailable destinations otherwise use
+`message_destination_unavailable`.
+
+Use `azami message read` for the latest
 received Message, `azami message read --history` for the paged inbox,
 or `azami message read MESSAGE_ID` for an exact read. Repeating a history
 page can show the same Messages again. Use the returned page token to reach

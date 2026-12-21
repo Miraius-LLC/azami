@@ -854,6 +854,7 @@ cli-message-body-unreadable = Could not read the Message body. Check the file or
 cli-message-secret = The Message matches a credential pattern. Remove the credential before sending.
 cli-message-source-required = This command needs a verified Member seat in an active Team. Use a seated pane and specify the Team if several seats are available.
 cli-message-destination-unavailable = The recipient may be missing, unseated, or in a closed or inaccessible Team. Check the current address within your authorized scope.
+cli-message-cross-team-coordinator-required = Only coordinators can send Messages to another Team. Ask your own Team's coordinator to relay your Message.
 cli-message-destination-changed = The pinned destination changed before the write. Check the current destination before deciding to send.
 cli-message-team-address-advice = Ask your own Team's coordinator to contact another Team. You can message seated Members of your own Team directly.
 cli-message-conflict = The Command ID conflicts with the recorded intent. Look up the original outcome.

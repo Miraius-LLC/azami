@@ -156,6 +156,9 @@ impl MessageFailure {
             Error::Secret => ("ledger_contains_secret", false, 2),
             Error::Source => ("message_source_seat_required", false, 6),
             Error::DestinationUnavailable => ("message_destination_unavailable", false, 5),
+            Error::CrossTeamCoordinatorRequired => {
+                ("message_cross_team_coordinator_required", false, 5)
+            }
             Error::DestinationChanged => ("message_destination_changed", false, 5),
             Error::AudienceLimit => ("message_audience_limit", false, 5),
             Error::EmptyAudience => ("message_audience_empty", false, 5),
@@ -199,6 +202,7 @@ impl MessageFailure {
             Error::Secret => "cli-message-secret",
             Error::Source => "cli-message-source-required",
             Error::DestinationUnavailable => "cli-message-destination-unavailable",
+            Error::CrossTeamCoordinatorRequired => "cli-message-cross-team-coordinator-required",
             Error::DestinationChanged => "cli-message-destination-changed",
             Error::AudienceLimit => "cli-message-audience-limit",
             Error::EmptyAudience => "cli-message-audience-empty",

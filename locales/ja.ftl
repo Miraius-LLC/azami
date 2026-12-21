@@ -854,6 +854,7 @@ cli-message-body-unreadable = 本文を読み取れませんでした。標準�
 cli-message-secret = 資格情報の形式に一致する文字列があります。その部分を取り除いてから送信してください。
 cli-message-source-required = 稼働中の Team に確認済みの Member の席が必要です。着席した窓で実行し、複数の席がある場合は Team を指定してください。
 cli-message-destination-unavailable = 宛先が存在しない、未着席、または終了済みか権限外の Team にいる可能性があります。権限のある範囲で現在の宛先を確認してください。
+cli-message-cross-team-coordinator-required = 別の Team に直接送信できるのはコーディネーターだけです。自分の Team のコーディネーターにメッセージの転送を頼んでください。
 cli-message-destination-changed = 書き込み前に確定済みの宛先が変わりました。送信するか判断する前に、現在の宛先を確認してください。
 cli-message-team-address-advice = 別の Team への連絡は、自分の Team のコーディネーターに頼んでください。同じ Team の着席中の Member へは直接送れます。
 cli-message-conflict = Command ID が記録済みの送信内容と一致しません。元の結果を照合してください。
