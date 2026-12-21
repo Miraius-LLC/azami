@@ -2309,8 +2309,9 @@ async fn message_recipient_roles_stay_within_the_acting_team() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_message_recipient_roles_stay_within_the_acting_team() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ROLE_CLI_URL").unwrap();
-    check_recipient_roles(Some(&url)).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    check_recipient_roles(Some(url)).await;
 }
 
 async fn check_recipient_roles(database: Option<&str>) {

@@ -70,65 +70,7 @@ pub async fn seed_reoffer_trial_history(storage: &Storage, run: &RunId) -> Resul
 use crate::{
     LedgerActor, LedgerError, NewLedgerEvent, Storage,
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
-    postgres::direct_delivery_fixture_url,
 };
-
-/// Create an isolated PostgreSQL Ledger for direct delivery row-count assertions.
-///
-/// # Panics
-/// Panics if the disposable database is missing or the schema cannot be created.
-pub async fn direct_delivery_outcomes_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_direct_delivery_outcomes_fixture",
-        "CREATE SCHEMA azami_direct_delivery_outcomes_fixture",
-    )
-    .await
-}
-
-/// Create the direct-delivery fault fixture in its own PostgreSQL schema.
-///
-/// # Panics
-/// Panics if the disposable database is missing or the schema cannot be created.
-pub async fn direct_delivery_fault_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_direct_delivery_fault_fixture",
-        "CREATE SCHEMA azami_direct_delivery_fault_fixture",
-    )
-    .await
-}
-
-/// Create the Codex hold fixture in its own disposable PostgreSQL schema.
-pub async fn direct_codex_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_direct_codex_fixture",
-        "CREATE SCHEMA azami_direct_codex_fixture",
-    )
-    .await
-}
-
-/// Create the direct Report fixture in its own PostgreSQL schema.
-///
-/// # Panics
-/// Panics if the disposable database is missing or the schema cannot be created.
-pub async fn direct_report_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_direct_report_fixture",
-        "CREATE SCHEMA azami_direct_report_fixture",
-    )
-    .await
-}
-
-/// Create the Task offer fixture in its own PostgreSQL schema.
-///
-/// # Panics
-/// Panics if the disposable database is missing or the schema cannot be created.
-pub async fn task_offer_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_task_offer_fixture",
-        "CREATE SCHEMA azami_task_offer_fixture",
-    )
-    .await
-}
 
 /// Expire a fixture Message and return its previous deadline.
 ///
@@ -928,46 +870,4 @@ pub async fn seed_unkeyed_event(
     let mut tx = crate::ledger::ledger_write!(storage).await?;
     let outcome = append_worker_event_in_write(&mut tx, entry).await;
     tx.finish(outcome.map(|_| ())).await
-}
-
-/// Create the automatic window rebind fixture in an isolated PostgreSQL schema.
-///
-/// # Panics
-/// Panics if the disposable database is missing or the schema cannot be created.
-pub async fn observed_window_rebind_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_observed_window_rebind_fixture",
-        "CREATE SCHEMA azami_observed_window_rebind_fixture",
-    )
-    .await
-}
-
-/// Create the replaced Team creation fixture in an isolated PostgreSQL schema.
-///
-/// # Panics
-/// Panics if the disposable database is missing or the schema cannot be created.
-pub async fn replaced_create_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_replaced_create_fixture",
-        "CREATE SCHEMA azami_replaced_create_fixture",
-    )
-    .await
-}
-
-/// Creates the native reconnect fixture in a separate PostgreSQL schema.
-pub async fn native_reconnect_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_native_reconnect_fixture",
-        "CREATE SCHEMA azami_native_reconnect_fixture",
-    )
-    .await
-}
-
-/// Creates the changed conversation fixture in a separate PostgreSQL schema.
-pub async fn replaced_reconnect_fixture_url() -> String {
-    direct_delivery_fixture_url(
-        "azami_replaced_reconnect_fixture",
-        "CREATE SCHEMA azami_replaced_reconnect_fixture",
-    )
-    .await
 }

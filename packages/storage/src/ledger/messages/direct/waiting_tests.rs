@@ -100,8 +100,9 @@ async fn sqlite_waiting_delivery_keeps_all_columns_in_order() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_waiting_delivery_keeps_all_columns_in_order() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let storage = Storage::connect(&url).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    let storage = Storage::connect(url).await.unwrap();
     compare_waiting_rows(storage, true).await;
 }
 
@@ -154,8 +155,9 @@ async fn sqlite_waiting_delivery_skips_resolved_message_notices() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_waiting_delivery_skips_resolved_message_notices() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let storage = Storage::connect(&url).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    let storage = Storage::connect(url).await.unwrap();
     assert_waiting_notices(storage, true).await;
 }
 

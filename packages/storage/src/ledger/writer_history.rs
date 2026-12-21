@@ -734,13 +734,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_cold_snapshots_wait_without_holding_connections() {
-        let url = crate::postgres::direct_delivery_fixture_url(
-            "azami_replay_pool",
-            "CREATE SCHEMA azami_replay_pool",
-        )
-        .await;
-        cold_snapshots_wait_without_holding_connections(Storage::connect(&url).await.unwrap())
-            .await;
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
+        cold_snapshots_wait_without_holding_connections(Storage::connect(url).await.unwrap()).await;
     }
 
     async fn cold_snapshots_wait_without_holding_connections(storage: Storage) {

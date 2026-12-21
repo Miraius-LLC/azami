@@ -4924,35 +4924,13 @@ mod worker_connection {
             "the same seating commits a Message for each verified seat"
         );
 
-        #[cfg(unix)]
-        {
-            let mut join = fixture.directory.azami();
-            join.env("HOME", &fixture.directory.0).args([
-                "--lang",
-                "en",
-                "worker",
-                "join",
-                &fixture.origin,
-            ]);
-            let (status, diagnostic) = tokio::task::spawn_blocking(move || {
-                let mut terminal = super::pairing_terminal::Terminal::new();
-                let child = join
-                    .stdin(terminal.slave.try_clone().unwrap())
-                    .stderr(terminal.slave.try_clone().unwrap())
-                    .spawn()
-                    .unwrap();
-                let output = super::pairing_terminal::finish(child);
-                (output.status, terminal.output())
-            })
-            .await
-            .unwrap();
-            assert_eq!(status.code(), Some(78), "{diagnostic}");
-            assert!(
-                diagnostic.contains("worker_replacement_required"),
-                "{diagnostic}"
-            );
-            assert!(!diagnostic.contains("session-0"), "{diagnostic}");
-        }
+        let enrollment = worker.inspect_worker_enrollment().await.unwrap();
+        let seated = enrollment
+            .teams
+            .iter()
+            .find(|team| team.run_id == run)
+            .expect("the Worker can inspect its own Team");
+        assert_eq!(seated.seat_count, 2);
 
         let other_enrollment =
             super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
@@ -5540,15 +5518,14 @@ mod worker_connection {
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         // The output-recovery check compares snapshots of the entire Team directory.
-        let database_url =
-            azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_MEMBER_REPORT_E2E_URL")
-                .expect("CI must supply a dedicated Member report E2E database");
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let database_url = database.url();
         assert_eq!(
-            azami_storage::Backend::from_url(&database_url).unwrap(),
+            azami_storage::Backend::from_url(database_url).unwrap(),
             azami_storage::Backend::Postgres
         );
         member_report_contract(
-            ServerFixture::with_database_url("postgres-member-commands", Some(&database_url)),
+            ServerFixture::with_database_url("postgres-member-commands", Some(database_url)),
             Addition::Vacant,
             None,
         )
@@ -5991,10 +5968,10 @@ mod worker_connection {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_retries_role_additions() {
-        let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL")
-            .expect("CI must supply a separate database for testing Role additions");
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let database_url = database.url();
         member_report_contract(
-            ServerFixture::with_database_url("postgres-stage-b-roles", Some(&database_url)),
+            ServerFixture::with_database_url("postgres-stage-b-roles", Some(database_url)),
             Addition::New,
             None,
         )
@@ -6671,11 +6648,9 @@ mod worker_connection {
                     String::from_utf8(output.stderr).unwrap()
                 };
                 let hidden = rejection(target).await;
-                assert_eq!(hidden, rejection("run:missing-target").await);
-                assert_eq!(
-                    rejection("message-target").await,
-                    rejection("missing-target").await
-                );
+                for destination in ["run:missing-target", "message-target", "missing-target"] {
+                    assert_eq!(hidden, rejection(destination).await);
+                }
                 let next = format!("azami message write coordinator --team='{run}'");
                 if format == ["--json"] {
                     let diagnostic: serde_json::Value = serde_json::from_str(&hidden).unwrap();

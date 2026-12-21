@@ -223,13 +223,14 @@ async fn sqlite_task_notice_rechecks_current_delivery() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_task_notice_rechecks_current_delivery() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let mut control = PgConnection::connect(&url).await.unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    let mut control = PgConnection::connect(url).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_task_notice_recheck")
         .execute(&mut control)
         .await
         .unwrap();
-    let mut isolated = url::Url::parse(&url).unwrap();
+    let mut isolated = url::Url::parse(url).unwrap();
     isolated
         .query_pairs_mut()
         .append_pair("options", "-csearch_path=azami_task_notice_recheck");
@@ -570,13 +571,14 @@ async fn sqlite_task_deferral_records_one_notice_for_the_coordinator() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_task_deferral_records_one_notice_for_the_coordinator() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    let mut control = PgConnection::connect(&url).await.unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    let mut control = PgConnection::connect(url).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_task_deferral_notice")
         .execute(&mut control)
         .await
         .unwrap();
-    let mut isolated = url::Url::parse(&url).unwrap();
+    let mut isolated = url::Url::parse(url).unwrap();
     isolated
         .query_pairs_mut()
         .append_pair("options", "-csearch_path=azami_task_deferral_notice");

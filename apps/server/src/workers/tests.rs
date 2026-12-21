@@ -142,8 +142,9 @@ async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
-    let url = azami_storage::test_fixtures::task_offer_fixture_url().await;
-    task_offer_deferrals(&url).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    task_offer_deferrals(url).await;
 }
 
 async fn task_offer_deferrals(url: &str) {

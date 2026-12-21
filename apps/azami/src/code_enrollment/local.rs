@@ -70,10 +70,15 @@ impl Paths {
         self.check_scope_origin(origin, scopes)
     }
 
-    fn check_scope_origin(&self, origin: Option<&str>, scopes: Scopes) -> Result<Option<String>> {
+    pub(super) fn check_operator_override(&self, scopes: Scopes) -> Result<()> {
         if scopes.operator() && self.token.is_some() {
             return Err(LocalError::Override.into());
         }
+        Ok(())
+    }
+
+    fn check_scope_origin(&self, origin: Option<&str>, scopes: Scopes) -> Result<Option<String>> {
+        self.check_operator_override(scopes)?;
         let configured = self.configured()?;
         let saved = self.resolve_origin(&Environment::default())?;
         if let Some(origin) = origin

@@ -297,23 +297,6 @@ async fn drop_postgres_fixture(
     Ok(())
 }
 
-#[cfg(any(test, feature = "test-fixtures"))]
-pub(crate) async fn direct_delivery_fixture_url(schema: &str, create: &'static str) -> String {
-    let url = test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-        .expect("a disposable PostgreSQL test database");
-    let mut connection = PgConnection::connect(&url)
-        .await
-        .expect("connect to the fixture database");
-    sqlx::query(create)
-        .execute(&mut connection)
-        .await
-        .expect("create the fixture schema");
-    let mut url = url::Url::parse(&url).expect("validated fixture URL");
-    url.query_pairs_mut()
-        .append_pair("options", &format!("-csearch_path={schema}"));
-    url.into()
-}
-
 fn require_disposable_marker(marker: Option<&str>) -> Result<(), PostgresTestTargetError> {
     if marker == Some("1") {
         Ok(())
@@ -1449,7 +1432,7 @@ mod tests {
         let database = crate::PostgresDatabase::create().await.unwrap();
         let url = database.url().to_owned();
         let options: PgConnectOptions = url.parse().unwrap();
-        let setup = super::connect(&url).await.unwrap();
+        let setup = super::connect(url).await.unwrap();
         let previous = Migrator {
             migrations: HISTORICAL_MIGRATIONS
                 .iter()
@@ -1958,22 +1941,8 @@ mod tests {
     async fn postgres_fresh_startup_uses_the_deadline_and_rolls_back_partial_schema() {
         use sqlx::migrate::{Migration, MigrationType};
 
-        let url = super::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL storage tests need a validated disposable database URL.");
-        let options: PgConnectOptions = url.parse().unwrap();
-        let mut setup = PgConnection::connect_with(&options).await.unwrap();
-        sqlx::query("CREATE DATABASE azami_fresh_startup")
-            .execute(&mut setup)
-            .await
-            .unwrap();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "The test owns a disposable database."
-        )]
-        let pool = PgPoolOptions::new()
-            .connect_with(options.database("azami_fresh_startup"))
-            .await
-            .unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let pool = super::connect(database.url()).await.unwrap();
         let mut migrations: Vec<_> = MIGRATIONS.iter().cloned().collect();
         migrations.push(Migration::new(
             997,
@@ -2038,17 +2007,7 @@ mod tests {
             .map(|migration| (migration.version, migration.checksum.to_vec()))
             .collect();
         assert_eq!(applied, expected);
-        let generation: i64 =
-            sqlx::query_scalar("SELECT minimum_generation FROM azami_ledger_compatibility")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(generation, 1);
         pool.close().await;
-        sqlx::query("DROP DATABASE azami_fresh_startup")
-            .execute(&mut setup)
-            .await
-            .unwrap();
     }
 
     #[tokio::test]

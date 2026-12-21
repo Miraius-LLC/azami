@@ -23,8 +23,9 @@ async fn sqlite_cancellation_notice_replay_preserves_member_show() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_cancellation_notice_replay_preserves_member_show() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_UNREADABLE_TEAM_URL").unwrap();
-    cancellation_notice_replay(&url).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    cancellation_notice_replay(url).await;
 }
 
 async fn cancellation_notice_replay(url: &str) {

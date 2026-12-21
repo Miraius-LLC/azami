@@ -326,8 +326,9 @@ async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
-    let url = azami_storage::test_fixtures::direct_delivery_outcomes_fixture_url().await;
-    direct_delivery(&url, false, false).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    direct_delivery(url, false, false).await;
 }
 
 #[tokio::test]
@@ -338,8 +339,9 @@ async fn sqlite_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
-    let url = azami_storage::test_fixtures::direct_delivery_fault_fixture_url().await;
-    direct_delivery(&url, true, false).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    direct_delivery(url, true, false).await;
 }
 
 #[tokio::test]
@@ -350,8 +352,9 @@ async fn sqlite_unloaded_codex_needs_a_new_offer_before_input() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_unloaded_codex_needs_a_new_offer_before_input() {
-    let url = azami_storage::test_fixtures::direct_codex_fixture_url().await;
-    direct_delivery(&url, false, true).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    direct_delivery(url, false, true).await;
 }
 
 async fn direct_delivery(url: &str, failures: bool, codex: bool) {
@@ -3058,8 +3061,9 @@ async fn report_responds_while_the_direct_dispatch_gate_is_held() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
-    let url = azami_storage::test_fixtures::direct_report_fixture_url().await;
-    report_handover_with_locked_dispatch(&url).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    report_handover_with_locked_dispatch(url).await;
 }
 
 async fn report_handover_with_locked_dispatch(url: &str) {
@@ -3699,9 +3703,10 @@ async fn native_claude_reconnect_preserves_a_binding_when_only_the_window_change
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_native_claude_reconnect_finds_the_old_foreground_by_exact_uuid() {
-    let url = azami_storage::test_fixtures::native_reconnect_fixture_url().await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
     exercise_waiting_message_after_window_return(
-        Fixture::with_database(&url).await,
+        Fixture::with_database(url).await,
         ReturningWindow::ReconnectNativeWindow,
     )
     .await;
@@ -3710,9 +3715,10 @@ async fn postgres_native_claude_reconnect_finds_the_old_foreground_by_exact_uuid
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_reconnect_rejects_a_reused_pane_number_with_a_different_conversation() {
-    let url = azami_storage::test_fixtures::replaced_reconnect_fixture_url().await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
     exercise_waiting_message_after_window_return(
-        Fixture::with_database(&url).await,
+        Fixture::with_database(url).await,
         ReturningWindow::ReconnectReplacedConversation,
     )
     .await;

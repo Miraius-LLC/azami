@@ -23,11 +23,8 @@ async fn sqlite_window_seating_waits_and_attaches_once() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_window_seating_waits_and_attaches_once() {
-    exercise(
-        &azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WINDOW_SEATING_URL").unwrap(),
-        Arrival::Immediate,
-    )
-    .await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise(database.url(), Arrival::Immediate).await;
 }
 
 #[tokio::test]
@@ -48,10 +45,8 @@ async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_verified_window_rebinds_its_member_and_open_task() {
-    exercise_observed_rebind(
-        &azami_storage::test_fixtures::observed_window_rebind_fixture_url().await,
-    )
-    .await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_observed_rebind(database.url()).await;
 }
 
 async fn exercise_observed_rebind(url: &str) {
@@ -2084,8 +2079,9 @@ async fn enrolled_create_accepts_a_replaced_source_window_without_moving_its_old
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_enrolled_create_accepts_a_replaced_source_window() {
-    let url = azami_storage::test_fixtures::replaced_create_fixture_url().await;
-    exercise_replaced_source_create(Fixture::with_database(&url).await).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    exercise_replaced_source_create(Fixture::with_database(url).await).await;
 }
 
 async fn exercise_replaced_source_create(fixture: Fixture) {

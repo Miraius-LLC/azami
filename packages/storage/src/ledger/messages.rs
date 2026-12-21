@@ -610,22 +610,34 @@ async fn member_selector(
 
 async fn named_message_team(
     tx: &mut LedgerTransaction,
-    source: &RunId,
+    actor: &MessagePlacement,
     name: &TeamName,
 ) -> Result<(RunId, String), MessageError> {
-    let (_, owner) = message_team_start(tx, source).await?;
-    let owner = owner.ok_or(MessageError::DestinationUnavailable)?;
-    let (run_id, allocation) = query!(tx, |conn| {
+    let source = &actor.endpoint.team;
+    let (coordinator, owner) = message_team_start(tx, source).await?;
+    let can_send_across_teams = actor.role == coordinator;
+    let unavailable = || {
+        if can_send_across_teams {
+            MessageError::DestinationUnavailable
+        } else {
+            MessageError::CrossTeamCoordinatorRequired
+        }
+    };
+    let owner = owner.ok_or_else(unavailable)?;
+    let allocation = query!(tx, |conn| {
         sqlx::query_as::<_, (String, String)>(
             "SELECT run_id, allocation_event_id FROM azami_active_team_names
-             WHERE operator_id = $1 AND name = $2",
+             WHERE operator_id = $1 AND name = $2 AND ($3 OR run_id = $4)",
         )
         .bind(owner)
         .bind(name.as_str())
+        .bind(can_send_across_teams)
+        .bind(&source.0)
         .fetch_optional(conn)
-    })?
-    .ok_or(MessageError::DestinationUnavailable)?;
-    Ok((RunId(run_id), allocation))
+    })?;
+    allocation
+        .map(|(run_id, id)| (RunId(run_id), id))
+        .ok_or_else(unavailable)
 }
 
 async fn preparation(
@@ -777,8 +789,7 @@ async fn reserve_message(
             (route, None, recipient)
         }
         MessageDestination::TeamName(name) => {
-            let (target, allocation_event_id) =
-                named_message_team(&mut tx.0, &actor.endpoint.team, &name).await?;
+            let (target, allocation_event_id) = named_message_team(&mut tx.0, actor, &name).await?;
             let route = MessageRoute::TeamCoordinator(target);
             let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
             (
@@ -1072,15 +1083,14 @@ impl Storage {
             message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
             let pending = async {
                 if let Some(pinned) = &intent.name {
-                    let (target, allocation) =
-                        named_message_team(&mut tx.0, &actor.endpoint.team, &pinned.name)
-                            .await
-                            .map_err(|error| match error {
-                                MessageError::DestinationUnavailable => {
-                                    MessageError::DestinationChanged
-                                }
-                                error => error,
-                            })?;
+                    let (target, allocation) = named_message_team(&mut tx.0, &actor, &pinned.name)
+                        .await
+                        .map_err(|error| match error {
+                            MessageError::DestinationUnavailable => {
+                                MessageError::DestinationChanged
+                            }
+                            error => error,
+                        })?;
                     if allocation != pinned.allocation_event_id
                         || target != intent.recipient.endpoint.team
                     {

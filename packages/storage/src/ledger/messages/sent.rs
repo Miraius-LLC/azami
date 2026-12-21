@@ -440,8 +440,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_classifies_legacy_and_direct_sent_messages() {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-        let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url();
+        let mut connection = sqlx::PgConnection::connect(url).await.unwrap();
         check_classification(LedgerConnection::Postgres(&mut connection)).await;
     }
 

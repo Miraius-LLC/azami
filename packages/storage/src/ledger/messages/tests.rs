@@ -22,8 +22,9 @@ async fn writer_history_keeps_nine_teams_sqlite() {
 #[tokio::test]
 #[ignore = "structural trial requires a disposable PostgreSQL database"]
 async fn writer_history_keeps_nine_teams_postgres() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    Box::pin(writer_history_keeps_nine_teams(&url)).await;
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    Box::pin(writer_history_keeps_nine_teams(url)).await;
 }
 
 async fn writer_history_keeps_nine_teams(url: &str) {
@@ -198,8 +199,9 @@ async fn sqlite_writer_history_observes_commits_but_discards_rollback() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_writer_history_observes_commits_but_discards_rollback() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    Box::pin(writer_history_transactions(&url)).await;
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    Box::pin(writer_history_transactions(url)).await;
 }
 
 async fn writer_history_transactions(url: &str) {
@@ -450,8 +452,9 @@ async fn exact_member_id_takes_precedence_and_role_selection_pins_the_placement(
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_ROLE_STORAGE_URL").unwrap();
-    check_role_selector(&url).await;
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    check_role_selector(url).await;
 }
 
 async fn check_role_selector(url: &str) {
@@ -843,8 +846,9 @@ async fn sqlite_closure_notice_rechecks_placements_and_retracts_pending_input() 
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database"]
 async fn postgres_closure_notice_rechecks_placements_and_retracts_pending_input() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
-    closure_notice_rechecks_placements_and_retracts_pending_input(&url).await;
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    closure_notice_rechecks_placements_and_retracts_pending_input(url).await;
 }
 
 async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str) {
@@ -1009,12 +1013,9 @@ async fn sqlite_expired_legacy_fallback_queues_one_sender_notice() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_expired_legacy_fallback_queues_one_sender_notice() {
-    let url = crate::postgres::direct_delivery_fixture_url(
-        "azami_expired_legacy_fallback",
-        "CREATE SCHEMA azami_expired_legacy_fallback",
-    )
-    .await;
-    let storage = Storage::connect(&url).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    let storage = Storage::connect(url).await.unwrap();
     expired_legacy_fallback_queues_one_sender_notice(storage).await;
 }
 
@@ -6070,15 +6071,10 @@ async fn sqlite_prepared_write_replays_history_once() {
 #[tokio::test]
 #[ignore = "replay count fixture requires a dedicated disposable database"]
 async fn postgres_prepared_write_replays_history_once() {
-    let fixture = "AZAMI_TEST_POSTGRES_PREPARED_REPLAY_URL";
-    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
-        fixture
-    } else {
-        "AZAMI_TEST_POSTGRES_URL"
-    })
-    .unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
     Box::pin(prepared_write_replays_history_once(
-        Storage::connect(&url).await.unwrap(),
+        Storage::connect(url).await.unwrap(),
         true,
     ))
     .await;
@@ -6521,8 +6517,9 @@ async fn unreadable_notice_history_does_not_block_expiry_or_the_rest_of_its_page
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database"]
 async fn postgres_message_sweep_does_not_hold_the_writer_while_history_is_blocked() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_MESSAGE_SWEEP_URL").unwrap();
-    let storage = Storage::connect(&url).await.unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    let storage = Storage::connect(url).await.unwrap();
     let options = url.parse::<sqlx::postgres::PgConnectOptions>().unwrap();
     message_sweep_history_blocked(&storage, &options).await;
 }
@@ -6791,14 +6788,9 @@ async fn sqlite_idle_message_notice_replays() {
 #[tokio::test]
 #[ignore = "structural trial uses a dedicated disposable PostgreSQL database"]
 async fn postgres_idle_message_notice_replays() {
-    let fixture = "AZAMI_TEST_POSTGRES_NOTICE_REPLAY_URL";
-    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
-        fixture
-    } else {
-        "AZAMI_TEST_POSTGRES_URL"
-    })
-    .unwrap();
-    Box::pin(idle_message_notice_replays(&url)).await;
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    Box::pin(idle_message_notice_replays(url)).await;
 }
 
 async fn idle_message_notice_replays(url: &str) {
@@ -6935,12 +6927,9 @@ async fn sqlite_window_loss_waits_for_a_coordinator_and_moves_only_proven_notice
 #[tokio::test]
 #[ignore = "requires a dedicated disposable PostgreSQL database"]
 async fn postgres_window_loss_waits_for_a_coordinator_and_moves_only_proven_notices() {
-    let url = crate::postgres::direct_delivery_fixture_url(
-        "azami_window_loss_notices",
-        "CREATE SCHEMA azami_window_loss_notices",
-    )
-    .await;
-    window_loss_waits_for_a_coordinator(&url).await;
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    window_loss_waits_for_a_coordinator(url).await;
 }
 
 async fn window_loss_waits_for_a_coordinator(url: &str) {

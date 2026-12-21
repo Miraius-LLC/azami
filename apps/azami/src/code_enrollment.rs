@@ -192,6 +192,7 @@ pub(crate) async fn register(
     let run = async {
         require_terminal(json)?;
         let paths = Paths::capture()?;
+        paths.check_operator_override(scopes)?;
         let client = registry_client(server, paths.budget, scopes.worker())?;
         #[cfg(windows)]
         client.check_capabilities().await?;

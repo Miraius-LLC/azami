@@ -315,7 +315,12 @@ async fn send(
         });
     let (actor, command_id, result) = match sent {
         Err(Failure::Message(mut failure))
-            if matches!(failure.error, MessageCallError::DestinationUnavailable) =>
+            if matches!(failure.error, MessageCallError::DestinationUnavailable)
+                || (team_address
+                    && matches!(
+                        failure.error,
+                        MessageCallError::CrossTeamCoordinatorRequired
+                    )) =>
         {
             if team_address {
                 if let (Some(team), Some(target)) = (team, args.destination.as_deref())
