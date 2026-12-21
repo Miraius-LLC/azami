@@ -208,7 +208,11 @@ impl Storage {
             let result = check(&mut transaction.0).await;
             transaction.finish(result).await
         } else {
-            let mut transaction = self.begin_ledger_read().await?;
+            let mut transaction = if access.uses_shared_history() {
+                self.begin_ledger_history_read().await?
+            } else {
+                self.begin_ledger_read().await?
+            };
             let result = check(&mut transaction.0).await;
             transaction.finish(result).await
         }
@@ -812,7 +816,7 @@ impl Storage {
         scope: MemberReadScope<'_>,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> T + Send,
     ) -> Result<T, LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = inspect_member_read_history(&mut transaction.0, id, scope, |run, rows| {
             (scope.confirm_live)()?;
             Ok(inspect(run, rows))
@@ -837,7 +841,7 @@ impl Storage {
         {
             crate::ledger::ledger_write!(self).await?.0
         } else {
-            self.begin_ledger_read().await?.0
+            self.begin_ledger_history_read().await?.0
         };
         let result = member_read_snapshot(&mut transaction, id, scope)
             .await
@@ -868,7 +872,7 @@ impl Storage {
         id: &RunId,
         inspect: impl FnOnce(&Run, HistoryEvents<'_>) -> T + Send,
     ) -> Result<Option<T>, LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = self
             .writer_histories
             .read_optional_snapshot(&mut transaction.0, id, None, |run, rows| {
@@ -949,7 +953,7 @@ impl Storage {
         if sequences.is_empty() {
             return Ok(std::collections::BTreeMap::new());
         }
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = async {
             inspect_member_read_history(&mut transaction.0, run, scope, |current, _| {
                 authorize(current)

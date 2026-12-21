@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::*;
 
@@ -254,7 +254,7 @@ impl WriterHistories {
                     )
                     .await?;
                     if rows.first().is_none_or(|row| row.sequence != sequence) {
-                        return self.complete_snapshot(rows, read_only).await;
+                        return self.complete_snapshot(rows, transaction).await;
                     }
                     rows.remove(0);
                     rows
@@ -264,7 +264,7 @@ impl WriterHistories {
                 return Ok(Some(prefix));
             }
             let mut history = self
-                .replay_read_snapshot(Some(prefix), suffix, read_only)
+                .replay_read_snapshot(Some(prefix), suffix, transaction)
                 .await?;
             if read_only {
                 history.compact_tail();
@@ -280,23 +280,23 @@ impl WriterHistories {
         // Publish only complete validated reads
         // and let the cache's sequence check keep any newer committed value.
         let rows = fetch_run_event_rows(transaction.connection(), id, i64::MIN, last).await?;
-        self.complete_snapshot(rows, read_only).await
+        self.complete_snapshot(rows, transaction).await
     }
 
     async fn complete_snapshot(
         &self,
         rows: Vec<EventRow>,
-        read_only: bool,
+        transaction: &mut LedgerTransaction,
     ) -> Result<Option<Arc<TeamHistory>>, LedgerError> {
         if rows.is_empty() {
             return Ok(None);
         }
         #[cfg(feature = "test-fixtures")]
         let row_count = rows.len();
-        let history = Arc::new(self.replay_read_snapshot(None, rows, read_only).await?);
+        let history = Arc::new(self.replay_read_snapshot(None, rows, transaction).await?);
         #[cfg(feature = "test-fixtures")]
         crate::test_fixtures::record_cold_snapshot_replay(row_count);
-        if read_only {
+        if transaction.writer.is_none() {
             self.remember(history.clone());
         }
         Ok(Some(history))
@@ -306,13 +306,14 @@ impl WriterHistories {
         &self,
         prefix: Option<Arc<TeamHistory>>,
         rows: Vec<EventRow>,
-        read_only: bool,
+        transaction: &mut LedgerTransaction,
     ) -> Result<TeamHistory, LedgerError> {
         #[cfg(test)]
         let row_count = rows.len();
         let replay = move || replay_snapshot_rows(prefix, rows);
-        let outcome = if read_only {
-            self.run_blocking_replay(replay).await?
+        let outcome = if transaction.writer.is_none() {
+            let slot = transaction.replay_slot.as_ref().ok_or(LedgerError::Read)?;
+            Self::run_blocking_replay(slot.clone(), replay).await?
         } else {
             // Do not wait for replay capacity while holding the Ledger writer.
             replay()
@@ -325,16 +326,21 @@ impl WriterHistories {
         Ok(history)
     }
 
-    async fn run_blocking_replay<T: Send + 'static>(
+    pub(super) async fn acquire_replay_slot(
         &self,
-        replay: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, LedgerError> {
-        let permit = self
-            .replay_slots
+    ) -> Result<Arc<OwnedSemaphorePermit>, LedgerError> {
+        self.replay_slots
             .clone()
             .acquire_owned()
             .await
-            .map_err(|_| LedgerError::Read)?;
+            .map(Arc::new)
+            .map_err(|_| LedgerError::Read)
+    }
+
+    async fn run_blocking_replay<T: Send + 'static>(
+        permit: Arc<OwnedSemaphorePermit>,
+        replay: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, LedgerError> {
         let job = tokio::task::spawn_blocking(move || {
             // A started job keeps its slot even after its caller is cancelled.
             let _permit = permit;
@@ -579,6 +585,13 @@ mod tests {
         .await;
     }
 
+    async fn replay<T: Send + 'static>(
+        cache: &WriterHistories,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, LedgerError> {
+        WriterHistories::run_blocking_replay(cache.acquire_replay_slot().await?, work).await
+    }
+
     #[test]
     fn cancelling_a_queued_replay_aborts_it_before_start() {
         tokio::runtime::Builder::new_current_thread()
@@ -601,7 +614,7 @@ mod tests {
 
                 let executed = Arc::new(AtomicBool::new(false));
                 let marker = executed.clone();
-                let mut queued = Box::pin(cache.run_blocking_replay(move || {
+                let mut queued = Box::pin(replay(&cache, move || {
                     marker.store(true, Ordering::Relaxed);
                 }));
                 assert_waiting(queued.as_mut()).await;
@@ -610,7 +623,7 @@ mod tests {
 
                 release.send(()).unwrap();
                 blocker.await.unwrap();
-                tokio::time::timeout(TEST_DEADLINE, cache.run_blocking_replay(|| ()))
+                tokio::time::timeout(TEST_DEADLINE, replay(&cache, || ()))
                     .await
                     .unwrap()
                     .unwrap();
@@ -625,12 +638,11 @@ mod tests {
         let (busy, started) = tokio::sync::oneshot::channel();
         let (release, blocked) = std::sync::mpsc::channel();
         let running = tokio::spawn(async move {
-            running_cache
-                .run_blocking_replay(move || {
-                    busy.send(()).unwrap();
-                    blocked.recv().unwrap();
-                })
-                .await
+            replay(&running_cache, move || {
+                busy.send(()).unwrap();
+                blocked.recv().unwrap();
+            })
+            .await
         });
         tokio::time::timeout(TEST_DEADLINE, started)
             .await
@@ -641,7 +653,7 @@ mod tests {
 
         let executed = Arc::new(AtomicBool::new(false));
         let marker = executed.clone();
-        let mut waiting = Box::pin(cache.run_blocking_replay(move || {
+        let mut waiting = Box::pin(replay(&cache, move || {
             marker.store(true, Ordering::Relaxed);
         }));
         assert_waiting(waiting.as_mut()).await;
@@ -649,7 +661,7 @@ mod tests {
         assert_eq!(cache.replay_slots.available_permits(), 0);
 
         release.send(()).unwrap();
-        tokio::time::timeout(TEST_DEADLINE, cache.run_blocking_replay(|| ()))
+        tokio::time::timeout(TEST_DEADLINE, replay(&cache, || ()))
             .await
             .unwrap()
             .unwrap();
@@ -697,18 +709,115 @@ mod tests {
         assert!(cache.prefix(&id, i64::MAX).is_none());
         drop(occupied);
 
-        let mut reader = storage.begin_ledger_read().await.unwrap();
+        let mut reader = storage.begin_ledger_history_read().await.unwrap();
         let current = cache.snapshot(&mut reader.0, &id, None).await;
         assert_eq!(
             reader.finish(current).await.unwrap().unwrap().sequence(),
             latest
         );
-        let mut reader = storage.begin_ledger_read().await.unwrap();
+        let mut reader = storage.begin_ledger_history_read().await.unwrap();
         let old = cache.snapshot(&mut reader.0, &id, Some(latest - 1)).await;
         let old = reader.finish(old).await.unwrap().unwrap();
         assert_eq!(old.sequence(), latest - 1);
         assert!(!old.projection().unwrap().is_ended());
         assert_eq!(cache.prefix(&id, i64::MAX).unwrap().sequence(), latest);
+    }
+
+    #[tokio::test]
+    async fn sqlite_cold_snapshots_wait_without_holding_connections() {
+        cold_snapshots_wait_without_holding_connections(
+            Storage::connect("sqlite://:memory:").await.unwrap(),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+    async fn postgres_cold_snapshots_wait_without_holding_connections() {
+        let url = crate::postgres::direct_delivery_fixture_url(
+            "azami_replay_pool",
+            "CREATE SCHEMA azami_replay_pool",
+        )
+        .await;
+        cold_snapshots_wait_without_holding_connections(Storage::connect(&url).await.unwrap())
+            .await;
+    }
+
+    async fn cold_snapshots_wait_without_holding_connections(storage: Storage) {
+        storage
+            .migrate(crate::MigrationMode::Explicit)
+            .await
+            .unwrap();
+        let _reader = storage.register_ledger_reader().await.unwrap();
+        let cold = RunId("replay-pool-read".into());
+        let target = RunId("replay-pool-write".into());
+        let binding = SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: "pane".into(),
+            session_id: "session".into(),
+        };
+        member_discovery_tests::seed(&storage, &cold.0, &binding, false).await;
+        member_discovery_tests::seed(&storage, &target.0, &binding, false).await;
+        let cache = &storage.writer_histories;
+        cache.forget_fixture_prefixes();
+        let slots = cache.replay_slots.available_permits() as u32;
+        let replay_hold = cache.replay_slots.acquire_many(slots).await.unwrap();
+
+        let connections = match &storage.pool {
+            Pool::Sqlite(pool) => pool.options().get_max_connections(),
+            Pool::Postgres(pool) => pool.options().get_max_connections(),
+        };
+        let mut held = Vec::new();
+        for _ in 0..connections {
+            held.push(storage.begin_ledger_read().await.unwrap());
+        }
+        let mut readers = Vec::new();
+        for _ in 0..connections {
+            let mut read = Box::pin(storage.with_run_history(&cold, |run, _| run.id().clone()));
+            assert_waiting(read.as_mut()).await;
+            readers.push(read);
+        }
+        let actor = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        let name = azami_formation::TeamName::parse("replay-pool-renamed").unwrap();
+        let mut write = Box::pin(storage.rename_team(
+            team_names::TeamRename {
+                run: &target,
+                command_id: "replay-pool-rename",
+                occurred_at: 2,
+                name: &name,
+                actor: &actor,
+                member: None,
+            },
+            || Ok(()),
+        ));
+        assert_waiting(write.as_mut()).await;
+
+        // If the cold reads queued for connections first, they can take the
+        // whole pool and leave the writer waiting behind the stopped replays.
+        for transaction in held {
+            transaction.finish(Ok(())).await.unwrap();
+        }
+        let still_waiting = poll_fn(|context| {
+            for reader in &mut readers {
+                assert!(reader.as_mut().poll(context).is_pending());
+            }
+            Poll::<()>::Pending
+        });
+        let recorded = tokio::select! {
+            biased;
+            () = still_waiting => unreachable!(),
+            result = tokio::time::timeout(TEST_DEADLINE, write) => {
+                result.expect("writer must get a connection while cold reads wait").unwrap()
+            }
+        };
+        assert_eq!(recorded, name);
+        drop(replay_hold);
+        for read in readers {
+            assert_eq!(read.await.unwrap(), Some(cold.clone()));
+        }
     }
 
     fn history(id: &str, weight: usize, ended: bool) -> TeamHistory {

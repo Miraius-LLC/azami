@@ -420,7 +420,7 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     );
     assert_eq!(cached.unwrap().0, std::slice::from_ref(&placement));
 
-    let mut older = storage.begin_ledger_read().await.unwrap();
+    let mut older = storage.begin_ledger_history_read().await.unwrap();
     let through = latest_run_sequence(older.connection(), &team)
         .await
         .unwrap()
