@@ -17,13 +17,13 @@ Never use `/clear` in seated Codex panes. Herdr may report the old thread until 
 
 Use `azami task list --json` in the delivered Team to check scope, paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs.
 
-Use `azami member show` without a target to see your own seats. Match the delivered IDs and resolve ambiguity with `--team` or the intended pane. Respect scope, approvals and others' files. Report dependencies and wait for coordination. No manual receipt is needed.
+Use `azami member show` without a target to see your own seats. Match the delivered IDs and resolve ambiguity with `--team` or the intended pane. Respect scope, approvals and others' files. No manual receipt is needed.
 
 ## Write actual evidence
 
-When blocked, promptly write Progress with what you tried and what is needed, then end your turn while waiting. If Azami reporting is unavailable, explain the blocker in this conversation.
+Use `--kind progress` for updates. Keep working in this turn while you can. If you need a reply before continuing, report what you tried and need, then end the turn. If reporting fails, explain here.
 
-Before writing a Result, check the latest received Message with `azami message read --team '[TEAM ID]'`. Repeating a `--history` page shows its Messages again. Incorporate relevant instructions.
+Write one Result after meeting every acceptance criterion. First check `azami message read --team '[TEAM ID]'` for new instructions. Repeating a `--history` page shows the same Messages.
 
 Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 
@@ -33,7 +33,7 @@ azami task write --team '[TEAM ID]' --task '[TASK ID]' --kind result <<'AZAMI_RE
 AZAMI_REPORT
 ```
 
-Use `--kind progress` for questions, updates or blockers. Provide acceptance evidence and distinguish executed from skipped checks. The coordinator closes the Task.
+Give acceptance evidence and distinguish executed from skipped checks. After the Result, end your turn and wait for the next Task without polling. The coordinator closes this Task.
 
 With one open Task in your verified seat, omit its ID for `azami task write -k result` or `azami task read`. Read returns the latest Report. Use `--history` for Report history. Use delivered IDs on ambiguity.
 
