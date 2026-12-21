@@ -1485,6 +1485,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                         label: None,
                         window_id: None,
                         session: Some(azami_plugin::SessionObservation {
+                            window_rebind_verified: false,
                             id: azami_plugin::SessionId(SESSION.into()),
                             agent_label: Some("claude".into()),
                             activity: None,

@@ -168,7 +168,7 @@ impl Storage {
                 },
                 &mut run,
                 &rows,
-                (rebind::RebindDelivery::Native, true),
+                (rebind::RebindDelivery::Native, true, None),
             )
             .await?;
             let (guard, checked) = confirm().await;

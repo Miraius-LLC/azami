@@ -2,8 +2,8 @@
 use azami_plugin::claude_process::macos_process_generation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::{
-    claude_process_config, process_arguments, process_stamp, read_claude_registration,
-    verify_claude_peer, verify_registered_socket, worker_effective_uid,
+    ProcessConversation, claude_process_config, process_arguments, process_stamp,
+    read_claude_registration, verify_claude_peer, verify_registered_socket, worker_effective_uid,
 };
 use std::{
     env,
@@ -770,12 +770,14 @@ struct ClaudeForeground {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) struct ClaudeObservation {
     pub(crate) identity: NativeSessionIdentity,
+    pub(crate) conversation: ProcessConversation,
     foreground: ClaudeForeground,
     pub(crate) continuity_only: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl ClaudeObservation {
+    #[cfg(test)]
     pub(crate) fn generation(&self) -> (u32, std::num::NonZeroU64) {
         (self.foreground.pid, self.foreground.generation)
     }
@@ -893,6 +895,7 @@ async fn resolve_claude_at(
         verify_claude_peer(stream, pid, uid)?;
     }
     Ok(ClaudeObservation {
+        conversation: confirmed.conversation(observed.generation),
         identity: crate::observation::claude_identity(target, confirmed.session_id),
         foreground: observed,
         continuity_only: peer.is_none(),
@@ -1154,6 +1157,49 @@ mod tests {
                 .any(|line| line.unwrap() == "Claude fixture ready")
         );
         child
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn claude_conversation_proof_cannot_take_a_session_from_another_profile() {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let foreground_config = directory.path().join("foreground");
+        let child_config = directory.path().join("child");
+        let mut foreground = spawn_claude_fixture(&foreground_config);
+        let mut child = spawn_claude_fixture(&child_config);
+        let uid = worker_effective_uid().unwrap();
+        let register = |config: &Path, pid, session_id| {
+            let sessions = config.join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            std::fs::write(
+                sessions.join(format!("{pid}.json")),
+                json!({"pid": pid, "sessionId": session_id}).to_string(),
+            )
+            .unwrap();
+            let generation = process_stamp(pid, uid).unwrap().0;
+            read_claude_registration(config, pid, uid)
+                .unwrap()
+                .0
+                .conversation(generation)
+        };
+        let owner = register(&foreground_config, foreground.id(), "original");
+        let different = register(&child_config, child.id(), "child");
+        assert!(owner.still_registered(&foreground_config, uid));
+        assert!(!different.still_registered(&foreground_config, uid));
+        let reported_child = ProcessConversation {
+            session_id: different.session_id,
+            ..owner.clone()
+        };
+        assert!(!reported_child.still_registered(&foreground_config, uid));
+        assert!(
+            register(&foreground_config, foreground.id(), "replacement")
+                .still_registered(&foreground_config, uid)
+        );
+        assert!(!owner.still_registered(&foreground_config, uid));
+        for process in [&mut foreground, &mut child] {
+            drop(process.stdin.take());
+            assert!(process.wait().unwrap().success());
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

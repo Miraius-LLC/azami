@@ -709,6 +709,9 @@ message ObservedSession {
 
   // Sent only by a Worker that verified the owner, pane and live tool channel.
   OwnedLaunchObservation owned_launch = 6;
+  // The Worker tied this session to the foreground process on the terminal.
+  bool window_rebind_verified = 7;
+
 }
 
 message OwnedLaunchObservation {

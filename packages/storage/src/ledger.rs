@@ -2030,6 +2030,7 @@ impl Storage {
                     &mut transaction,
                     &projection,
                     delivery,
+                    false,
                 )
                 .await?;
             }
@@ -4577,7 +4578,7 @@ async fn append_in_transaction(
     if let Some([_, outcome]) = &delivery_events
         && let RunTransition::DeferDelivery { delivery, .. } = &outcome.event.transition
     {
-        messages::direct::register_task_failure(transaction, &projection, delivery).await?;
+        messages::direct::register_task_failure(transaction, &projection, delivery, false).await?;
     }
     for entry in entries {
         if let RunTransition::ChangeSeat(change) = &entry.event.transition {
@@ -5041,7 +5042,8 @@ async fn load_reoffer_run(
     transaction: &mut LedgerWriteTx,
     run: &RunId,
 ) -> Result<Run, LedgerError> {
-    load_reoffer_run_from(transaction.connection(), run).await
+    let history = transaction.0.current_writer_history(run).await?;
+    Ok(history.projection()?.clone())
 }
 
 async fn load_reoffer_run_from(
@@ -7478,6 +7480,71 @@ async fn worker_delivery_fence_contract(url: &str) {
             ..
         } if delivery == &oversized_delivery
     ));
+    let reissued = task("worker-fence-reoffer", "reoffer-assignment");
+    storage
+        .append_task_fenced_delivery(&reissued, &binding, |_, _| Ok(("generation".into(), true)))
+        .await
+        .unwrap();
+    let reoffer_id = DeliveryId("delivery:worker-fence-reoffer".into());
+    let (_, candidates) = storage
+        .pending_delivery_reoffers(&binding.node_id, "replacement", 0, &mut HashSet::new())
+        .await
+        .unwrap();
+    let candidate = candidates
+        .iter()
+        .find(|offer| offer.delivery == reoffer_id)
+        .unwrap();
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&run).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+    let before_reoffer = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        storage
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &[99; 32]), || {
+                panic!("unregistered credentials must not reach the live check")
+            })
+            .await,
+        Err(LedgerError::WorkerCredentialRejected)
+    );
+    assert_eq!(
+        storage
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), || {
+                Err(LedgerError::WorkerDeliveryConnectionExpired)
+            })
+            .await,
+        Err(LedgerError::WorkerDeliveryConnectionExpired)
+    );
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), before_reoffer);
+    let (offer, _, rows) = member_discovery_tests::counted_rows(storage.reserve_delivery_reoffer(
+        candidate,
+        "replacement",
+        (origin, &digest),
+        || Ok(()),
+    ))
+    .await;
+    assert!(offer.unwrap().is_some());
+    assert!(rows <= 1, "Task reoffer decoded {rows} history rows");
+    assert_eq!(
+        storage
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), || {
+                panic!("a stale reservation must not reach the live check")
+            })
+            .await,
+        Ok(None)
+    );
+    let after_reoffer = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        &after_reoffer[..before_reoffer.len()],
+        before_reoffer.as_slice()
+    );
+    assert_eq!(after_reoffer.len(), before_reoffer.len() + 1);
+    assert!(matches!(
+        &after_reoffer.last().unwrap().entry.event.transition,
+        RunTransition::ReserveFencedDeliveryOffer { delivery, generation, previous_generation }
+            if delivery == &reoffer_id && generation == "replacement"
+                && previous_generation.as_deref() == Some("generation")
+    ));
+
     current.retire().await.unwrap();
 
     assert!(

@@ -298,20 +298,43 @@ pub(crate) fn write_file(
     name: &str,
     contents: &[u8],
 ) -> Result<(), CredentialError> {
-    let destination = root.entry(name)?;
     // The pinned, owner/System-only parent and the caller's writer lock
     // keep this name stable against other accounts and cooperating writers.
     // Validate an existing entry before replacing it. MoveFileEx cannot
     // replace a destination while our own validation handle is open.
     drop(open_file(root, name)?);
+    install_file(root, name, contents, true).map(|_| ())
+}
+
+pub(crate) fn create_file(
+    root: &Directory,
+    name: &str,
+    contents: &[u8],
+) -> Result<bool, CredentialError> {
+    install_file(root, name, contents, false)
+}
+
+fn install_file(
+    root: &Directory,
+    name: &str,
+    contents: &[u8],
+    replace: bool,
+) -> Result<bool, CredentialError> {
+    let destination = root.entry(name)?;
     let mut staged = tempfile::NamedTempFile::new_in(&root.path).map_err(operation)?;
     root.check(staged.as_file())?;
     staged.write_all(contents).map_err(operation)?;
     staged.as_file().sync_all().map_err(operation)?;
-    staged
-        .persist(destination)
-        .map_err(|error| operation(error.error))?;
-    Ok(())
+    let installed = if replace {
+        staged.persist(destination)
+    } else {
+        staged.persist_noclobber(destination)
+    };
+    match installed {
+        Ok(_) => Ok(true),
+        Err(error) if !replace && error.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(operation(error.error)),
+    }
 }
 
 pub(crate) fn remove_file(root: &Directory, name: &str) -> Result<bool, CredentialError> {

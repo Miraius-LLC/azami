@@ -1476,12 +1476,16 @@ pub struct ReportArgs {
 
 /// Format a Report retry for its original scope, identity, kind, and stdin.
 pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -> String {
-    format!(
-        "azami task write {} --team={} -k {kind} -c {}",
-        quote_shell_word(task),
-        quote_shell_word(team),
-        quote_shell_word(command),
-    )
+    let task = quote_shell_word(task);
+    let command = quote_shell_word(command);
+    if team.is_empty() {
+        format!("azami task write {task} -k {kind} -c {command}")
+    } else {
+        format!(
+            "azami task write {task} --team={} -k {kind} -c {command}",
+            quote_shell_word(team),
+        )
+    }
 }
 
 impl ReportArgs {

@@ -7565,8 +7565,106 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(text.contains("立て直した席"));
     assert!(text.contains("task:fixture-unresolved"));
     assert!(text.contains("azami task list --team "));
-    let report = successful_member(&fixture, binary, SUCCESSOR_PANE, WRITE, Some(REPORT)).await;
+    let home = fixture.directory.path().canonicalize().unwrap();
+    let retries = home.join("home/.local/state/azami/report-retries");
+    let retry_count = || std::fs::read_dir(&retries).unwrap().count();
+    let first_tmp = tempfile::tempdir_in(&home).unwrap();
+    let other_tmp = tempfile::tempdir_in(&home).unwrap();
+    let shell = |pane, tmp: &Path| {
+        let mut shell = fixture_command(fixture.directory.path(), Path::new("/bin/sh"));
+        shell
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", tmp)
+            .env("HERDR_PANE_ID", pane)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
+            .env("AZAMI_RETRY_FIXTURE_BINARY", binary)
+            .env("AZAMI_RETRY_FIXTURE_BODY", REPORT);
+        shell
+    };
+    let reject = |write: &[&str], body| {
+        let mut command = shell(REVIEW_PANE, first_tmp.path());
+        command.env("AZAMI_RETRY_FIXTURE_BODY", body)
+            .args([
+                "-c",
+                r#"printf '%s' "$AZAMI_RETRY_FIXTURE_BODY" | "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@""#,
+                "fixture",
+            ])
+            .args(write);
+        command
+    };
+    let mut other_write = WRITE.to_vec();
+    *other_write.last_mut().unwrap() = "other-rejected-report";
+    let other_body = "Another Result from the displaced seat.";
+    let mut first = reject(WRITE, REPORT);
+    let mut other = reject(&other_write, other_body);
+    let (refused, other) = tokio::join!(first.output(), other.output());
+    let refused = refused.unwrap();
+    let other = other.unwrap();
+    assert!(!other.status.success(), "{other:?}");
+    let other: serde_json::Value = serde_json::from_slice(&other.stderr).unwrap();
+    let other_path = other["next_commands"][0]
+        .as_str()
+        .unwrap()
+        .split_once(" < ")
+        .expect("the concurrent refusal should supply its saved body")
+        .1
+        .split_once(" && ")
+        .unwrap()
+        .0;
+    assert_eq!(
+        std::fs::read_to_string(other_path.trim_matches('\'')).unwrap(),
+        other_body
+    );
+    assert_eq!(retry_count(), 2);
+    std::fs::remove_file(other_path.trim_matches('\'')).unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let refused: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+    let retry = refused["next_commands"][0].as_str().unwrap();
+    let (write, cleanup) = retry
+        .split_once(" && ")
+        .expect("remove the preserved file only when the retry succeeds");
+    let (command, path) = write
+        .rsplit_once(" < ")
+        .expect("a retry with the saved Result body");
+    assert!(command.contains("-c 'matrix-report'"), "{refused}");
+    assert_eq!(cleanup, format!("rm -- {path}"));
+    let path = Path::new(path.trim_matches('\''));
+    assert_eq!(path.parent(), Some(retries.as_path()));
+    assert_eq!(
+        path,
+        azami_config::preserve_report_retry(
+            &retries,
+            &fixture.origin,
+            "matrix-report",
+            REPORT.as_bytes()
+        )
+        .unwrap()
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
+    assert_eq!(retry_count(), 1);
+
+    let command = format!(r#"azami() {{ "$AZAMI_RETRY_FIXTURE_BINARY" --json "$@"; }}; {retry}"#);
+    let failed_retry = shell(REVIEW_PANE, other_tmp.path())
+        .args(["-c", &command])
+        .output()
+        .await
+        .unwrap();
+    assert!(!failed_retry.status.success(), "{failed_retry:?}");
+    let refused_again: serde_json::Value = serde_json::from_slice(&failed_retry.stderr).unwrap();
+    assert_eq!(refused_again["next_commands"][0], retry);
+    assert_eq!(retry_count(), 1);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), REPORT);
+
+    let retried = shell(SUCCESSOR_PANE, other_tmp.path())
+        .args(["-c", &command])
+        .output()
+        .await
+        .unwrap();
+    assert!(retried.status.success(), "{retried:?}");
+    let report: serde_json::Value = serde_json::from_slice(&retried.stdout).unwrap();
     assert_eq!(report["result"]["report_id"], "report:matrix-report");
+    assert!(std::fs::read_dir(&retries).unwrap().next().is_none());
     assert!(
         successful_member(&fixture, binary, SUCCESSOR_PANE, &read, None)
             .await

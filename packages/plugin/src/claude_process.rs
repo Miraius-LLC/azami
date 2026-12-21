@@ -146,6 +146,40 @@ pub struct ClaudeRegistration {
     pub version: Option<String>,
 }
 
+/// A locally observed conversation bound to a specific process lifetime.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessConversation {
+    pub pid: u32,
+    pub generation: std::num::NonZeroU64,
+    pub session_id: String,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ProcessConversation {
+    /// Recheck the process lifetime and its own registration together.
+    pub fn still_registered(&self, config: &Path, uid: u32) -> bool {
+        let still_alive =
+            || process_stamp(self.pid, uid).map(|stamp| stamp.0) == Some(self.generation);
+        still_alive()
+            && read_claude_registration(config, self.pid, uid)
+                .is_ok_and(|(record, _)| record.session_id == self.session_id)
+            && still_alive()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl ClaudeRegistration {
+    /// Bind the registration to the generation observed for its owning PID.
+    pub fn conversation(&self, generation: std::num::NonZeroU64) -> ProcessConversation {
+        ProcessConversation {
+            pid: self.pid,
+            generation,
+            session_id: self.session_id.clone(),
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 /// Read the registration belonging to a local Claude process.
 pub fn read_claude_registration(

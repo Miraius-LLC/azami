@@ -349,7 +349,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
                 node,
                 window,
                 &f.lead_binding.session_id,
-                &f.lead,
+                (&f.lead, &f.lead_binding.pane_id),
                 "3a303120",
             )
             .await
@@ -525,7 +525,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             node,
             next_window,
             &next_seat.session_id,
-            &next,
+            (&next, &next_seat.pane_id),
             &old_reference,
         )
         .await
@@ -559,6 +559,243 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             .unwrap(),
         (true, None, false),
     );
+}
+
+#[tokio::test]
+async fn sqlite_task_deferral_records_one_notice_for_the_coordinator() {
+    task_deferral_notice(Fixture::new().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_task_deferral_records_one_notice_for_the_coordinator() {
+    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let mut control = PgConnection::connect(&url).await.unwrap();
+    sqlx::query("CREATE SCHEMA azami_task_deferral_notice")
+        .execute(&mut control)
+        .await
+        .unwrap();
+    let mut isolated = url::Url::parse(&url).unwrap();
+    isolated
+        .query_pairs_mut()
+        .append_pair("options", "-csearch_path=azami_task_deferral_notice");
+    let storage = Storage::connect(isolated.as_str()).await.unwrap();
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let fixture = Fixture::with_run(
+        tempfile::tempdir().unwrap(),
+        storage,
+        RunId("task-deferral-notice".into()),
+    )
+    .await;
+    task_deferral_notice(fixture).await;
+}
+
+async fn task_deferral_notice(fixture: Fixture) {
+    use azami_formation::DeliveryDeferralReason;
+
+    let mut entry = fixture.create_task();
+    entry.event_id = "notice-fixture-task".into();
+    entry.command_id = Some("notice-fixture-task".into());
+    let RunTransition::IssueTask { task, .. } = &mut entry.event.transition else {
+        unreachable!("fixture issues a Task");
+    };
+    task.member = fixture.lead.clone();
+    entry.occurred_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .try_into()
+        .unwrap();
+    let delivery = DeliveryId("delivery:notice-fixture-task".into());
+    for _ in 0..2 {
+        let created = fixture
+            .storage
+            .append_task_fenced_delivery(&entry, &fixture.lead_binding, |_, _| {
+                Err(DeliveryDeferralReason::BindingChanged)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            created.projection.delivery_deferral_reason(&delivery),
+            Some(DeliveryDeferralReason::BindingChanged)
+        );
+        let states = created.projection.delivery_recovery_summaries();
+        let [state] = states.as_slice() else {
+            panic!("expected the Task delivery state in the inbox");
+        };
+        assert_eq!(state.current_delivery_id, delivery.0);
+        assert_eq!(state.reason_code, "binding_changed");
+    }
+    fixture
+        .storage
+        .remember_direct_window(
+            &fixture.lead_binding.node_id,
+            &fixture.lead_binding.pane_id,
+            &fixture.lead_binding.session_id,
+            "coordinator-window",
+        )
+        .await
+        .unwrap();
+    let waiting = fixture
+        .storage
+        .waiting_direct_messages_for_window(
+            &fixture.lead_binding.node_id,
+            Some(&fixture.lead_binding.pane_id),
+            Some("coordinator-window"),
+        )
+        .await
+        .unwrap();
+    assert!(waiting.malformed.is_empty());
+    let [notice] = waiting.ready.as_slice() else {
+        panic!("expected one sender notice, found {}", waiting.ready.len());
+    };
+    assert_eq!(notice.delivery_id, "non-delivery:task-notice:assignment");
+    assert_eq!(notice.recipient.member, fixture.lead);
+    let claim = async |window: &str, binding: &SeatBinding| {
+        fixture
+            .storage
+            .claim_direct_offer_with_body(
+                &notice.delivery_id,
+                &binding.node_id,
+                window,
+                &binding.session_id,
+                (&fixture.lead, &binding.pane_id),
+                "3a303120",
+            )
+            .await
+            .unwrap()
+    };
+    let (_, retry, body, _) = claim("coordinator-window", &fixture.lead_binding)
+        .await
+        .unwrap();
+    assert!(!retry);
+    let body = body.unwrap();
+    assert!(body.contains("seated conversation changed"));
+    assert!(body.contains("azami member rebind --team="));
+
+    let origin = "http://127.0.0.1:7413";
+    fixture
+        .storage
+        .create_worker_pairing(
+            &fixture.lead_binding.node_id,
+            origin,
+            &[31; 32],
+            std::time::Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+    fixture
+        .storage
+        .redeem_worker_pairing(origin, &[31; 32], &[32; 32])
+        .await
+        .unwrap();
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = fixture
+        .storage
+        .read_rebind_placement(&fixture.run, &authority, &fixture.lead)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: "verified-next-conversation".into(),
+        ..fixture.lead_binding.clone()
+    };
+    let outcome = fixture
+        .storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run: &fixture.run,
+                member: &fixture.lead,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: "verified-next-revision",
+                command_id: "notice-fixture-rebind",
+                occurred_at: entry.occurred_at + 1,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    let [(task, rebound)] = outcome.continued.as_slice() else {
+        panic!("expected the Task that was deferred before admission");
+    };
+    assert_eq!(task.0, "assignment");
+    let records = fixture.storage.read_run_events(&fixture.run).await.unwrap();
+    assert!(records.iter().any(|row| {
+        row.entry.event_id == rebound.0
+            && row.schema_version == 2
+            && matches!(
+                row.entry.event.transition,
+                RunTransition::RegisterReboundDelivery {
+                    before_admission: true,
+                    ..
+                }
+            )
+    }));
+    let (_, candidates) = fixture
+        .storage
+        .deferred_delivery_candidates(
+            &destination.node_id,
+            0,
+            &mut std::collections::HashSet::new(),
+        )
+        .await
+        .unwrap();
+    let candidate = candidates
+        .iter()
+        .find(|candidate| &candidate.delivery == rebound)
+        .unwrap();
+    assert_eq!(candidate.destination, destination);
+    let (recorded, _) = fixture
+        .storage
+        .recover_deferred_delivery(
+            candidate,
+            azami_formation::DeliveryRecoveryOutcome::Ready,
+            "new",
+            (origin, &[32; 32]),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recorded.as_ref(), Some(rebound));
+    fixture
+        .storage
+        .remember_direct_window(
+            &destination.node_id,
+            &destination.pane_id,
+            &destination.session_id,
+            "current-window",
+        )
+        .await
+        .unwrap();
+    assert!(claim("current-window", &destination).await.is_none());
+
+    use azami_formation::{DeliveryReceiptRecord, DeliveryReceiptSource, DeliveryReceiptStage};
+    let mut receipt = fixture.event(
+        "rebound-received",
+        "rebound-received",
+        LedgerActor::default(),
+        RunTransition::RecordDeliveryReceipt {
+            delivery: rebound.clone(),
+            receipt: DeliveryReceiptRecord {
+                event_id: "rebound-received".into(),
+                occurred_at: 1,
+                source_at: None,
+                stage: DeliveryReceiptStage::Received,
+                source: DeliveryReceiptSource::Worker,
+                after_run_end: false,
+            },
+            hook_evidence: None,
+            owned_evidence: None,
+        },
+    );
+    receipt.node_id = Some(destination.node_id.clone());
+    fixture
+        .storage
+        .append_worker_delivery_evidence(&receipt, || Ok(()))
+        .await
+        .unwrap();
+    assert!(claim("current-window", &destination).await.is_none());
 }
 
 fn member_actor(member: &MemberId, role: &str, binding: &SeatBinding) -> LedgerActor {
@@ -4099,7 +4336,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &f.lead_binding.node_id,
             window,
             &f.lead_binding.session_id,
-            &f.lead,
+            (&f.lead, &f.lead_binding.pane_id),
             "0123abcd",
         )
         .await
@@ -4173,7 +4410,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 &f.lead_binding.node_id,
                 window,
                 &f.lead_binding.session_id,
-                &f.lead,
+                (&f.lead, &f.lead_binding.pane_id),
                 &offered.0,
             )
             .await
@@ -4225,7 +4462,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &destination.node_id,
             old_window,
             &destination.session_id,
-            &successor,
+            (&successor, &destination.pane_id),
             &offered.0,
         )
         .await
@@ -4291,7 +4528,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
             &rebound.node_id,
             "successor-new-window",
             &rebound.session_id,
-            &successor,
+            (&successor, &rebound.pane_id),
             &old_offer.0,
         )
         .await

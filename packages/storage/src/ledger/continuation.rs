@@ -1,7 +1,7 @@
 //! Cross-Team continuation claims under the shared placement and Delivery writer.
 
 use super::{
-    rebind::{MemberRebind, append_rebind, finish_observed},
+    rebind::{MemberRebind, append_rebind, finish_observed, worker_rebind_event},
     *,
 };
 use serde::{Deserialize, Serialize};
@@ -501,50 +501,27 @@ async fn apply(
                     "continuation-{}",
                     digest(&(&plan.intent, &team.0, &member.0))?
                 );
-                let event = format!("member-rebind:{command}");
-                let entry = NewLedgerEvent {
-                    event_id: event.clone(),
+                let request = MemberRebind {
+                    run: &team,
+                    member: &member,
+                    previous_placement: &placement.event,
+                    destination,
+                    binding_revision: revision,
+                    command_id: &command,
                     occurred_at,
-                    source_at: None,
-                    actor: LedgerActor::default(),
-                    node_id: Some(destination.node_id.clone()),
-                    command_id: Some(command.clone()),
-                    causation_id: Some(placement.event.clone()),
-                    event: RunEvent {
-                        run: team.clone(),
-                        transition: RunTransition::MemberRebound {
-                            member: member.clone(),
-                            previous_placement: placement.event.clone(),
-                            coordinator_placement: run
-                                .occupant(&run.start_facts().definition.coordinator)
-                                .and_then(|coordinator| {
-                                    member_entry::placement_event_id(&rows, coordinator)
-                                })
-                                .unwrap_or_default()
-                                .into(),
-                            destination: destination.clone(),
-                            binding_revision: revision.into(),
-                        },
-                    },
                 };
+                let entry = worker_rebind_event(&request, &run, &rows);
+                let event = entry.event_id.clone();
                 outcome.continued = append_rebind(
                     tx,
-                    &MemberRebind {
-                        run: &team,
-                        member: &member,
-                        previous_placement: &placement.event,
-                        destination,
-                        binding_revision: revision,
-                        command_id: &command,
-                        occurred_at,
-                    },
+                    &request,
                     entry,
                     &SeatingActor::EnrolledWorker {
                         node_id: destination.node_id.clone(),
                     },
                     &mut run,
                     &rows,
-                    (rebind::RebindDelivery::Native, true),
+                    (rebind::RebindDelivery::Native, true, None),
                 )
                 .await?
                 .into_iter()

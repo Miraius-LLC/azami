@@ -735,6 +735,62 @@ async fn execute_read(
     }
 }
 
+fn report_seat_rejection(error: ClientError) -> bool {
+    matches!(
+        error,
+        ClientError::MemberCredentialRejected
+            | ClientError::MemberBinding(
+                MemberBindingFailure::BindingChanged | MemberBindingFailure::CallerSessionMismatch
+            )
+    ) || error.code() == "seat_binding_changed"
+}
+
+fn rejected_report_selection(failure: &Failure) -> Option<ClientError> {
+    match failure {
+        Failure::MemberConnection(error) if report_seat_rejection(*error) => Some(*error),
+        failure if failure.report().code == "member_selection_no_match" => Some(
+            ClientError::MemberBinding(MemberBindingFailure::BindingChanged),
+        ),
+        _ => None,
+    }
+}
+
+fn preserve_report_retry(
+    error: ClientError,
+    origin: Option<&str>,
+    request: &azami_client::SubmitReportRequest,
+    retry: String,
+) -> Failure {
+    #[cfg(unix)]
+    let directory =
+        crate::private_state::state_home().map(|root| root.join("azami/report-retries"));
+    #[cfg(windows)]
+    let directory =
+        azami_config::windows_worker_state_directory().map(|root| root.join("report-retries"));
+    #[cfg(any(unix, windows))]
+    let retry = directory
+        .zip(origin)
+        .and_then(|(directory, origin)| {
+            azami_config::preserve_report_retry(
+                &directory,
+                origin,
+                &request.command_id,
+                request.body.as_bytes(),
+            )
+            .ok()
+        })
+        .map_or(retry.clone(), |path| {
+            let quoted = azami_cli::quote_shell_word(&path.to_string_lossy());
+            format!("{retry} < {quoted} && rm -- {quoted}")
+        });
+    #[cfg(not(any(unix, windows)))]
+    let _ = (origin, request);
+    Failure::ReportRetry {
+        error,
+        retry_command: retry,
+    }
+}
+
 fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
     Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
@@ -1126,8 +1182,21 @@ pub(super) async fn dispatch_single_task(
         }
         Command::Task(TaskCommand::Write(args)) => {
             let configuration = MemberConfiguration::capture()?;
-            let budget_ms = configuration.resolve()?.unary_deadline_ms.value.get();
-            // Keep one copy of the input for preparation and reconciliation.
+            let settings = configuration.resolve()?;
+            let budget_ms = settings.unary_deadline_ms.value.get();
+            let configured_origin = settings
+                .server_url
+                .as_ref()
+                .map(|server| server.value.as_str());
+            let preserve_result =
+                |error, binding: &Option<MemberConnectionBinding>, request: &_, retry| {
+                    let origin = binding
+                        .as_ref()
+                        .map(|binding| binding.origin.as_str())
+                        .or(configured_origin);
+                    preserve_report_retry(error, origin, request, retry)
+                };
+            // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
@@ -1163,6 +1232,17 @@ pub(super) async fn dispatch_single_task(
                 };
                 if reconcile_only && unresolved {
                     report_outcome_unknown(&request.command_id, &args.actor.run)
+                } else if !reconcile_only
+                    && kind == azami_client::ReportKind::Result
+                    && let Some(error) = rejected_report_selection(&failure)
+                {
+                    let retry = azami_cli::report_retry_command(
+                        &args.actor.run,
+                        &request.assignment_id,
+                        "result",
+                        &request.command_id,
+                    );
+                    preserve_result(error, binding, &request, retry)
                 } else {
                     args.selection_failure(failure)
                 }
@@ -1209,25 +1289,13 @@ pub(super) async fn dispatch_single_task(
             )
             .await
             .map_err(|error| {
-                let inspect_command = || {
-                    format!(
-                        "azami task read {} --team={} --history",
-                        azami_cli::quote_shell_word(&target),
-                        azami_cli::quote_shell_word(&selected.run)
-                    )
-                };
                 let failure = match error {
                     error
                         if !reconcile_only
                             && kind == azami_client::ReportKind::Result
-                            && error.code() == "seat_binding_changed" =>
+                            && report_seat_rejection(error) =>
                     {
-                        Failure::ResultSeatBindingChanged {
-                            error,
-                            command_id: id.clone(),
-                            inspect_command: inspect_command(),
-                            retry_command: retry,
-                        }
+                        preserve_result(error, binding, &request, retry)
                     }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
                         bytes,

@@ -8,6 +8,7 @@ use tokio::time::Instant;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
+    pub window_rebind_verified: bool,
     pub session_id: String,
     pub agent_runtime_id: Option<String>,
     pub activity: Option<String>,
@@ -576,6 +577,7 @@ mod tests {
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 continuity_only: false,
                 foreground_launch: None,
                 session_id: session_id.into(),

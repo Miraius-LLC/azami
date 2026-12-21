@@ -418,6 +418,7 @@ pub(super) async fn resolve_claude_pane(
                 continuity_only: observed.continuity_only,
             });
             Some(SessionObservation {
+                window_rebind_verified: false,
                 id: observed.identity.binding,
                 agent_label: Some(observed.identity.agent_label),
                 activity: pane
@@ -548,6 +549,7 @@ mod tests {
             target: target.clone(),
             label: None,
             session: Some(SessionObservation {
+                window_rebind_verified: false,
                 id: identity.binding,
                 agent_label: Some("claude".into()),
                 activity: None,
@@ -623,6 +625,7 @@ mod tests {
                         target: TargetId(name),
                         label: None,
                         session: Some(SessionObservation {
+                            window_rebind_verified: false,
                             id: SessionId("A".into()),
                             agent_label: Some("claude".into()),
                             activity: None,
@@ -769,6 +772,7 @@ mod tests {
             let mut refreshed = raw.clone();
             refreshed.get_mut("pane-8").unwrap().session =
                 replacement.map(|id| SessionObservation {
+                    window_rebind_verified: false,
                     id,
                     agent_label: Some("claude".into()),
                     activity: None,

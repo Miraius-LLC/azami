@@ -747,6 +747,8 @@ pub struct PaneObservation {
 /// Host-reported session facts for Worker normalization.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
+    /// The foreground terminal had no stopped job that could still own its former seat.
+    pub window_rebind_verified: bool,
     pub id: SessionId,
     pub agent_label: Option<String>,
     pub activity: Option<String>,
