@@ -700,9 +700,16 @@ impl Failure {
                 }
             }
             Self::RunEnd {
-                inspect_command, ..
+                error,
+                inspect_command,
+                retry_command,
+                ..
             } => {
-                *inspect_command = inspect;
+                *inspect_command = if **error == ClientError::OutcomeUnknown {
+                    format!("{retry_command} --reconcile")
+                } else {
+                    inspect
+                };
             }
             _ => {}
         }

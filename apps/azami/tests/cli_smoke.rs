@@ -6522,6 +6522,7 @@ mod worker_connection {
             keep_active: bool,
         },
         ReofferFailure,
+        CloseRecovery,
     }
 
     #[cfg(unix)]
@@ -6709,6 +6710,17 @@ mod worker_connection {
                 "unrelated Delivery changed: {row:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn coordinator_inspects_a_closed_team_after_losing_the_reply() {
+        member_report_contract(
+            ServerFixture::new("coordinator-close-recovery"),
+            Addition::CloseRecovery,
+            None,
+        )
+        .await;
     }
 
     #[cfg(unix)]
@@ -7012,6 +7024,95 @@ mod worker_connection {
                 .await
                 .unwrap()
         };
+        if addition == Addition::CloseRecovery {
+            let team = seed(
+                "member-close-recovery",
+                [("lead", "leader", "lead"), ("review", "reviewer", "review")],
+            )
+            .await
+            .run_id;
+            let proxy =
+                response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
+                    .await;
+            let target = azami_config::CredentialTarget::new(
+                &proxy.origin,
+                azami_config::CredentialScope::Worker,
+            )
+            .unwrap();
+            azami_config::CredentialStore::new(
+                Some(fixture.directory.0.join("data/azami/credentials")),
+                azami_config::OsKeyring,
+            )
+            .save_enrollment(&target, Ok(enrollment.credential))
+            .unwrap();
+            azami_config::save_worker_origin(
+                &fixture.directory.0.join("xdg/azami/worker-origin"),
+                &proxy.origin,
+            )
+            .unwrap();
+            fixture.directory.write(
+                "xdg/azami/config.toml",
+                "version = 1\n[client]\nunary_deadline_ms = 1200\n",
+            );
+            let reconcile = [
+                "team",
+                "close",
+                "--team",
+                &team,
+                "--command-id",
+                "member-close",
+                "--reconcile",
+            ];
+            let missing = invoke_seated("lead-pane", &reconcile).await.unwrap();
+            assert_eq!(missing.status.code(), Some(9), "{missing:?}");
+            let status = operator
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: team.clone(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert!(!status.ended);
+            let dropped =
+                proxy.drop_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
+            let close = invoke_seated(
+                "lead-pane",
+                &[
+                    "team",
+                    "close",
+                    "--team",
+                    &team,
+                    "--command-id",
+                    "member-close",
+                ],
+            )
+            .await
+            .unwrap();
+            let response = timeout(Duration::from_secs(2), dropped)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(response.contains("200"), "{response}");
+            assert_eq!(close.status.code(), Some(9), "{close:?}");
+            let error: serde_json::Value = serde_json::from_slice(&close.stderr).unwrap();
+            assert_eq!(error["code"], "client_outcome_unknown");
+            assert_eq!(error["retry_safe"], false);
+            assert_eq!(
+                error["next_commands"][0],
+                format!("azami team close --team='{team}' --command-id='member-close' --reconcile")
+            );
+            let inspected = invoke_seated("lead-pane", &reconcile).await.unwrap();
+            assert!(inspected.status.success(), "{inspected:?}");
+            let status: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+            assert_eq!(status["result"]["closure_notice_status"], "replayed");
+            assert_eq!(status["result"]["team_id"], team);
+            assert_eq!(status["result"]["command_id"], "member-close");
+            heartbeat.finish().await;
+            herdr.abort();
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         seed(
             "member-cli",
             [("lead", "leader", "lead"), ("review", "reviewer", "review")],

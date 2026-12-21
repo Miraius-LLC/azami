@@ -591,6 +591,26 @@ impl WorkerConnections {
             .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
     }
 
+    pub(super) fn has_delivery_subscription<'a>(
+        &self,
+        mut recipient_nodes: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        recipient_nodes.any(|node| {
+            nodes
+                .get(node)
+                .and_then(|entry| entry.connection.as_ref())
+                .is_some_and(|connection| {
+                    connection.is_live(now)
+                        && connection
+                            .deliveries
+                            .as_ref()
+                            .is_some_and(|sender| !sender.is_closed())
+                })
+        })
+    }
+
     pub(crate) fn subscribe(
         self: &Arc<Self>,
         node_id: &str,

@@ -1,4 +1,5 @@
 +++
+[[trials]]
 date = "2026-12-21"
 topic = "server"
 trial_kind = "diagnosis"
@@ -6,6 +7,15 @@ title = "Explain the close delay without a delivery subscription"
 status = "Declined"
 reason = "The existing closure contract gives windows a bounded chance to receive advance notice, and ordinary dispatch loses its recipient seats after Close."
 revisit_when = "Repeat the same Operator close and original Command ID in a disposable Ledger. Reopen timeout attribution if exit 9 occurs without a reply drop, or reconsider the ordering if post-close handoff is required and verified after seat removal."
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Skip the Team close wait without recipient subscriptions"
+status = "Adopted"
+reason = "With no recipient subscription, the Ledger gap fell from 5,003–5,005 ms to 2–3 ms across nine samples per build. A subscribed recipient retained the existing wait."
+anchor = "results-for-skipping-the-unsubscribed-wait"
 +++
 
 # Team close with no delivery subscription
@@ -147,3 +157,64 @@ times, and writer and response timings for the same Command ID. Reopen
 the ordering decision if post-close notification is required and a
 candidate can show one End Event, no late delivery to the wrong window,
 and notice handoff after seat removal.
+
+## Preregistration for skipping the unsubscribed wait
+
+On 2026-12-21, before comparing builds, reuse the no-subscription CLI
+fixture above with two seats and a 1,200 ms unary budget. On the same
+Linux shared check slot, compare the parent implementation and the
+candidate with identical instrumentation and alternating revision order
+across three pairs. Keep the original no-language control and dropped
+Operator response runs. Measure the last notice to End timestamp gap
+and CLI wall time. Require exactly one End Event, two notices and two
+unconfirmed Roles on both versions. Adopt if the unsubscribed gap loses
+the five-second budget by more than the baseline spread and an existing
+subscribed-but-unconfirmed fixture still observes the wait. Verify
+Member-only inspection after a lost close response separately. Record
+any interrupted attempts and the actual environment.
+
+## Results for skipping the unsubscribed wait
+
+Use the same [fixture overlay](team-close-notice-wait/fixture.patch) and
+command above on baseline `56e92251` and the implementation accompanying
+this entry. Three alternating pairs ran in one shared check slot on
+the same Linux x86-64 KVM platform and 32-vCPU guest. The one-minute load
+average was 7.50 at entry. Both used Rust 1.100.1, the debug test profile,
+and new disposable SQLite Ledgers on `/dev/shm`. Background work was
+not isolated. CLI binary SHA-256 values were
+`337027c37a9d0140fc833cec4ae5da3615bf725d4aaa27962e30cba3d60d4784`
+for the baseline and
+`75a23cc5be1665129770195ddd9712989db4c53c1655657c37025ee464fdfbaa`
+for the candidate.
+
+| Without a recipient subscription | Ordinary CLI samples | CLI p50 / p95 / p99 (ms) | CLI range (ms) | Last notice to End (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 9 | 5,036.09 / 5,046.38 / 5,046.38 | 5,032.46–5,046.38 | 5,003–5,005 |
+| Candidate | 9 | 30.45 / 46.18 / 46.18 | 29.08–46.18 | 2–3 |
+
+The CLI median fell by 5,005.64 ms against a 13.92 ms baseline
+range. Tail percentiles use nearest rank and are descriptive. There
+were no rejected timed samples. With notices omitted, the in-process
+control ran in 4.35–7.41 ms on the baseline and 4.76–8.24 ms on the
+candidate. All ordinary CLI calls exited 0, reported both Roles as
+unconfirmed and recorded two notices and one End Event. The three
+intentionally dropped Operator replies on each build returned exit 9
+and the original inspection command still showed the committed close.
+See the [raw pairs](team-close-notice-wait/no-subscription-pairs.tsv)
+and [checksums](team-close-notice-wait/SHA256SUMS).
+The full run output SHA-256 was
+`545812532ad4857dc361c43b85eb647d1186e46e53e64dab2722842333cfee1b`.
+
+The subscribed Picker fixture still gave an unconfirmed recipient
+the full notice wait and passed in 5.81 s. The seated Coordinator lost-reply fixture received
+exit 9 with a read-only close reconciliation command. It confirmed
+the original close from the same seat. Running that command before
+the close left the Team open. Neither Coordinator check used Operator
+credentials.
+
+Adopt the narrower wait. It preserves the recorded advance notices and
+the final Close checks. A live subscription on an unrelated Node does
+not hold the Team open. The decisive difference is the removed fixed
+wait, while CLI overhead and Ledger round-trip times depend on the
+machine. Capture subscription state at notice dispatch if the
+five-second wait recurs with no subscribed recipients.

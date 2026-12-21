@@ -656,6 +656,13 @@ Team. Member delete requires explicit Member IDs. Targets never choose the actor
 The primary target may be positional where the table permits it; matching
 positional/flag inputs agree, conflicting ones fail before mutation.
 
+When a Team close from the Coordinator's seat has an unconfirmed outcome,
+run the suggested `azami team close --team TEAM --command-id COMMAND --reconcile`
+from the same seat. It checks whether that exact close was recorded and
+returns the recorded result when available. An unrecorded close leaves the
+Team open. An explicitly selected Operator can inspect Team status in
+Operator mode.
+
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is

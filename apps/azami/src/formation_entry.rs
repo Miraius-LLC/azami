@@ -159,6 +159,7 @@ pub(super) async fn close_from_picker(
         .await
         .map_err(|failure| {
             azami_cli::team_close_notice_failure(failure, &selected.run, command_id)
+                .for_member(&selected)
         })?;
     match result {
         WireResult::ClosedTeam(result) if result.run_id == selected.run => Ok(*result),
@@ -929,6 +930,13 @@ pub(super) async fn dispatch_team_mutation(
         _ => return Ok(false),
     };
     let rename = matches!(intent, Intent::TeamRename { .. });
+    let reconcile_only = matches!(
+        action,
+        RunSubcommand::End {
+            reconcile_only: true,
+            ..
+        }
+    );
     let preparation_deadline = if rename {
         deadline()?
     } else {
@@ -938,7 +946,7 @@ pub(super) async fn dispatch_team_mutation(
         &selector,
         intent,
         Some(&id),
-        false,
+        reconcile_only,
         binding,
         preparation_deadline,
     )
@@ -953,12 +961,14 @@ pub(super) async fn dispatch_team_mutation(
                 "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
                     inspect: azami_cli::team_inspection_command(&selector.run, true),
                 },
-                "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
-                    inspect: format!(
-                        "azami team show --operator --team {}",
-                        azami_cli::quote_shell_word(&selector.run)
-                    ),
-                },
+                "member_selection_no_match" if !reconcile_only => {
+                    Failure::ExplicitTeamSeatUnavailable {
+                        inspect: format!(
+                            "azami team show --operator --team {}",
+                            azami_cli::quote_shell_word(&selector.run)
+                        ),
+                    }
+                }
                 _ => error,
             };
             Failure::SelectedActor {

@@ -144,6 +144,12 @@ impl WorkerTransport {
         recipients: Vec<ClosureRecipient>,
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
+        if !self
+            .connections
+            .has_delivery_subscription(recipients.iter().map(|seat| seat.node_id.as_str()))
+        {
+            return recipients.into_iter().map(|seat| seat.role).collect();
+        }
         let notice = format!("team-close:advance:{command}");
         let _ = tokio::time::timeout_at(
             deadline,

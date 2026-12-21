@@ -16,6 +16,56 @@ use futures_util::StreamExt as _;
 use sha2::Sha256;
 
 #[tokio::test]
+async fn closure_does_not_wait_for_a_subscription_on_another_node() {
+    let fixture = Fixture::new().await;
+    fixture.seed("a", "owner").await;
+    let transport = &fixture.transport;
+    transport.connections.connect(
+        "other-node",
+        "other-generation",
+        WorkerResources::default(),
+        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+    );
+    let _other = transport
+        .connections
+        .subscribe("other-node", "other-generation")
+        .unwrap();
+    let team = RunId("a".into());
+    let command = azami_application::RunCommand {
+        run: &team,
+        command_id: "close-without-recipient-subscription",
+        occurred_at: 3,
+    };
+    let principal = RunPrincipal::Operator {
+        operator_id: "owner".into(),
+    };
+    let recipients = transport
+        .lifecycle
+        .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recipients.len(), 1);
+    let unconfirmed = tokio::time::timeout(
+        Duration::from_secs(2),
+        transport.announce_closure(
+            &team,
+            command.command_id,
+            recipients.clone(),
+            tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
+        ),
+    )
+    .await
+    .expect("notice handoff did not wait for the other Node");
+    assert_eq!(unconfirmed, ["lead"]);
+    transport
+        .lifecycle
+        .end_with_entry(&command, &principal, None, Some(&recipients))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
     let fixture = Fixture::new().await;
     let transport = &fixture.transport;

@@ -3164,6 +3164,13 @@ pub enum RunSubcommand {
         /// Reuse the original command ID when retrying the same operation.
         #[arg(long)]
         command_id: Option<String>,
+        /// Check whether the original close was recorded, from the same seat.
+        #[arg(
+            long = "reconcile",
+            requires = "command_id",
+            conflicts_with = "operator"
+        )]
+        reconcile_only: bool,
     },
 }
 
@@ -3696,8 +3703,14 @@ impl RunSubcommand {
                 .map(|()| None);
             }
             Self::End {
-                run, command_id, ..
+                run,
+                command_id,
+                reconcile_only,
+                ..
             } => {
+                if reconcile_only {
+                    return Err(Failure::InvalidArguments);
+                }
                 let id = team_close_command_id(command_id.as_deref());
                 let run = run.ok_or(Failure::InvalidArguments)?;
                 let result = client
