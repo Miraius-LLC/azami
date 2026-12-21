@@ -763,6 +763,74 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             wake.is_empty(),
             "a repeated sweep never queues the notice again"
         );
+
+        let id = send("run:b", "Reconcile the original input after expiry").await;
+        let offer = next(&mut replacement).await;
+        assert_eq!(offer.message.message_id, id);
+        let reference = offer.direct_offer_reference.as_deref();
+        report_with_reference(
+            "codex-after-input",
+            &offer.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::InputUnknown,
+            "Could not confirm input while the Codex endpoint was unavailable.",
+            reference,
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        let notice = next(&mut replacement).await;
+        assert_eq!(
+            notice.delivery_id,
+            format!("non-delivery:{}", offer.delivery_id)
+        );
+        let storage = &fixture.transport.storage;
+        let deadline =
+            azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
+                .await
+                .unwrap();
+        let waiting = storage
+            .waiting_direct_messages("node", Some("run:b"))
+            .await
+            .unwrap();
+        assert!(waiting.is_empty());
+        // Advance the registry to the original deadline without waiting for it
+        // in real time. The storage query has already excluded this Message.
+        fixture.transport.connections.forget_completed_direct(
+            "node",
+            "codex-after-input",
+            Some("run:b"),
+            &Default::default(),
+            deadline,
+        );
+        fixture
+            .transport
+            .push_direct_node("node", Some("run:b"))
+            .await;
+        while let Some(frame) = replacement.next().now_or_never() {
+            let frame = frame
+                .expect("the original subscription stays connected")
+                .unwrap();
+            assert_ne!(
+                frame.delivery_id, offer.delivery_id,
+                "expiry must neither withdraw the in-progress history check nor offer new input"
+            );
+        }
+        report_with_reference(
+            "codex-after-input",
+            &offer.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+            reference,
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        assert_eq!(
+            lookup(&id).await.delivery_stage.as_deref(),
+            Some("handed_off")
+        );
         return;
     }
 
@@ -804,7 +872,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             generation,
             expired,
             "sender-window",
-            (true, None, false),
+            (
+                crate::workers::direct_delivery::DirectOfferOutcome::Failed,
+                None,
+                false,
+            ),
         );
         transport
             .withdraw_confirmed_direct_offer(confirmed, true)

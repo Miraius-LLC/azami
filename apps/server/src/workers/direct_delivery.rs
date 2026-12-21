@@ -19,6 +19,13 @@ use std::{
 
 use super::registry::DirectWindow;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectOfferOutcome {
+    HandedOff,
+    Failed,
+    ReconcilingCodex,
+}
+
 impl WorkerTransport {
     pub(crate) async fn cancel_closure_notices(
         &self,
@@ -1183,6 +1190,19 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
                 DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
             );
+        let offer_outcome = if !failed {
+            DirectOfferOutcome::HandedOff
+        } else if message
+            && request.outcome.as_known() == Some(DirectDeliveryOutcome::InputUnknown)
+            && matches!(
+                reported_route,
+                Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)
+            )
+        {
+            DirectOfferOutcome::ReconcilingCodex
+        } else {
+            DirectOfferOutcome::Failed
+        };
         let Some((_, gate)) = self.connections.direct_gate(&node) else {
             return Err(ConnectError::failed_precondition(
                 "direct_delivery_offer_unavailable",
@@ -1256,7 +1276,7 @@ impl DirectDeliveryService for WorkerTransport {
                 generation,
                 delivery,
                 window,
-                (failed, observed.as_deref(), codex_waiting),
+                (offer_outcome, observed.as_deref(), codex_waiting),
             ) {
                 self.direct_dispatcher().retry_node(&node, generation, None);
             }
