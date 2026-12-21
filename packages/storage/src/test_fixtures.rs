@@ -404,6 +404,21 @@ pub async fn direct_delivery_row_counts(storage: &Storage) -> Result<(i64, i64),
     tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
+/// Count Events and recorded Command results in a disposable Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if either count cannot be read.
+pub async fn fixture_ledger_write_counts(storage: &Storage) -> Result<(i64, i64), LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let query = "SELECT (SELECT COUNT(*) FROM azami_ledger_events),
+                        (SELECT COUNT(*) FROM azami_ledger_command_results)";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(query).fetch_one(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_as(query).fetch_one(conn).await,
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
 /// Place a direct notice sender on another Node in a disposable fixture.
 /// # Errors
 /// Returns a Ledger error if the fixture projection cannot be updated.

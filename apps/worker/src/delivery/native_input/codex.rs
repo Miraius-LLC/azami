@@ -748,6 +748,8 @@ mod tests {
                     "initialized",
                     "thread/read",
                     "thread/turns/list",
+                    "thread/loaded/list",
+                    "thread/read",
                     "turn/steer",
                 ],
             ),
@@ -778,7 +780,28 @@ mod tests {
                     "thread/queue/add",
                 ],
             ),
+            (
+                "second-conversation",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/loaded/list",
+                    "thread/read",
+                    "thread/read",
+                ],
+            ),
+            (
+                "lost-probe",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/loaded/list",
+                ],
+            ),
             ("other-launcher", vec![]),
+            ("wrong-generation", vec![]),
             ("missing", vec![]),
             (
                 "held-missing",
@@ -816,7 +839,10 @@ mod tests {
                     .and_then(tokio::process::Child::id)
                     .unwrap_or(std::process::id())
             };
-            let (process_generation, _) = process_stamp(process_id, uid).unwrap();
+            let (mut process_generation, _) = process_stamp(process_id, uid).unwrap();
+            if case == "wrong-generation" {
+                process_generation = process_generation.saturating_add(1);
+            }
             let fallback = directory.path().join("fallback");
             std::fs::write(
                 &fallback,
@@ -911,7 +937,7 @@ mod tests {
                     SESSION,
                     delivery,
                     Some(delivery),
-                    true,
+                    !matches!(case, "second-conversation" | "lost-probe"),
                     Submission {
                         target: &TargetId("pane".into()),
                         expected_session: &session,
@@ -1020,7 +1046,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        if case == "other-launcher" {
+        if matches!(case.as_str(), "other-launcher" | "wrong-generation") {
             use tokio::io::AsyncReadExt as _;
             assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
             return;
@@ -1034,9 +1060,14 @@ mod tests {
                 "initialize" => json!({}),
                 "initialized" => continue,
                 "thread/read" => json!({"thread": {
-                    "id": if case == "other-thread" { "other" } else { SESSION },
+                    "id": if case == "other-thread" { json!("other") } else { request["params"]["threadId"].clone() },
                     "status": {"type": if case == "unloaded" || case.starts_with("shared-") { "notLoaded" } else { "active" }}
                 }}),
+                "thread/loaded/list" if case == "lost-probe" => break,
+                "thread/loaded/list" if case == "second-conversation" => {
+                    json!({"data": [SESSION, "00000000-0000-0000-0000-000000000003"]})
+                }
+                "thread/loaded/list" => json!({"data": [SESSION]}),
                 "thread/queue/add" => {
                     assert_eq!(case, "shared-foreground");
                     assert_eq!(request["params"]["threadId"], SESSION);

@@ -2585,42 +2585,46 @@ pub mod native_input {
                     .await
                     .ok()?;
             connection.initialize().await?;
+            selectable_codex_conversation(&mut connection).await
+        })
+    }
+
+    async fn selectable_codex_conversation(connection: &mut CodexConnection) -> Option<String> {
+        connection
+            .send(r#"{"id":20,"method":"thread/loaded/list","params":{"limit":4}}"#)
+            .await?;
+        let response = connection.reply(20).await?;
+        let result = response.get("result")?;
+        if !result
+            .get("nextCursor")
+            .is_none_or(serde_json::Value::is_null)
+        {
+            return None;
+        }
+        let ids = result.get("data")?.as_array()?;
+        let mut conversation = None;
+        for (offset, id) in ids.iter().enumerate() {
+            let id = id.as_str().filter(|id| uuid_shape(id))?;
+            let request_id = 21 + offset as u64;
             connection
-                .send(r#"{"id":2,"method":"thread/loaded/list","params":{"limit":4}}"#)
+                .send(
+                    &serde_json::json!({
+                        "id": request_id, "method": "thread/read",
+                        "params": {"threadId": id, "includeTurns": false}
+                    })
+                    .to_string(),
+                )
                 .await?;
-            let response = connection.reply(2).await?;
-            let result = response.get("result")?;
-            if !result
-                .get("nextCursor")
-                .is_none_or(serde_json::Value::is_null)
-            {
+            let reply = connection.reply(request_id).await?;
+            let thread = &reply["result"]["thread"];
+            if thread["id"].as_str() != Some(id) {
                 return None;
             }
-            let ids = result.get("data")?.as_array()?;
-            let mut conversation = None;
-            for (offset, id) in ids.iter().enumerate() {
-                let id = id.as_str().filter(|id| uuid_shape(id))?;
-                let request_id = 3 + offset as u64;
-                connection
-                    .send(
-                        &serde_json::json!({
-                            "id": request_id, "method": "thread/read",
-                            "params": {"threadId": id, "includeTurns": false}
-                        })
-                        .to_string(),
-                    )
-                    .await?;
-                let reply = connection.reply(request_id).await?;
-                let thread = &reply["result"]["thread"];
-                if thread["id"].as_str() != Some(id) {
-                    return None;
-                }
-                if thread["threadSource"] != "thread_title" && conversation.replace(id).is_some() {
-                    return None;
-                }
+            if thread["threadSource"] != "thread_title" && conversation.replace(id).is_some() {
+                return None;
             }
-            conversation.map(str::to_owned)
-        })
+        }
+        conversation.map(str::to_owned)
     }
 
     async fn codex_daemon_socket() -> std::io::Result<Option<PathBuf>> {
@@ -2879,6 +2883,14 @@ pub mod native_input {
             ),
         ),
     ) -> Result<codex::QueueReply, E> {
+        let verify_conversation = async |connection: &mut CodexConnection| {
+            endpoint.window.is_none()
+                || until(request.deadline, selectable_codex_conversation(connection))
+                    .await
+                    .flatten()
+                    .as_deref()
+                    == Some(session)
+        };
         let before_input = || {
             if Instant::now() >= request.deadline || permit_expired() {
                 NonSubmissionReason::DeadlineExpired
@@ -3012,7 +3024,10 @@ pub mod native_input {
                 };
             if let Some(turn) = active_turn {
                 verify_window().await?;
-                if Instant::now() >= request.deadline || permit_expired() {
+                if !verify_conversation(&mut connection).await
+                    || Instant::now() >= request.deadline
+                    || permit_expired()
+                {
                     return Err(before_input().into());
                 }
                 let steer = serde_json::json!({
@@ -3086,7 +3101,10 @@ pub mod native_input {
         })
         .to_string();
         verify_window().await?;
-        if Instant::now() >= request.deadline || permit_expired() {
+        if !verify_conversation(&mut connection).await
+            || Instant::now() >= request.deadline
+            || permit_expired()
+        {
             return Err(before_input().into());
         }
         let reply = until(request.deadline, async {

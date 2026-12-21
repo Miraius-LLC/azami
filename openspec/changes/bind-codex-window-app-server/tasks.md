@@ -25,3 +25,6 @@ See the [launch and delivery record](../../../docs/experiments/worker/codex-wind
 for the real macOS results and the retained footprints.
 
 - [x] Verify a pending Task reaches a fresh dedicated window once without typing in the recipient pane. The isolated macOS fixture used Herdr 0.9.5, Codex 0.179.0 and a local model endpoint.
+- [x] Verify the Rust fixture records exactly one first Task turn and one
+  start Receipt. Verify that a different peer or process generation, an
+  unreadable probe, or a second selectable conversation prevents input.

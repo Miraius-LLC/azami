@@ -977,7 +977,7 @@ pub(crate) async fn window_codex_socket(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
+pub(crate) fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
     let prefix = window_id.get(..32)?;
     (window_id.len() == 64 && window_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| Path::new("/tmp").join(format!("azami-codex-{prefix}")))

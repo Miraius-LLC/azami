@@ -319,7 +319,14 @@ async fn reconcile_window_session(
             .as_ref()
             .is_none_or(|session| session.agent_label.as_deref() == Some("codex"))
         && let Some(window) = pane.window_id.as_deref()
+        && let Some(directory) = crate::worker::codex_launch_directory(window)
+        && !std::fs::symlink_metadata(directory)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     {
+        let activity = pane.session.take().and_then(|session| session.activity);
+        if Instant::now() >= deadline {
+            return;
+        }
         let identity = NativeSessionIdentity {
             target: pane.target.clone(),
             binding: SessionId(String::new()),
@@ -327,39 +334,23 @@ async fn reconcile_window_session(
             id: String::new(),
         };
         let discover = || crate::worker::window_codex_socket(socket, &identity, window, true);
-        let dedicated = tokio::time::timeout_at(deadline, async {
-            let Some(listener) = discover().await.map_err(|_| HostUnavailable)? else {
-                return Ok::<_, HostUnavailable>(None);
-            };
-            let id = probe(&listener).await.ok_or(HostUnavailable)?;
-            if window_id_at(socket, &pane.target).await?.as_deref() != Some(window)
-                || discover().await.map_err(|_| HostUnavailable)?.as_ref() != Some(&listener)
-            {
-                return Err(HostUnavailable);
-            }
-            Ok(Some(id))
+        if let Ok(Some(id)) = tokio::time::timeout_at(deadline, async {
+            let listener = discover().await.ok()??;
+            let id = probe(&listener).await?;
+            (window_id_at(socket, &pane.target).await.ok()?.as_deref() == Some(window)
+                && discover().await.ok()?.as_ref() == Some(&listener))
+            .then_some(id)
         })
-        .await;
-        match dedicated {
-            Ok(Ok(None)) => {}
-            Ok(Ok(Some(id))) => {
-                pane.session = Some(SessionObservation {
-                    id: session_binding("herdr:codex", "codex", &id),
-                    agent_label: Some("codex".into()),
-                    activity: pane
-                        .session
-                        .as_ref()
-                        .and_then(|session| session.activity.clone()),
-                    window_rebind_verified: false,
-                });
-                return;
-            }
-            Ok(Err(_)) => {
-                pane.session = None;
-                return;
-            }
-            Err(_) => return,
+        .await
+        {
+            pane.session = Some(SessionObservation {
+                id: session_binding("herdr:codex", "codex", &id),
+                agent_label: Some("codex".into()),
+                activity,
+                window_rebind_verified: false,
+            });
         }
+        return;
     }
 
     let stock_deadline = deadline.min(Instant::now() + Duration::from_millis(150));
@@ -1771,6 +1762,38 @@ mod tests {
     use tokio::{net::UnixListener, time::timeout};
 
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn dedicated_lookup_deadline_withholds_a_previously_reported_session() {
+        let fixture = tempfile::tempdir_in("/tmp").unwrap();
+        let window = hex::encode(Sha256::digest(
+            fixture.path().as_os_str().as_encoded_bytes(),
+        ));
+        let directory = crate::worker::codex_launch_directory(&window).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let mut pane = PaneObservation {
+            target: TargetId("pane".into()),
+            window_id: Some(window),
+            label: None,
+            session: Some(SessionObservation {
+                window_rebind_verified: false,
+                id: session_binding("herdr:codex", "codex", "previous"),
+                agent_label: Some("codex".into()),
+                activity: None,
+            }),
+        };
+        reconcile_window_session(
+            &fixture.path().join("herdr.sock"),
+            &mut pane,
+            None,
+            Instant::now(),
+            Some(|_| Box::pin(std::future::pending())),
+        )
+        .await;
+        std::fs::remove_dir(directory).unwrap();
+        assert!(pane.session.is_none());
+    }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]

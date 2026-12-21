@@ -4,7 +4,10 @@
 
 The Worker SHALL address a dedicated Codex listener only when the
 observed Herdr window, live Codex client, local socket peer and target
-thread agree. The existing Member authority and input checks SHALL apply.
+thread agree. Immediately before submitting input, the Worker SHALL
+verify on the submitting connection that the expected thread is the sole
+selectable loaded conversation. The existing Member authority and input
+checks SHALL apply.
 
 #### Scenario: A Message reaches a working dedicated Codex window
 
@@ -26,8 +29,9 @@ thread agree. The existing Member authority and input checks SHALL apply.
 
 #### Scenario: The dedicated listener cannot be confirmed
 
-- **WHEN** the dedicated listener is unavailable or belongs to another process or thread
+- **WHEN** the dedicated listener is unavailable, belongs to another process or thread, or has more than one selectable conversation
 - **THEN** the Worker reports non-submission and submits no input through a different listener
+- **AND** if observation of a known dedicated launch times out, the previous thread report does not complete the waiting seat
 - **AND** if input may already have been sent, it retains the uncertain outcome and reconciles that attempt without another input
 
 ### Requirement: Own the lifetime of a dedicated Codex launch
