@@ -4373,9 +4373,21 @@ done
                 "itemsView": "full",
                 "items": [{"type": "userMessage", "content": [{"type": "text", "text": text}]}],
             }]}});
+            let paged_history = json!({"data": [{
+                "itemsView": "summary",
+                "items": [{"type": "userMessage", "clientId": delivery}],
+            }]});
             use codex::QueueReply;
             for (reads, expected) in [
                 (vec![queued.clone()], QueueReply::AwaitingPickup),
+                (
+                    vec![
+                        empty.clone(),
+                        json!({"data": [{"itemsView": "summary", "items": []}], "nextCursor": "older"}),
+                        paged_history,
+                    ],
+                    QueueReply::FoundInHistory,
+                ),
                 (vec![empty.clone(), in_history], QueueReply::FoundInHistory),
                 (
                     vec![empty.clone(), idle.clone(), queued.clone()],
@@ -4448,12 +4460,31 @@ done
                     let mut cursor = Value::Null;
                     for result in reads {
                         let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
-                        let request: Value = serde_json::from_str(&request).unwrap();
+                        let mut request: Value = serde_json::from_str(&request).unwrap();
                         assert_eq!(request["params"]["threadId"], SESSION);
                         if phase == 1 {
-                            assert_eq!(request["method"], "thread/read");
-                            assert_eq!(request["params"]["includeTurns"], true);
-                            phase = 2;
+                            assert_eq!(request["method"], "thread/turns/list");
+                            assert_eq!(request["params"]["itemsView"], "summary");
+                            assert_eq!(request["params"]["cursor"], cursor);
+                            if result.get("data").is_some() {
+                                cursor = result["nextCursor"].clone();
+                            } else {
+                                socket
+                                    .send(Message::Text(
+                                        json!({"id": request["id"], "error": {"code": -32601}})
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                                request = serde_json::from_str(
+                                    &socket.next().await.unwrap().unwrap().into_text().unwrap(),
+                                )
+                                .unwrap();
+                                assert_eq!(request["method"], "thread/read");
+                                assert_eq!(request["params"]["includeTurns"], true);
+                                phase = 2;
+                            }
                         } else {
                             assert_eq!(request["method"], "thread/queue/list");
                             assert_eq!(request["params"]["cursor"], cursor);
@@ -4609,6 +4640,18 @@ done
                             &["thread/queue/list", "thread/read", "thread/queue/list"][..]
                         };
                         for method in methods {
+                            if *method == "thread/read" {
+                                let page = request(&mut socket).await;
+                                assert_eq!(page["method"], "thread/turns/list");
+                                socket
+                                    .send(Message::Text(
+                                        json!({"id": page["id"], "error": {"code": -32601}})
+                                            .to_string()
+                                            .into(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                            }
                             let read = request(&mut socket).await;
                             assert_eq!(read["method"], *method);
                             assert_eq!(read["params"]["threadId"], SESSION);

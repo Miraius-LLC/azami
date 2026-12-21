@@ -196,6 +196,12 @@ for the hook or a matching history entry. If the conversation becomes idle
 with no matching queue or pickup evidence, the sender receives the ordinary
 unknown notice and can check the current stage before sending a new Message.
 
+For Codex reconciliation, the Worker looks for positive pickup evidence in
+recent turn summaries when the App Server supports paginated reads. It
+checks the same client ID or final delivery reference used for full history.
+An unmatched summary is inconclusive. A Server without pagination still
+uses the bounded full-history read. The check never sends input.
+
 ## Terminal fallback
 
 The terminal host already has a `submit` entry point. The Herdr plugin

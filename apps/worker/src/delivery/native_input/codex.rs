@@ -353,15 +353,8 @@ pub(super) async fn find_submission(
     let mut busy = false;
     for read_history in [false, true, false] {
         if read_history {
-            let result = read(
-                connection,
-                &mut request_id,
-                "thread/read",
-                json!({"threadId": session, "includeTurns": true}),
-            )
-            .await;
-            match result
-                .and_then(|result| history_has_submission(&result, session, delivery, reference))
+            match read_history_evidence(connection, &mut request_id, session, delivery, reference)
+                .await
             {
                 Some(evidence @ (SubmissionEvidence::Queued | SubmissionEvidence::InHistory)) => {
                     return Some(evidence);
@@ -398,16 +391,86 @@ async fn read(
     method: &str,
     params: Value,
 ) -> Option<Value> {
+    let mut reply = read_reply(connection, request_id, method, params).await?;
+    if reply.get("error").is_some() {
+        return None;
+    }
+    reply.as_object_mut()?.remove("result")
+}
+
+async fn read_reply(
+    connection: &mut super::CodexConnection,
+    request_id: &mut u64,
+    method: &str,
+    params: Value,
+) -> Option<Value> {
     let id = *request_id;
     *request_id += 1;
     connection
         .send(&json!({"id": id, "method": method, "params": params}).to_string())
         .await?;
-    let mut reply = connection.reply(id).await?;
-    if reply.get("error").is_some() {
-        return None;
+    connection.reply(id).await
+}
+
+async fn read_history_evidence(
+    connection: &mut super::CodexConnection,
+    request_id: &mut u64,
+    session: &str,
+    delivery: &str,
+    reference: &str,
+) -> Option<SubmissionEvidence> {
+    // A full thread/read can exceed the socket's reply limit even when a
+    // recent input is visible in a small page of turn summaries.
+    let mut cursor = Value::Null;
+    let mut cursors = std::collections::HashSet::new();
+    for page in 0..8 {
+        let reply = read_reply(
+            connection,
+            request_id,
+            "thread/turns/list",
+            json!({
+                "threadId": session, "limit": 16, "cursor": cursor,
+                "sortDirection": "desc", "itemsView": "summary"
+            }),
+        )
+        .await?;
+        if page == 0 && reply["error"]["code"] == -32601 {
+            let result = read(
+                connection,
+                request_id,
+                "thread/read",
+                json!({"threadId": session, "includeTurns": true}),
+            )
+            .await?;
+            return history_has_submission(&result, session, delivery, reference);
+        }
+        let result = reply.get("result")?;
+        if result["data"]
+            .as_array()?
+            .iter()
+            .any(|turn| turn_has_submission(turn, delivery, reference) == Some(true))
+        {
+            return Some(SubmissionEvidence::InHistory);
+        }
+        cursor = match result.get("nextCursor") {
+            Some(Value::String(next)) if cursors.insert(next.clone()) => {
+                Value::String(next.clone())
+            }
+            None | Some(Value::Null) => break,
+            _ => return None,
+        };
     }
-    reply.as_object_mut()?.remove("result")
+    // An unmatched summary is insufficient to establish absence.
+    let result = read(
+        connection,
+        request_id,
+        "thread/read",
+        json!({"threadId": session, "includeTurns": false}),
+    )
+    .await?;
+    let thread = &result["thread"];
+    (thread["id"].as_str() == Some(session) && thread["status"]["type"] == "active")
+        .then_some(SubmissionEvidence::Busy)
 }
 
 async fn queue_has_submission(
@@ -468,13 +531,8 @@ fn history_has_submission(
         if turn.get("itemsView").is_some_and(|view| view != "full") {
             partial = true;
         }
-        for item in turn.get("items")?.as_array()? {
-            if item.get("type")?.as_str()? == "userMessage"
-                && (item.get("clientId").and_then(Value::as_str) == Some(delivery)
-                    || content_has_reference(item.get("content")?, reference)?)
-            {
-                return Some(SubmissionEvidence::InHistory);
-            }
+        if turn_has_submission(turn, delivery, reference)? {
+            return Some(SubmissionEvidence::InHistory);
         }
     }
     match thread["status"]["type"].as_str()? {
@@ -482,6 +540,18 @@ fn history_has_submission(
         "idle" if !partial => Some(SubmissionEvidence::Idle),
         _ => None,
     }
+}
+
+fn turn_has_submission(turn: &Value, delivery: &str, reference: &str) -> Option<bool> {
+    for item in turn.get("items")?.as_array()? {
+        if item.get("type")?.as_str()? == "userMessage"
+            && (item.get("clientId").and_then(Value::as_str) == Some(delivery)
+                || content_has_reference(item.get("content")?, reference)?)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn content_has_reference(content: &Value, reference: &str) -> Option<bool> {
