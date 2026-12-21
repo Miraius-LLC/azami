@@ -45,13 +45,28 @@ original Command range and one waiting Message. A confirmed Codex
 queue admission before turn start keeps its old recipient and input
 reference across Role rotation. The original Member can still read
 the sent Message and its body after that rotation, and the Server
-fixture reads the original author's Report body through Task history. A named Team read retains
-its notice set when a Task cancellation commits during the read.
+fixture reads the original author's Report body through Task history.
+A named Team read retains its notice set when a Task cancellation
+commits during the read.
 The shared fixture replays that cancellation, seats a new Member,
 and records a notice for new work before ending the Team. The legacy
 path rejects an offer with a different window, reports an admitted
 notice as unconfirmed until a Receipt exists, and shows it as handed
 off after its body expires.
+
+- **1.4 remaining:** The fixture creates the missing-placement fact
+  through the writer, but seeds the no-coordinator fact to verify that
+  its recorded reason survives a later placement. It does not exercise
+  incident recording with no coordinator. Add an explicit assertion
+  that the addressed cases leave zero supplemental rows. Body sweep
+  already preserves the authoritative Message and Delivery evidence.
+  An outcome with no surviving evidence would need its own test if
+  cleanup ever removes those records.
+- **1.5 remaining:** Rotate the coordinator while an offer is still
+  waiting and neither a non-submission proof nor an input outcome has
+  arrived, then verify that the original recipient and reference stay
+  pinned. The fixture already covers proven non-submission, accepted
+  input before turn start, and an explicitly unknown input outcome.
 
 ## 2. Unanswered published Task recovery check
 
