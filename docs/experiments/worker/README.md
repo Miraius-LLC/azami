@@ -6,6 +6,7 @@ Experiments for the Worker in `apps/worker`.
 
 ## Records
 
+- [Single-process Worker conversion rehearsal](stage-one-managed-rehearsal.md)
 - [Direct TLS Worker acceptance](direct-tls-worker-acceptance.md)
 - [Verify a Member's local pane and session](member-local-binding.md)
 - [Worker connection lifecycle](worker-connection-lifecycle.md)
