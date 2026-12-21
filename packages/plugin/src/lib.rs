@@ -4,6 +4,10 @@
 pub mod claude_process;
 pub mod setup;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod terminal;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use terminal::input_closed;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod unix_process;
 #[cfg(windows)]
 pub mod windows_process;

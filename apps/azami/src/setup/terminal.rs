@@ -4,6 +4,7 @@ use std::{
 };
 
 use azami_cli::{Language, setup_message, skills::Agent};
+use azami_plugin::input_closed;
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
@@ -19,7 +20,7 @@ use super::{
 };
 use crate::{
     brand_logo::{Background, Layout, Logo, Style, Surface},
-    terminal_screen::{Screen, clip, input_closed, wrap},
+    terminal_screen::{Screen, clip, wrap},
 };
 
 const SETUP_LOGO: Logo = Logo::new(Layout::Horizontal, Surface::Setup);
@@ -241,7 +242,7 @@ pub(super) fn select(
 
 fn read_event() -> io::Result<Event> {
     loop {
-        if input_closed()? {
+        if input_closed(io::stdin())? {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         // Crossterm does not report a disconnected PTY as a key event.
