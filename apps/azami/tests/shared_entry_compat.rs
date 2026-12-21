@@ -7288,11 +7288,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         .expect("generated Message identity");
     let short_read = ["message", "read", short];
     let read = ["message", "read", message, "--team", TEAM];
-    for (pane, command) in [
-        (PANE, short_read.as_slice()),
-        (PANE, read.as_slice()),
-        (REVIEW_PANE, preview.as_slice()),
-    ] {
+    for (pane, command) in [(PANE, short_read.as_slice()), (PANE, read.as_slice())] {
         assert!(
             !fixture
                 .invoke_from(binary, pane, command, None, false)
@@ -7301,6 +7297,12 @@ async fn check_coordinator_recovery(database: Option<&str>) {
                 .success()
         );
     }
+    fixture._saved_operator.clear();
+    let (status, error) = fixture
+        .invoke_from(binary, REVIEW_PANE, &preview, None, false)
+        .await;
+    assert!(!status.success(), "{error}");
+    fixture._saved_operator.replace(OPERATOR);
     let (success, candidate) = fixture.invoke(binary, &preview).await;
     assert!(success, "{candidate}");
     assert_eq!(candidate["actor"]["mode"], "operator");

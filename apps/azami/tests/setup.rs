@@ -634,7 +634,12 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         if broken_hooks {
             assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
         }
-        assert!(!root.path().join("data/azami/credentials").exists());
+        assert!(credentials.resolve(&operator).unwrap().is_some());
+        let worker =
+            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+                .unwrap();
+        assert!(credentials.resolve(&worker).unwrap().is_none());
+        assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
     }
 }
 

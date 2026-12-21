@@ -13341,27 +13341,24 @@ fn legacy_formation_defaults_are_rejected_before_network_dispatch() {
     fixture.write("formation.toml", "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[assignment_defaults]\nacceptance = ['private fixture content']\n");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let _saved = fixture_operator::FixtureOperator::save(&fixture.0, &origin, "fixture-operator");
     for json in [false, true] {
         let mut command = fixture.azami();
-        command
-            .env(
-                "AZAMI_SERVER_URL",
-                format!("http://{}", listener.local_addr().unwrap()),
-            )
-            .args([
-                "--lang",
-                "en",
-                "team",
-                "create",
-                "legacy-start",
-                "--operator",
-                "--formation",
-                "formation.toml",
-                "--command-id",
-                "legacy-start",
-                "--seat",
-                "lead=member@fixture",
-            ]);
+        command.env("AZAMI_SERVER_URL", &origin).args([
+            "--lang",
+            "en",
+            "team",
+            "create",
+            "legacy-start",
+            "--operator",
+            "--formation",
+            "formation.toml",
+            "--command-id",
+            "legacy-start",
+            "--seat",
+            "lead=member@fixture",
+        ]);
         if json {
             command.arg("--json");
         }
