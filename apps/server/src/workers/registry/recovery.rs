@@ -32,7 +32,7 @@ struct FirstRecoveryCheck {
 
 impl DeferredRecovery {
     pub(super) fn next_first_check(&self) -> Option<Instant> {
-        self.first_checks.front().map(|check| check.due)
+        self.first_checks.iter().map(|check| check.due).min()
     }
 }
 
@@ -259,21 +259,24 @@ impl DeliveryRecovery {
         }
         // The regular cursor may have advanced past this page. Re-read only
         // the scheduled Delivery before publishing its first check.
-        while self
+        // When several deadlines have passed, retain the scan's discovery
+        // order even if an older Delivery had a longer reconstructed delay.
+        while let Some(index) = self
             .deferred
-            .next_first_check()
-            .is_some_and(|due| due <= now)
+            .first_checks
+            .iter()
+            .position(|check| check.due <= now)
         {
             let check = self
                 .deferred
                 .first_checks
-                .pop_front()
+                .remove(index)
                 .expect("due first check");
-            if !self
+            if self
                 .deferred
                 .due
                 .get(&check.delivery)
-                .is_some_and(|(_, checks)| *checks == 0)
+                .is_none_or(|(_, checks)| *checks != 0)
             {
                 continue;
             }
@@ -321,13 +324,11 @@ impl DeliveryRecovery {
                     } else {
                         1
                     });
-                if candidate.last_outcome.is_none() {
-                    self.deferred.first_checks.push_back(FirstRecoveryCheck {
-                        due,
-                        run: candidate.run.clone(),
-                        delivery: candidate.delivery.clone(),
-                    });
-                }
+                self.deferred.first_checks.push_back(FirstRecoveryCheck {
+                    due,
+                    run: candidate.run.clone(),
+                    delivery: candidate.delivery.clone(),
+                });
                 (due, 0)
             });
         self.connections.recovery_schedule.lock().unwrap().insert(
