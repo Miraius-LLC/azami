@@ -739,21 +739,26 @@ struct PinnedImage {
 async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error> {
     let directory = tempfile::tempdir_in(&plan.state)?;
     let executable = directory.path().join("azami");
-    // A concurrent fork can hold even a close-on-exec writer until its exec.
-    // Only the copy process opens the destination for writing.
-    let copied = Command::new("cp")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .arg("--")
-        .arg(&plan.executable)
-        .arg(&executable)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .status()
-        .await?;
-    if !copied.success() {
-        return Err(io::Error::other(format!("copying the Worker image: {copied}")).into());
+    #[cfg(target_os = "linux")]
+    {
+        // A concurrent fork can hold even a close-on-exec writer until its exec.
+        // Only the copy process opens the destination for writing.
+        let copied = Command::new("cp")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .arg("--")
+            .arg(&plan.executable)
+            .arg(&executable)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .status()
+            .await?;
+        if !copied.success() {
+            return Err(io::Error::other(format!("copying the Worker image: {copied}")).into());
+        }
     }
+    #[cfg(not(target_os = "linux"))]
+    std::fs::copy(&plan.executable, &executable)?;
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500))?;
     if fingerprint(&executable)? != selected {
         return Err(Error::TargetChanged);
