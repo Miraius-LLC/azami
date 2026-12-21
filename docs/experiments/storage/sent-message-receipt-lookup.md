@@ -4,7 +4,7 @@ topic = "storage"
 trial_kind = "diagnosis"
 title = "Bound compact Receipt lookups in sent Message lists"
 status = "Adopted"
-reason = "The indexed fallback recovered compact Receipts without growth in measured read work as unrelated history increased from 1,024 to 16,384 Events."
+reason = "Shared indexed ranges reduced dense lookup repetitions from 2,000 to one while preserving the exact unresolved total."
 +++
 
 # Bound compact Receipt lookups in sent Message lists
@@ -152,3 +152,62 @@ positions. Historical incident offsets were unavailable to this seat.
 
 [Dense work counts](fixtures/sent-message-receipt-lookup/dense-work.tsv),
 SHA-256 `289b22ed864446d463941f64a5852cc46b6ed67cd99d2c9b46f339baab84bdf3`.
+
+## Overlapping Receipt ranges
+
+### Preregistration
+
+Measure both views at 0, 20, 200 and 2,000 admitted legacy notices with
+no exact ID on a dense recipient Team. Compare the exact-ID baseline,
+the per-notice fallback, and shared overlapping ranges. Keep exact
+unresolved counts and the 1,024-position bound for each match. Measure
+Ledger range scans, SQLite VM steps, PostgreSQL local blocks, and elapsed
+query time. Accept shared ranges if they remove repeated Ledger visits
+in dense cohorts without weakening the count or matching unrelated
+Receipts. Record sparse and empty costs separately.
+
+### Conditions
+
+The same machines and databases as above ran this follow-up. Source was
+`dfd88328` for exact-ID-only, `493c05f5a` for per-notice compact
+lookup, and the shared-range candidate (sent.rs Git blob `829de8ada2d2ebea4602f42a7bd81f429978383b`).
+The synthetic Team held 4,096 contiguous Events. Every eighth notice
+had a compact Receipt 700 sequence positions after its Message. Each
+cohort used three warm measurements with one SQL statement and no
+network time. SQLite elapsed time covered query and row fetch without
+the VM progress handler. PostgreSQL elapsed time came from EXPLAIN
+ANALYZE with per-node timing disabled. Buffer counts are local to the
+disposable fixture. Collocated activity was not tracked.
+
+### Results and decision
+
+Each cell shows the medians for exact-ID-only / per-notice / shared.
+Recent lists do not report an unresolved total.
+
+| Notices | View | Range scans | SQLite VM steps | PostgreSQL local blocks | SQLite ms | PostgreSQL ms | Unresolved total |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | Recent | 0 / 0 / 0 | 61 / 75 / 79 | 0 / 0 / 0 | 0.005 / 0.007 / 0.005 | 0.083 / 0.067 / 0.159 | — |
+| 0 | Unresolved | 0 / 0 / 0 | 79 / 93 / 97 | 0 / 0 / 0 | 0.005 / 0.005 / 0.006 | 0.130 / 0.114 / 0.137 | 0 / 0 / 0 |
+| 20 | Recent | 0 / 20 / 1 | 5,481 / 128,289 / 14,443 | 43 / 323 / 57 | 0.040 / 0.776 / 0.111 | 0.309 / 1.831 / 0.493 | — |
+| 20 | Unresolved | 0 / 20 / 1 | 8,083 / 129,543 / 15,761 | 101 / 362 / 96 | 0.057 / 0.722 / 0.124 | 0.400 / 2.489 / 0.561 | 20 / 18 / 18 |
+| 200 | Recent | 0 / 20 / 1 | 8,721 / 131,516 / 18,164 | 67 / 387 / 83 | 0.064 / 0.776 / 0.149 | 0.361 / 1.946 / 0.530 | — |
+| 200 | Unresolved | 0 / 200 / 1 | 70,255 / 1,285,308 / 90,987 | 2,002 / 4,685 / 1,621 | 0.357 / 8.194 / 0.673 | 4.069 / 19.506 / 4.454 | 200 / 175 / 175 |
+| 2000 | Recent | 0 / 20 / 1 | 41,121 / 163,916 / 51,867 | 127 / 473 / 145 | 0.294 / 1.090 / 0.509 | 0.636 / 2.395 / 0.953 | — |
+| 2000 | Unresolved | 0 / 2,000 / 1 | 692,158 / 12,842,547 / 842,601 | 16,080 / 49,351 / 16,122 | 3.738 / 94.362 / 7.301 | 17.916 / 187.558 / 96.525 | 2,000 / 1,750 / 1,750 |
+
+Use shared ranges. For each recipient Team, consecutive windows that
+overlap or touch form one interval. Each indexed read runs once per
+interval. The final match still requires the same Team and full
+Delivery ID within the original Message's 1,024-position window.
+This preserves the exact total while avoiding repeated visits to the
+same dense history. Sparse windows can still require one indexed
+lookup per candidate. Retain the matching tests when revisiting the
+remaining PostgreSQL work at large candidate counts.
+
+The shared fixture includes a matching Receipt just outside its own
+window but inside the merged range, and a valid Receipt for a different
+Delivery in the same Team. Neither changes the original notice's
+unresolved state.
+
+[Matched work counts and elapsed times](fixtures/sent-message-receipt-lookup/shared-ranges-work.tsv),
+SHA-256 `11ef46080c120aca78f4037fbc08d5e78c22bc85993d937fbbaadc3623856531`.

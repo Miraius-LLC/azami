@@ -58,14 +58,21 @@ const POSTGRES_LEGACY_RECEIPT: &str = "LATERAL (
     SELECT event_id, causation_id, run_id, event_type, occurred_at FROM azami_ledger_events
     WHERE event_id = 'delivery-command:hook-turn-started:' || n.delivery_id OFFSET 0
 ) e";
-const COMPACT_RECEIPT: &str = "SELECT MIN(receipt.occurred_at)
+const COMPACT_EVENT_FILTER: &str =
+    "receipt.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
+    AND substr(receipt.event_id, 1, 35) = 'delivery-command:hook-turn-started:'
+    AND length(receipt.event_id) = 43";
+
+// PostgreSQL can otherwise flatten the correlated query and choose a scan
+// of the full Event table. SQLite preserves its loop order with CROSS JOIN.
+const POSTGRES_COMPACT_EVENTS: &str = "LATERAL (
+    SELECT receipt.sequence, receipt.run_id, receipt.causation_id, receipt.occurred_at
     FROM azami_ledger_events receipt
-    WHERE receipt.run_id = m.recipient_team
-      AND receipt.sequence > m.sequence AND receipt.sequence <= m.sequence + 1024
-      AND receipt.causation_id = n.delivery_id
-      AND receipt.event_type IN ('delivery_receipt_recorded', 'delivery_receipt_after_end')
-      AND substr(receipt.event_id, 1, 35) = 'delivery-command:hook-turn-started:'
-      AND length(receipt.event_id) = 43";
+    WHERE receipt.run_id = ranges.recipient_team
+      AND receipt.sequence > ranges.after AND receipt.sequence <= ranges.through
+      AND {COMPACT_EVENT_FILTER}
+    OFFSET 0
+) receipt";
 
 fn statement(undelivered: bool, postgres: bool) -> String {
     let direct_waiting = message_notices::direct_waiting_after_legacy_expiry(postgres, "d");
@@ -98,6 +105,18 @@ fn statement(undelivered: bool, postgres: bool) -> String {
     } else {
         SQLITE_LEGACY_RECEIPT
     };
+    // Search overlapping windows once per recipient Team. Each match is
+    // still checked against its own Message's sequence and Delivery ID.
+    let compact_events = if postgres {
+        POSTGRES_COMPACT_EVENTS.replace("{COMPACT_EVENT_FILTER}", COMPACT_EVENT_FILTER)
+    } else {
+        format!(
+            "azami_ledger_events receipt
+            WHERE receipt.run_id = ranges.recipient_team
+              AND receipt.sequence > ranges.after AND receipt.sequence <= ranges.through
+              AND {COMPACT_EVENT_FILTER}"
+        )
+    };
     let selection = if undelivered {
         "SELECT classified.*, COUNT(*) OVER () AS total FROM classified
          WHERE stage IN ('waiting', 'unknown')
@@ -126,8 +145,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        WHEN 'admitted' THEN 'unconfirmed'
                    END AS legacy_reason,
                    n.delivery_id AS legacy_delivery_id,
-                   COALESCE(e.occurred_at, CASE WHEN n.state = 'admitted'
-                       THEN ({COMPACT_RECEIPT}) END) AS legacy_handoff_ms
+                   e.occurred_at AS exact_handoff_ms
             FROM candidate CROSS JOIN {lookup}
             LEFT JOIN azami_direct_deliveries d
                 ON d.delivery_id = 'delivery:message:' || m.command_id
@@ -140,11 +158,39 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                 ON s.team_id = m.recipient_team AND s.member_id = m.recipient_member
             WHERE m.sequence = candidate.message_sequence
               AND m.source_team = $1 AND m.source_member = $2 AND m.source_operator IS NULL
+         ), compact_candidates AS MATERIALIZED (
+            SELECT sequence, recipient_team, legacy_delivery_id
+            FROM facts WHERE legacy_reason = 'unconfirmed' AND exact_handoff_ms IS NULL
+         ), compact_ranges AS (
+            SELECT recipient_team, MIN(sequence) AS after, MAX(sequence) + 1024 AS through
+            FROM (
+                SELECT recipient_team, sequence, SUM(new_range) OVER (
+                    PARTITION BY recipient_team ORDER BY sequence ROWS UNBOUNDED PRECEDING
+                ) AS range_number
+                FROM (
+                    SELECT recipient_team, sequence,
+                           CASE WHEN sequence > LAG(sequence) OVER (
+                               PARTITION BY recipient_team ORDER BY sequence
+                           ) + 1024 THEN 1 ELSE 0 END AS new_range
+                    FROM compact_candidates
+                ) gaps
+            ) grouped
+            GROUP BY recipient_team, range_number
+         ), compact_events AS MATERIALIZED (
+            SELECT receipt.sequence, receipt.run_id, receipt.causation_id, receipt.occurred_at
+            FROM compact_ranges ranges CROSS JOIN {compact_events}
+         ), compact_handoffs AS (
+            SELECT c.sequence, MIN(e.occurred_at) AS handoff_ms
+            FROM compact_candidates c JOIN compact_events e
+              ON e.run_id = c.recipient_team AND e.causation_id = c.legacy_delivery_id
+             AND e.sequence > c.sequence AND e.sequence <= c.sequence + 1024
+            GROUP BY c.sequence
          ), classified AS (
-            SELECT facts.*,
+            SELECT facts.*, COALESCE(exact_handoff_ms, compact_handoffs.handoff_ms) AS legacy_handoff_ms,
                    CASE
                        WHEN started_ms IS NOT NULL THEN 'started'
-                       WHEN state = 'handed_off' OR legacy_handoff_ms IS NOT NULL THEN 'handed_off'
+                       WHEN state = 'handed_off' OR exact_handoff_ms IS NOT NULL
+                            OR compact_handoffs.handoff_ms IS NOT NULL THEN 'handed_off'
                        WHEN state IS NULL AND legacy_delivery_id IS NULL THEN 'untracked'
                        WHEN expires_ms <= $3 OR input_unknown THEN 'unknown'
                        WHEN legacy_reason IN ('legacy_pending', 'legacy_expired_waiting') THEN 'waiting'
@@ -152,6 +198,7 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                        ELSE 'waiting'
                    END AS stage
             FROM facts
+            LEFT JOIN compact_handoffs ON compact_handoffs.sequence = facts.sequence
          ), selected AS MATERIALIZED ({selection})
          SELECT command_id, recipient_team, recipient_member, accepted_ms,
                 substr(b.body, 1, 240) AS preview, total,
@@ -322,9 +369,9 @@ mod tests {
             (31, 'delivered', 'team', 'me', NULL, 'destination', 'member', 31, 1000),
             (30, 'old-pending', 'team', 'me', NULL, 'destination', 'member', 30, 1000),
             (29, 'direct-pending', 'team', 'me', NULL, 'destination', 'member', 29, 1000),
-            (28, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
+            (26, 'only-admitted', 'team', 'me', NULL, 'destination', 'member', 28, 1000),
             (27, 'no-delivery', 'team', 'me', NULL, 'destination', 'member', 27, 1000),
-            (26, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000),
+            (28, 'compact-receipt', 'team', 'me', NULL, 'destination', 'member', 26, 1000),
             (25, 'confirmed-refusal', 'team', 'me', NULL, 'destination', 'member', 25, 1000),
             (24, 'expired-unoffered', 'team', 'me', NULL, 'destination', 'member', 24, 1000),
             (23, 'expired-reserved', 'team', 'me', NULL, 'destination', 'member', 23, 1000);
@@ -340,16 +387,18 @@ mod tests {
               'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 52),
             (53, 'delivery-command:hook-turn-started:delivery:message:only-admitted',
               'delivery:message:only-admitted', 'other-team', 'delivery_receipt_recorded', 53),
-            (1050, 'delivery-command:hook-turn-started:ab12cd34',
+            (1052, 'delivery-command:hook-turn-started:ab12cd34',
               'delivery:message:compact-receipt', 'destination', 'delivery_receipt_recorded', 54),
             (56, 'delivery-command:hook-turn-started:ab12cd35',
               'delivery:message:only-admitted', 'other-team', 'delivery_receipt_after_end', 56),
             (57, 'delivery-command:hook-turn-started:ab12cd36',
               'delivery:message:only-admitted', 'destination', 'delivery_input_admitted', 57),
-            (1053, 'delivery-command:hook-turn-started:ab12cd37',
+            (1051, 'delivery-command:hook-turn-started:ab12cd37',
               'delivery:message:only-admitted', 'destination', 'delivery_receipt_recorded', 58),
             (59, 'delivery-command:hook-turn-started:ab12cd38',
               'delivery:message:delivered', 'destination', 'delivery_receipt_recorded', 51),
+            (60, 'delivery-command:hook-turn-started:ab12cd39',
+              'delivery:message:different-delivery', 'destination', 'delivery_receipt_recorded', 60),
             (55, 'message-notice-offer:delivery:message:expired-reserved:old:1',
                 'delivery:message:expired-reserved', 'destination', 'delivery_fenced_offer_reserved', 55);
         INSERT INTO azami_direct_deliveries VALUES
@@ -456,7 +505,7 @@ mod tests {
             assert_eq!(direct.stage, "unknown");
             assert_eq!(direct.reason.as_deref(), Some("Window busy"));
             assert_eq!(direct.awaiting_outcome_at, None);
-            // The otherwise valid compact Receipt is one sequence beyond the window.
+            // Both Receipts are in the shared range, but neither matches this notice.
             let admitted = visible.next().unwrap();
             assert_eq!(admitted.command_id, "only-admitted");
             assert_eq!(admitted.stage, "unknown");
