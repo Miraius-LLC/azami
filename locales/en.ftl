@@ -877,14 +877,15 @@ cli-example-message-write =
     Send: azami message write target < message.txt
     Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
     All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
-    Send to a Role or Member ID on the same active Team: azami message write member lead < reply.txt
-    Use azami member list --team TEAM to find recipient Roles and Member IDs, or use the sender ID shown by azami message read.
+    Send a new Message to a Role on the same Team: azami message write member lead --team TEAM < message.txt
+    Reply to the sender shown by azami message read: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
+    Use azami member list --team TEAM to find other recipient Roles and Member IDs.
     Check a previous write: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
     To reply across Teams, pass the source Team ID shown on the left as the destination:
     azami message write run:original-source < reply.txt
-    This addresses the Team's coordinator. To reply to a Member on your own Team, use the shown source Member ID with message write member --member-id MEMBER_ID.
+    This addresses the Team's coordinator. For a same-Team reply, use the shown source Member ID with azami message write member --member-id MEMBER_ID --team TEAM < reply.txt.
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
