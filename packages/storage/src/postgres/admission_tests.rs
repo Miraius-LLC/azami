@@ -1,5 +1,6 @@
 use super::*;
 use crate::{MigrationMode, Storage, StorageError};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 const STARTUP: MigrationMode = MigrationMode::Startup {
@@ -13,7 +14,7 @@ async fn postgres_guard_refuses_unknown_and_old_ledgers_without_writes() {
     let base = database.url();
     let control = connect(base).await.unwrap();
     sqlx::query("CREATE SCHEMA azami_guard_fixture")
-        .execute(&setup)
+        .execute(&control)
         .await
         .unwrap();
     let url = schema_url(base, "azami_guard_fixture");
@@ -22,102 +23,106 @@ async fn postgres_guard_refuses_unknown_and_old_ledgers_without_writes() {
         .execute(&pool)
         .await
         .unwrap();
-    assert!(matches!(
-        Storage::open_ledger(url.as_str(), MigrationMode::Explicit).await,
-        Err(StorageError::Migrate(
-            _,
-            MigrationFailure::UnrecognizedLedger
-        ))
-    ));
-    let after: (i32, bool) =
-        sqlx::query_as("SELECT id, to_regclass('_sqlx_migrations') IS NULL FROM unrelated")
+
+    for mode in [STARTUP, MigrationMode::Explicit] {
+        assert!(matches!(
+            Storage::open_ledger(&url, mode).await,
+            Err(StorageError::Migrate(
+                _,
+                MigrationFailure::UnrecognizedLedger
+            ))
+        ));
+        assert_eq!(
+            sqlx::query_as::<_, (i32, bool)>(
+                "SELECT id, to_regclass('_sqlx_migrations') IS NULL FROM unrelated"
+            )
             .fetch_one(&pool)
             .await
-            .unwrap();
-    assert_eq!(after, (42, true));
+            .unwrap(),
+            (42, true)
+        );
+    }
     sqlx::query("DROP TABLE unrelated")
         .execute(&pool)
         .await
         .unwrap();
-
-    let through = |version| Migrator {
-        migrations: MIGRATIONS
-            .iter()
-            .filter(|migration| migration.version <= version)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into(),
-        ..Migrator::DEFAULT
-    };
-    migrate_with(&pool, &through(7), None).await.unwrap();
-    sqlx::raw_sql(
-        "CREATE TABLE upgrade_fixture (id INTEGER); INSERT INTO upgrade_fixture VALUES (42)",
+    MIGRATIONS.run(&pool).await.unwrap();
+    let body = "The previous Ledger retained this Result.";
+    let payload = serde_json::json!({
+        "facts": {
+            "record_report": {
+                "assignment": "task:before-baseline",
+                "report": {"id": "report:before-baseline", "kind": "result", "by": "member"}
+            }
+        },
+        "body_sha256": hex::encode(Sha256::digest(body.as_bytes())),
+    });
+    let inserted = sqlx::query(
+        "WITH event AS (
+             INSERT INTO azami_ledger_events
+                 (event_id, run_id, assignment_id, event_type, schema_version,
+                  occurred_at, actor_member_id, command_id, transition)
+             VALUES ('report:before-baseline', 'run:before-baseline', 'task:before-baseline',
+                     'assignment_reported', 2, 1, 'member', 'before-baseline', $1)
+             RETURNING sequence, run_id, command_id
+         ), recorded AS (
+             INSERT INTO azami_ledger_command_results
+                 (command_id, run_id, first_sequence, last_sequence)
+             SELECT command_id, run_id, sequence, sequence FROM event
+             RETURNING first_sequence
+         )
+         INSERT INTO azami_report_content (event_sequence, body, redaction_state, retention_class)
+         SELECT first_sequence, $2, 'screened', 'report' FROM recorded",
     )
+    .bind(payload.to_string())
+    .bind(body)
     .execute(&pool)
     .await
     .unwrap();
-
-    migrate_with(
-        &pool,
-        &through(8),
-        Some(Instant::now() + Duration::from_secs(10)),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        Storage::open_ledger(url.as_str(), STARTUP).await,
-        Err(StorageError::Migrate(
-            _,
-            MigrationFailure::RequiresMigration
-        ))
-    ));
-    let after_refusal: (i32, i64, bool) = sqlx::query_as(
-        "SELECT id, (SELECT MAX(version) FROM _sqlx_migrations),
-         to_regclass('azami_ledger_events_task_reference') IS NULL FROM upgrade_fixture",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(after_refusal, (42, 8, true));
-
-    Storage::open_ledger(url.as_str(), MigrationMode::Explicit)
-        .await
-        .unwrap();
-    for _ in 0..2 {
-        let opened = Storage::open_ledger(url.as_str(), STARTUP).await.unwrap();
-        assert!(opened.is_reachable().await);
-        let row: (i32, i64) = sqlx::query_as(
-            "SELECT id, (SELECT count(*) FROM _sqlx_migrations) FROM upgrade_fixture",
+    assert_eq!(inserted.rows_affected(), 1);
+    let snapshot = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT jsonb_build_object(
+                'migrations', (SELECT jsonb_agg(m ORDER BY version) FROM _sqlx_migrations AS m),
+                'events', (SELECT jsonb_agg(e ORDER BY sequence) FROM azami_ledger_events AS e),
+                'commands', (SELECT jsonb_agg(c ORDER BY command_id) FROM azami_ledger_command_results AS c),
+                'reports', (SELECT jsonb_agg(r ORDER BY event_sequence) FROM azami_report_content AS r)
+            )::text",
         )
         .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(row, (42, MIGRATIONS.iter().count() as i64));
+    };
+    let retained = snapshot().await.unwrap();
+    for mode in [STARTUP, MigrationMode::Explicit] {
+        assert!(matches!(
+            Storage::open_ledger(&url, mode).await,
+            Err(StorageError::Migrate(
+                _,
+                MigrationFailure::IncompatibleGeneration
+            ))
+        ));
+        assert_eq!(snapshot().await.unwrap(), retained, "{mode:?}");
     }
-
-    sqlx::query(
-        "UPDATE _sqlx_migrations SET checksum = decode(repeat('00', 48), 'hex') WHERE version = 1",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(matches!(
-        Storage::open_ledger(url.as_str(), MigrationMode::Explicit).await,
-        Err(StorageError::Migrate(_, MigrationFailure::InvalidHistory))
-    ));
-    let retained: (i32, bool) = sqlx::query_as(
-        "SELECT id, (SELECT checksum = decode(repeat('00', 48), 'hex')
-         FROM _sqlx_migrations WHERE version = 1) FROM upgrade_fixture",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(retained, (42, true));
     pool.close().await;
     sqlx::query("DROP SCHEMA azami_guard_fixture CASCADE")
-        .execute(&setup)
+        .execute(&control)
         .await
         .unwrap();
+}
+
+fn schema_url(base: &str, schema: &str) -> String {
+    let mut url = url::Url::parse(base).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    url.into()
+}
+
+async fn history(pool: &PgPool) -> Vec<(i64, Vec<u8>, String)> {
+    sqlx::query_as(
+        "SELECT version, checksum, installed_on::text FROM _sqlx_migrations ORDER BY version",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -160,7 +165,7 @@ async fn postgres_guard_initializes_current_schema_once_without_touching_later_s
         .fetch_one(&control)
         .await
         .unwrap();
-    assert_eq!(count, MIGRATIONS.iter().count() as i64);
+    assert_eq!(count, 2);
     let retained: Vec<(i64, Vec<u8>, String)> = sqlx::query_as(history_query)
         .fetch_all(&later)
         .await
@@ -208,7 +213,7 @@ async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
     // Model an unconfirmed outcome where the first attempt left an empty destination.
     compatibility::reconcile_commit(
         Err(MigrationFailure::CommitUnconfirmed),
-        migrate_with(&new, &BASELINE_MIGRATIONS, None),
+        migrate_with(&new, &MIGRATIONS, None),
     )
     .await
     .unwrap();
@@ -248,7 +253,7 @@ async fn postgres_baseline_matches_the_previous_schema_and_seeds() {
         Err(MigrationFailure::CommitUnconfirmed),
         migrate_with(
             &new,
-            &BASELINE_MIGRATIONS,
+            &MIGRATIONS,
             Some(Instant::now() + Duration::from_secs(10)),
         ),
     )
@@ -402,10 +407,10 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
             .fetch_all(&mut *independent)
             .await
             .unwrap();
-    assert_eq!(versions, [16, 17]);
+    assert_eq!(versions, [16, 17, 18, 19, 20, 21, 22]);
     drop(independent);
     let mut checked = held.begin().await.unwrap();
-    validate_and_apply(&mut checked, &BASELINE_MIGRATIONS, None)
+    validate_and_apply(&mut checked, &MIGRATIONS, None)
         .await
         .unwrap();
     checked.rollback().await.unwrap();
@@ -416,7 +421,7 @@ async fn postgres_baseline_pins_target_and_ignores_shadows() {
         .unwrap();
     let mut checked = held.begin().await.unwrap();
     assert_eq!(
-        validate_and_apply(&mut checked, &BASELINE_MIGRATIONS, None).await,
+        validate_and_apply(&mut checked, &MIGRATIONS, None).await,
         Err(MigrationFailure::UnrecognizedLedger)
     );
     checked.rollback().await.unwrap();
@@ -572,4 +577,12 @@ async fn postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout() {
     drop(blocker);
     candidate.close().await;
     pool.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_release_suffix_rolls_back_and_retries() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let pool = connect(database.url()).await.unwrap();
+    crate::migration_tests::release_suffix_rollback_cases!(&pool, &MIGRATIONS, migrate_with);
 }

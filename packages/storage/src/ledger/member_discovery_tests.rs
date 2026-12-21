@@ -1003,13 +1003,7 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding)
 }
 
 async fn register_directory_worker(storage: &Storage, node: &str, origin: &str, digest: &[u8; 32]) {
-    let pairing = [73; 32];
-    storage
-        .create_worker_pairing(node, origin, &pairing, std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &pairing, digest)
+    crate::test_fixtures::seed_enrolled_worker(storage, node, origin, digest)
         .await
         .unwrap();
 }

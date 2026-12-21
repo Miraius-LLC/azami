@@ -258,12 +258,7 @@ fn api_router(
     admission: ApiAdmission,
 ) -> Router {
     if workers.enrollment_recovery_required {
-        if workers.has_local_enrollment_authority() {
-            return Router::new();
-        }
-        return workers
-            .recovery_router()
-            .layer(middleware::from_fn_with_state(admission, admit_api));
+        return Router::new();
     }
     let lifecycle = Arc::clone(&workers.lifecycle);
     let reads = authenticated_api(
@@ -805,8 +800,6 @@ async fn serve_inner(
     };
     storage.configure_enrollment_registry(
         config.enrollment_authority().as_ref(),
-        config.token_hashes.client.as_ref(),
-        config.token_hashes.worker.as_ref(),
         enrollment_code_key.as_ref(),
         config.enrollment_recovery_required,
     ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;

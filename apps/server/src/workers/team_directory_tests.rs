@@ -50,14 +50,14 @@ impl Fixture {
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        storage
-            .create_worker_pairing("node", &origin, &[17; 32], Duration::from_secs(60))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(&origin, &[17; 32], &digest("directory-worker"))
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "node",
+            &origin,
+            &digest("directory-worker"),
+        )
+        .await
+        .unwrap();
         let hashes = crate::config::TokenHashes {
             client: Some(digest("directory-operator")),
             worker: None,

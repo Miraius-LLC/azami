@@ -38,19 +38,9 @@ async fn cancellation_notice_replay(url: &str) {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let bearer = "cancellation-notice-replay-fixture";
     let node = "cancellation-notice-replay-worker";
-    assert!(
-        storage
-            .create_worker_pairing(node, &origin, &[41; 32], Duration::from_secs(30))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(&origin, &[41; 32], &digest(bearer))
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, &origin, &digest(bearer))
+        .await
+        .unwrap();
     let run = RunId("run:cancellation-notice-replay".into());
     let role = RoleId("lead".into());
     let member = MemberId("lead".into());

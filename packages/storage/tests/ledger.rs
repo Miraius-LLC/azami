@@ -257,12 +257,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
     let node = &f.lead_binding.node_id;
     let origin = "http://127.0.0.1:7413";
     let credential = [32; 32];
-    f.storage
-        .create_worker_pairing(node, origin, &[31; 32], std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    f.storage
-        .redeem_worker_pairing(origin, &[31; 32], &credential)
+    azami_storage::test_fixtures::seed_enrolled_worker(&f.storage, node, origin, &credential)
         .await
         .unwrap();
     let window = "task-notice-coordinator";
@@ -685,21 +680,14 @@ async fn task_deferral_notice(fixture: Fixture) {
     assert!(body.contains("azami member rebind --team="));
 
     let origin = "http://127.0.0.1:7413";
-    fixture
-        .storage
-        .create_worker_pairing(
-            &fixture.lead_binding.node_id,
-            origin,
-            &[31; 32],
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    fixture
-        .storage
-        .redeem_worker_pairing(origin, &[31; 32], &[32; 32])
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &fixture.storage,
+        &fixture.lead_binding.node_id,
+        origin,
+        &[32; 32],
+    )
+    .await
+    .unwrap();
     let authority = azami_storage::RebindAuthority::Owner("operator");
     let (_, previous) = fixture
         .storage
@@ -3994,19 +3982,9 @@ async fn managed_restart_contract(f: Fixture, database: &str) {
     use azami_storage::managed_restart::{ExitedLaunch, RestartIntent};
     let origin = "https://fixture.invalid";
     let token = [2; 32];
-    assert!(
-        f.storage
-            .create_worker_pairing("node", origin, &[1; 32], std::time::Duration::from_secs(60),)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        f.storage
-            .redeem_worker_pairing(origin, &[1; 32], &token)
-            .await
-            .unwrap(),
-        azami_storage::WorkerPairingOutcome::Enrolled("node".into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&f.storage, "node", origin, &token)
+        .await
+        .unwrap();
     let launch = ExitedLaunch {
         parent: "parent".into(),
         session: f.worker_binding.session_id.clone(),
@@ -4513,19 +4491,14 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
         None
     );
     let origin = "http://127.0.0.1:54123";
-    f.storage
-        .create_worker_pairing(
-            &destination.node_id,
-            origin,
-            &[5; 32],
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    f.storage
-        .redeem_worker_pairing(origin, &[5; 32], &[6; 32])
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &f.storage,
+        &destination.node_id,
+        origin,
+        &[6; 32],
+    )
+    .await
+    .unwrap();
     let old_window = "successor-old-window";
     f.storage
         .remember_direct_window(

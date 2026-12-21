@@ -38,14 +38,8 @@ async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow:
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "burst-node";
     let origin = "https://burst.example.test";
-    let pairing = digest("burst-pairing");
     let credential = digest("burst-credential");
-    storage
-        .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &pairing, &credential)
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
         .await
         .unwrap();
 

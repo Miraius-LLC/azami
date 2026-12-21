@@ -65,7 +65,12 @@ pub(super) async fn migrate_diagnosed(
     deadline: Option<Instant>,
     diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
-    migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics).await
+    let first = migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics).await;
+    compatibility::reconcile_commit(
+        first,
+        migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -191,7 +196,7 @@ impl MigrationConnection {
             Ok(()) => writer
                 .complete(true, transaction.commit())
                 .await
-                .map_err(failed),
+                .map_err(|error| compatibility::commit_failure(deadline, &error)),
             Err(failure) => {
                 writer
                     .complete(false, transaction.rollback())
@@ -231,7 +236,7 @@ async fn set_busy_timeout_ms(
     Ok(())
 }
 
-const MIGRATION_HISTORY_QUERY: &str =
+pub(crate) const MIGRATION_HISTORY_QUERY: &str =
     "SELECT version, checksum, success = 1 AND typeof(success) = 'integer'
          FROM main._sqlx_migrations ORDER BY version";
 
@@ -297,18 +302,29 @@ async fn validate_release(
         });
     let actual: std::collections::HashSet<_> = actual.collect();
     let expected = BASELINE_SCHEMA.lines().map(|entry| {
+        let mut entry = entry.to_owned();
         if current {
-            entry
+            entry = entry
                 .replace(
                     " pairing_digest BLOB UNIQUE, pairing_expires_at_ms INTEGER NOT NULL,",
                     "",
                 )
-                .replace(" static_worker BLOB,", "")
-        } else {
-            entry.to_owned()
+                .replace(" static_worker BLOB,", "");
         }
+        if applied >= 5 && entry.starts_with("table\tazami_delivery_references\t") {
+            entry = entry.replace(
+                " ) STRICT",
+                " , direct_node TEXT, direct_window TEXT, direct_session TEXT, direct_reference TEXT) STRICT",
+            );
+        }
+        entry
     });
-    if !expected.into_iter().all(|entry| actual.contains(&entry)) {
+    let new_objects = objects
+        .iter()
+        .map(|(kind, name, _)| (kind.as_str(), name.as_str()));
+    if !expected.into_iter().all(|entry| actual.contains(&entry))
+        || !compatibility::release_objects_present(applied, new_objects)
+    {
         return Err(MigrationFailure::IncompleteSchema);
     }
     let seeds: bool = sqlx::query_scalar(
@@ -1102,7 +1118,7 @@ async fn report_delivery_migration_preserves_sqlite_rows_indexes_and_triggers() 
         .find(|migration| migration.version == 23)
         .unwrap();
     migration.sql = sqlx::SqlStr::from_static(concat!(
-        include_str!("../migrations/sqlite/0023_direct_report_delivery.sql"),
+        include_str!("../migrations/sqlite/0025_direct_report_delivery.sql"),
         "\nSELECT * FROM missing_fixture_table;",
     ));
     assert_eq!(

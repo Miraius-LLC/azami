@@ -570,21 +570,13 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
     let workers = WorkerConnections::new(Duration::from_secs(30));
     let origin = "https://fixture.example";
     let source_digest = [12; 32];
-    for (node, pairing, credential) in [
+    for (node, _pairing, credential) in [
         ("source", [11; 32], source_digest),
         ("remote", [21; 32], [22; 32]),
     ] {
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(30))
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
             .await
             .unwrap();
-        assert_eq!(
-            storage
-                .redeem_worker_pairing(origin, &pairing, &credential)
-                .await
-                .unwrap(),
-            WorkerPairingOutcome::Enrolled(node.into())
-        );
     }
     let connect = |node: &str, generation: &str| {
         workers.connect(
@@ -2824,21 +2816,11 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
     };
     let node = "upgrade-redelivery-node";
     let origin = "https://upgrade-redelivery.example";
-    let pairing = digest("upgrade-redelivery-pairing-fixture");
+
     let credential = digest("upgrade-redelivery-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing, &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
 
     let before = make_transport();
     let run = RunId("upgrade-redelivery-run".into());
@@ -3368,7 +3350,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let authority = digest("fixture-handshake-bootstrap");
     let key = [42; 32];
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
     let node =
@@ -3918,14 +3900,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     }
     if compact {
         let outsider = "fixture-unrelated-worker";
-        storage
-            .create_worker_pairing("outsider", &origin, &[2; 32], Duration::from_secs(60))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(&origin, &[2; 32], &digest(outsider))
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "outsider",
+            &origin,
+            &digest(outsider),
+        )
+        .await
+        .unwrap();
         transport
             .connections
             .connect("outsider", "before", WorkerResources::default(), Vec::new());
@@ -4192,14 +4174,14 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let credential = "fixture-reconnect-worker";
-    storage
-        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[51; 32], &digest(credential))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(credential),
+    )
+    .await
+    .unwrap();
     let (phase, view) = watch::channel(ServerPhase::Ready);
     let active = Arc::new(RwLock::new(()));
     let transport = Arc::new(
@@ -4377,14 +4359,14 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let worker_token = "member-discovery-replacement-fixture";
-    storage
-        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[51; 32], &digest(worker_token))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(worker_token),
+    )
+    .await
+    .unwrap();
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
@@ -4720,21 +4702,11 @@ async fn deferred_capacity_burst(
     };
     let node = &format!("deferred-capacity-node{suffix}");
     let origin = "https://deferred-capacity.example";
-    let pairing = digest("deferred-capacity-pairing-fixture");
+
     let credential = digest("deferred-capacity-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing, &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
 
     let before = make_transport();
     let run = RunId(format!("deferred-capacity-run{suffix}"));
@@ -5432,7 +5404,7 @@ async fn cancellation_notice_is_deferred_for_an_older_worker() {
 async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
-    cancellation_notice_worker(&url, false).await;
+    cancellation_notice_worker(&url, None).await;
 }
 
 async fn cancellation_notice_worker(
@@ -5932,16 +5904,21 @@ async fn prepared_write_and_revocation(storage: Storage) {
         .await
         .unwrap()
         .unwrap();
+    let operator = [119; 32];
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &transport.storage,
+        "revoking-client",
+        &origin,
+        &operator,
+    )
+    .await
+    .unwrap();
     let revoker = tokio::spawn({
         let transport = Arc::clone(&transport);
+        let origin = origin.to_owned();
         async move {
             transport
-                .revoke(
-                    &WorkerManagement::authorize(crate::worker_access::WorkerPrincipal::Operator)
-                        .unwrap(),
-                    "fixture-node",
-                    None,
-                )
+                .revoke_registered_worker("fixture-node", &origin, &operator)
                 .await
         }
     });
@@ -6284,20 +6261,18 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    for (node, pairing, credential) in [
+    for (node, _pairing, credential) in [
         ("first-node", [71; 32], "fixture-first-worker"),
         ("second-node", [72; 32], "fixture-second-worker"),
     ] {
-        assert!(
-            storage
-                .create_worker_pairing(node, &origin, &pairing, Duration::from_secs(60))
-                .await
-                .unwrap()
-        );
-        storage
-            .redeem_worker_pairing(&origin, &pairing, &digest(credential))
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            node,
+            &origin,
+            &digest(credential),
+        )
+        .await
+        .unwrap();
     }
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
@@ -6436,7 +6411,6 @@ async fn enroll_handshake_fixture_worker(
                 origin,
                 source: "local",
                 code_key: key,
-                legacy_client: None,
             },
             operation,
         )
@@ -6557,7 +6531,8 @@ async fn native_router_capability_contract(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None).unwrap(),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -6574,6 +6549,7 @@ async fn native_router_capability_contract(url: &str) {
     };
 
     let binding = SeatBinding {
+        window_id: None,
         node_id: node.clone(),
         pane_id: "pane".into(),
         session_id: "session".into(),
@@ -6734,7 +6710,7 @@ async fn native_router_capability_contract(url: &str) {
             assert!(matches!(
                 transport
                     .connections
-                    .dispatch_task_offer(&transport.lifecycle, reservation, offer)
+                    .dispatch_task_offer(&transport.lifecycle, reservation, offer, |_| {})
                     .await,
                 super::registry::TaskOfferDispatch::Queued
             ));
@@ -7010,7 +6986,13 @@ async fn postgres_baseline_accepts_worker_modes_without_observations() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
     baseline_accepts_worker_modes_without_observations(&url).await;
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, &url).await;
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: false,
+        },
+        &url,
+    )
+    .await;
 }
 
 async fn baseline_accepts_worker_modes_without_observations(url: &str) {
@@ -7037,7 +7019,8 @@ async fn baseline_accepts_worker_modes_without_observations(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None).unwrap(),
+        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        crate::config::TokenHashes::default(),
     ));
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

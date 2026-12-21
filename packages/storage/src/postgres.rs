@@ -662,24 +662,134 @@ fn effective_hostaddr(url: &url::Url, inherited: Option<&str>) -> Option<std::ne
     reason = "The PostgreSQL adapter owns its pool."
 )]
 pub(super) async fn connect(url: &str) -> Result<PgPool, ConnectionFailure> {
-    let options: PgConnectOptions = url
-        .parse()
-        .map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    let url = url::Url::parse(url).map_err(|_| ConnectionFailure::InvalidConfiguration)?;
+    let options = ledger_options(&url)?;
+    let database = ledger_database(&options);
     // The pool retries connection refusals until its deadline and masks the
     // I/O cause. Use a single handshake to validate this deployment's settings.
     let classify = |error| connection_failure(error, &options);
-    let connection = options.connect().await.map_err(classify)?;
+    let mut connection = options.connect().await.map_err(classify)?;
+    let target = LedgerTarget::resolve(&mut connection, database).await?;
     connection.close().await.map_err(classify)?;
     PgPoolOptions::new()
+        .after_connect(move |connection, _| {
+            let target = target.clone();
+            Box::pin(async move { target.bind(connection).await })
+        })
         .connect_with(options.clone())
         .await
         .map_err(classify)
 }
 
+#[derive(Clone)]
+struct LedgerTarget {
+    database: String,
+    schema: String,
+    oid: i64,
+}
+
+impl LedgerTarget {
+    async fn resolve(
+        connection: &mut PgConnection,
+        database: &str,
+    ) -> Result<Self, ConnectionFailure> {
+        let (role, path, default): (String, String, bool) = sqlx::query_as(
+            "SELECT current_user::text, setting, source = 'default'
+             FROM pg_catalog.pg_settings
+             WHERE name = 'search_path' AND pg_catalog.current_database() = $1",
+        )
+        .bind(database)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| ConnectionFailure::InvalidSchema)?
+        .ok_or(ConnectionFailure::InvalidSchema)?;
+
+        let schema = if default && path == r#""$user", public"# {
+            if Self::usable_namespace(connection, &role).await?.is_some() {
+                role
+            } else {
+                "public".to_owned()
+            }
+        } else {
+            let schema = Self::first_configured_schema(connection, &path).await?;
+            if schema == "$user" { role } else { schema }
+        };
+        let oid = Self::usable_namespace(connection, &schema)
+            .await?
+            .ok_or(ConnectionFailure::InvalidSchema)?;
+        Ok(Self {
+            database: database.to_owned(),
+            schema,
+            oid,
+        })
+    }
+
+    async fn first_configured_schema(
+        connection: &mut PgConnection,
+        path: &str,
+    ) -> Result<String, ConnectionFailure> {
+        // Read the first configured identifier before PostgreSQL resolves away
+        // missing namespaces. Quoted identifiers may contain commas.
+        let names: Vec<String> = sqlx::query_scalar(
+            r#"SELECT pg_catalog.parse_ident(
+                substring($1 from '^\s*("(?:[^"]|"")*"|[^,]+)'), true)"#,
+        )
+        .bind(path)
+        .fetch_one(connection)
+        .await
+        .map_err(|_| ConnectionFailure::InvalidSchema)?;
+        match names.as_slice() {
+            [name] => Ok(name.clone()),
+            _ => Err(ConnectionFailure::InvalidSchema),
+        }
+    }
+
+    async fn usable_namespace(
+        connection: &mut PgConnection,
+        schema: &str,
+    ) -> Result<Option<i64>, ConnectionFailure> {
+        if schema.starts_with("pg_") || schema == "information_schema" {
+            return Err(ConnectionFailure::InvalidSchema);
+        }
+        sqlx::query_scalar(
+            "SELECT oid::bigint FROM pg_catalog.pg_namespace
+             WHERE nspname = $1 AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
+        )
+        .bind(schema)
+        .fetch_optional(connection)
+        .await
+        .map_err(|_| ConnectionFailure::InvalidSchema)
+    }
+
+    async fn bind(&self, connection: &mut PgConnection) -> Result<(), sqlx::Error> {
+        let bound: Option<String> = sqlx::query_scalar(
+            "/* Bind the new Ledger connection to its verified target. */
+             SELECT pg_catalog.set_config(
+                 'search_path', pg_catalog.format('%I, pg_temp', nspname), false
+             )
+             FROM pg_catalog.pg_namespace
+             WHERE pg_catalog.current_database() = $1
+               AND nspname = $2 AND oid::bigint = $3
+               AND pg_catalog.has_schema_privilege(oid, 'USAGE')",
+        )
+        .bind(&self.database)
+        .bind(&self.schema)
+        .bind(self.oid)
+        .fetch_optional(connection)
+        .await?;
+        bound
+            .map(|_| ())
+            .ok_or_else(|| sqlx::Error::Configuration(Box::new(ConnectionFailure::InvalidSchema)))
+    }
+}
+
 fn connection_failure(error: sqlx::Error, options: &PgConnectOptions) -> ConnectionFailure {
     use ConnectionFailure as Cause;
     match error {
-        sqlx::Error::Configuration(_) => Cause::InvalidConfiguration,
+        sqlx::Error::Configuration(error) => error
+            .downcast_ref::<ConnectionFailure>()
+            .copied()
+            .unwrap_or(Cause::InvalidConfiguration),
         sqlx::Error::Tls(_) => Cause::TlsFailed,
         sqlx::Error::PoolTimedOut => Cause::Timeout,
         sqlx::Error::Database(error) => match error.code().as_deref() {
@@ -745,7 +855,12 @@ pub(super) async fn migrate_diagnosed(
     deadline: Option<Instant>,
     diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
-    migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics).await
+    let first = migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics).await;
+    compatibility::reconcile_commit(
+        first,
+        migrate_with_diagnostics(pool, &MIGRATIONS, deadline, diagnostics),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -819,7 +934,7 @@ async fn migrate_with_diagnostics(
         Some(writer) => writer.complete(true, commit).await,
         None => commit.await,
     }
-    .map_err(failed)?;
+    .map_err(|error| compatibility::commit_failure(deadline, &error))?;
     connection
         .unlock()
         .await
@@ -848,7 +963,7 @@ async fn set_migration_timeouts(
     Ok(())
 }
 
-const MIGRATION_HISTORY_QUERY: &str =
+pub(crate) const MIGRATION_HISTORY_QUERY: &str =
     "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version";
 
 async fn validate_release(
@@ -957,6 +1072,32 @@ async fn validate_release(
             ))
         })
     {
+        return Err(MigrationFailure::IncompleteSchema);
+    }
+    let projected = actual.iter().filter_map(|entry| {
+        let entry = entry.strip_prefix('[')?;
+        let (kind, entry) = entry.split_once(", ")?;
+        match kind {
+            r#""relation""# => {
+                let (name, entry) = entry.split_once(", ")?;
+                let kind = if entry.starts_with(r#""r","#) {
+                    "table"
+                } else if entry.starts_with(r#""i","#) {
+                    "index"
+                } else {
+                    return None;
+                };
+                Some((kind, name.trim_matches('"')))
+            }
+            r#""trigger""# => {
+                let (_, entry) = entry.split_once(", ")?;
+                let (name, _) = entry.split_once(", ")?;
+                Some(("trigger", name.trim_matches('"')))
+            }
+            _ => None,
+        }
+    });
+    if !compatibility::release_objects_present(applied, projected) {
         return Err(MigrationFailure::IncompleteSchema);
     }
     let required: bool = sqlx::query_scalar(
@@ -1099,7 +1240,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_report_upgrade_preserves_direct_delivery_evidence() {
-        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         let options: PgConnectOptions = url.parse().unwrap();
         let setup = super::connect(&url).await.unwrap();
         let schema = "azami_direct_report_upgrade";
@@ -1146,7 +1288,7 @@ mod tests {
             .find(|migration| migration.version == 19)
             .unwrap();
         report_migration.sql = sqlx::SqlStr::from_static(concat!(
-            include_str!("../migrations/postgres/0019_direct_report_delivery.sql"),
+            include_str!("../migrations/postgres/0021_direct_report_delivery.sql"),
             "\nSELECT * FROM missing_fixture_table;",
         ));
         assert_eq!(
@@ -1285,7 +1427,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL fixture"]
     async fn postgres_direct_delivery_upgrades_0015_without_rewriting_events() {
-        let url = super::test_postgres_url(FORMATION_MIGRATION_TEST_URL).unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         let options: PgConnectOptions = url.parse().unwrap();
         let setup = super::connect(&url).await.unwrap();
         let previous = Migrator {

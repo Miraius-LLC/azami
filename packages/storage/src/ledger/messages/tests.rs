@@ -427,12 +427,7 @@ impl Seat {
 }
 
 async fn worker(storage: &Storage, node: &str, id: u8) {
-    storage
-        .create_worker_pairing(node, ORIGIN, &[id; 32], std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(ORIGIN, &[id; 32], &[id + 64; 32])
+    crate::test_fixtures::seed_enrolled_worker(storage, node, ORIGIN, &[id + 64; 32])
         .await
         .unwrap();
 }
@@ -3983,8 +3978,8 @@ async fn message_name_upgrade(storage: Storage, through: i64, naming: i64) {
     let mut tx = storage.begin_ledger_write().await.unwrap();
     let result = query!(&mut tx, |conn| {
         sqlx::query_scalar::<_, String>(
-            "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest, pairing_expires_at_ms)
-             VALUES ('node-upgrade', $1, $2, 0) RETURNING node_id"
+            "INSERT INTO azami_worker_registrations (node_id, origin, worker_digest)
+             VALUES ('node-upgrade', $1, $2, 0) RETURNING node_id",
         )
         .bind(ORIGIN)
         .bind(&[65_u8; 32][..])

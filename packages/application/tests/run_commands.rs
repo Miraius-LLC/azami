@@ -2669,19 +2669,14 @@ async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
     assert_eq!(continuation.entries[0].task.0, "second");
 
     let origin = "http://127.0.0.1:7413";
-    f.storage
-        .create_worker_pairing(
-            &binding.node_id,
-            origin,
-            &[31; 32],
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    f.storage
-        .redeem_worker_pairing(origin, &[31; 32], &[32; 32])
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &f.storage,
+        &binding.node_id,
+        origin,
+        &[32; 32],
+    )
+    .await
+    .unwrap();
     let authority = azami_storage::RebindAuthority::Owner("operator");
     let (_, previous) = f
         .storage

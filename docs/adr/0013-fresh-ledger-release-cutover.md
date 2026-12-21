@@ -32,19 +32,29 @@ part of the historical record.
 
 ### Baselines at the cutover
 
-A fresh baseline and retirement of legacy credentials are release cutover
-work. A compatible development replacement retains PostgreSQL migrations
-0001–0019 and SQLite migrations 0001–0023, including the matching SQLx
-history. Those numbers belong to the retained history and cannot be reused
-for a new baseline. Choose and verify the release baseline separately.
+Mainline integration and daily deployment are separate decisions. Mainline
+uses the frozen PostgreSQL `0016_v003_baseline` and SQLite
+`0020_v003_baseline`, followed by the frozen legacy authentication retirement.
+The Server continues to require a matching SQLx history. A deployment with
+the earlier retained migration chain stays on its matching build until a
+separate cutover to a new Ledger is approved.
 
-The development Ledger initialized by revision `451bfe41` uses the fresh
-baseline. Its migration history starts at PostgreSQL `0016_v003_baseline`
-or SQLite `0020_v003_baseline`. A retained-history replacement expects
-the applied versions and checksums to match a prefix of its own migration
-history, so it refuses that database at startup. Deploy the retained-history
-build against the approved Ledger with the retained history. Keep the
-fresh-baseline database paired with its matching build.
+| Schema change | PostgreSQL | SQLite |
+| --- | --- | --- |
+| v0.0.3 baseline | 0016 | 0020 |
+| Retire legacy authentication | 0017 | 0021 |
+| Direct delivery and current seat projection | 0018 | 0022 |
+| Window identity | 0019 | 0023 |
+| Direct delivery evidence | 0020 | 0024 |
+| Direct Report delivery | 0021 | 0025 |
+| Pending window loss notices | 0022 | 0026 |
+
+The baseline, authentication retirement, and new projections initialize
+together in an empty database. An existing matching prefix requires
+explicit migration before retiring authentication, reconstructing current
+seats, or changing the direct delivery table for Reports. The reader and
+writer agreement for Event versions applies independently of those schema
+steps.
 
 Obtain maintainer approval before replacing the development Ledger and
 keep the original build, effective configuration, and verified backup

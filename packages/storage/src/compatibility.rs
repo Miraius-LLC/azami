@@ -98,6 +98,37 @@ pub(super) fn admit_release_suffix(
     Ok(())
 }
 
+/// Projected objects promised by each committed release migration.
+pub(super) fn release_objects_present<'a>(
+    applied: usize,
+    actual: impl Iterator<Item = (&'a str, &'a str)>,
+) -> bool {
+    let objects: std::collections::HashSet<_> = actual.collect();
+    let after_seats = [
+        ("table", "azami_delivery_seats"),
+        ("table", "azami_direct_deliveries"),
+        ("index", "azami_delivery_seats_by_node"),
+        ("index", "azami_direct_deliveries_waiting"),
+        ("trigger", "azami_project_delivery_seat"),
+    ];
+    let after_window = [("trigger", "azami_clear_delivery_window")];
+    let after_evidence = [("index", "azami_direct_references_by_session")];
+    let after_notices = [
+        ("table", "azami_pending_window_notices"),
+        ("index", "azami_pending_window_notices_team"),
+    ];
+    [
+        (3, after_seats.as_slice()),
+        (4, after_window.as_slice()),
+        (5, after_evidence.as_slice()),
+        (7, after_notices.as_slice()),
+    ]
+    .into_iter()
+    .filter(|(version_count, _)| applied >= *version_count)
+    .flat_map(|(_, required)| required)
+    .all(|object| objects.contains(object))
+}
+
 pub(super) async fn within_startup<T>(
     deadline: Option<Instant>,
     work: impl Future<Output = Result<T, MigrationFailure>>,
@@ -157,5 +188,30 @@ pub(super) fn migration_error(
             database_failure(deadline, &error, fallback)
         }
         _ => fallback,
+    }
+}
+
+// A lost COMMIT response leaves the outcome uncertain. Reopen the same
+// destination on a fresh connection and repeat locked classification once.
+pub(super) async fn reconcile_commit(
+    first: Result<(), MigrationFailure>,
+    inspect: impl Future<Output = Result<(), MigrationFailure>>,
+) -> Result<(), MigrationFailure> {
+    if first == Err(MigrationFailure::CommitUnconfirmed) {
+        inspect.await
+    } else {
+        first
+    }
+}
+
+pub(super) fn commit_failure(deadline: Option<Instant>, error: &sqlx::Error) -> MigrationFailure {
+    match error {
+        sqlx::Error::Io(_) | sqlx::Error::Protocol(_) | sqlx::Error::WorkerCrashed => {
+            MigrationFailure::CommitUnconfirmed
+        }
+        sqlx::Error::Database(database) if database.code().as_deref() == Some("08007") => {
+            MigrationFailure::CommitUnconfirmed
+        }
+        _ => database_failure(deadline, error, MigrationFailure::Apply),
     }
 }

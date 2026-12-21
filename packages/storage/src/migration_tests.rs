@@ -380,3 +380,86 @@ macro_rules! missing_event_table_cases {
 }
 
 pub(crate) use missing_event_table_cases;
+
+macro_rules! release_suffix_rollback_cases {
+    ($pool:expr, $migrations:expr, $run:path) => {{
+        use crate::MigrationFailure;
+        use sqlx::migrate::{Migrate, Migration, MigrationType, Migrator};
+
+        let pool = $pool;
+        let migrations = $migrations;
+        let mut entries: Vec<_> = migrations.iter().cloned().collect();
+        let last = entries.last_mut().unwrap();
+        *last = Migration::new(
+            last.version,
+            last.description.clone(),
+            MigrationType::Simple,
+            sqlx::SqlStr::from_static(
+                "CREATE TABLE azami_interrupted_release (id INTEGER);
+                 SELECT id FROM azami_nonexistent_release",
+            ),
+            false,
+        );
+        let broken = Migrator {
+            migrations: entries.into(),
+            ..Migrator::DEFAULT
+        };
+        assert_eq!($run(pool, &broken, None).await, Err(MigrationFailure::Apply));
+        assert!(
+            sqlx::query("SELECT version FROM _sqlx_migrations")
+                .fetch_optional(pool)
+                .await
+                .is_err(),
+            "an interrupted empty Ledger must remain empty"
+        );
+
+        let mut tx = pool.begin().await.unwrap();
+        tx.ensure_migrations_table(&migrations.table_name).await.unwrap();
+        for entry in migrations.iter().take(2) {
+            tx.apply(&migrations.table_name, entry).await.unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO azami_ledger_events
+                (sequence, event_id, run_id, event_type, schema_version, occurred_at, transition)
+             VALUES (1, 'release-report', 'run:fixture', 'report_recorded', 1, 1, '{}');
+             INSERT INTO azami_ledger_command_results VALUES ('release-command', 'run:fixture', 1, 1);
+             INSERT INTO azami_report_content VALUES (1, 'Report preserved', 'screened', 'report');",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let history = "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version";
+        let before: Vec<(i64, Vec<u8>, bool)> = sqlx::query_as(history).fetch_all(pool).await.unwrap();
+        let report = "SELECT e.event_id, c.first_sequence, c.last_sequence, r.body
+            FROM azami_ledger_events e
+            JOIN azami_report_content r ON r.event_sequence = e.sequence
+            JOIN azami_ledger_command_results c ON c.run_id = e.run_id";
+        let check_preserved = || async {
+            let rows: Vec<(String, i64, i64, String)> =
+                sqlx::query_as(report).fetch_all(pool).await.unwrap();
+            assert_eq!(rows, [("release-report".into(), 1, 1, "Report preserved".into())]);
+        };
+
+        assert_eq!($run(pool, &broken, None).await, Err(MigrationFailure::Apply));
+        let after: Vec<(i64, Vec<u8>, bool)> = sqlx::query_as(history).fetch_all(pool).await.unwrap();
+        assert_eq!(after, before);
+        check_preserved().await;
+        for sql in ["SELECT 1 FROM azami_direct_deliveries", "SELECT 1 FROM azami_interrupted_release"] {
+            assert!(sqlx::query(sql).fetch_optional(pool).await.is_err());
+        }
+
+        $run(pool, migrations, None).await.unwrap();
+        $run(pool, migrations, None).await.unwrap();
+        let after: Vec<(i64, Vec<u8>, bool)> = sqlx::query_as(history).fetch_all(pool).await.unwrap();
+        let expected: Vec<_> = migrations
+            .iter()
+            .map(|entry| (entry.version, entry.checksum.to_vec(), true))
+            .collect();
+        assert_eq!(after, expected);
+        check_preserved().await;
+    }};
+}
+
+pub(crate) use release_suffix_rollback_cases;

@@ -2785,19 +2785,14 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
 async fn sender_node_for_notice(fixture: &Fixture) -> ServiceStream<Delivery> {
     let transport = &fixture.transport;
     let storage = &transport.storage;
-    storage
-        .create_worker_pairing(
-            "sender-node",
-            &fixture.origin,
-            &[19; 32],
-            Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&fixture.origin, &[19; 32], &super::digest("sender-worker"))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        storage,
+        "sender-node",
+        &fixture.origin,
+        &super::digest("sender-worker"),
+    )
+    .await
+    .unwrap();
     transport.connections.connect(
         "sender-node",
         "sender-generation",

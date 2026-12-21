@@ -434,12 +434,7 @@ mod tests {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let origin = "http://127.0.0.1:8000";
         let token = [2; 32];
-        storage
-            .create_worker_pairing("node", origin, &[1; 32], Duration::from_secs(60))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(origin, &[1; 32], &token)
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &token)
             .await
             .unwrap();
         let transport = WorkerTransport::new(

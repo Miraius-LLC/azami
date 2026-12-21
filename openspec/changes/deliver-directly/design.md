@@ -80,8 +80,8 @@ the waiting CLI or was displayed in the coordinator's conversation.
 Automatic delivery continues during an explicit wait, so both channels
 can show the same Report. The automatic route offers one stored delivery.
 
-The retained Ledger requires an explicit upgrade to PostgreSQL 0019 or
-SQLite 0023. Existing delivery rows keep their Message references and
+An existing Ledger on the v0.0.3 migration chain requires an explicit
+upgrade to PostgreSQL 0021 or SQLite 0025. Existing delivery rows keep their Message references and
 outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes

@@ -1560,7 +1560,8 @@ mod tests {
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(60),
-            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            crate::config::TokenHashes::default(),
         );
         let connect = |generation| {
             transport.connections.connect(
@@ -1824,12 +1825,14 @@ mod tests {
             .unwrap();
         let (at_commit, release_commit) = storage.pause_owned_commit_completion();
         storage.lose_next_prepared_commit_acknowledgement();
+        let extensions = axum::http::Extensions::new();
         let write = transport.execute_prepared_write(
             command("owned-committed"),
             &pending,
             &proof,
             NAMED_ORIGIN,
             &credential,
+            &extensions,
         );
         let check_gate = async {
             at_commit.await.unwrap();
@@ -1900,12 +1903,14 @@ mod tests {
         );
         let gate = transport.connections.authorization_gate(&binding.node_id);
         let guard = gate.lock().await;
+        let extensions = axum::http::Extensions::new();
         let write = transport.execute_prepared_write(
             command("owned-withdrawn"),
             &pending,
             &proof,
             NAMED_ORIGIN,
             &credential,
+            &extensions,
         );
         let coordinator_pane = ObservedPane {
             pane_id: "third".into(),
@@ -1958,6 +1963,7 @@ mod tests {
                     },
                     (NAMED_ORIGIN, &credential),
                     command,
+                    None,
                     Ok,
                 )
                 .await
@@ -2093,6 +2099,7 @@ mod tests {
                     &proof,
                     NAMED_ORIGIN,
                     &credential,
+                    &axum::http::Extensions::new(),
                 )
                 .await
                 .is_err()
@@ -2813,13 +2820,18 @@ mod tests {
                 worker: None,
             },
         );
-        let operator = crate::worker_access::WorkerManagement::authorize(
-            crate::worker_access::WorkerPrincipal::Operator,
+        let operator = [119; 32];
+        azami_storage::test_fixtures::seed_enrolled_client(
+            &storage,
+            "revoking-client",
+            NAMED_ORIGIN,
+            &operator,
         )
+        .await
         .unwrap();
         assert!(
             other
-                .revoke(&operator, &binding.node_id, None)
+                .revoke_registered_worker(&binding.node_id, NAMED_ORIGIN, &operator)
                 .await
                 .unwrap()
         );

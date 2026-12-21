@@ -6239,7 +6239,7 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[test]
+    #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
         // The output-recovery check compares snapshots of the entire Team directory.
@@ -6344,6 +6344,7 @@ mod worker_connection {
         decoded_rows: u64,
         worker_name_lookups: usize,
         window_notice_reads: usize,
+        connection_binds: usize,
         entry: SqlPhaseCounts,
         body: SqlPhaseCounts,
     }
@@ -6379,6 +6380,7 @@ mod worker_connection {
                 decoded_rows: 0,
                 worker_name_lookups: 0,
                 window_notice_reads: 0,
+                connection_binds: 0,
                 entry: SqlPhaseCounts::default(),
                 body: SqlPhaseCounts::default(),
             });
@@ -6425,12 +6427,16 @@ mod worker_connection {
                 assert_eq!(count.command, command);
                 let entry = count.entry.successful_exchanges();
                 let body = count.body.successful_exchanges();
-                let actual_statements = count.entry.statements + count.body.statements;
+                let actual_statements =
+                    count.entry.statements + count.body.statements - count.connection_binds;
                 let actual_commits = count.entry.commits + count.body.commits;
                 eprintln!(
                     "{command}: {entry} entry + {body} body; BEGIN/statement/COMMIT = [{actual_commits}, {actual_statements}, {actual_commits}]"
                 );
-                assert_eq!(entry + body, actual_statements + 2 * actual_commits);
+                assert_eq!(
+                    entry + body,
+                    actual_statements + count.connection_binds + 2 * actual_commits
+                );
                 let name_lookups = usize::from(matches!(
                     command,
                     "member show" | "team show" | "team show --operator"
@@ -6555,6 +6561,9 @@ mod worker_connection {
                 if fields.worker_name_lookup {
                     command.worker_name_lookups += 1;
                 }
+                if fields.connection_bind {
+                    command.connection_binds += 1;
+                }
                 if fields.window_notice_read {
                     command.window_notice_reads += 1;
                 }
@@ -6607,6 +6616,7 @@ mod worker_connection {
         direct_report_insert: bool,
         worker_name_lookup: bool,
         window_notice_read: bool,
+        connection_bind: bool,
     }
 
     #[cfg(unix)]
@@ -6629,6 +6639,9 @@ mod worker_connection {
 
         fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
             if field.name() == "db.statement" {
+                self.connection_bind = value
+                    .trim_start()
+                    .starts_with("/* Bind the new Ledger connection to its verified target. */");
                 self.worker_name_lookup = value
                     .trim_start()
                     .starts_with("SELECT node_id, display_name FROM azami_worker_registrations");
@@ -6678,7 +6691,7 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[test]
+    #[tokio::test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
     async fn postgres_coordinator_retries_role_additions() {
         let database_url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL")
@@ -7347,9 +7360,7 @@ mod worker_connection {
                     ("review", "target-reviewer", "work-b"),
                 ],
             )
-            .await
-            .unwrap();
-            assert!(started.status.success(), "{started:?}");
+            .await;
             for (format, reason, guidance) in [
                 (
                     &["--json"][..],

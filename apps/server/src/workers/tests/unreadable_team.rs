@@ -43,19 +43,9 @@ async fn isolate_unreadable_team(database_url: &str) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = &format!("http://{}", listener.local_addr().unwrap());
     let credential = digest("unreadable-team-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &[37; 32], Duration::from_secs(30))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &[37; 32], &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
     let broken = RunId("run:unreadable-aaa".into());
     let healthy = RunId("run:unreadable-zzz".into());
     let role = RoleId("lead".into());

@@ -570,19 +570,14 @@ async fn task_list_includes_the_receipt_from_a_rebound_delivery() {
         .unwrap();
 
     let origin = "http://127.0.0.1:7413";
-    storage
-        .create_worker_pairing(
-            &original.node_id,
-            origin,
-            &[31; 32],
-            std::time::Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &[31; 32], &[32; 32])
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        &original.node_id,
+        origin,
+        &[32; 32],
+    )
+    .await
+    .unwrap();
     let authority = azami_storage::RebindAuthority::Owner("operator");
     let (_, previous) = storage
         .read_rebind_placement(&run, &authority, &lead)

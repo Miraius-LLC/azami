@@ -27,6 +27,12 @@ impl TokenHashes {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Static Client and Worker credentials are retired. Remove client_token_sha256, worker_token_sha256, and worker_pairing_link_ttl_ms, unset AZAMI_CLIENT_TOKEN_SHA256 and AZAMI_WORKER_TOKEN_SHA256, then register with approval codes."
+)]
+struct RetiredStaticCredentials;
+
 fn parse_token_hash(value: Option<String>) -> io::Result<Option<TokenHash>> {
     value
         .map(|value| {
@@ -244,19 +250,18 @@ impl Config {
             (None, None) => None,
             _ => return Err(invalid("Configure both the TLS certificate and key")),
         };
-        let client_token = env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256);
-        let worker_token = env("AZAMI_WORKER_TOKEN_SHA256")?.or(file.worker_token_sha256);
-        let token_hashes = TokenHashes {
-            client: parse_token_hash(client_token)?,
-            worker: parse_token_hash(worker_token)?,
-        };
-        if let (Some(client), Some(worker)) = (token_hashes.client, token_hashes.worker)
-            && client == worker
+        if env("AZAMI_CLIENT_TOKEN_SHA256")?.is_some()
+            || env("AZAMI_WORKER_TOKEN_SHA256")?.is_some()
+            || file.client_token_sha256.is_some()
+            || file.worker_token_sha256.is_some()
+            || file.worker_pairing_link_ttl_ms.is_some()
         {
-            return Err(invalid(
-                "Configure separate client and worker bearer tokens",
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                RetiredStaticCredentials,
             ));
         }
+        let token_hashes = TokenHashes::default();
         let enrollment_admin = file.enrollment_admin.map(|admin| {
             if !cfg!(any(target_os = "linux", target_os = "macos")) {
                 return Err(invalid("Local enrollment administration requires Linux or macOS"));
@@ -269,9 +274,6 @@ impl Config {
             }
             let bootstrap = parse_token_hash(Some(admin.bootstrap_sha256))?
                 .ok_or_else(|| invalid("Set enrollment_admin.bootstrap_sha256"))?;
-            if [token_hashes.client, token_hashes.worker].contains(&Some(bootstrap)) {
-                return Err(invalid("Use a different bootstrap authority from the legacy Client and Worker credentials"));
-            }
             Ok(EnrollmentAdmin {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 runtime_directory: admin.runtime_directory,
@@ -291,15 +293,10 @@ impl Config {
             .transpose()?;
         let enrollment_recovery_required = file.enrollment_recovery_required.unwrap_or(false);
         if (enrollment_code_key.is_some() || enrollment_recovery_required)
-            && (tls.is_none() || (enrollment_admin.is_none() && token_hashes.client.is_none()))
+            && (tls.is_none() || enrollment_admin.is_none())
         {
             return Err(invalid(
                 "Code enrollment and recovery require TLS and a configured enrollment authority",
-            ));
-        }
-        if enrollment_recovery_required && token_hashes.worker.is_some() {
-            return Err(invalid(
-                "Remove the static Worker token before starting enrollment recovery",
             ));
         }
         let database_url_override = env("AZAMI_DATABASE_URL")?;
