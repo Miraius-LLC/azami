@@ -100,6 +100,9 @@ When the terminal adapter and the native Claude observer identify the same
 foreground process and launch, the Worker keeps the window address it first
 published across Worker replacement. A saved adapter address can use the
 native route only while the process and registered conversation still match.
+When the two sources disagree about the conversation, the window stays
+visible without an input session. A stale adapter observation cannot renew
+the native route for its previously reported conversation.
 When only the adapter sees a process previously published at a native
 address, the address stays visible while input waits for native proof. A
 reused adapter target is resolved from its current observation.

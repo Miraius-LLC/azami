@@ -104,7 +104,7 @@ impl ClaudeHost {
         if target.0.starts_with("tty:") {
             return Some(target.clone());
         }
-        self.windows.alias(target).map(|(target, _, _)| target)
+        self.windows.alias(target).map(|(target, _)| target)
     }
 
     fn plugin_target(&self, target: &TargetId) -> Option<&dyn WorkerHost> {
@@ -123,24 +123,19 @@ impl ClaudeHost {
         if target == native {
             return Ok((socket, identity));
         }
-        let (current, observation, proof) = self
+        let (current, proof) = self
             .windows
             .alias(target)
             .ok_or(NativeRouteRejection::ForegroundChanged)?;
         if &current != native
-            || proof.is_some_and(|proof| {
-                proof.conversation != identity.id
-                    || proof.process != (socket.process_id, socket.process_generation)
-            })
+            || proof.verified_conversation.as_deref() != Some(identity.id.as_str())
+            || proof.process != (socket.process_id, socket.process_generation)
         {
             return Err(NativeRouteRejection::ForegroundChanged);
         }
         let identity = NativeSessionIdentity {
             target: target.clone(),
-            binding: observation
-                .session
-                .ok_or(NativeRouteRejection::AgentSessionMissing)?
-                .id,
+            binding: SessionId(proof.binding),
             ..identity
         };
         #[cfg(target_os = "macos")]
@@ -258,10 +253,7 @@ impl WorkerHost for ClaudeHost {
                 if &native == target {
                     return Ok(Some(target.0.clone()));
                 }
-                return Ok(self
-                    .windows
-                    .alias(target)
-                    .and_then(|(_, observation, _)| observation.window_id));
+                return Ok(self.windows.alias(target).map(|(_, proof)| proof.window));
             }
             match self.plugin_target(target) {
                 Some(terminal) => terminal.window_id_at(target).await,

@@ -707,6 +707,11 @@ pub trait ObservationUpdates: Send {
         None
     }
 
+    /// The native conversation belonging to the same verified foreground report.
+    fn foreground_claude_conversation(&self, _target: &TargetId) -> Option<&str> {
+        None
+    }
+
     /// Return the next change. Loss of continuity ends this subscription
     /// and the caller must obtain a fresh snapshot.
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>>;

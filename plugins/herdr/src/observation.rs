@@ -621,6 +621,12 @@ impl ObservationUpdates for Updates {
         (!evidence.continuity_only).then_some(evidence.process())
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+        let evidence = self.reported_claude.get(&target.0)?;
+        (!evidence.continuity_only).then_some(evidence.owner.session_id.as_str())
+    }
+
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
         Box::pin(async {
             if let Some(lost) = self.ended {
