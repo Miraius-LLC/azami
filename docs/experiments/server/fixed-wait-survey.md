@@ -319,3 +319,16 @@ reservation. The scan remains the fallback for work discovered later.
 These are Server timings from a small isolated SQLite workload. They do
 not estimate the production Ledger replay cost or provider turn latency.
 The unresolved-offer gate and deadline are outside this comparison.
+
+## Preregistered first Message comparison
+
+Use the end-to-end Worker survey fixture from `6a711055` on both arms
+with distinct builds. Measure Message write to provider input and
+notice registration to reservation. Use fresh SQLite Ledgers and the
+same real Server and Worker, loopback HTTP, Herdr and scripted provider.
+No model calls or production service are involved. Each arm gets the
+fixture's warm-up and ten recorded samples, alternating its existing
+pane-event and quiet cases. Compare the same arm boundaries and report
+the median and maximum. Keep the fixture's exact input assertions.
+Target a median below 100 ms between registration and reservation
+while preserving periodic recovery and the existing reservation checks.

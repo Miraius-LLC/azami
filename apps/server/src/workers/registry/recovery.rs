@@ -190,7 +190,7 @@ impl WorkerConnections {
             }
         };
         if published && let Ok(connection) = current(&mut self.nodes(), node, generation) {
-            connection.observations_changed.send_replace(());
+            connection.observations_changed.send_modify(|_| {});
         }
         DropGuard::dismiss(completion);
         Ok(())
