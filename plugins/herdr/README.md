@@ -92,13 +92,13 @@ azami --json task create --team first-review --member reviewer \
 A successful create records the Task. For delivery status, check
 `result.delivery` and run the `team show` command in `result.next_commands`.
 
-In `reviewer`, use the delivered `azami task list --json` command to read
-the scope and acceptance criteria. If the notice is still pending, ask the
-reviewer to run `azami task list --team first-review --json` from that seat.
-The existing Task is available there.
+In `reviewer`, read the delivered Task, which includes its scope and
+acceptance criteria. If Delivery is still pending, the verified seat can read
+the existing Task with `azami task list --team first-review --json`.
 
 <a id="create-write-read-and-close-a-task"></a>
 
-In `reviewer`, send the actual Result on standard input using the delivered
-`azami task write` command. In `lead`, follow
-[Wait for Task reports](../../docs/task-wait.md) to wait for or reread the Result.
+In `reviewer`, send the Result on standard input using the delivered
+`azami task write` command. On an eligible route the Result arrives in
+`lead` with the command to close the Task. If you need to reread the Result,
+use `azami task read TASK_ID --team first-review`.

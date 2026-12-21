@@ -1,6 +1,7 @@
 # 0017 — Own Codex and Antigravity Member conversations
 
-**Status** Proposed.
+**Status** Accepted. Owned Codex seating is implemented, with rollout and
+release qualification tracked in the [roadmap](../roadmap/v0-0-3.md).
 
 ## Context
 
@@ -37,7 +38,9 @@ own lifecycle.
 ## Consequences
 
 Independently launched Codex TUIs continue to support ordinary Codex work.
-They do not provide Member reads, writes or automatic Delivery. Preserve
+After the stock-seat cutover they no longer provide Member reads, writes or
+automatic Delivery. The development deployment keeps existing stock seats
+active while the owned workflow qualifies. Preserve
 eligible native routes on mixed Nodes and reconcile valid Receipts against
 their original admissions under [ADR 0004](0004-delivery-and-state.md).
 See the [OpenSpec design](../../openspec/changes/own-member-sessions/design.md)

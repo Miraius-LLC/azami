@@ -1,6 +1,7 @@
 # 0016 — Native Windows Worker
 
-**Status** Proposed.
+**Status** Accepted. Approved-code enrollment and the foreground Worker
+have landed. The Windows release package still needs qualification.
 
 ## Context
 
@@ -40,8 +41,8 @@ remain within that account's trust boundary.
 
 Automatic input is follow-up work on the owned conversation. It requires
 a live launch at input admission and the existing Delivery permit,
-recovery and Receipt guarantees. An independently launched Codex TUI
-cannot supply Member authority or receive automatic Delivery.
+recovery and Receipt guarantees. An independently launched Windows Codex TUI
+cannot supply Member authority or receive automatic Delivery through this path.
 
 Use the same release tag and source revision for the existing macOS and Linux
 archives and the Windows x64 ZIP. Qualify the final Windows package

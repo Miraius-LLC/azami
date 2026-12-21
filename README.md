@@ -35,7 +35,7 @@ Seat agents on several machines in one Formation Team. A coordinator can
 assign work to Members on other machines and read their Reports from the
 same Team. The server stores Team history in SQLite or PostgreSQL. To add a
 machine, enroll and connect a Worker. On eligible routes, the Worker
-delivers Messages to local agent panes.
+delivers Messages, Tasks, and Reports to local agent panes.
 
 <img src="./docs/assets/readme/formation-topology-light.svg#gh-light-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
 <img src="./docs/assets/readme/formation-topology-dark.svg#gh-dark-mode-only" alt="One central Azami server keeps a shared history for a coordinator and Members on separate machines. Each machine has a Worker that connects over direct TLS and delivers Messages to eligible local agent panes." width="840">
@@ -45,8 +45,9 @@ both Workers reconnected after the server was replaced, and the
 coordinator read both Reports. Workers also reconnected in a
 [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
-Use the recorded Receipts to check whether an agent received a Message or
-started a turn, when that evidence is available.
+Use `azami message list --sent` to check whether a Message is waiting, was
+handed off, or has evidence of a turn starting. Codex can accept a Message
+into its queue before the conversation starts reading it.
 
 Bring agents on your organization's machines at different sites into
 one Formation. You can also seat agents on machines that host development
@@ -69,7 +70,8 @@ for live Receipt and recovery evidence.
 On Windows 11 x64, an enrolled foreground Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 A coordinator on Linux or macOS seats the Windows Member. The Member
-lists assigned Tasks and submits Results from the conversation.
+lists assigned Tasks and submits Results from the conversation. Use matching
+development builds while the Windows release package is being qualified.
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">

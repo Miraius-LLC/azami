@@ -73,9 +73,11 @@ seat it as a Member.
 
 The conversation can list its assigned Tasks and submit a Result through
 its two tools. The coordinator reads the Result and closes the Task from
-their seat. Ask for the tools from within the conversation. This pane uses
-manual Task handling. Automatic Delivery and turn-start Receipts remain
-outside this workflow.
+their seat. Ask for the tools from within the conversation. This walkthrough
+uses manual Task handling. A matching Linux or macOS
+Worker and an eligible owned launch can also receive Tasks automatically and
+record a turn-start Receipt. Windows continues to use the manual tools. See
+the [automatic Delivery qualification](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
 
 If the pane has more than one Member placement, launch it with
 `azami agent run codex --team TEAM-ID --member MEMBER-ID` and seat that
@@ -94,8 +96,9 @@ use.
    Use the HTTPS origin covered by the certificate. A Server with a publicly
    trusted certificate needs no trust import.
 2. Replace `https://server.example.com:7420` in both commands with your
-   Server's verified HTTPS origin. If `AZAMI_TOKEN` is set, unset it in both
-   the requesting and approval terminals. Run
+   Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
+   requesting terminal. The approving terminal uses the authority configured
+   for that HTTPS origin. Run
    `azami worker join https://server.example.com:7420 --code`. Ask the
    Operator to run `azami approve https://server.example.com:7420` and compare
    the origin and verification phrase with your live terminal. Keep the
