@@ -3,7 +3,7 @@ use azami_plugin::picker::{Context, Member, PaneView, PickerFuture, Placement, T
 
 #[derive(Default)]
 struct Fixture {
-    submit: bool,
+    apply_result: Option<Result<Outcome, PickerError>>,
     submitted: usize,
     looked_up: usize,
 }
@@ -52,24 +52,19 @@ impl Host for Fixture {
     }
 
     fn apply(&mut self) -> PickerFuture<'_, Result<Outcome, PickerError>> {
-        assert!(self.submit);
         self.submitted += 1;
-        Box::pin(async {
-            Ok(Outcome::Unknown {
-                team_id: "run:original".into(),
-            })
-        })
+        Box::pin(std::future::ready(
+            self.apply_result.take().expect("unexpected submission"),
+        ))
     }
 
     fn lookup(&mut self) -> PickerFuture<'_, Option<Team>> {
         assert_eq!(self.submitted, 1);
         self.looked_up += 1;
-        Box::pin(async {
-            Some(Team {
-                id: "run:original".into(),
-                name: Some("fixture-team".into()),
-            })
-        })
+        Box::pin(std::future::ready((self.looked_up >= 2).then(|| Team {
+            id: "run:original".into(),
+            name: Some("fixture-team".into()),
+        })))
     }
 }
 
@@ -193,7 +188,40 @@ async fn three_tabs_preserve_the_draft_without_submitting() {
     assert_eq!(popup.message, Some("herdr-picker-create-connect"));
     assert!(popup.review.is_some());
     assert!(popup.key(&mut host, KeyCode::Esc).await);
+    assert!(popup.review.is_none());
+    popup.key(&mut host, KeyCode::Enter).await;
+    assert!(popup.review.is_some());
+    assert_eq!(host.submitted, 0);
+    assert!(popup.key(&mut host, KeyCode::Esc).await);
     assert!(!popup.key(&mut host, KeyCode::Esc).await);
+}
+
+#[tokio::test]
+async fn cycles_in_formation_order_and_can_move_a_draft_role() {
+    let mut popup = popup();
+    let mut host = Fixture::default();
+    let first = popup.panes[0].binding.clone().unwrap();
+    for (key, choice) in [
+        (KeyCode::Left, Some(1)),
+        (KeyCode::Right, None),
+        (KeyCode::Right, Some(0)),
+        (KeyCode::Right, Some(1)),
+        (KeyCode::Right, None),
+        (KeyCode::Right, Some(0)),
+        (KeyCode::Left, None),
+    ] {
+        popup.key(&mut host, key).await;
+        assert_eq!(popup.draft.choice(&first), choice);
+    }
+    popup.key(&mut host, KeyCode::Down).await;
+    popup.key(&mut host, KeyCode::Right).await;
+    popup.key(&mut host, KeyCode::Enter).await;
+    let [seat] = popup.review.as_ref().unwrap().seats.as_slice() else {
+        panic!("expected one reviewed seat");
+    };
+    assert_eq!(seat.role, "Lead");
+    assert_eq!(seat.binding, *popup.panes[1].binding.as_ref().unwrap());
+    assert_eq!(host.submitted, 0);
 }
 
 #[test]
@@ -253,6 +281,33 @@ fn pending_stale_and_unavailable_rows_cannot_hold_roles() {
     popup.panes[0].binding.as_mut().unwrap().revision = "replaced".into();
     assert!(popup.draft.reconcile(&popup.panes));
     assert!(popup.draft.placements.is_empty());
+}
+
+#[test]
+fn pending_pane_explains_the_first_interaction_and_refresh_in_both_languages() {
+    let mut popup = popup();
+    popup.draft.focus = 2;
+    for (language, state, unassigned, guidance) in [
+        (
+            "en",
+            "Identity pending",
+            "Unassigned",
+            "Interact with the agent in this pane once, then press R.",
+        ),
+        (
+            "ja",
+            "識別待ち",
+            "未割り当て",
+            "この窓のエージェントを一度操作し、R を押してください。",
+        ),
+    ] {
+        let rendered = draw(&popup, language, 100, 30);
+        assert!(
+            rendered.contains(&format!("Shell  ·  {state}  ·  {unassigned}")),
+            "{rendered}"
+        );
+        assert!(rendered.contains(guidance), "{rendered}");
+    }
 }
 
 #[test]
@@ -377,10 +432,33 @@ fn reads_only_small_regular_herdr_configs_and_accepts_a_bom() {
 }
 
 #[tokio::test]
+async fn repeated_enter_after_a_failed_confirmation_never_submits_again() {
+    let mut popup = popup();
+    let mut host = Fixture {
+        apply_result: Some(Err(PickerError::CreateRefused)),
+        ..Default::default()
+    };
+    popup.enrolled = true;
+    popup.key(&mut host, KeyCode::Right).await;
+    popup.key(&mut host, KeyCode::Enter).await;
+    popup.key(&mut host, KeyCode::Char('c')).await;
+    assert_eq!(popup.message, Some("herdr-picker-create-refused"));
+    assert!(popup.review.is_none());
+    for key in [KeyCode::Char('c'), KeyCode::Enter, KeyCode::Enter] {
+        popup.key(&mut host, key).await;
+        assert_eq!(host.submitted, 1);
+        assert_eq!(host.looked_up, 0);
+    }
+    assert!(popup.review.is_some());
+}
+
+#[tokio::test]
 async fn unknown_creation_looks_up_the_reviewed_command_without_submitting_again() {
     let mut popup = popup();
     let mut host = Fixture {
-        submit: true,
+        apply_result: Some(Ok(Outcome::Unknown {
+            team_id: "run:original".into(),
+        })),
         ..Default::default()
     };
     popup.enrolled = true;
@@ -393,7 +471,13 @@ async fn unknown_creation_looks_up_the_reviewed_command_without_submitting_again
     assert_eq!(host.submitted, 1);
     assert_eq!(host.looked_up, 0);
     popup.key(&mut host, KeyCode::Enter).await;
-    assert_eq!(host.submitted, 1);
+    assert!(matches!(popup.outcome, Some(Outcome::Unknown { .. })));
     assert_eq!(host.looked_up, 1);
-    assert!(matches!(popup.outcome, Some(Outcome::Created(team)) if team.id == "run:original"));
+    popup.key(&mut host, KeyCode::Enter).await;
+    assert!(
+        matches!(popup.outcome.as_ref(), Some(Outcome::Created(team)) if team.id == "run:original")
+    );
+    popup.key(&mut host, KeyCode::Enter).await;
+    assert_eq!(host.submitted, 1);
+    assert_eq!(host.looked_up, 2);
 }
