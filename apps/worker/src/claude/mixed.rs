@@ -290,6 +290,16 @@ impl Windows {
             }
         }
         for (target, local) in native {
+            if local
+                .observation
+                .session
+                .as_ref()
+                .is_some_and(|session| session.agent_label.as_deref() == Some("codex"))
+            {
+                // Native Codex already has a stable terminal address and its own launch proof.
+                current.insert(target.clone(), local.clone());
+                continue;
+            }
             let counterpart = local
                 .process
                 .and_then(|process| counterparts.get(&process).copied().flatten());
