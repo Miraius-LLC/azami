@@ -211,7 +211,9 @@ After the database target preflight, the PostgreSQL CI step selects those
 tests across all workspace test binaries. Before running them, it compares
 the selection with Nextest's inventory of ignored tests to catch omissions.
 Nextest runs up to four of these tests at once so their pools and child
-processes share the disposable service's 100 connection slots.
+processes share the disposable service's 100 connection slots. The limit
+applies only to the PostgreSQL group and leaves Nextest's overall test
+parallelism at its default.
 Register other ignored tests, such as opt-in benchmarks, by their exact
 Nextest binary ID and test name in `NON_POSTGRES_IGNORED` in
 [`xtask/src/main.rs`](../xtask/src/main.rs).
