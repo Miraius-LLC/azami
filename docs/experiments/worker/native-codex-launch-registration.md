@@ -107,7 +107,8 @@ repeat spread.
 
 ## Revisit conditions
 
-Repeat on Linux and with more separate launches if a portable memory
+The actual Codex binary was exercised on macOS. The Linux binary smoke test
+was not run. Repeat on Linux and with more separate launches if a portable memory
 estimate is needed. Compare foreground observation and receipt
 verification at representative numbers of running native sessions
 before drawing conclusions about Worker CPU cost.

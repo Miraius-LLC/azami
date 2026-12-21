@@ -71,8 +71,9 @@ fn local_directory(arguments: &[OsString]) -> io::Result<PathBuf> {
             && pair[1]
                 .to_str()
                 .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
-    }) {
-        directory = azami_worker::claude::native_codex_directory()?;
+    }) && let Some(root) = crate::configured_native_codex_root()
+    {
+        directory = azami_worker::claude::native_codex_directory(root)?;
     }
     Ok(directory.join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())))
 }
@@ -140,7 +141,7 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
     let directory = args.next().map(PathBuf::from)?;
     let input = args.next().map(PathBuf::from)?;
     let valid = (directory.parent() == Some(Path::new("/tmp"))
-        || directory.parent() == Some(azami_worker::claude::native_codex_root().as_path()))
+        || azami_worker::claude::is_native_codex_launch(&directory))
         && directory
             .file_name()
             .and_then(OsStr::to_str)
@@ -226,7 +227,7 @@ async fn guard(
                 .kill_on_drop(true)
                 .spawn()?,
         );
-        if directory.parent() == Some(azami_worker::claude::native_codex_root().as_path())
+        if azami_worker::claude::is_native_codex_launch(directory)
             && let (Some(server), Some(tui)) = (child.id(), display.id())
         {
             azami_worker::claude::publish_native_codex(directory, server, tui)?;

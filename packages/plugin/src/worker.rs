@@ -290,6 +290,15 @@ pub trait WorkerHost: Send + Sync {
         Box::pin(std::future::ready(Err(HostUnavailable)))
     }
 
+    /// Match a hook from an isolated Codex launch. None leaves ordinary providers in charge.
+    fn native_codex_hook_matches<'a>(
+        &'a self,
+        _peer: u32,
+        _session: &'a str,
+    ) -> HostFuture<'a, Option<bool>> {
+        Box::pin(std::future::ready(None))
+    }
+
     /// Find a listener specific to a verified window and session, if the provider owns one.
     fn native_socket_for_window<'a>(
         &'a self,
@@ -458,6 +467,14 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         identity: &'a NativeSessionIdentity,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
         (**self).native_session_is_foreground(identity)
+    }
+
+    fn native_codex_hook_matches<'a>(
+        &'a self,
+        peer: u32,
+        session: &'a str,
+    ) -> HostFuture<'a, Option<bool>> {
+        (**self).native_codex_hook_matches(peer, session)
     }
 
     fn native_socket_for_window<'a>(

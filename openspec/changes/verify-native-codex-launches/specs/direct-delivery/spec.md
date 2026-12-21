@@ -26,3 +26,19 @@ native route to that conversation.
 - **WHEN** the same launch is exposed by a terminal plugin
 - **THEN** the Worker SHALL preserve the existing plugin-observed target
   and SHALL NOT advertise an extra target for that launch
+
+#### Scenario: Independent Workers share one OS account
+
+- **WHEN** two Workers on the same OS account use separate runtime
+  endpoints, credential directories and Server origins
+- **THEN** each Worker SHALL publish only the Codex launches in its own
+  local scope, and Member commands and Receipt hooks SHALL verify
+  dedicated launches within that same scope
+
+#### Scenario: Ordinary HandOff targets a dedicated Codex launch
+
+- **WHEN** an ordinary HandOff targets a verified dedicated Codex
+  listener while the shared App Server has the same thread ID loaded
+- **THEN** the Worker SHALL submit only through the dedicated listener
+- **AND** when its ownership can no longer be verified, the Worker SHALL
+  defer input without using the shared App Server

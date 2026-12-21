@@ -1127,16 +1127,17 @@ pub mod native_input {
                 ReceiptHookCaller::Claude(true) => return Ok(request),
                 ReceiptHookCaller::Claude(false) => return Err(SessionMismatch),
                 ReceiptHookCaller::Codex => {
-                    if until(
+                    match until(
                         deadline,
-                        crate::claude::native_codex_receipt(peer, &evidence.session_id),
+                        host.native_codex_hook_matches(peer, &evidence.session_id),
                     )
                     .await
-                        == Some(true)
                     {
-                        return Ok(request);
+                        Some(Some(true)) => return Ok(request),
+                        Some(Some(false)) => return Err(SessionMismatch),
+                        Some(None) => Some("codex"),
+                        None => return Err(ObservationUnavailable),
                     }
-                    Some("codex")
                 }
                 ReceiptHookCaller::Unknown => None,
             }
@@ -1823,13 +1824,15 @@ pub mod native_input {
                 }
                 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 NativeRoute::SessionSocket => None,
-                NativeRoute::SessionQueue => match find_codex(&identity.id, deadline).await {
-                    Ok(executable) => Some(Endpoint::Codex(executable)),
-                    Err(reason) => {
-                        rejection = reason;
-                        None
+                NativeRoute::SessionQueue => {
+                    match legacy_codex_queue(host, &offer, &identity, deadline, &find_codex).await {
+                        Ok(endpoint) => Some(Endpoint::Codex(endpoint)),
+                        Err(reason) => {
+                            rejection = reason;
+                            None
+                        }
                     }
-                },
+                }
             };
             endpoint.is_some()
         })
@@ -2566,6 +2569,51 @@ pub mod native_input {
         window: Option<azami_plugin::worker::NativeSocket>,
     }
 
+    async fn legacy_codex_listener(
+        host: &dyn WorkerHost,
+        offer: &Delivery,
+        identity: &NativeSessionIdentity,
+        deadline: Instant,
+    ) -> Result<Option<azami_plugin::worker::NativeSocket>, NativeRouteRejection> {
+        until(deadline, async {
+            let observed;
+            let window = match offer.window_id.as_deref() {
+                Some(window) => window,
+                None => {
+                    observed = host
+                        .window_id_at(&identity.target)
+                        .await
+                        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+                    observed.as_deref().unwrap_or_default()
+                }
+            };
+            let socket = host.native_socket_for_window(identity, window).await?;
+            if socket.is_none() && identity.target.0.starts_with("tty:") {
+                return Err(NativeRouteRejection::SocketMissing);
+            }
+            Ok(socket)
+        })
+        .await
+        .ok_or(NativeRouteRejection::DeadlineExpired)?
+    }
+
+    async fn legacy_codex_queue(
+        host: &dyn WorkerHost,
+        offer: &Delivery,
+        identity: &NativeSessionIdentity,
+        deadline: Instant,
+        find_codex: impl AsyncFn(&str, Instant) -> Result<CodexQueue, NativeRouteRejection>,
+    ) -> Result<CodexQueue, NativeRouteRejection> {
+        match legacy_codex_listener(host, offer, identity, deadline).await? {
+            Some(window) => Ok(CodexQueue {
+                executable: PathBuf::new(),
+                socket: Some(window.path.clone()),
+                window: Some(window),
+            }),
+            None => find_codex(&identity.id, deadline).await,
+        }
+    }
+
     async fn codex_executable(
         session: &str,
         deadline: Instant,
@@ -2712,12 +2760,24 @@ pub mod native_input {
                 let mut stage = DeadlineStage::Connect;
                 let outcome = match (&self.endpoint, route) {
                     (Endpoint::Codex(executable), NativeRoute::SessionQueue) => {
+                        let deadline = request.deadline;
                         submit_legacy_codex(
                             executable,
                             &self.identity.id,
                             &self.offer.delivery_id,
                             request,
                             expired,
+                            async || match legacy_codex_listener(
+                                self.host,
+                                self.offer,
+                                &self.identity,
+                                deadline,
+                            )
+                            .await
+                            {
+                                Ok(live) if live == executable.window => Ok(()),
+                                _ => Err(NonSubmissionReason::RejectedBeforeInput),
+                            },
                             &mut stage,
                         )
                         .await
@@ -3076,12 +3136,13 @@ pub mod native_input {
         }
     }
 
-    async fn submit_legacy_codex(
+    async fn submit_legacy_codex<F: Future<Output = Result<(), NonSubmissionReason>>>(
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
         request: Submission<'_>,
         permit_expired: impl Fn() -> bool,
+        verify_window: impl Fn() -> F,
         stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
         match submit_codex(
@@ -3092,7 +3153,7 @@ pub mod native_input {
             request,
             (
                 permit_expired,
-                async || Ok(()),
+                verify_window,
                 None,
                 (false, std::future::ready(Ok(false))),
             ),
@@ -3100,6 +3161,9 @@ pub mod native_input {
         )
         .await
         {
+            Ok(codex::QueueReply::NotLoaded) if endpoint.window.is_some() => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput)
+            }
             Ok(_) => SubmissionOutcome::Uncertain,
             Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
         }
@@ -6889,6 +6953,7 @@ printf '%s\n' '{"id":1,"result":{}}'"#,
                     "delivery",
                     request,
                     || finished.is_file(),
+                    async || Ok(()),
                     &mut DeadlineStage::Connect,
                 )
                 .await,

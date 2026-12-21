@@ -16,10 +16,18 @@ It uses the existing native route for the same observation and checks the
 original window and thread before steer. A launch already observed through
 a terminal plugin keeps that target. The launcher stops publishing the
 registration when the launch ends. A Worker restart revalidates live
-registrations using the same paths.
+registrations using the same paths. The runtime Receipt socket, Worker
+credential directory and normalized Server origin select one private
+registration directory. Launches, observation, Member commands and
+Receipt hooks share that scope. A launch without a resolved Worker
+origin runs without publishing a native seat target. Relaunch any
+ordinary terminal that used the earlier UID-only registration.
 
 Use the same endpoint for the active-turn query and steer. Keep the
-existing input-unknown recovery and queue rules. Record pickup from a
+existing input-unknown recovery and queue rules. Ordinary HandOff also
+uses the dedicated listener when a verified window owns one. If
+revalidation fails, defer the attempt without opening the shared
+App Server for that input. Record pickup from a
 verified hook for the original thread. Never replay queued bodies to a
 different listener. No wire or Ledger changes are needed.
 

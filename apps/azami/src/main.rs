@@ -2545,6 +2545,11 @@ struct MemberConnectionBinding {
 struct MemberConfiguration {
     pane: TargetId,
     claude_session: Option<OsString>,
+    worker: LocalWorkerConfiguration,
+}
+
+#[cfg(unix)]
+struct LocalWorkerConfiguration {
     local: LocalConfig,
     origin_path: Option<PathBuf>,
     environment: Environment,
@@ -2569,7 +2574,10 @@ impl MemberConfiguration {
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str)
                 .and_then(azami_worker::claude::ClaudeHost::local_caller_target)
-                .or_else(azami_worker::claude::native_codex_caller_target)
+                .or_else(|| {
+                    let root = configured_native_codex_root()?;
+                    azami_worker::claude::native_codex_caller_target(&root)
+                })
         });
         let pane = pane.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::NoPaneContext,
@@ -2580,14 +2588,27 @@ impl MemberConfiguration {
     }
 
     fn for_pane(pane: TargetId) -> Result<Self, Failure> {
+        Ok(Self {
+            pane,
+            claude_session: None,
+            worker: LocalWorkerConfiguration::load()?,
+        })
+    }
+
+    fn resolve(&self) -> Result<ResolvedSettings<'_>, Failure> {
+        self.worker.resolve()
+    }
+}
+
+#[cfg(unix)]
+impl LocalWorkerConfiguration {
+    fn load() -> Result<Self, Failure> {
         let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
             let local = LocalConfig::load(xdg.as_deref(), home.as_deref())
                 .map_err(worker_config_failure)?;
             Ok((local, worker_origin_path(xdg.as_deref(), home.as_deref())))
         })?;
         Ok(Self {
-            pane,
-            claude_session: None,
             local,
             origin_path,
             environment,
@@ -2607,6 +2628,30 @@ impl MemberConfiguration {
         apply_saved_worker_origin(&mut settings, self.origin_path.as_deref())?;
         Ok(settings)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn configured_native_codex_root() -> Option<PathBuf> {
+    let configuration = LocalWorkerConfiguration::load().ok()?;
+    let settings = configuration.resolve().ok()?;
+    native_codex_root(
+        &azami_worker::hook_receipts::socket_path().ok()?,
+        settings.server_url?.value.as_str(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn native_codex_root(receipt_socket: &Path, origin: &str) -> Option<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME");
+    let home = azami_config::user_home_from(|key| std::env::var_os(key));
+    let credentials =
+        azami_config::credential_directory(data.as_deref().map(Path::new), home.as_deref())?;
+    let target = CredentialTarget::new(origin, CredentialScope::Worker).ok()?;
+    Some(azami_worker::claude::native_codex_root(
+        receipt_socket,
+        &credentials,
+        target.origin().as_str(),
+    ))
 }
 
 #[cfg(unix)]
@@ -2775,7 +2820,18 @@ async fn observe_member_connection(
                 {
                     return Ok(Some(session));
                 }
-                return Ok(azami_worker::claude::native_codex_caller_session(pane).await);
+                let root = settings.server_url.as_ref().and_then(|origin| {
+                    native_codex_root(
+                        &azami_worker::hook_receipts::socket_path().ok()?,
+                        origin.value.as_str(),
+                    )
+                });
+                return match root {
+                    Some(root) => {
+                        Ok(azami_worker::claude::native_codex_caller_session(root, pane).await)
+                    }
+                    None => Ok(None),
+                };
             }
             #[cfg(feature = "bundled-herdr")]
             return host.member_binding_at(pane, expected.as_ref()).await;
@@ -3328,10 +3384,18 @@ async fn run_worker(
             ))]
             let local_host = azami_worker::claude::ClaudeHost::new(None);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let local_host = std::sync::Arc::new(local_host.with_window_pins(
-                receipt_socket.with_file_name("claude-windows"),
-                managed_plan.is_none() || std::env::var_os(managed_worker::CHILD_TOKEN).is_some(),
-            ));
+            let local_host = std::sync::Arc::new(
+                local_host
+                    .with_window_pins(
+                        receipt_socket.with_file_name("claude-windows"),
+                        managed_plan.is_none()
+                            || std::env::var_os(managed_worker::CHILD_TOKEN).is_some(),
+                    )
+                    .with_native_codex_root(native_codex_root(
+                        &receipt_socket,
+                        origin.value.as_str(),
+                    )),
+            );
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let host = Some(local_host.clone() as std::sync::Arc<dyn WorkerHost>);
             #[cfg(all(

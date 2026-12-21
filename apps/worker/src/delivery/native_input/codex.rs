@@ -988,6 +988,95 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn legacy_handoff_uses_the_dedicated_listener_when_both_have_the_thread() {
+        use super::super::{legacy_codex_queue, submit_legacy_codex};
+        use azami_plugin::claude_process::process_stamp;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let dedicated_path = directory.path().join("dedicated.sock");
+        let shared_path = directory.path().join("shared.sock");
+        let dedicated = tokio::net::UnixListener::bind(&dedicated_path).unwrap();
+        let shared = tokio::net::UnixListener::bind(&shared_path).unwrap();
+        let dedicated_log = directory.path().join("dedicated.log");
+        let shared_log = directory.path().join("shared.log");
+        let process_id = std::process::id();
+        let uid = nix::unistd::geteuid().as_raw();
+        let host = DedicatedCodexHost {
+            socket: NativeSocket {
+                path: dedicated_path,
+                process_id,
+                process_generation: process_stamp(process_id, uid).unwrap().0,
+                #[cfg(target_os = "macos")]
+                identity: identity(),
+            },
+            change_session: false,
+            observations: AtomicUsize::new(0),
+        };
+        let scenario = async {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let offer = Delivery {
+                action: DeliveryAction::HandOff.into(),
+                pane_id: "pane".into(),
+                expected_session_id: BINDING.into(),
+                ..Delivery::default()
+            };
+            let target = TargetId(offer.pane_id.clone());
+            let identity = host.native_sessions_at(&target).await.unwrap().remove(0);
+            let queue = legacy_codex_queue(&host, &offer, &identity, deadline, async |_, _| {
+                Ok(CodexQueue {
+                    executable: PathBuf::new(),
+                    socket: Some(shared_path.clone()),
+                    window: None,
+                })
+            })
+            .await
+            .unwrap();
+            assert_eq!(queue.window.as_ref(), Some(&host.socket));
+            let outcome = submit_legacy_codex(
+                &queue,
+                SESSION,
+                "delivery:dedicated",
+                Submission {
+                    target: &target,
+                    expected_session: &identity.binding,
+                    text: "Dedicated input",
+                    deadline,
+                },
+                || false,
+                async || Ok(()),
+            )
+            .await;
+            assert_eq!(outcome, SubmissionOutcome::Uncertain);
+            assert_eq!(
+                check_thread(&shared_path, SESSION, deadline).await,
+                Ok(true)
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                serve_codex_fixture(dedicated, dedicated_log.clone(), "legacy".into()),
+                serve_codex_fixture(shared, shared_log.clone(), "legacy".into()),
+                scenario,
+            );
+        })
+        .await
+        .unwrap();
+        let input_count = |path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter(|line| line.contains("thread/queue/add"))
+                .count()
+        };
+        assert_eq!(input_count(dedicated_log), 1);
+        assert_eq!(input_count(shared_log), 0);
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_codex_listener_fixture() {
@@ -1039,12 +1128,16 @@ mod tests {
                     "status": {"type": if case == "unloaded" || case.starts_with("shared-") { "notLoaded" } else { "active" }}
                 }}),
                 "thread/queue/add" => {
-                    assert_eq!(case, "shared-foreground");
                     assert_eq!(request["params"]["threadId"], SESSION);
-                    assert_eq!(
-                        request["params"]["clientUserMessageId"],
-                        "delivery:message:fixture"
-                    );
+                    if case == "legacy" {
+                        assert_eq!(request["params"]["input"][0]["text"], "Dedicated input");
+                    } else {
+                        assert_eq!(case, "shared-foreground");
+                        assert_eq!(
+                            request["params"]["clientUserMessageId"],
+                            "delivery:message:fixture"
+                        );
+                    }
                     json!({})
                 }
                 "thread/turns/list" => {

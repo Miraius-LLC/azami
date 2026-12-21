@@ -31,6 +31,7 @@ pub(super) struct PlainClaude {
     configs: Arc<Mutex<HashSet<PathBuf>>>,
     configured: Option<PathBuf>,
     home: Option<PathBuf>,
+    pub(super) codex_root: Option<PathBuf>,
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
     changed: Arc<Notify>,
 }
@@ -223,6 +224,7 @@ impl PlainClaude {
     async fn routes(&self) -> Result<HashMap<TargetId, Route>, HostUnavailable> {
         let learned = self.configs.clone();
         let configured = self.configured.clone();
+        let codex_root = self.codex_root.clone();
         tokio::task::spawn_blocking(move || {
             let mut configs = learned.lock().expect("Claude configuration paths").clone();
             configs.extend(configured);
@@ -268,7 +270,11 @@ impl PlainClaude {
                     }
                 }
             }
-            for codex in super::native_codex::routes().filter_map(codex_route) {
+            for codex in codex_root
+                .iter()
+                .flat_map(|root| super::native_codex::routes(root))
+                .filter_map(codex_route)
+            {
                 let target = codex.identity.target.clone();
                 if routes.insert(target.clone(), codex).is_some() {
                     ambiguous.insert(target);

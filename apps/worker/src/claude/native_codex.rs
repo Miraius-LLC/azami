@@ -14,6 +14,8 @@ use azami_plugin::{
     worker::{NativeSessionIdentity, NativeSocket},
 };
 
+use sha2::{Digest as _, Sha256};
+
 use super::terminal::TerminalWindow;
 
 const RECORD: &str = "launch.json";
@@ -27,12 +29,38 @@ fn private_directory(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o777 == 0o700)
 }
 
-pub(super) fn root() -> PathBuf {
-    Path::new("/tmp").join(format!("azami-codex-native-{}", uid()))
+pub(super) fn root(receipt: &Path, credentials: &Path, origin: &str) -> PathBuf {
+    let mut hash = Sha256::new();
+    for part in [
+        receipt.as_os_str(),
+        credentials.as_os_str(),
+        origin.as_ref(),
+    ] {
+        let bytes = part.as_encoded_bytes();
+        hash.update(bytes.len().to_le_bytes());
+        hash.update(bytes);
+    }
+    // Keep the address below the macOS Unix socket path limit.
+    let digest = hash.finalize();
+    let prefix = u64::from_be_bytes(digest[..8].try_into().expect("SHA-256 prefix"));
+    let suffix = u16::from_be_bytes(digest[8..10].try_into().expect("SHA-256 suffix"));
+    Path::new("/tmp").join(format!("azami-cn-{}-{prefix:016x}{suffix:04x}", uid()))
 }
 
-pub(super) fn prepare() -> io::Result<PathBuf> {
-    let root = root();
+pub(super) fn is_launch(directory: &Path) -> bool {
+    let prefix = format!("azami-cn-{}-", uid());
+    directory.parent().is_some_and(|parent| {
+        parent.parent() == Some(Path::new("/tmp"))
+            && parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(&prefix))
+                .is_some_and(|id| id.len() == 20 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            && private_directory(parent)
+    })
+}
+
+pub(super) fn prepare(root: PathBuf) -> io::Result<PathBuf> {
     match DirBuilder::new().mode(0o700).create(&root) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -46,7 +74,7 @@ pub(super) fn prepare() -> io::Result<PathBuf> {
 }
 
 pub(super) fn clean(directory: &Path) {
-    if directory.parent() == Some(root().as_path()) && private_directory(directory) {
+    if is_launch(directory) && private_directory(directory) {
         let _ = fs::remove_file(directory.join(RECORD));
     }
 }
@@ -62,7 +90,7 @@ struct Launch {
 }
 
 pub(super) fn publish(directory: &Path, server: u32, tui: u32) -> io::Result<()> {
-    if directory.parent() != Some(root().as_path()) || !private_directory(directory) {
+    if !is_launch(directory) || !private_directory(directory) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let guardian = std::process::id();
@@ -159,9 +187,8 @@ fn read(directory: &Path) -> Option<Route> {
     })
 }
 
-pub(super) fn routes() -> impl Iterator<Item = Route> {
-    let root = root();
-    private_directory(&root)
+pub(super) fn routes(root: &Path) -> impl Iterator<Item = Route> {
+    private_directory(root)
         .then(|| fs::read_dir(root).ok())
         .flatten()
         .into_iter()
@@ -170,24 +197,29 @@ pub(super) fn routes() -> impl Iterator<Item = Route> {
 }
 
 pub(super) fn at(directory: &Path) -> Option<Route> {
-    let root = root();
-    (directory.parent() == Some(root.as_path()) && private_directory(&root))
-        .then(|| read(directory))
-        .flatten()
+    is_launch(directory).then(|| read(directory)).flatten()
 }
 
-pub(super) fn caller(mut pid: u32) -> Option<Route> {
-    let candidates = routes().collect::<Vec<_>>();
+// The outer option identifies a dedicated launch. The inner option requires
+// that launch to belong to this scope and still match the process evidence.
+pub(super) fn caller(root: Option<&Path>, mut pid: u32) -> Option<Option<Route>> {
     for _ in 0..12 {
-        if candidates
-            .iter()
-            .any(|route| route.server == pid || route.tui == pid)
+        let parent = parent_process(pid)?;
+        let args = process_arguments(parent)?;
+        if args
+            .get(1)
+            .is_some_and(|arg| arg == "--azami-codex-guardian")
         {
-            return candidates
-                .into_iter()
-                .find(|route| route.server == pid || route.tui == pid);
+            let directory = Path::new(args.get(2)?);
+            if is_launch(directory) {
+                return Some(
+                    root.filter(|root| directory.parent() == Some(*root))
+                        .and_then(|_| read(directory))
+                        .filter(|route| route.server == pid || route.tui == pid),
+                );
+            }
         }
-        pid = parent_process(pid)?;
+        pid = parent;
     }
     None
 }
