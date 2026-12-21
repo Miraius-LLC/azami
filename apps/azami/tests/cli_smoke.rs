@@ -9396,35 +9396,35 @@ mod worker_connection {
             assert!(String::from_utf8_lossy(&conflict.stderr).contains("ledger_command_conflict"));
             let denied_replay = invoke_seated("review-pane", add_args).await.unwrap();
             assert!(!denied_replay.status.success() && denied_replay.stdout.is_empty());
+        }
 
-            // Formation notices reserve their offers in the background. Read
-            // them before taking the replay baseline, so the full Ledger can
-            // still be compared without allowing unrelated writes to race it.
-            let mut remaining = std::collections::BTreeSet::from([
-                "work-a-pane",
-                "work-b-pane",
-                "work-c-pane",
-                "work-d-pane",
-            ]);
-            while !remaining.is_empty() {
-                // The Worker receives one Message offer per recovery scan.
-                let notice = timeout(Duration::from_secs(2), offers.receive())
-                    .await
-                    .expect("the next formation notice offer should be reserved before replay")
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(
-                    notice.purpose.as_known(),
-                    Some(azami_client::DeliveryPurpose::TeamMessage)
-                );
-                assert!(
-                    notice
-                        .delivery_id
-                        .starts_with("delivery:message:formation-notice:"),
-                    "{notice:?}"
-                );
-                assert!(remaining.remove(notice.pane_id.as_str()), "{notice:?}");
-            }
+        // Formation notices reserve their offers in the background. Read
+        // them before taking the replay baseline, so the full Ledger can
+        // still be compared without allowing unrelated writes to race it.
+        let mut remaining = std::collections::BTreeSet::from([
+            "work-a-pane",
+            "work-b-pane",
+            "work-c-pane",
+            "work-d-pane",
+        ]);
+        while !remaining.is_empty() {
+            // The Worker receives one Message offer per recovery scan.
+            let notice = timeout(Duration::from_secs(2), offers.receive())
+                .await
+                .expect("the next formation notice offer should be reserved before replay")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                notice.purpose.as_known(),
+                Some(azami_client::DeliveryPurpose::TeamMessage)
+            );
+            assert!(
+                notice
+                    .delivery_id
+                    .starts_with("delivery:message:formation-notice:"),
+                "{notice:?}"
+            );
+            assert!(remaining.remove(notice.pane_id.as_str()), "{notice:?}");
         }
         for field in [
             "open_tasks",
