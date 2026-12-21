@@ -444,7 +444,11 @@ impl RunRejection {
         };
         Some(Self {
             code,
-            actor_required: code == "run_actor_required" && error.message.as_deref() == Some(code),
+            actor_required: code == "run_actor_required"
+                && matches!(
+                    error.message.as_deref(),
+                    Some("run_actor_required" | "Formation read is not authorized")
+                ),
             exit_code,
             recovery,
             abandon_after_unix_ms: if code == Self::INPUT_LEASE_ACTIVE {
