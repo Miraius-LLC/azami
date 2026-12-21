@@ -4208,12 +4208,12 @@ mod tests {
             for (language, expected, replaced) in [
                 (
                     Language::English,
-                    "Report recorded (automatic input unconfirmed).",
+                    "Report recorded (automatic input unconfirmed). Do not resend or enter the Task again.",
                     "input outcome unknown",
                 ),
                 (
                     Language::Japanese,
-                    "Report あり（自動入力は未確認）。",
+                    "Report あり（自動入力は未確認）。再送や手動での再入力はしないでください。",
                     "入力結果が不明",
                 ),
             ] {

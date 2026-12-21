@@ -628,39 +628,118 @@ mod tests {
 
     #[test]
     fn report_display_evidence_follows_the_assignment_generation() {
-        let (mut run, original) = fixture();
-        let task = TaskId("task".into());
-        let member = MemberId("lead".into());
-        let destination = run.seat_binding(&member).unwrap().clone();
-        let report = |id: &str| RunTransition::RecordReport {
-            task: task.clone(),
-            report: Report {
-                id: ReportId(id.into()),
-                kind: ReportKind::Progress,
-                by: member.clone(),
-            },
+        let id = RunId("recovery".into());
+        let event = |transition| RunEvent {
+            run: id.clone(),
+            transition,
         };
-        apply(&mut run, report("original-progress")).unwrap();
-        assert!(run.delivery_has_current_assignment_report(&original));
-
-        // The original Member returns after a handover. Their previous Report
-        // still belongs to the earlier generation.
-        let state = run.tasks.get_mut(&task).unwrap();
-        state.reassign(&MemberId("successor".into()));
-        state.reassign(&member);
-        let returned = DeliveryId("delivery:returned".into());
-        apply(
-            &mut run,
-            RunTransition::RegisterDelivery {
-                delivery: returned.clone(),
+        let lead = MemberId("lead".into());
+        let first = MemberId("first".into());
+        let role = RoleId("worker".into());
+        let task = TaskId("task".into());
+        let original = DeliveryId("delivery:original".into());
+        let binding = |pane: &str| SeatBinding {
+            window_id: None,
+            node_id: "node".into(),
+            pane_id: pane.into(),
+            session_id: pane.into(),
+        };
+        let register = |delivery: &DeliveryId, destination| {
+            event(RunTransition::RegisterDelivery {
+                delivery: delivery.clone(),
                 task: task.clone(),
                 destination,
-            },
-        )
-        .unwrap();
-        assert_eq!(run.task(&task).unwrap().reports().len(), 1);
-        assert!(!run.delivery_has_current_assignment_report(&returned));
-        apply(&mut run, report("new-progress")).unwrap();
+            })
+        };
+        let report = |id: &str, by| {
+            event(RunTransition::RecordReport {
+                task: task.clone(),
+                report: Report {
+                    id: ReportId(id.into()),
+                    kind: ReportKind::Progress,
+                    by,
+                },
+            })
+        };
+        let mut events = vec![
+            event(RunTransition::StartWithSeating {
+                start: Box::new(RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'worker'\n",
+                    )
+                    .unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "test".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                }),
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: 2,
+                name: None,
+            }),
+            event(RunTransition::ChangeSeat(SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: lead.clone(),
+                binding: binding("lead"),
+            })),
+            event(RunTransition::ChangeSeat(SeatingChange::Add {
+                role: role.clone(),
+                member: first.clone(),
+                binding: binding("original-pane"),
+            })),
+            event(RunTransition::IssueTask {
+                by: lead.clone(),
+                task: Task {
+                    id: task.clone(),
+                    member: first.clone(),
+                    summary: "work".into(),
+                    touching: vec![],
+                    acceptance: vec!["done".into()],
+                },
+            }),
+            register(&original, binding("original-pane")),
+            report("original-progress", first.clone()),
+        ];
+        assert!(
+            Run::replay(&events)
+                .unwrap()
+                .delivery_has_current_assignment_report(&original)
+        );
+
+        let mut outgoing = first;
+        for (member, pane) in [("successor", "other-pane"), ("returning", "original-pane")] {
+            let successor = MemberId(member.into());
+            let destination = binding(pane);
+            let delivery = DeliveryId(format!("delivery:{member}"));
+            events.extend([
+                event(RunTransition::SeatingPlanApplied { entries: 2 }),
+                event(RunTransition::ChangeSeat(SeatingChange::Transfer {
+                    role: role.clone(),
+                    outgoing,
+                    successor: successor.clone(),
+                    binding: destination.clone(),
+                    tasks: vec![],
+                })),
+                event(RunTransition::SeatingHandover {
+                    task: task.clone(),
+                    successor: successor.clone(),
+                    by: Some(lead.clone()),
+                }),
+                register(&delivery, destination),
+            ]);
+            let run = Run::replay(&events).unwrap();
+            let assignment = run.task(&task).unwrap();
+            assert_eq!(assignment.task().member, successor);
+            assert_eq!(assignment.reports().len(), 1);
+            assert!(!run.delivery_has_current_assignment_report(&delivery));
+            outgoing = successor;
+        }
+
+        let returned = DeliveryId("delivery:returning".into());
+        events.push(report("new-progress", outgoing));
+        let run = Run::replay(&events).unwrap();
         assert!(run.delivery_has_current_assignment_report(&returned));
         assert!(!run.delivery_has_current_assignment_report(&original));
     }
