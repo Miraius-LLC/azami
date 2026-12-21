@@ -1430,7 +1430,7 @@ mod tests {
     #[ignore = "requires a dedicated disposable PostgreSQL fixture"]
     async fn postgres_direct_delivery_upgrades_0015_without_rewriting_events() {
         let database = crate::PostgresDatabase::create().await.unwrap();
-        let url = database.url().to_owned();
+        let url = database.url();
         let options: PgConnectOptions = url.parse().unwrap();
         let setup = super::connect(url).await.unwrap();
         let previous = Migrator {
