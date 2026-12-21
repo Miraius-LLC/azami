@@ -3905,6 +3905,257 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     assert!(offered.message.body.ends_with(body));
 }
 
+#[tokio::test]
+async fn expired_direct_bodies_notify_the_connected_sender_once() {
+    expiry_notifies_connected_sender("sqlite://:memory:").await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_expired_direct_bodies_notify_the_connected_sender_once() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    expiry_notifies_connected_sender(database.url()).await;
+}
+
+async fn expiry_notifies_connected_sender(url: &str) {
+    use azami_application::RunCommand;
+    use azami_formation::{ReportId, ReportKind, Task, TaskId, message::MessageRoute};
+    use azami_storage::messages::MessageScope;
+    use futures_util::FutureExt as _;
+
+    let fixture = Fixture::with_database(url).await;
+    let transport = &fixture.transport;
+    let storage = &transport.storage;
+    let team = RunId("expiry".into());
+    let seat = |pane: &str| SeatBinding {
+        node_id: "node".into(),
+        pane_id: pane.into(),
+        session_id: pane.into(),
+        window_id: None,
+    };
+    let lead = seat("lead");
+    let author = seat("author");
+    let member = MemberId("author".into());
+    transport.lifecycle.start_with_seating(
+        &SeatingCommand {
+            run: &team,
+            command_id: "start-expiry",
+            occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: "owner".into() },
+        },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'author'\n",
+                ).unwrap(),
+                definition_digest: "expiry".into(),
+                azami_version: "test".into(),
+                policy_version: "1".into(),
+                enrolled_create: None,
+            },
+            operator_id: "owner".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: [&lead, &author].into_iter().map(|binding| SeatingChange::Add {
+                role: RoleId(binding.pane_id.clone()),
+                member: MemberId(binding.pane_id.clone()),
+                binding: binding.clone(),
+            }).collect(),
+        },
+        |_| true,
+    ).await.unwrap();
+    let task = TaskId("task:expiry-task".into());
+    let principal = |seat: &SeatBinding| RunPrincipal::Member {
+        run: team.clone(),
+        member: MemberId(seat.pane_id.clone()),
+        role: RoleId(seat.pane_id.clone()),
+        binding: seat.clone(),
+        placement_event: None,
+    };
+    transport
+        .lifecycle
+        .create_task(
+            &RunCommand {
+                run: &team,
+                command_id: "expiry-task",
+                occurred_at: 2,
+            },
+            &principal(&lead),
+            Task {
+                id: task.clone(),
+                member: member.clone(),
+                summary: "Report".into(),
+                touching: vec![],
+                acceptance: vec!["Write a report".into()],
+            },
+        )
+        .await
+        .unwrap();
+    let generation = "expiry";
+    transport.connections.connect(
+        "node",
+        generation,
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let mut subscription = transport.connections.subscribe("node", generation).unwrap();
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                sequence: 1,
+                connection_generation: generation.into(),
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: author.pane_id.clone(),
+                            window_id: Some("author-window".into()),
+                            session: ObservedSession {
+                                session_id: author.session_id.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let now = storage
+        .waiting_direct_messages_for_window("node", None, None)
+        .await
+        .unwrap()
+        .as_of_ms;
+    let report = transport
+        .lifecycle
+        .report_with_body(
+            &RunCommand {
+                run: &team,
+                command_id: "expiry-report",
+                occurred_at: now - 31 * 24 * 60 * 60 * 1_000,
+            },
+            &principal(&author),
+            &task,
+            ReportId("report:expiry-report".into()),
+            ReportKind::Progress,
+            "Report body to erase",
+        )
+        .await
+        .unwrap();
+    let scope = MessageScope {
+        team: &team,
+        member: &member,
+        binding: &author,
+        credential: (&fixture.origin, &digest("directory-worker")),
+        confirm_live: &|_| Ok(()),
+    };
+    let body = b"Message body to erase";
+    let prepared = storage
+        .prepare_message(
+            scope,
+            MessageRoute::OwnCoordinator,
+            Sha256::digest(body).into(),
+        )
+        .await
+        .unwrap();
+    let written = storage
+        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+        .await
+        .unwrap();
+    let delivery = format!("delivery:{}", written.receipt.id);
+    azami_storage::test_fixtures::expire_fixture_message(storage, &delivery)
+        .await
+        .unwrap();
+
+    let wake = |senders: Vec<azami_formation::message::MessageEndpoint>| {
+        for sender in senders {
+            assert_eq!(sender.member, member);
+            transport.wake_direct(sender);
+        }
+    };
+    assert_eq!(
+        storage
+            .purge_expired_report_bodies_dispatching(wake)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(storage.sweep_messages_dispatching(wake).await.unwrap().1, 1);
+    let mut expected = std::collections::HashSet::from([
+        format!("non-delivery:{delivery}"),
+        "non-delivery:delivery:report:expiry-report".to_owned(),
+    ]);
+    for _ in 0..2 {
+        let offer = next(&mut subscription).await;
+        assert!(
+            expected.remove(&offer.delivery_id),
+            "unexpected offer {}",
+            offer.delivery_id
+        );
+        assert_eq!(offer.member_id, member.0);
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
+        assert!(offer.message.body.contains("expired"));
+        assert!(!offer.message.body.contains("body to erase"));
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id,
+                    connection_generation: generation.into(),
+                    window_id: offer.window_id,
+                    direct_offer_reference: offer.direct_offer_reference,
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    assert!(
+        storage
+            .read_report_bodies(&team, &report.sequences)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        storage
+            .purge_expired_report_bodies_dispatching(|s| assert!(s.is_empty()))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        storage
+            .sweep_messages_dispatching(|s| assert!(s.is_empty()))
+            .await
+            .unwrap()
+            .1,
+        0
+    );
+    transport.push_direct_node("node", None).await;
+    assert!(subscription.next().now_or_never().is_none());
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReturningWindow {
     Unique,

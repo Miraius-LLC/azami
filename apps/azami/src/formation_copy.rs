@@ -114,6 +114,7 @@ pub(super) fn delivery_reason(issue: DeliveryIssue) -> &'static str {
         DeliveryIssue::Checking => "formation-delivery-reason-checking",
         DeliveryIssue::CodexAwaitingPickup => "formation-delivery-reason-codex-awaiting-pickup",
         DeliveryIssue::CodexHoldExpired => "formation-delivery-reason-codex-hold-expired",
+        DeliveryIssue::BodyExpired => "formation-delivery-reason-body-expired",
         DeliveryIssue::LegacyTimeout => "formation-delivery-reason-legacy-timeout",
         DeliveryIssue::WaitingForWindow => "formation-delivery-reason-waiting-for-window",
         DeliveryIssue::TooLarge => "formation-delivery-reason-size",
@@ -134,6 +135,7 @@ pub(super) fn delivery_action(issue: Option<DeliveryIssue>, unknown: bool) -> &'
         (Some(DeliveryIssue::CodexHoldExpired), false) => {
             "formation-delivery-action-message-status"
         }
+        (Some(DeliveryIssue::BodyExpired), false) => "formation-delivery-action-expired",
         (Some(DeliveryIssue::TooLarge), false) => "formation-delivery-action-shorter",
         _ => "formation-delivery-action-window",
     }
@@ -177,7 +179,10 @@ fn delivery_notice(tag: &str, notice: &DirectDeliveryNotice) -> Option<String> {
         "cli-message-delivery-handed-off"
     } else if unknown {
         "cli-message-delivery-unknown"
-    } else if matches!(issue, Some(DeliveryIssue::CodexHoldExpired)) {
+    } else if matches!(
+        issue,
+        Some(DeliveryIssue::CodexHoldExpired | DeliveryIssue::BodyExpired)
+    ) {
         "cli-message-notice-short-expired"
     } else {
         "cli-message-delivery-waiting"
@@ -328,6 +333,22 @@ mod tests {
             let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
             assert!(rendered.contains("azami message list --sent"), "{rendered}");
         }
+        notice.issue = Some(DeliveryIssue::BodyExpired);
+        notice.input_unknown = false;
+        for (locale, status, reason, action) in [
+            ("en", "Expired", "body expired", "contact them again"),
+            ("ja", "期限切れ", "本文の期限が切れました", "改めて連絡"),
+        ] {
+            let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+            for value in [status, reason, action] {
+                assert!(rendered.contains(value), "{rendered}");
+            }
+        }
+        notice.input_unknown = true;
+        let unknown_expiry = for_server("en", FormationNoticeCopy::NonDelivery(&notice)).unwrap();
+        assert!(
+            unknown_expiry.contains("body expired") && unknown_expiry.contains("Ask the recipient")
+        );
         notice.issue = Some(DeliveryIssue::CodexAwaitingPickup);
         for (locale, reason, action) in [
             (

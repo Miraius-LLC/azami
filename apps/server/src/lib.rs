@@ -404,10 +404,15 @@ async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
     }
 }
 
-async fn purge_expired_reports(storage: &Storage) -> ! {
+async fn purge_expired_reports(storage: &Storage, workers: &workers::WorkerTransport) -> ! {
     loop {
         tokio::time::sleep(REPORT_PURGE_INTERVAL).await;
-        match timeout(REPORT_PURGE_BUDGET, storage.purge_expired_report_bodies()).await {
+        let purge = storage.purge_expired_report_bodies_dispatching(|senders| {
+            for sender in senders {
+                workers.wake_direct(sender);
+            }
+        });
+        match timeout(REPORT_PURGE_BUDGET, purge).await {
             Ok(Ok(0)) => {}
             Ok(Ok(deleted)) => tracing::debug!(deleted, "Expired report bodies deleted"),
             Ok(Err(error)) => tracing::warn!(%error, "Could not delete expired report bodies"),
@@ -912,7 +917,7 @@ async fn serve_inner(
         let renew_reader = renew_ledger_reader(&reader);
         tokio::pin!(api_server, renew_reader);
         let (signal_result, renewal_stopped) = {
-            let purge_reports = purge_expired_reports(&storage);
+            let purge_reports = purge_expired_reports(&storage, &workers);
             let sweep_messages = sweep_expired_messages(&storage, &workers);
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
