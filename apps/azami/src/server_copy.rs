@@ -52,6 +52,7 @@ pub(super) fn window_task_notice(
     tag: Option<&str>,
     team: &azami_server::formation::RunId,
     member: &azami_server::formation::MemberId,
+    task_count: usize,
     tasks: &[&azami_server::formation::TaskId],
 ) -> Option<String> {
     const KEY: &str = "formation-notice-member-window-missing";
@@ -61,8 +62,8 @@ pub(super) fn window_task_notice(
         azami_cli::quote_shell_word(&team.0),
         azami_cli::quote_shell_word(&member.0),
     );
-    let count = tasks.len().to_string();
-    let remaining = tasks.len().saturating_sub(5);
+    let count = task_count.to_string();
+    let remaining = task_count.saturating_sub(5);
     let listed = tasks
         .iter()
         .take(5)

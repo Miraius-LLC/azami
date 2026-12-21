@@ -41,53 +41,6 @@ const WRITE_HELP: &str = "azami message write --help";
 #[cfg(any(test, unix))]
 const READ_HELP: &str = "azami message read --help";
 
-pub(super) fn window_task_notice(
-    tag: Option<&str>,
-    team: &azami_formation::RunId,
-    member: &azami_formation::MemberId,
-    task_count: usize,
-    tasks: &[&azami_formation::TaskId],
-) -> Option<String> {
-    use azami_i18n::MessageValue;
-
-    const KEY: &str = "formation-notice-member-window-missing";
-    let language = tag.and_then(Language::from_locale).unwrap_or_default();
-    let command = format!(
-        "azami member rebind --team {} {}",
-        azami_cli::quote_shell_word(&team.0),
-        azami_cli::quote_shell_word(&member.0),
-    );
-    let count = task_count.to_string();
-    let remaining = task_count.saturating_sub(5);
-    let listed = tasks
-        .iter()
-        .take(5)
-        .map(|task| task.0.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let more = if remaining == 0 {
-        String::new()
-    } else {
-        azami_cli::team_messages::render(
-            language,
-            "formation-notice-member-window-missing-more",
-            &[("remaining", MessageValue::Text(&remaining.to_string()))],
-        )
-    };
-    let body = azami_cli::team_messages::render(
-        language,
-        KEY,
-        &[
-            ("member", MessageValue::Text(&member.0)),
-            ("count", MessageValue::Text(&count)),
-            ("tasks", MessageValue::Text(&listed)),
-            ("more", MessageValue::Text(&more)),
-            ("command", MessageValue::Text(&command)),
-        ],
-    );
-    (body != KEY).then_some(body)
-}
-
 pub(super) async fn run(
     command: MessageCommand,
     json: bool,

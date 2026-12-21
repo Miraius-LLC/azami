@@ -229,6 +229,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     }
 
     let pane = |target: &str, role: &str| PaneObservation {
+        workspace_id: None,
         target: TargetId(target.into()),
         window_id: Some(format!("{role}-window")),
         label: None,
