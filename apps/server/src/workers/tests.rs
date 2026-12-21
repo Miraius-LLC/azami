@@ -54,8 +54,7 @@ async fn direct_offer_expiry_uses_db_remaining_time_and_a_full_attempt() {
     let placement =
         || connections.direct_offer_placement("node", "generation", delivery_id, "window", None);
     let budget = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get());
-    assert!(budget > connections.lease_timeout);
-    let cutoff = sampled_at + Duration::from_millis(10) + budget;
+    let cutoff = sampled_at + Duration::from_millis(10) + connections.lease_timeout + budget;
     connections.codex_waits("node", "generation", cutoff);
     assert!(placement().unwrap().is_some());
     connections.codex_waits("node", "generation", cutoff + Duration::from_millis(1));

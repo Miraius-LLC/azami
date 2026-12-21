@@ -834,14 +834,15 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 "expiry must neither withdraw the in-progress history check nor offer new input"
             );
         }
-        fixture
-            .transport
-            .maintain_direct_offers_at(
-                "node",
-                "codex-after-input",
-                body_time(deadline, as_of) + Duration::from_secs(7),
-            )
-            .await;
+        // The first heartbeat after expiry can arrive near the end of a lease.
+        let lease = fixture.transport.connections.lease_timeout;
+        let first_heartbeat = body_time(deadline, as_of) + lease - Duration::from_secs(1);
+        for tick in [first_heartbeat, first_heartbeat + Duration::from_secs(29)] {
+            fixture
+                .transport
+                .maintain_direct_offers_at("node", "codex-after-input", tick)
+                .await;
+        }
         fixture
             .rpc(
                 "DirectDeliveryService/ReportDirectDeliveryOutcome",
@@ -1037,7 +1038,8 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap();
         let elapsed_at_body_deadline = body_time(deadline, as_of);
         let lease = fixture.transport.connections.lease_timeout;
-        let after_cutoff = elapsed_at_body_deadline + lease + Duration::from_secs(1);
+        let budget = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get());
+        let after_cutoff = elapsed_at_body_deadline + lease + budget + Duration::from_secs(1);
         let placement = || {
             fixture.transport.connections.direct_offer_placement(
                 "node",

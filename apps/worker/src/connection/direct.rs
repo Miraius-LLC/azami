@@ -267,16 +267,19 @@ async fn report_attempt(
                 .queue_reported
                 .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            worker
-                .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+            return report_continuing_offer(
+                worker,
+                ReportDirectDeliveryOutcomeRequest {
                     delivery_id: offer.delivery_id,
                     outcome: DirectDeliveryOutcome::CodexAwaitingPickup.into(),
                     route: route.into(),
                     window_id: offer.window_id,
                     direct_offer_reference: offer.direct_offer_reference,
                     ..Default::default()
-                })
-                .await?;
+                },
+                AttemptOutcome::CodexRetryUnconfirmed,
+            )
+            .await;
         }
         // Keep the offer open for read-only reconciliation or the original Receipt.
         return Ok(AttemptOutcome::CodexRetryUnconfirmed);
@@ -359,19 +362,26 @@ async fn report_attempt(
     {
         report.reconciliation_pending = Some(false);
         *end_report.lock().unwrap() = report;
+    } else if reconciliation_pending == Some(true) {
+        return report_continuing_offer(worker, report, disposition).await;
     } else {
-        match worker.report_direct_delivery_outcome(report).await {
-            Err(error)
-                if reconciliation_pending == Some(true)
-                    && error.code() == "direct_delivery_offer_unavailable" =>
-            {
-                // The Server no longer tracks this read-only offer.
-                return Ok(AttemptOutcome::Complete);
-            }
-            result => result?,
-        }
+        worker.report_direct_delivery_outcome(report).await?;
     }
     Ok(disposition)
+}
+
+async fn report_continuing_offer(
+    worker: &ConnectedWorker,
+    report: ReportDirectDeliveryOutcomeRequest,
+    disposition: AttemptOutcome,
+) -> Result<AttemptOutcome, ClientError> {
+    match worker.report_direct_delivery_outcome(report).await {
+        // The Server no longer tracks this offer. Keep the subscription open.
+        Err(error) if error.code() == "direct_delivery_offer_unavailable" => {
+            Ok(AttemptOutcome::Complete)
+        }
+        result => result.map(|()| disposition),
+    }
 }
 
 fn unconfirmed_end(offer: &Delivery) -> ReportDirectDeliveryOutcomeRequest {
@@ -2470,6 +2480,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_expired_reconciliation_leaves_other_delivery_work_running() {
+        for queue_found in [false, true] {
+            assert_expired_reconciliation_keeps_other_work_running(queue_found).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn assert_expired_reconciliation_keeps_other_work_running(queue_found: bool) {
         use crate::delivery::tests::{
             FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
         };
@@ -2479,7 +2496,10 @@ mod tests {
         let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
             .iter()
             .copied()
-            .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.codex-awaiting-pickup",
+            ])
             .collect();
         let accepted = (RPC, "200 OK", "application/proto", Vec::new());
         let (worker, server) = connect_fixture_worker_with_capabilities(
@@ -2502,6 +2522,7 @@ mod tests {
             let other_started = other_started.clone();
             let finish_other = finish_other.clone();
             async move {
+                let mut route = DirectDeliveryRoute::SessionQueue;
                 let outcome = if offer.pane_id == "other-pane" {
                     other_started.notify_one();
                     finish_other.notified().await;
@@ -2511,16 +2532,14 @@ mod tests {
                     if retrying {
                         assert!(offer.message.body.is_empty());
                     }
-                    Err(DirectFailure::CodexEndpointUnavailable)
+                    if retrying && queue_found {
+                        route = DirectDeliveryRoute::CodexQueued;
+                        Err(DirectFailure::CodexAwaitingPickup)
+                    } else {
+                        Err(DirectFailure::CodexEndpointUnavailable)
+                    }
                 };
-                report_attempt(
-                    &worker,
-                    offer,
-                    retrying,
-                    &tracking,
-                    (DirectDeliveryRoute::SessionQueue, outcome),
-                )
-                .await
+                report_attempt(&worker, offer, retrying, &tracking, (route, outcome)).await
             }
         };
         for (id, pane) in [("expired", "pane"), ("other", "other-pane")] {
@@ -2572,8 +2591,12 @@ mod tests {
                 ),
                 (
                     "expired".into(),
-                    Some(true),
-                    Some(DirectDeliveryOutcome::InputUnknown)
+                    (!queue_found).then_some(true),
+                    Some(if queue_found {
+                        DirectDeliveryOutcome::CodexAwaitingPickup
+                    } else {
+                        DirectDeliveryOutcome::InputUnknown
+                    })
                 ),
                 (
                     "expired".into(),

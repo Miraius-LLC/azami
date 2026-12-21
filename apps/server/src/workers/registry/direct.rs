@@ -553,8 +553,8 @@ impl WorkerConnections {
         generation: &str,
         now: Instant,
     ) -> HashMap<String, (String, String, String)> {
-        // A short connection lease must still allow one reconciliation attempt.
-        let grace = self.lease_timeout.max(Duration::from_millis(
+        // A heartbeat can start a reconciliation near the end of a lease.
+        let grace = self.lease_timeout.saturating_add(Duration::from_millis(
             azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get(),
         ));
         current(&mut self.nodes(), node, generation)
