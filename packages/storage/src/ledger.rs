@@ -2423,7 +2423,9 @@ impl Storage {
                 return Ok((after, candidates));
             }
 
-            const RUNS: &str = "SELECT DISTINCT changed.run_id
+            const RUNS: &str = "SELECT changed.run_id,
+                    (SELECT MAX(latest.sequence) FROM azami_ledger_events AS latest
+                     WHERE latest.run_id = changed.run_id)
                 FROM azami_ledger_events AS changed
                 WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
                 AND changed.sequence > $4
@@ -2431,13 +2433,14 @@ impl Storage {
                     SELECT 1 FROM azami_ledger_events AS ended
                     WHERE ended.run_id = changed.run_id AND ended.event_type = $5
                 )
+                GROUP BY changed.run_id
                 ORDER BY changed.run_id";
             let registered = GatedEventKind::DeliveryRegistered.name();
             let reserved = GatedEventKind::DeliveryFencedOfferReserved.name();
             let ended = GatedEventKind::RunEnded.name();
             let runs = match transaction.connection() {
                 LedgerConnection::Sqlite(conn) => {
-                    sqlx::query_scalar::<_, String>(RUNS)
+                    sqlx::query_as::<_, (String, i64)>(RUNS)
                         .bind(node)
                         .bind(registered)
                         .bind(reserved)
@@ -2447,7 +2450,7 @@ impl Storage {
                         .await
                 }
                 LedgerConnection::Postgres(conn) => {
-                    sqlx::query_scalar::<_, String>(RUNS)
+                    sqlx::query_as::<_, (String, i64)>(RUNS)
                         .bind(node)
                         .bind(registered)
                         .bind(reserved)
@@ -2458,20 +2461,22 @@ impl Storage {
                 }
             }
             .map_err(|_| LedgerError::Read)?;
-            for run in runs.into_iter().map(RunId) {
-                let Some((projection, history, sequences)) =
-                    scan_delivery_history(transaction.connection(), &run, through, skipped).await?
-                else { continue };
+            for (run, last_sequence) in runs {
+                let run = RunId(run);
+                // A Team already cached at this snapshot boundary needs no SQL.
+                let history = self.writer_histories
+                    .snapshot(&mut transaction.0, &run, Some(last_sequence))
+                    .await
+                    .and_then(|history| history.ok_or(LedgerError::InvalidEvent));
+                let Some(history) = delivery_scan_result(history, &run, skipped)? else { continue };
+                let projection = history.projection()?;
                 let mut seen = std::collections::HashSet::new();
                 candidates.extend(
                     history
-                        .iter()
-                        .zip(sequences)
-                        .filter_map(|(event, sequence)| {
-                            if sequence <= after {
-                                return None;
-                            }
-                            let delivery = match &event.transition {
+                        .events()
+                        .after(after)
+                        .filter_map(|row| {
+                            let delivery = match &row.entry.event.transition {
                                 RunTransition::RegisterDelivery { delivery, .. }
                                 | RunTransition::RegisterDeliverySuccessor { delivery, .. }
                                 | RunTransition::RegisterReboundDelivery { delivery, .. }
@@ -5608,17 +5613,21 @@ async fn scan_delivery_history(
     team: &RunId,
     through: i64,
     skipped: &mut HashSet<RunId>,
-) -> Result<Option<(Run, Vec<RunEvent>, Vec<i64>)>, LedgerError> {
+) -> Result<Option<Run>, LedgerError> {
     let history = read_run_events_through(connection, team, through)
         .await
         .and_then(|rows| {
-            let (events, sequences): (Vec<_>, Vec<_>) = rows
-                .into_iter()
-                .map(|row| (row.entry.event, row.sequence))
-                .unzip();
-            let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            Ok((projection, events, sequences))
+            let events: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
+            Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)
         });
+    delivery_scan_result(history, team, skipped)
+}
+
+fn delivery_scan_result<T>(
+    history: Result<T, LedgerError>,
+    team: &RunId,
+    skipped: &mut HashSet<RunId>,
+) -> Result<Option<T>, LedgerError> {
     match history {
         Ok(history) => Ok(Some(history)),
         Err(error @ (LedgerError::UnsupportedSchemaVersion(_) | LedgerError::InvalidEvent)) => {
@@ -5642,9 +5651,7 @@ async fn restore_delivery_scan_team<'a>(
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
             let projection =
-                scan_delivery_history(transaction.connection(), run, i64::MAX, skipped)
-                    .await?
-                    .map(|(projection, _, _)| projection);
+                scan_delivery_history(transaction.connection(), run, i64::MAX, skipped).await?;
             entry.insert(projection)
         }
     };
@@ -7174,17 +7181,27 @@ async fn worker_delivery_fence_contract(url: &str) {
         .await
         .unwrap();
     let reoffer_id = DeliveryId("delivery:worker-fence-reoffer".into());
-    let (_, candidates) = storage
-        .pending_delivery_reoffers(&binding.node_id, "replacement", 0, &mut HashSet::new())
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&run).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+    let mut skipped = HashSet::new();
+    let (scan, reads, rows) = member_discovery_tests::counted_rows(
+        storage.pending_delivery_reoffers(&binding.node_id, "replacement", 0, &mut skipped),
+    )
+    .await;
+    let (watermark, candidates) = scan.unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!((reads, rows), (0, 0), "an exact cached Team needs no read");
+    let (same_watermark, subsequent) = storage
+        .pending_delivery_reoffers(&binding.node_id, "replacement", watermark, &mut skipped)
         .await
         .unwrap();
+    assert_eq!(same_watermark, watermark);
+    assert!(subsequent.is_empty());
     let candidate = candidates
         .iter()
         .find(|offer| offer.delivery == reoffer_id)
         .unwrap();
-    let mut warm = storage.begin_ledger_write().await.unwrap();
-    warm.0.current_writer_history(&run).await.unwrap();
-    warm.finish(Ok(())).await.unwrap();
     let before_reoffer = storage.read_run_events(&run).await.unwrap();
     assert_eq!(
         storage
