@@ -1923,6 +1923,7 @@ fn waiting_statement(postgres: bool) -> String {
                 CASE WHEN d.kind = 'non_delivery' THEN substr(d.delivery_id, $6) END"
     };
     let direct_waiting = direct_waiting_after_legacy_expiry(postgres, "original");
+    let retention_ms = crate::ledger::report_content::REPORT_RETENTION_MS;
     format!(
                 "SELECT d.delivery_id, d.team_id, d.member_id, s.pane_id, s.window_id, s.placement_event_id, d.kind,
                         COALESCE(m.command_id, '') AS command_id,
@@ -1953,7 +1954,10 @@ fn waiting_statement(postgres: bool) -> String {
                             AS original_delivered,
                         (d.kind = 'message' AND COALESCE(d.reason = $7, FALSE)) AS require_loaded_codex,
                         (d.kind = 'message' AND d.input_unknown = 2 AND COALESCE(d.reason = $7, FALSE)) AS waiting_for_codex_load,
-                        m.expires_ms
+                        CASE WHEN d.event_sequence IS NOT NULL THEN e.occurred_at + {retention_ms}
+                             WHEN d.kind = 'non_delivery' AND original.reason = $7
+                                 THEN m.expires_ms + {retention_ms}
+                             ELSE m.expires_ms END AS expires_ms
                  FROM azami_delivery_seats s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
                  LEFT JOIN {original}

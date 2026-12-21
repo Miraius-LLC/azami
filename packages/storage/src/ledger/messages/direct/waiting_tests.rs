@@ -123,6 +123,14 @@ async fn compare_waiting_rows(storage: Storage, postgres: bool) {
         assert_eq!(rows, old_rows);
         assert_eq!(rows[rows.len() - 2].kind, "report");
         assert_eq!(rows[rows.len() - 1].delivery_id, TASK_NOTICE);
+        let (messages, event_deliveries) = rows.split_at(rows.len() - 2);
+        assert!(messages.iter().all(|row| row.expires_ms == Some(100)));
+        let event_deadline = 10 + crate::ledger::report_content::REPORT_RETENTION_MS;
+        assert!(
+            event_deliveries
+                .iter()
+                .all(|row| row.expires_ms == Some(event_deadline))
+        );
         assert!(
             rows[..rows.len() - 2]
                 .iter()

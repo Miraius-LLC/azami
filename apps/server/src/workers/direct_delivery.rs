@@ -272,15 +272,18 @@ impl WorkerTransport {
         guards
     }
 
-    pub(super) async fn check_waiting_codex(&self, node: &str, generation: &str) {
+    pub(super) async fn maintain_direct_offers(&self, node: &str, generation: &str) {
         let Ok(now) = now_ms() else {
             return;
         };
-        self.check_waiting_codex_at(node, generation, now).await;
+        self.maintain_direct_offers_at(node, generation, now).await;
     }
 
-    pub(super) async fn check_waiting_codex_at(&self, node: &str, generation: &str, now: i64) {
-        let waiting = self.connections.codex_waits(node, generation, now);
+    pub(super) async fn maintain_direct_offers_at(&self, node: &str, generation: &str, now: i64) {
+        let (lease_ms, grace_ms) = self.delivery_input_timing.millis();
+        let waiting =
+            self.connections
+                .codex_waits(node, generation, now, now - lease_ms - grace_ms);
         if waiting.is_empty() {
             return;
         }

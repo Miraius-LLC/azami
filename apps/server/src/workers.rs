@@ -1107,7 +1107,7 @@ impl WorkerService for WorkerTransport {
         drop(admission);
         self.retry_window_sessions(&node, &generation, (origin, &digest))
             .await;
-        self.check_waiting_codex(&node, &generation).await;
+        self.maintain_direct_offers(&node, &generation).await;
         Response::ok(WorkerHeartbeatResponse::default())
     }
 

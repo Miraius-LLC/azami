@@ -19,7 +19,7 @@ mod tests;
 pub(super) const KIND: &str = "assignment_reported";
 pub(super) const VERSION: i64 = 2;
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
-const REPORT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+pub(super) const REPORT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const REPORT_PURGE_BATCH_SIZE: i64 = 256;
 
 #[derive(Serialize, Deserialize)]

@@ -726,7 +726,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .load(Ordering::Relaxed);
         fixture
             .transport
-            .check_waiting_codex_at("node", "codex-after-input", original_deadline)
+            .maintain_direct_offers_at("node", "codex-after-input", original_deadline)
             .await;
         assert_eq!(
             fixture
@@ -955,6 +955,85 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             }
             assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
         }
+
+        observe("codex-after-input", 6, "run:b", "run:b", "recipient-window").await;
+        let id = send("run:b", "The final outcome is never accepted").await;
+        let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
+        let reference = offer.direct_offer_reference.as_deref();
+        report_with_reference(
+            "codex-after-input",
+            &offer.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::InputUnknown,
+            "Could not confirm input in the original conversation.",
+            reference,
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        let rejected = report_with_reference(
+            "codex-after-input",
+            &offer.delivery_id,
+            "wrong-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+            reference,
+        )
+        .await;
+        assert!(!rejected.status().is_success());
+        assert!(
+            rejected
+                .text()
+                .await
+                .unwrap()
+                .contains("direct_delivery_offer_unavailable")
+        );
+        let deadline =
+            azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
+                .await
+                .unwrap();
+        let (lease_ms, grace_ms) = fixture.transport.delivery_input_timing.millis();
+        let cutoff = deadline + lease_ms + grace_ms;
+        let placement = || {
+            fixture.transport.connections.direct_offer_placement(
+                "node",
+                "codex-after-input",
+                &offer.delivery_id,
+                "recipient-window",
+                reference,
+            )
+        };
+        fixture
+            .transport
+            .maintain_direct_offers_at("node", "codex-after-input", cutoff)
+            .await;
+        assert!(placement().unwrap().is_some());
+        fixture
+            .transport
+            .maintain_direct_offers_at("node", "codex-after-input", cutoff + 1)
+            .await;
+        assert!(placement().is_err(), "an unresolved offer must age out");
+        assert!(
+            report_with_reference(
+                "codex-after-input",
+                &offer.delivery_id,
+                "recipient-window",
+                DirectDeliveryOutcome::HandedOff,
+                "",
+                reference,
+            )
+            .await
+            .error_for_status()
+            .is_err()
+        );
+        fixture.transport.push_direct_node("node", None).await;
+        while let Some(frame) = replacement.next().now_or_never() {
+            let frame = frame
+                .expect("the original subscription remains open")
+                .unwrap();
+            assert_ne!(frame.delivery_id, offer.delivery_id);
+        }
+        assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
         return;
     }
 

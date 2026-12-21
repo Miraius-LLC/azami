@@ -532,11 +532,20 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
         now_ms: i64,
+        retain_from_ms: i64,
     ) -> HashMap<String, (String, String, String)> {
         current(&mut self.nodes(), node, generation)
             .ok()
-            .and_then(|connection| connection.direct.as_ref())
+            .and_then(|connection| connection.direct.as_mut())
             .map(|direct| {
+                let before = direct.offered.len();
+                direct.offered.retain(|_, offer| {
+                    offer.expires_ms.is_none_or(|deadline| deadline >= retain_from_ms)
+                });
+                let removed = before - direct.offered.len();
+                if removed != 0 {
+                    tracing::info!(node_id = %node, count = removed, "Discarded stale direct offers");
+                }
                 direct
                     .offered
                     .iter()

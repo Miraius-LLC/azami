@@ -163,6 +163,12 @@ told once with the reason.
 - **AND** removing a direct offer from a live subscription reports its end even if no earlier outcome was sent, preserving definite non-submission evidence when available
 - **AND** if an older Worker omits the indication, the Server preserves the existing behavior for an unknown Codex outcome
 
+#### Scenario: An offer outlasts the input settlement window
+
+- **WHEN** a registered direct offer remains after its body deadline and the input settlement window
+- **THEN** the Server SHALL discard the registration on the Worker's next heartbeat
+- **AND** discarding the registration SHALL leave the recorded outcome alone and SHALL NOT offer the body again
+
 #### Scenario: A local retry follows a definitive pre-input refusal
 
 - **WHEN** a Worker retries a direct Message after a definitive pre-input refusal
