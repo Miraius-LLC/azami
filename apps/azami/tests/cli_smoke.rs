@@ -5519,22 +5519,24 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
-    async fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
-        // The output-recovery check compares snapshots of the entire Team directory.
-        let database = azami_storage::PostgresDatabase::create().await.unwrap();
-        let database_url = database.url();
-        assert_eq!(
-            azami_storage::Backend::from_url(database_url).unwrap(),
-            azami_storage::Backend::Postgres
-        );
-        member_report_contract(
-            ServerFixture::with_database_url("postgres-member-commands", Some(database_url)),
-            Addition::Vacant,
-            None,
-        )
-        .await;
+    fn postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes() {
+        run_member_report_fixture(async || {
+            // The output-recovery check compares snapshots of the entire Team directory.
+            let database = azami_storage::PostgresDatabase::create().await.unwrap();
+            let database_url = database.url();
+            assert_eq!(
+                azami_storage::Backend::from_url(database_url).unwrap(),
+                azami_storage::Backend::Postgres
+            );
+            member_report_contract(
+                ServerFixture::with_database_url("postgres-member-commands", Some(database_url)),
+                Addition::Vacant,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(unix)]
@@ -5975,17 +5977,19 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
-    async fn postgres_coordinator_retries_role_additions() {
-        let database = azami_storage::PostgresDatabase::create().await.unwrap();
-        let database_url = database.url();
-        member_report_contract(
-            ServerFixture::with_database_url("postgres-stage-b-roles", Some(database_url)),
-            Addition::New,
-            None,
-        )
-        .await;
+    fn postgres_coordinator_retries_role_additions() {
+        run_member_report_fixture(async || {
+            let database = azami_storage::PostgresDatabase::create().await.unwrap();
+            let database_url = database.url();
+            member_report_contract(
+                ServerFixture::with_database_url("postgres-stage-b-roles", Some(database_url)),
+                Addition::New,
+                None,
+            )
+            .await;
+        });
     }
 
     #[cfg(unix)]
