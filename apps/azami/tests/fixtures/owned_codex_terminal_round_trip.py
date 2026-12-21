@@ -15,6 +15,7 @@ import secrets
 import shlex
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -253,15 +254,32 @@ try:
     formation.write_text("version=1\nid='fixture'\ncoordinator='lead'\n[[roles]]\nid='lead'\n[[roles]]\nid='reviewer'\n")
     create = ["team", "create", "fixture", "--formation", str(formation),
               "--seat", f"lead=lead@{lead_target}", "--seat", f"reviewer=reviewer@{reviewer_target}"]
+    def ledger_counts():
+        connection = sqlite3.connect(f"file:{root}/ledger.db?mode=ro", uri=True)
+        try:
+            return connection.execute(
+                "SELECT (SELECT count(*) FROM azami_ledger_events),"
+                "(SELECT count(*) FROM azami_ledger_command_results)"
+            ).fetchone()
+        finally:
+            connection.close()
+
+    before = ledger_counts()
     assert cli(*create, check=False).returncode != 0, "a caller outside Codex created a Team"
+    assert ledger_counts() == before, "refused creation changed the Ledger"
     step(lead, "TEAM", *create)
-    step(lead, "LEAD-SEAT", "member", "show", "--team", "fixture")
-    step(reviewer, "REVIEWER-SEAT", "member", "show", "--team", "fixture")
+    for fd, role, target in ((lead, "lead", lead_target), (reviewer, "reviewer", reviewer_target)):
+        seat = step(fd, f"{role.upper()}-SEAT", "member", "show", "--team", "fixture")
+        [context] = seat["result"]["contexts"]
+        assert context["actor"]["member_id"] == role
+        member = next(row for row in context["result"]["member_overview"]["members"] if row["member_id"] == role)
+        assert member["seat"]["pane_id"] == target
+        assert member["observation"]["availability"] == "available", member
     task = step(lead, "TASK", "task", "create", "--team", "fixture", "--member", "reviewer",
                 "--summary", "Return the sum of 2 and 2", "--acceptance", "Give the sum",
                 "--command-id", "native-owned-fixture-task")
-    assert "native-owned-fixture-task" in json.dumps(task)
-    task_id = "task:native-owned-fixture-task"
+    task_id = task["result"]["task_id"]
+    assert task_id == "task:native-owned-fixture-task"
     inbox = step(reviewer, "TASK-LIST", "task", "list", "--team", "fixture")
     assert task_id in json.dumps(inbox)
     step(reviewer, "REPORT", "task", "write", "--team", "fixture", "--task", task_id,
@@ -275,12 +293,17 @@ try:
     assert "Native owned Codex checked the result." in json.dumps(messages)
 finally:
     for pid, fd in terminals:
-        os.close(fd)
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-        until(lambda: os.waitpid(pid, os.WNOHANG)[0] == pid, "terminal cleanup")
+    for pid, fd in terminals:
+        try:
+            until(lambda: os.waitpid(pid, os.WNOHANG)[0] == pid, "terminal cleanup", 5)
+        except TimeoutError:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(fd)
     for proc in reversed(children):
         if proc.poll() is None:
             proc.terminate()

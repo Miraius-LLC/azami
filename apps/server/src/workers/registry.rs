@@ -1264,17 +1264,25 @@ impl WorkerConnections {
             PaneView::Current(pane) | PaneView::Stale(pane) => pane,
             PaneView::Unavailable => return unavailable("not_observed"),
         };
-        let Some(session) = pane
-            .observation
-            .session
-            .as_ref()
-            .filter(|s| s.session_id == binding.session_id)
-        else {
-            return unavailable("session_mismatch");
+        let activity = if let Some(launch) = pane.observation.owned_codex() {
+            if launch.session() != binding.session_id {
+                return unavailable("session_mismatch");
+            }
+            None
+        } else {
+            let Some(session) = pane
+                .observation
+                .session
+                .as_ref()
+                .filter(|session| session.session_id == binding.session_id)
+            else {
+                return unavailable("session_mismatch");
+            };
+            if self.stock_codex_retired() && session.is_stock_codex() {
+                return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
+            }
+            session.activity.clone()
         };
-        if self.stock_codex_retired() && session.is_stock_codex() {
-            return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
-        }
         let now = Instant::now();
         let received = pane
             .received_at
@@ -1292,7 +1300,7 @@ impl WorkerConnections {
                 "stale"
             }
             .into(),
-            activity: session.activity.clone(),
+            activity,
             label: pane.observation.label.clone(),
             received_at_unix_ms: received.filter(|_| age.is_some()),
             age_ms: age.filter(|_| received.is_some()),

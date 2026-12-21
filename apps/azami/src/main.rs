@@ -2142,7 +2142,8 @@ async fn write_pane_contexts(
     language: Language,
 ) -> Result<(), Failure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if !operator && let Some((target, session, _)) = owned_mcp::native_caller().await {
+    if !operator && let Some(caller) = owned_mcp::native_caller().await {
+        let (target, session, _) = &caller;
         let configuration = MemberConfiguration::for_pane(TargetId(target.clone()))?;
         let settings = configuration.resolve()?;
         let origin = settings
@@ -2153,17 +2154,22 @@ async fn write_pane_contexts(
             origin.value.as_str(),
             settings.unary_deadline_ms.value.get(),
         )?;
-        let source = azami_cli::enrolled_create_source((&target, &session), &())?;
+        let source = azami_cli::enrolled_create_source((target, session), &())?;
         let view = azami_cli::read_enrolled_panes(&worker, &source)
             .await
             .map_err(Failure::MemberConnection)?;
+        if owned_mcp::native_caller().await.as_ref() != Some(&caller) {
+            return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::BindingChanged,
+            )));
+        }
         let targets = view.panes.iter().filter(|pane| {
             pane.binding_revision.is_some()
                 && machine.is_none_or(|machine| pane.node_id == machine)
                 && pane.pane.pane_id.starts_with("tty:")
         }).map(|pane| {
-            let is_self = pane.pane.pane_id == target
-                && pane.pane.session.session_id == session;
+            let is_self = &pane.pane.pane_id == target
+                && &pane.pane.session.session_id == session;
             serde_json::json!({"target_id":pane.pane.pane_id, "is_self":is_self, "label":pane.pane.label})
         }).collect::<Vec<_>>();
         if json {
@@ -2870,10 +2876,12 @@ async fn observe_member_connection(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             if let Some(generation) = &configuration.owned_generation {
-                return Ok(owned_mcp::native_caller()
-                    .await
-                    .filter(|(target, _, epoch)| target == &pane.0 && epoch == generation)
-                    .map(|(_, session, _)| SessionId(session)));
+                return Ok::<_, azami_plugin::HostUnavailable>(
+                    owned_mcp::native_caller()
+                        .await
+                        .filter(|(target, _, epoch)| target == &pane.0 && epoch == generation)
+                        .map(|(_, session, _)| SessionId(session)),
+                );
             }
             if local {
                 if let Some(caller) = caller
