@@ -7,6 +7,7 @@ use crossterm::{
     style::{Attribute, Color, ContentStyle, Print, PrintStyledContent},
     terminal::{self, Clear, ClearType},
 };
+use rustix::event::PollFlags;
 use std::{
     future::Future,
     io::{self, Write},
@@ -1585,20 +1586,33 @@ pub async fn run(output: &mut impl Write, session: &mut impl Session) -> io::Res
 
 /// Return whether the terminal has disconnected, even when no key is queued.
 pub fn input_closed() -> io::Result<bool> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::event::{PollFd, Timespec, poll};
 
     let input = io::stdin();
     // Darwin only reports a PTY hangup when polled for input.
     let mut fds = [PollFd::new(&input, PollFlags::IN)];
-    poll(&mut fds, Some(&Timespec::default()))?;
-    Ok(fds[0]
-        .revents()
-        .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
+    input_hung_up(|| {
+        poll(&mut fds, Some(&Timespec::default()))?;
+        Ok(fds[0].revents())
+    })
+}
+
+fn input_hung_up(readiness: impl FnMut() -> rustix::io::Result<PollFlags>) -> io::Result<bool> {
+    let flags = rustix::io::retry_on_intr(readiness)?;
+    Ok(flags.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_input_probe_uses_the_next_terminal_state() {
+        for (flags, closed) in [(PollFlags::IN, false), (PollFlags::HUP, true)] {
+            let mut readiness = [Err(rustix::io::Errno::INTR), Ok(flags)].into_iter();
+            assert_eq!(input_hung_up(|| readiness.next().unwrap()).unwrap(), closed);
+        }
+    }
 
     fn pane<'a>(name: &'a str, group: Option<(&'a str, &'a str)>) -> Pane<'a> {
         Pane {

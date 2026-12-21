@@ -209,7 +209,12 @@ impl Popup {
                     String::from_utf8_lossy(&output)
                 )
             });
-            assert!(count > 0);
+            assert!(
+                count > 0,
+                "popup reached EOF before {expected:?}, status {:?}, terminal output: {:?}",
+                self.child.try_wait().unwrap(),
+                String::from_utf8_lossy(&output)
+            );
             output.extend_from_slice(&buffer[..count]);
             let rendered = String::from_utf8_lossy(&output);
             if let Some(start) = rendered.rfind("\x1b[2J") {
