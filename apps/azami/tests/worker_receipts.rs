@@ -1461,7 +1461,10 @@ fn assert_worker_reconnect_log(stderr: &str) {
             "{attempt}"
         );
         assert!(number(attempt, "attempt").is_power_of_two(), "{attempt}");
-        assert!(number(attempt, "backoff_ms") > 0, "{attempt}");
+        if number(attempt, "backoff_ms") == 0 {
+            // The early transport timeout can consume the remaining regular wait.
+            assert_eq!(number(attempt, "attempt"), 2, "{attempt}");
+        }
     }
 }
 

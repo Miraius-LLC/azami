@@ -6,6 +6,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 #[derive(Clone)]
 enum Reply {
     Reject,
+    Renewed,
+    Stall,
     Session(&'static str),
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     Delivery,
@@ -30,9 +32,19 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
     let server = tokio::spawn(async move {
         for reply in script {
             let mut subscription = None;
-            let hold = matches!(reply, Reply::Delivery | Reply::Receipt { .. });
+            let hold = matches!(
+                reply,
+                Reply::Delivery | Reply::Receipt { .. } | Reply::Renewed
+            );
             let mut replies = Vec::new();
             match reply {
+                Reply::Stall => {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    // The ordinary attempt must follow cancellation of this stalled probe.
+                    tokio::io::copy(&mut stream, &mut tokio::io::sink())
+                        .await
+                        .unwrap();
+                }
                 Reply::Reject => replies.push((
                     "HandshakeService/Handshake",
                     "503 Unavailable",
@@ -52,7 +64,7 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                     "application/json",
                     br#"{"code":"unauthenticated"}"#.to_vec(),
                 )),
-                Reply::Session(_) | Reply::Delivery | Reply::Receipt { .. } => {
+                Reply::Session(_) | Reply::Delivery | Reply::Receipt { .. } | Reply::Renewed => {
                     let node = match reply {
                         Reply::Session(node) => node,
                         _ => "node",
@@ -116,6 +128,14 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                         "application/connect+proto",
                         body,
                     ));
+                    if matches!(reply, Reply::Renewed) {
+                        replies.push((
+                            "WorkerService/WorkerHeartbeat",
+                            "200 OK",
+                            "application/proto",
+                            Vec::new(),
+                        ));
+                    }
                     if let Reply::Receipt { succeeds, .. } = reply {
                         let (status, content_type, body) = if succeeds {
                             ("200 OK", "application/proto", b"\x0a\x08recorded".to_vec())
@@ -180,7 +200,12 @@ async fn fixture(script: Vec<Reply>) -> (Client, tokio::task::JoinHandle<()>) {
                 }
             }
             if let Some(mut stream) = subscription {
-                let _ = stream.read(&mut [0u8; 1]).await;
+                if matches!(reply, Reply::Renewed) {
+                    // Let the Worker consume the successful heartbeat before EOF.
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                } else {
+                    let _ = stream.read(&mut [0u8; 1]).await;
+                }
             }
         }
     });
@@ -478,5 +503,37 @@ async fn shutdown_during_outage_backoff_prevents_a_replacement_notice() {
         *events.lock().unwrap(),
         [Subscribed, Connected, Interrupted, Stopping]
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stalled_early_probe_yields_to_the_regular_retry() {
+    let (client, server) = fixture(vec![
+        Reply::Renewed,
+        Reply::Stall,
+        Reply::Session("restored"),
+        Reply::Deny,
+    ])
+    .await;
+    let mut timing = azami_config::WorkerDeployment::default().resolve().unwrap();
+    timing.heartbeat_interval_ms = std::num::NonZeroU64::new(200).unwrap();
+    timing.reconnect_initial_delay = Duration::from_millis(100);
+    timing.reconnect_max_delay = timing.reconnect_initial_delay;
+    let nodes = Mutex::new(Vec::new());
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::run_connection_with_input_gate(
+            &client,
+            timing,
+            None,
+            pending(),
+            |worker| nodes.lock().unwrap().push(worker.node_id().to_owned()),
+            async |_, _| panic!("the reconnect fixture has no work"),
+        ),
+    )
+    .await
+    .expect("the early attempt must give way before the unary deadline");
+    assert_eq!(nodes.into_inner().unwrap(), ["node", "restored"]);
+    assert!(result.is_err());
     server.await.unwrap();
 }

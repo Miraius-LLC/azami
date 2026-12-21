@@ -550,7 +550,15 @@ async fn run_connections(
         let connected = tokio::select! {
             biased;
             () = &mut shutdown => return Ok(()),
-            result = attempt => result,
+            result = async {
+                if let Some((started, wait)) = regular_retry {
+                    tokio::time::timeout(wait.saturating_sub(started.elapsed()), attempt)
+                        .await
+                        .unwrap_or(Err(ClientError::Unavailable))
+                } else {
+                    attempt.await
+                }
+            } => result,
         };
         let waiting_for_legacy_workers = matches!(
             connected,
