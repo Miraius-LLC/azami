@@ -12,18 +12,26 @@ permissions:
 
 jobs:
   windows:
-    name: Windows MSVC compilation
+    name: Windows MSVC checks
     runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           ref: ${{ github.event_name == 'schedule' && 'refs/heads/develop' || '' }}
           persist-credentials: false
-      - name: Check workspace targets
-        run: cargo check --locked --workspace --all-targets
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - name: Add Git for Windows utilities
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git).Source)
+          $gitUtilities = Join-Path $gitRoot 'usr\bin'
+          if (!(Test-Path (Join-Path $gitUtilities 'sh.exe'))) {
+            throw "Could not locate Git for Windows utilities at $gitUtilities"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $gitUtilities
+      - name: Run native Windows workspace checks
+        run: mise exec -- cargo xtask check
 
   check:
     name: Rust checks

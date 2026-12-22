@@ -105,31 +105,25 @@ pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::Tru
     let home = azami_config::user_home_from(|key| std::env::var_os(key));
     let path = worker_trust_path(xdg.as_deref().map(Path::new), home.as_deref(), origin);
     #[cfg(windows)]
-    {
-        for slot in path
-            .into_iter()
-            .chain(azami_config::windows_worker_trust_path(origin))
-        {
+    let path = {
+        if let Some(slot) = path {
             azami_config::confirm_worker_trust_absent(&slot)
                 .map_err(|_| crate::TrustFailure::ProtectedStorageUnsupported)?;
         }
-        Ok(None)
-    }
-    #[cfg(not(windows))]
-    {
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        azami_config::load_worker_trust(&path)
-            .map_err(|error| match error {
-                azami_config::CredentialError::ProtectedStorageUnsupported => {
-                    crate::TrustFailure::ProtectedStorageUnsupported
-                }
-                _ => crate::TrustFailure::Load,
-            })?
-            .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
-            .transpose()
-    }
+        azami_config::windows_worker_trust_path(origin)
+    };
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    azami_config::load_worker_trust(&path)
+        .map_err(|error| match error {
+            azami_config::CredentialError::ProtectedStorageUnsupported => {
+                crate::TrustFailure::ProtectedStorageUnsupported
+            }
+            _ => crate::TrustFailure::Load,
+        })?
+        .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
+        .transpose()
 }
 
 fn formation_client(
