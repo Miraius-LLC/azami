@@ -136,7 +136,10 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
 
 #[tokio::test]
 async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
-    task_offer_deferrals("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    task_offer_deferrals(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -148,6 +151,9 @@ async fn postgres_offer_deferrals_distinguish_observation_loss_from_a_binding_ch
 }
 
 async fn task_offer_deferrals(url: &str) {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, RunTransition, SeatingActor, SeatingChange, Task,
@@ -456,7 +462,7 @@ id = 'worker'
     observe(9, "session-a");
     let (task, reservation) = create_task("unconfirmed-deferral").await;
     observe(10, "session-b");
-    let unavailable_storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let unavailable_storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     let dispatch = connections
         .dispatch_task_offer(
             &RunLifecycle::new(Arc::new(unavailable_storage)),
@@ -553,6 +559,9 @@ id = 'worker'
 
 #[tokio::test]
 async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{
         EnrolledCreate, FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange,
@@ -561,7 +570,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
     use azami_protocol::azami::v1::ObservationSnapshot;
     use report_observations_request::Report;
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -712,6 +721,9 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
 
 #[tokio::test]
 async fn picker_observations_confirm_an_atomic_start_and_seating() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_protocol::azami::v1::{
         ApplySeatingPlanRequest, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
         FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
@@ -721,7 +733,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     };
     use azami_storage::MigrationMode;
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
@@ -1202,6 +1214,9 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
 
 #[tokio::test]
 async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
@@ -1216,7 +1231,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         StartRunRequest, StartRunResponse,
     };
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -2782,7 +2797,10 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
 #[tokio::test]
 async fn replacement_server_reoffers_committed_delivery_without_assignment_retry() {
-    replacement_server_reoffers_delivery("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    replacement_server_reoffers_delivery(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -3289,39 +3307,54 @@ async fn wait_for_recovery_admission(
 
 #[tokio::test]
 async fn receipt_rpc_replays_an_existing_receipt_after_reconnect() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     delivery_worker_rpc(
         DeliveryWorkerRpcCase::Receipt {
             recorded_before_disconnect: true,
         },
-        "sqlite://:memory:",
+        sqlite_fixture.url(),
     )
     .await;
 }
 
 #[tokio::test]
 async fn receipt_rpc_records_the_first_handoff_receipt_after_reconnect() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     delivery_worker_rpc(
         DeliveryWorkerRpcCase::Receipt {
             recorded_before_disconnect: false,
         },
-        "sqlite://:memory:",
+        sqlite_fixture.url(),
     )
     .await;
 }
 
 #[tokio::test]
 async fn deferral_rpc_requires_the_original_admission_and_replays_it_once() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput, "sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput, sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
 async fn input_rpc_distinguishes_assignment_closure_from_run_end() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure, "sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure, sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
 async fn compact_receipts_require_the_registered_bind_admission_for_either_id() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt, "sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt, sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -4226,8 +4259,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
 
 #[tokio::test]
 async fn legacy_pairing_routes_are_unavailable() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     let storage = Arc::new(
-        Storage::open_ledger("sqlite://:memory:", azami_storage::MigrationMode::Explicit)
+        Storage::open_ledger(sqlite_fixture.url(), azami_storage::MigrationMode::Explicit)
             .await
             .unwrap(),
     );
@@ -4292,10 +4328,13 @@ async fn legacy_pairing_routes_are_unavailable() {
 
 #[tokio::test]
 async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observation() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_protocol::azami::v1::{ObservationSnapshot, WorkerHandshake};
     use tokio::sync::{Notify, RwLock};
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -4476,11 +4515,14 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
 
 #[tokio::test]
 async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{FormationDefinition, RunStart, SeatingActor, SeatingChange};
     use azami_protocol::azami::v1::ObservationSnapshot;
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -4646,7 +4688,10 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
 
 #[tokio::test]
 async fn member_discovery_rejects_observation_changes_during_storage_read() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -4750,23 +4795,35 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
 
 #[tokio::test]
 async fn deferred_capacity_burst_recovers_once_on_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", false, 7, RecoveryCompletion::Normal).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(sqlite_fixture.url(), false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_successor_without_outcome_does_not_block_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", true, 7, RecoveryCompletion::Normal).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(sqlite_fixture.url(), true, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_candidates_after_a_completed_page_are_not_stranded() {
-    deferred_capacity_burst("sqlite://:memory:", false, 39, RecoveryCompletion::Normal).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(sqlite_fixture.url(), false, 39, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     deferred_capacity_burst(
-        "sqlite://:memory:",
+        sqlite_fixture.url(),
         false,
         7,
         RecoveryCompletion::ExpireCheck,
@@ -4776,8 +4833,11 @@ async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
 
 #[tokio::test]
 async fn sqlite_recovery_cancellation_waits_for_the_node_gate() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     deferred_capacity_burst(
-        "sqlite://:memory:",
+        sqlite_fixture.url(),
         false,
         7,
         RecoveryCompletion::Disconnect,
@@ -5520,13 +5580,19 @@ async fn replacement_server_discovers_unreserved_cancellation_notice() {
     use azami_protocol::azami::v1::DeliveryAction;
 
     for action in [DeliveryAction::FencedHandOff, DeliveryAction::HandOff] {
-        cancellation_notice_worker("sqlite://:memory:", Some(action)).await;
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        cancellation_notice_worker(sqlite_fixture.url(), Some(action)).await;
     }
 }
 
 #[tokio::test]
 async fn cancellation_notice_is_deferred_for_an_older_worker() {
-    cancellation_notice_worker("sqlite://:memory:", None).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    cancellation_notice_worker(sqlite_fixture.url(), None).await;
 }
 
 #[tokio::test]
@@ -6614,7 +6680,10 @@ async fn subscribe_on_test_router(
 
 #[tokio::test]
 async fn native_router_requires_all_capabilities_and_preserves_late_receipts() {
-    native_router_capability_contract("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    native_router_capability_contract(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -7108,7 +7177,10 @@ async fn native_router_capability_contract(url: &str) {
 
 #[tokio::test]
 async fn sqlite_baseline_accepts_worker_modes_without_observations() {
-    baseline_accepts_worker_modes_without_observations("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    baseline_accepts_worker_modes_without_observations(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]

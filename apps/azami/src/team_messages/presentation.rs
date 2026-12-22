@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use azami_cli::team_messages::{escape_body, message_failure, render};
 use azami_cli::{Failure, Language, MemberArgs, quote_shell_word, write_json};
 use azami_client::ClientError;
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 use azami_client::team_messages::CoordinatorAnnouncementReceipt;
 use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt};
 use azami_storage::messages::DeliveryIssue;
@@ -178,7 +178,7 @@ fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 fn notice_status(state: &str) -> &'static str {
     match state {
         "received" | "turn_started" => "delivered",
@@ -191,12 +191,12 @@ fn notice_status(state: &str) -> &'static str {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 fn notice_needs_follow_up(state: &str) -> bool {
     matches!(notice_status(state), "held" | "not_delivered" | "unknown")
 }
 
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
     result["notice_state"] = json!(state);
     if let Some(reason) = reason {
@@ -219,7 +219,7 @@ fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str>
     })
 }
 
-#[cfg(unix)]
+#[cfg(any(test, unix))]
 pub(super) fn render_message_notice(
     language: Language,
     stage: Option<&str>,

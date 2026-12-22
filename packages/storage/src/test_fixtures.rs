@@ -719,8 +719,52 @@ pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, Ledge
     Ok(complete && schema == 3)
 }
 
+/// A disposable Ledger file with the runtime SQLite journal policy.
+pub struct SqliteFixture {
+    directory: tempfile::TempDir,
+    url: String,
+}
+
+impl SqliteFixture {
+    /// Creates an empty private-cache WAL file. Callers choose when to migrate it.
+    ///
+    /// # Errors
+    /// Returns a storage error if the temporary directory or SQLite file cannot open.
+    pub async fn new() -> Result<Self, LedgerError> {
+        let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+            .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+            .map_err(|_| LedgerError::Write)?;
+        let path = directory.path().join("ledger.sqlite");
+        create_concurrent_sqlite_fixture(&path).await?;
+        Ok(Self {
+            url: format!("sqlite://{}?mode=rwc", path.display()),
+            directory,
+        })
+    }
+
+    /// Remove this fixture after all of its database connections have closed.
+    ///
+    /// # Errors
+    /// Returns a filesystem error if the directory could not be removed.
+    pub fn close(self) -> std::io::Result<()> {
+        self.directory.close()
+    }
+
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// Wait for the test's checked-out connections and close its database pool.
+pub async fn close_pool(storage: &crate::Storage) {
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => pool.close().await,
+        crate::Pool::Postgres(pool) => pool.close().await,
+    }
+}
+
 /// Create a persistent SQLite fixture that allows readers to proceed during writes.
-/// Production uses SQLite's default journal; the difference is tracked in `docs/experiments/decisions/sqlite-wal-and-normal-synchronous.md`.
 ///
 /// # Errors
 /// Returns a storage error if the fixture cannot enter WAL journal mode or close

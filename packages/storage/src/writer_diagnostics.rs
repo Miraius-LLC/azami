@@ -400,7 +400,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn sqlite_reader_lease_shares_writer_diagnostics() {
-        let mut storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let mut storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage
             .migrate(crate::MigrationMode::Explicit)
             .await

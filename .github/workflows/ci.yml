@@ -11,6 +11,20 @@ permissions:
   contents: read
 
 jobs:
+  windows:
+    name: Windows MSVC compilation
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'refs/heads/develop' || '' }}
+          persist-credentials: false
+      - name: Check workspace targets
+        run: cargo check --locked --workspace --all-targets
+
   check:
     name: Rust checks
     runs-on: ubuntu-latest

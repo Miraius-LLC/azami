@@ -26,8 +26,10 @@ use std::io::{IsTerminal as _, Read as _};
 #[cfg(any(test, unix))]
 mod presentation;
 
+#[cfg(test)]
+use presentation::render_announcement;
 #[cfg(all(test, unix))]
-use presentation::{render_announcement, render_message_notice};
+use presentation::render_message_notice;
 #[cfg(unix)]
 use presentation::{write_announcement, write_receipt};
 #[cfg(any(test, unix))]

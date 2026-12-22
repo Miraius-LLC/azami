@@ -15,14 +15,11 @@ enum Loss {
 
 #[tokio::test]
 async fn sqlite_owned_formation_entry_loss_boundaries() {
-    let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
-        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
         .unwrap();
-    contract(&format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("owned-result.sqlite").display()
-    ))
-    .await;
+    contract(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -65,6 +62,7 @@ async fn contract(url: &str) {
             verify_order(&storage, &scenario, loss, write_first, lose_ack).await;
         }
     }
+    azami_storage::test_fixtures::close_pool(&storage).await;
 }
 
 async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
@@ -1125,10 +1123,17 @@ async fn verify_owned_delivery_receipt(
             Some(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
         );
         let clock = tokio::time::Instant::now();
+        let deadline = clock + Duration::from_secs(5);
         *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
+        // A late first scan would otherwise schedule its check after the
+        // advanced fixture clock, which stays frozen until this test moves it.
         tokio::select! {
-            result = subscription.next() => panic!("offer for unqualified owner: {result:?}"),
-            () = tokio::time::sleep(Duration::from_millis(30)) => {}
+            result = subscription.next() => panic!("{scenario}: offer for unqualified owner: {result:?}"),
+            scheduled = tokio::time::timeout_at(deadline, async {
+                while transport.connections.recovery_next_retry(&delivery_id).is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => scheduled.expect("the first check must be scheduled before advancing the clock"),
         }
         if matches!(boundary, OwnedDeliveryBoundary::WaitForOwner) {
             owner
@@ -1142,6 +1147,9 @@ async fn verify_owned_delivery_receipt(
         if let OwnedDeliveryBoundary::WaitForRegistry(reader) = boundary {
             *transport.connections.recovery_clock.lock().unwrap() =
                 Some(clock + Duration::from_secs(2));
+            transport
+                .connections
+                .wake_delivery_recovery(&binding.node_id, Some(GENERATION));
             tokio::select! {
                 result = subscription.next() => panic!("offer before old reader retirement: {result:?}"),
                 () = tokio::time::sleep(Duration::from_millis(80)) => {}
@@ -1151,9 +1159,14 @@ async fn verify_owned_delivery_receipt(
         }
         *transport.connections.recovery_clock.lock().unwrap() =
             Some(clock + Duration::from_secs(5));
-        let check = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+        transport
+            .connections
+            .wake_delivery_recovery(&binding.node_id, Some(GENERATION));
+        let check = tokio::time::timeout_at(deadline, subscription.next())
             .await
-            .unwrap()
+            .unwrap_or_else(|error| {
+                panic!("{scenario}: no check after eligibility returned: {error}")
+            })
             .unwrap()
             .unwrap();
         assert_eq!(

@@ -48,7 +48,10 @@ async fn seed(lifecycle: &RunLifecycle, id: &str, owner: &str, node: &str) -> Ru
 
 #[tokio::test]
 async fn directory_filters_owner_and_coordinator_machine_without_live_workers() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
@@ -147,8 +150,11 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
 
 #[tokio::test]
 async fn directory_context_set_changes_and_ended_teams_are_removed() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::RunCommand;
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage);

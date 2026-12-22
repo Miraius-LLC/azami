@@ -84,9 +84,10 @@ async fn writer_history_keeps_nine_teams(url: &str) {
 
 #[tokio::test]
 async fn sqlite_shared_history_retains_two_large_teams_and_their_neighbours() {
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     use crate::ledger::member_discovery_tests::counted_rows;
 
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     worker(&storage, "history-budget-node", 33).await;
@@ -446,7 +447,8 @@ async fn seed_team(
 
 #[tokio::test]
 async fn exact_member_id_takes_precedence_and_role_selection_pins_the_placement() {
-    check_role_selector("sqlite://:memory:").await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    check_role_selector(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -738,7 +740,8 @@ async fn send(storage: &Storage, seat: &Seat, route: MessageRoute, body: &str) -
 
 #[tokio::test]
 async fn a_message_with_unknown_window_input_does_not_block_team_close() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "close-notice-node";
@@ -840,7 +843,8 @@ async fn a_message_with_unknown_window_input_does_not_block_team_close() {
 
 #[tokio::test]
 async fn sqlite_closure_notice_rechecks_placements_and_retracts_pending_input() {
-    closure_notice_rechecks_placements_and_retracts_pending_input("sqlite://:memory:").await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    closure_notice_rechecks_placements_and_retracts_pending_input(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -1006,7 +1010,8 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
 
 #[tokio::test]
 async fn sqlite_expired_legacy_fallback_queues_one_sender_notice() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     expired_legacy_fallback_queues_one_sender_notice(storage).await;
 }
 
@@ -5958,7 +5963,8 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
 
 #[tokio::test]
 async fn expired_notice_cleanup_commits_one_batch_per_sweep() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let mut tx = storage.begin_ledger_write().await.unwrap();
     execute!(&mut tx, |conn| {
@@ -5995,7 +6001,8 @@ async fn expired_notice_cleanup_commits_one_batch_per_sweep() {
 
 #[tokio::test]
 async fn one_message_sweep_reconciles_notices_in_later_teams() {
-    let mut storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let mut storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "sweep-capacity-node";
@@ -6063,7 +6070,8 @@ async fn one_message_sweep_reconciles_notices_in_later_teams() {
 
 #[tokio::test]
 async fn unreadable_notice_history_does_not_block_expiry_or_the_rest_of_its_page() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "sweep-isolation-node";

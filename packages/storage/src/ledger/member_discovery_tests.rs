@@ -734,7 +734,8 @@ async fn seed_placement(
 
 #[tokio::test]
 async fn sqlite_team_directory_preserves_owner_node_and_lifecycle_scope() {
-    team_directory_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    team_directory_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
 }
 
 #[tokio::test]
@@ -1057,7 +1058,8 @@ pub(super) async fn counted<T>(operation: impl Future<Output = T>) -> (T, usize)
 
 #[tokio::test]
 async fn sqlite_enrolled_occupancy_loads_only_relevant_active_histories() {
-    enrolled_occupancy_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    enrolled_occupancy_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
 }
 
 #[tokio::test]
@@ -1219,7 +1221,8 @@ async fn prior_discovery_seats(
 
 #[tokio::test]
 async fn member_discovery_history_and_command_exchange_budgets_are_constant() {
-    discovery_exchange_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    discovery_exchange_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
 }
 
 async fn discovery_exchange_contract(storage: Storage) {
@@ -2015,7 +2018,8 @@ async fn discovery_rows_trial(storage: Storage, backend: &str) {
 
 #[tokio::test]
 async fn sqlite_generated_seat_histories_match_full_replay() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     generated_seat_histories(&storage).await;
 }
 

@@ -5827,7 +5827,8 @@ fn decode_history_rows(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerEr
 #[cfg(test)]
 #[tokio::test]
 async fn ledger_transaction_boundary_reads_and_rolls_back_on_the_same_connection() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage
         .migrate(crate::MigrationMode::Explicit)
         .await
@@ -7412,7 +7413,8 @@ async fn worker_delivery_fence_contract(url: &str) {
 #[cfg(test)]
 #[tokio::test]
 async fn both_ledger_backends_support_member_credentials_and_delivery_receipts() {
-    let sqlite = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let sqlite = Storage::connect(sqlite_fixture.url()).await.unwrap();
     assert!(sqlite.supports_member_credentials());
     assert!(sqlite.supports_delivery_receipts());
 
