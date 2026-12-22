@@ -1,9 +1,8 @@
+#[cfg(unix)]
+use std::sync::Arc;
 use std::{
     future::Future,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Instant, SystemTime},
 };
 
