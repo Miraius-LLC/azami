@@ -131,6 +131,10 @@ cli-option-reason = Record why the input outcome remains unknown.
 cli-option-abandon-input-command-id = Use a caller-chosen command ID.
 cli-delivery-input-abandoned = Recorded an unknown input outcome for Delivery { $id } (command { $command }).
 cli-next-delivery-input-retry-in = Wait about { $seconds } s, then run the same command again.
+cli-next-delivery-input-retry-now = You can run the same command again now.
+cli-next-delivery-input-abandon-now = If the outcome is still unknown, you can run the abandon-input command below now.
+cli-next-delivery-input-abandon-in = If the outcome is still unknown, wait about { $seconds } s before running the abandon-input command below.
+cli-error-input-blocks-mutation = A Delivery still has an unknown input outcome. Check Team status first. If the outcome is still unknown, record that before retrying this operation.
 cli-receipt-stage = { $stage ->
     [sent] sent
     [received] received
@@ -361,7 +365,7 @@ cli-error-run-actor-required = Use a credential authorized for this Team operati
 cli-error-run-ended = The Team has already ended.
 cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
 cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input reservation and grace period expire, the Team coordinator can record it with azami team abandon-input.
-cli-error-delivery-input-lease-active = Repeat the same command again after the Delivery input reservation and grace period expire.
+cli-error-delivery-input-lease-active = The Delivery input reservation and grace period are still in effect. The window may no longer be visible even if an earlier Worker can still use its input permit. A Server that has just observed the saved reservation waits the full period from that first check.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
 cli-error-ledger-command-conflict = This command ID belongs to different work. Verify the original operation before choosing a new ID.

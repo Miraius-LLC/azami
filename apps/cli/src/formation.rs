@@ -1804,18 +1804,47 @@ impl CloseArgs {
     }
 }
 
+fn abandon_input_command(team: &str, delivery: &str, command: &str, reason: &str) -> String {
+    format!(
+        "azami team abandon-input --team={} --delivery={} --command-id={} --reason={}",
+        quote_shell_word(team),
+        quote_shell_word(delivery),
+        quote_shell_word(command),
+        quote_shell_word(reason)
+    )
+}
+
 pub fn task_completion_failure(
     error: TaskCompletionError,
     subcommand: &'static str,
     command_id: &str,
     inspect_command: String,
+    team: &str,
 ) -> Failure {
     match error {
-        TaskCompletionError::UnresolvedInput { delivery_id } => Failure::TaskInputUnresolved {
+        TaskCompletionError::UnresolvedInput {
             delivery_id,
-            inspect_command,
-            closing: subcommand == "close",
-        },
+            abandon_after_unix_ms,
+            member_has_open_tasks,
+        } => {
+            let closing = subcommand == "close";
+            let abandon_command = (!closing).then(|| {
+                abandon_input_command(
+                    team,
+                    &delivery_id,
+                    &new_command_id("abandon-input"),
+                    "Input outcome remains unknown after checking Team status",
+                )
+            });
+            Failure::TaskInputUnresolved {
+                delivery_id,
+                inspect_command,
+                closing,
+                abandon_command,
+                abandon_after_unix_ms,
+                member_has_open_tasks,
+            }
+        }
         TaskCompletionError::Client(error) => Failure::RunWrite {
             error,
             subcommand,
@@ -1926,10 +1955,14 @@ impl CancelArgs {
         });
         let request = self.prepare_request();
         let id = request.command_id.clone();
-        let result = client
-            .cancel_task(request)
-            .await
-            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect.clone()))?;
+        let result = client.cancel_task(request).await.map_err(|error| {
+            let failure = task_completion_failure(error, "cancel", &id, inspect.clone(), &self.run);
+            if self.operator {
+                failure.for_operator()
+            } else {
+                failure
+            }
+        })?;
         Self::write_result(
             output,
             result,
@@ -3755,10 +3788,12 @@ impl RunSubcommand {
                 delivery,
                 reason,
                 command_id,
+                operator,
                 ..
             } => {
                 let id = command_id.ok_or(Failure::InvalidArguments)?;
                 let inspect = status_command(&run);
+                let retry = abandon_input_command(&run, &delivery, &id, &reason);
                 let result = client
                     .abandon_delivery_input(AbandonDeliveryInputRequest {
                         command_id: id.clone(),
@@ -3768,11 +3803,26 @@ impl RunSubcommand {
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| Failure::RunWrite {
-                        error,
-                        subcommand: "abandon-input",
-                        command_id: Some(id.clone()),
-                        inspect_command: Some(inspect),
+                    .map_err(|error| {
+                        let failure = Failure::RunWrite {
+                            error,
+                            subcommand: "abandon-input",
+                            command_id: Some(id.clone()),
+                            inspect_command: Some(
+                                if error.delivery_input_abandon_after_unix_ms().is_some()
+                                    || error.code() == "delivery_input_lease_active"
+                                {
+                                    retry
+                                } else {
+                                    inspect
+                                },
+                            ),
+                        };
+                        if operator {
+                            failure.for_operator()
+                        } else {
+                            failure
+                        }
                     })?;
                 return write_recorded_command_result(
                     output,
@@ -4141,7 +4191,7 @@ async fn seat_run(
         });
     }
     client
-        .apply_seating_plan(ApplySeatingPlanRequest {
+        .apply_seating_plan_with_input_guidance(ApplySeatingPlanRequest {
             command_id: command_id.into(),
             run_id: run.clone(),
             changes,
@@ -4151,7 +4201,23 @@ async fn seat_run(
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| failure(error, &run))
+        .map_err(|error| match error {
+            TaskCompletionError::Client(error) => failure(error, &run),
+            error => {
+                let failure = task_completion_failure(
+                    error,
+                    subcommand,
+                    command_id,
+                    status_command(&run),
+                    &run,
+                );
+                if operator {
+                    failure.for_operator()
+                } else {
+                    failure
+                }
+            }
+        })
 }
 
 fn seating_intent(

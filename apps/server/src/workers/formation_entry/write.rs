@@ -280,6 +280,7 @@ impl WorkerTransport {
                 }
                 let response = cancel_task_with_authority(
                     &self.lifecycle,
+                    &self.connections,
                     principal,
                     *request,
                     Some(admission),

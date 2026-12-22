@@ -184,9 +184,11 @@ pub(crate) fn router(
                 cancel.method(),
                 FnHandler::new({
                     let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { cancel_task(&lifecycle, hashes, context, request).await }
+                        let workers = Arc::clone(&workers);
+                        async move { cancel_task(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -1202,16 +1204,18 @@ pub(crate) async fn close_task_with_authority(
 
 async fn cancel_task(
     lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
     hashes: TokenHashes,
     context: RequestContext,
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
     let principal = require_run_operator(hashes, &context).await?;
-    cancel_task_with_authority(lifecycle, principal, request, None).await
+    cancel_task_with_authority(lifecycle, workers, principal, request, None).await
 }
 
 pub(crate) async fn cancel_task_with_authority(
     lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
     principal: RunPrincipal,
     request: CancelAssignmentRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
@@ -1251,14 +1255,18 @@ pub(crate) async fn cancel_task_with_authority(
                 admission,
             )
             .await
-    }
-    .map_err(|error| match error {
-        RunCommandError::Authorization(RunAuthorizationError::Denied) => {
-            ledger_error(LedgerError::RunActorRequired)
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(RunCommandError::Authorization(RunAuthorizationError::Denied)) => {
+            return Err(ledger_error(LedgerError::RunActorRequired));
         }
-        RunCommandError::Load(error) => load_error(error),
-        other => command_error(other),
-    })?;
+        Err(RunCommandError::Load(error)) => return Err(load_error(error)),
+        Err(RunCommandError::Ledger(error)) => {
+            return Err(input_rejection(lifecycle, workers, error).await);
+        }
+        Err(other) => return Err(command_error(other)),
+    };
     let notice = result
         .projection
         .cancellation_notice_summaries()
@@ -1445,14 +1453,42 @@ async fn apply_seating_plan(
             || intent.pairs.iter().zip(&plan.changes).any(|(entry, change)| !matches!(change, SeatingChange::Add { role, .. } if role.0 == entry.role)) {
             return Err(ConnectError::invalid_argument("Invalid Role addition plan"));
         }
-        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, admission, confirm_actor).await
+        lifecycle
+            .add_roles(
+                &command,
+                &principal,
+                &revision,
+                &plan.changes,
+                intent.digest,
+                admission,
+                confirm_actor,
+            )
+            .await
     } else {
-        let digest = request.seating_intent.as_deref().map(seating_intent_digest).transpose()?;
-        lifecycle.seat_with_admission(&command, &principal, &revision, &plan.changes, digest, admission).await
-    }.map_err(|error| match error {
-        RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
-        other => command_error(other),
-    })?;
+        let digest = request
+            .seating_intent
+            .as_deref()
+            .map(seating_intent_digest)
+            .transpose()?;
+        lifecycle
+            .seat_with_admission(
+                &command,
+                &principal,
+                &revision,
+                &plan.changes,
+                digest,
+                admission,
+            )
+            .await
+    };
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(RunCommandError::Ledger(error @ LedgerError::InvalidSeatingPlan(_))) => {
+            return Err(input_rejection(lifecycle, workers, error).await);
+        }
+        Err(RunCommandError::Ledger(error)) => return Err(seating_ledger_error(error, confirmed)),
+        Err(other) => return Err(command_error(other)),
+    };
     let transport = crate::workers_for_member(context.extensions()).ok();
     if new_seating {
         finish_seating(
@@ -2057,6 +2093,62 @@ fn seating_ledger_error(
     ledger_error(error)
 }
 
+async fn input_rejection(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    error: LedgerError,
+) -> ConnectError {
+    let delivery = match &error {
+        LedgerError::DeliveryTransition(TransitionError::DeliveryInputUnresolved { delivery }) => {
+            Some(delivery)
+        }
+        LedgerError::InvalidSeatingPlan(rejection) => rejection.blocking_delivery.as_ref(),
+        _ => None,
+    };
+    let Some(delivery) = delivery else {
+        return ledger_error(error);
+    };
+    let mut response =
+        ConnectError::failed_precondition(error.code()).with_detail(ErrorDetail::from_message(
+            "azami.v1.UnresolvedDeliveryInput",
+            &azami_protocol::azami::v1::UnresolvedDeliveryInput {
+                delivery_id: delivery.0.clone(),
+                ..Default::default()
+            },
+        ));
+    if let Ok(Some((admitted, deadline, now))) =
+        lifecycle.delivery_input_lease_times(delivery).await
+    {
+        let after = match workers.confirm_input_lease(
+            delivery,
+            admitted,
+            deadline,
+            now,
+            tokio::time::Instant::now(),
+        ) {
+            Ok(()) => Some(deadline),
+            Err(LedgerError::DeliveryTransition(TransitionError::DeliveryInputLeaseActive {
+                abandon_after_ms,
+            })) => Some(abandon_after_ms),
+            Err(_) => None,
+        };
+        if let Some(after) = after {
+            response = response.with_detail(input_lease_detail(after));
+        }
+    }
+    response
+}
+
+fn input_lease_detail(abandon_after_ms: i64) -> ErrorDetail {
+    ErrorDetail::from_message(
+        "azami.v1.DeliveryInputLeaseActive",
+        &DeliveryInputLeaseActive {
+            abandon_after_unix_ms: abandon_after_ms,
+            ..Default::default()
+        },
+    )
+}
+
 pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::InvalidCommand
@@ -2101,15 +2193,8 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         }
         LedgerError::DeliveryTransition(TransitionError::DeliveryInputLeaseActive {
             abandon_after_ms,
-        }) => {
-            ConnectError::failed_precondition(error.code()).with_detail(ErrorDetail::from_message(
-                "azami.v1.DeliveryInputLeaseActive",
-                &DeliveryInputLeaseActive {
-                    abandon_after_unix_ms: abandon_after_ms,
-                    ..Default::default()
-                },
-            ))
-        }
+        }) => ConnectError::failed_precondition(error.code())
+            .with_detail(input_lease_detail(abandon_after_ms)),
         LedgerError::CommandConflict
         | LedgerError::TeamNameConflict
         | LedgerError::TaskClosure(_)

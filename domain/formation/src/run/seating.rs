@@ -201,6 +201,7 @@ pub struct SeatingPlanError {
     pub entry: Option<usize>,
     pub role: Option<RoleId>,
     pub task: Option<TaskId>,
+    pub blocking_delivery: Option<crate::DeliveryId>,
     pub reason: SeatingError,
 }
 
@@ -404,6 +405,7 @@ impl Run {
                 entry: None,
                 role: None,
                 task: None,
+                blocking_delivery: None,
                 reason: SeatingError::RunEnded,
             });
         }
@@ -412,6 +414,7 @@ impl Run {
                 entry: None,
                 role: None,
                 task: None,
+                blocking_delivery: None,
                 reason: SeatingError::EmptyPlan,
             });
         }
@@ -437,6 +440,7 @@ impl Run {
                 entry: Some(index),
                 role: Some(role.clone()),
                 task,
+                blocking_delivery: None,
                 reason,
             };
             if let Some((role, member)) = change.withdrawal() {
@@ -446,12 +450,10 @@ impl Run {
                 if !withdrawn.insert(role) {
                     return Err(reject(role, SeatingError::Conflict, None));
                 }
-                if let Some(task) = self.unresolved_notice_task(member) {
-                    return Err(reject(
-                        role,
-                        SeatingError::DeliveryInputUnresolved,
-                        Some(task),
-                    ));
+                if let Some((task, delivery)) = self.unresolved_notice_input(member) {
+                    let mut error = reject(role, SeatingError::DeliveryInputUnresolved, Some(task));
+                    error.blocking_delivery = Some(delivery);
+                    return Err(error);
                 }
                 let open = self.open_tasks_for(member);
                 if let SeatingChange::Transfer { tasks, .. } = change {
@@ -475,7 +477,16 @@ impl Run {
                         }
                     }
                 } else if let Some(task) = open.first() {
-                    return Err(reject(role, SeatingError::OpenTasks, Some((*task).clone())));
+                    let mut error = reject(role, SeatingError::OpenTasks, Some((*task).clone()));
+                    error.blocking_delivery = open.iter().find_map(|task| {
+                        match self.require_no_unresolved_input(Some(task)) {
+                            Err(TransitionError::DeliveryInputUnresolved { delivery }) => {
+                                Some(delivery)
+                            }
+                            _ => None,
+                        }
+                    });
+                    return Err(error);
                 }
                 if role == coordinator
                     && !coordinator_placed
@@ -538,6 +549,7 @@ impl Run {
                 entry,
                 role: Some(coordinator.clone()),
                 task: None,
+                blocking_delivery: None,
                 reason: SeatingError::CoordinatorRequired,
             });
         }

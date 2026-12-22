@@ -1207,6 +1207,36 @@ impl Storage {
         .await
     }
 
+    /// Read the saved admission and database clock for an authorized rejection.
+    ///
+    /// # Errors
+    /// Returns a typed read error for an unavailable or invalid admission.
+    pub async fn delivery_input_lease_times(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<Option<(i64, i64, i64)>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            const SQL: &str = "SELECT occurred_at, transition, schema_version
+                FROM azami_ledger_events WHERE event_id = $1 AND event_type = 'delivery_input_admitted'";
+            let event_id = format!("delivery-input:{}", delivery.0);
+            let row: Option<(i64, String, i64)> = match tx.connection() {
+                LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(&event_id).fetch_optional(conn).await,
+                LedgerConnection::Postgres(conn) => sqlx::query_as(SQL).bind(&event_id).fetch_optional(conn).await,
+            }.map_err(|_| LedgerError::Read)?;
+            let Some((occurred_at, payload, version)) = row else { return Ok(None) };
+            let RunTransition::AdmitDeliveryInput { admission, .. } =
+                v1::decode_event(&payload, &event_id, occurred_at, None, version).map_err(|_| LedgerError::InvalidEvent)?
+            else {
+                return Err(LedgerError::InvalidEvent);
+            };
+            let now = transaction_time_ms(&mut tx.0).await?;
+            Ok(Some((occurred_at, admission.abandon_after_ms, now)))
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Records an unknown input outcome after the input lease and grace period.
     ///
     /// # Errors

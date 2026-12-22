@@ -131,6 +131,10 @@ cli-option-reason = 入力の結果が不明なままである理由を記録し
 cli-option-abandon-input-command-id = コマンド ID を指定します。
 cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
 cli-next-delivery-input-retry-in = あと約 { $seconds } 秒待って、同じコマンドを再実行してください。
+cli-next-delivery-input-retry-now = 同じコマンドを再実行できます。
+cli-next-delivery-input-abandon-now = 入力結果がまだ不明なら、下の abandon-input コマンドを実行できます。
+cli-next-delivery-input-abandon-in = 入力結果がまだ不明なら、あと約 { $seconds } 秒待ってから下の abandon-input コマンドを実行してください。
+cli-error-input-blocks-mutation = Delivery の入力結果が未確定です。まず Team の状態で Receipt を確認してください。まだ不明なら、その結果を記録してから元の操作をやり直してください。
 cli-receipt-stage = { $stage ->
     [sent] 送信
     [received] 受領
@@ -361,7 +365,7 @@ cli-error-run-actor-required = この Team の操作を許可された資格情�
 cli-error-run-ended = この Team はすでに終了しています。
 cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
 cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Team のコーディネーターが azami team abandon-input で結果を記録できます。
-cli-error-delivery-input-lease-active = Delivery の入力の予約期限と猶予期間が終わってから、同じコマンドを再実行してください。
+cli-error-delivery-input-lease-active = Delivery の入力予約と猶予期間が続いています。窓が見えなくなっても、先に許可を得た Worker がまだ入力できる場合があります。Server が保存済みの予約を初めて確かめた場合は、その時点から予約と猶予の全期間を待ちます。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
 cli-error-ledger-command-conflict = このコマンド ID は別の操作で使用されています。新しい ID を選ぶ前に、元の操作を確認してください。

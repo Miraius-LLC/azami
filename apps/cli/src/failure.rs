@@ -266,6 +266,9 @@ pub enum Failure {
         delivery_id: String,
         inspect_command: String,
         closing: bool,
+        member_has_open_tasks: bool,
+        abandon_command: Option<String>,
+        abandon_after_unix_ms: Option<i64>,
     },
     TaskReportsRead {
         error: ClientError,
@@ -561,6 +564,9 @@ pub struct FailureReport<'a> {
     /// Earliest server-confirmed time at which the input may be abandoned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abandon_after_unix_ms: Option<i64>,
+    /// Seconds remaining before the proposed input recovery may be attempted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<u64>,
     /// Delivery blocking a Task closure or cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
@@ -654,12 +660,18 @@ impl Failure {
                 inspect_command: Some(command),
                 ..
             }
-            | Self::RunStatus { command, .. }
-            | Self::TaskInputUnresolved {
-                inspect_command: command,
+            | Self::RunStatus { command, .. } => {
+                command.push_str(" --operator");
+            }
+            Self::TaskInputUnresolved {
+                inspect_command,
+                abandon_command,
                 ..
             } => {
-                command.push_str(" --operator");
+                inspect_command.push_str(" --operator");
+                if let Some(command) = abandon_command {
+                    command.push_str(" --operator");
+                }
             }
             Self::RunEnd {
                 inspect_command,
@@ -745,6 +757,10 @@ impl Failure {
 
         let input_lease_deadline = match self {
             Self::RunWrite { error, .. } => error.delivery_input_abandon_after_unix_ms(),
+            Self::TaskInputUnresolved {
+                abandon_after_unix_ms,
+                ..
+            } => *abandon_after_unix_ms,
             _ => None,
         };
         let abandon_after_unix_ms = match self {
@@ -763,9 +779,9 @@ impl Failure {
             }
             _ => None,
         };
-        let next_note = input_lease_deadline
-            .and_then(|deadline| input_lease_retry_note(deadline, SystemTime::now(), language));
-        let next_note = next_note.or_else(|| {
+        let retry_after_seconds = input_lease_deadline
+            .and_then(|deadline| input_lease_remaining_seconds(deadline, SystemTime::now()));
+        let next_note = (|| {
             let roles = corrections?;
             let title = crate::formation::render_run_message(
                 language,
@@ -777,7 +793,7 @@ impl Failure {
                 .map(|role| role.escape_debug().to_string())
                 .collect::<Vec<_>>();
             Some(format!("{title} {}", roles.join(", ")))
-        });
+        })();
         let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
@@ -788,6 +804,27 @@ impl Failure {
             _ => None,
         };
         let mut message = self.message(code, language);
+        if let Some(seconds) = retry_after_seconds {
+            let blocked = matches!(
+                self,
+                Self::TaskInputUnresolved {
+                    abandon_command: Some(_),
+                    ..
+                }
+            );
+            let key = match (blocked, seconds) {
+                (true, 0) => "cli-next-delivery-input-abandon-now",
+                (true, _) => "cli-next-delivery-input-abandon-in",
+                (false, 0) => "cli-next-delivery-input-retry-now",
+                (false, _) => "cli-next-delivery-input-retry-in",
+            };
+            message.push(' ');
+            message.push_str(&crate::diagnostics::render(
+                language,
+                key,
+                &[("seconds", MessageValue::Text(&seconds.to_string()))],
+            ));
+        }
         if let Some(stage) = observation_stage {
             message.push(' ');
             message.push_str(&crate::diagnostics::render(
@@ -856,6 +893,10 @@ impl Failure {
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
+                Self::TaskInputUnresolved {
+                    abandon_command: Some(command),
+                    ..
+                } => vec![next_command, command],
                 Self::TaskWaitTimeout {
                     open: Some((_, list)),
                     ..
@@ -911,6 +952,7 @@ impl Failure {
             },
             exit_code,
             abandon_after_unix_ms,
+            retry_after_seconds,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
                 _ => None,
@@ -1032,6 +1074,10 @@ impl Failure {
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()
             }
+            Self::TaskInputUnresolved {
+                abandon_command: Some(_),
+                ..
+            } => "cli-error-input-blocks-mutation".to_owned(),
             Self::TaskInputUnresolved { closing: true, .. } => {
                 "cli-error-task-close-input-unresolved".to_owned()
             }
@@ -1473,21 +1519,10 @@ const fn protected_state_classification(help: &str) -> (&'static str, bool, &str
     ("local_protected_state_unsupported", false, help, 69)
 }
 
-fn input_lease_retry_note(deadline: i64, now: SystemTime, language: Language) -> Option<String> {
+fn input_lease_remaining_seconds(deadline: i64, now: SystemTime) -> Option<u64> {
     let deadline = u128::try_from(deadline).ok()?;
     let now = now.duration_since(UNIX_EPOCH).ok()?.as_millis();
-    let remaining = deadline.saturating_sub(now).div_ceil(1_000);
-    if remaining == 0 {
-        return None;
-    }
-    let seconds = remaining.to_string();
-    let values = [("seconds", MessageValue::Text(&seconds))];
-    let render = |language| {
-        cached_product_catalog(language)?
-            .render("cli-next-delivery-input-retry-in", &values)
-            .ok()
-    };
-    render(language).or_else(|| render(Language::English))
+    u64::try_from(deadline.saturating_sub(now).div_ceil(1_000)).ok()
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {

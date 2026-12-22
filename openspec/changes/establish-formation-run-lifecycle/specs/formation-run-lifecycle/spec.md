@@ -597,6 +597,13 @@ as unknown after the lease and grace period.
 - **WHEN** the Operator attempts to abandon it
 - **THEN** the server waits the full recorded period from its first observation of that admission
 
+#### Scenario: An unresolved admission blocks a command
+
+- **WHEN** the Server refuses abandonment while the input reservation or grace period is still active
+- **THEN** the CLI explains the wait, reports the remaining seconds, and supplies the exact abandon-input command to run again
+- **AND** if cancellation or seat removal is blocked by unresolved input, the CLI identifies the Delivery and explains when to record an unknown outcome if a Receipt still cannot be confirmed
+- **AND** the CLI SHALL preserve the original command's rejection and authority, and the Server SHALL check the same persisted and monotonic deadlines before any abandonment
+
 #### Scenario: A Worker resumes after its input permit expires
 
 - **GIVEN** a Worker received a one-time input permit

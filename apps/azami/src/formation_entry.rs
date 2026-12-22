@@ -929,6 +929,7 @@ async fn complete_task(
             subcommand,
             id,
             azami_cli::team_inspection_command(&selected.run, false),
+            &selected.run,
         )
         .for_member(&selected);
         let (task, reason) = match &command {

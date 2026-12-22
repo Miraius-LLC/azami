@@ -521,9 +521,7 @@ impl PreparedFormationEntry {
         match self.send(command, &mut delivery, &mut Vec::new()).await {
             Ok((_, result)) => Ok(result),
             Err(error) => match delivery {
-                Some(delivery_id) => {
-                    Err(super::TaskCompletionError::UnresolvedInput { delivery_id })
-                }
+                Some(rejection) => Err(rejection),
                 None => Err(error.into()),
             },
         }
@@ -598,7 +596,7 @@ impl PreparedFormationEntry {
     async fn send(
         &self,
         command: Command,
-        unresolved: &mut Option<String>,
+        unresolved: &mut Option<super::TaskCompletionError>,
         corrections: &mut Vec<String>,
     ) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
@@ -727,7 +725,7 @@ impl PreparedFormationEntry {
         write: bool,
         report: bool,
         message_submit: bool,
-        unresolved: Option<&mut Option<String>>,
+        unresolved: Option<&mut Option<super::TaskCompletionError>>,
     ) -> ClientError {
         // An explicit observation refusal from Execute proves admission
         // stopped. A missing response still needs reconciliation.

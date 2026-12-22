@@ -10192,31 +10192,62 @@ mod worker_connection {
             );
         }
 
-        let blocked_cancel = invoke(
-            "lead-pane",
-            &[
-                "task",
-                "cancel",
-                "task:assign-input-fixture",
-                "--team",
-                run,
-                "--reason",
-                "No further work is needed",
-            ],
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(blocked_cancel.status.code(), Some(5), "{blocked_cancel:?}");
-        let diagnostic = String::from_utf8(blocked_cancel.stderr).unwrap();
-        assert!(
-            diagnostic.contains(r#""code":"delivery_input_unresolved""#),
-            "{diagnostic}"
+        let cancel_args = [
+            "task",
+            "cancel",
+            "task:assign-input-fixture",
+            "--team",
+            run,
+            "--reason",
+            "No further work is needed",
+        ];
+        let delete_args = ["member", "delete", "reviewer", "--team", run, "--operator"];
+        let (cancel, delete, cancel_en, delete_ja) = tokio::join!(
+            invoke("lead-pane", &cancel_args, None),
+            invoke("lead-pane", &delete_args, None),
+            invoke_with_format("lead-pane", &["--lang", "en"], &cancel_args, None),
+            invoke_with_format("lead-pane", &["--lang", "ja"], &delete_args, None),
         );
-        assert!(
-            diagnostic.contains(r#""unresolved_delivery_id":"delivery:assign-input-fixture""#),
-            "{diagnostic}"
-        );
+        for (output, code, operator) in [
+            (cancel.unwrap(), "delivery_input_unresolved", false),
+            (delete.unwrap(), "member_has_open_tasks", true),
+        ] {
+            assert_eq!(output.status.code(), Some(5), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+            assert_eq!(report["code"], code, "{report}");
+            assert_eq!(report["unresolved_delivery_id"], delivery);
+            assert_eq!(report["retry_safe"], false);
+            assert!(report["abandon_after_unix_ms"].as_u64().is_some());
+            assert!(
+                report["retry_after_seconds"]
+                    .as_u64()
+                    .is_some_and(|seconds| seconds <= 7)
+            );
+            let commands = report["next_commands"].as_array().unwrap();
+            assert_eq!(commands.len(), 2, "{report}");
+            assert!(commands[0].as_str().unwrap().starts_with("azami team show"));
+            let abandon = commands[1].as_str().unwrap();
+            assert!(abandon.starts_with("azami team abandon-input"), "{report}");
+            assert!(
+                abandon.contains(delivery) && abandon.contains(run),
+                "{report}"
+            );
+            assert_eq!(abandon.ends_with(" --operator"), operator, "{report}");
+        }
+        for (output, wait) in [
+            (
+                cancel_en.unwrap(),
+                "before running the abandon-input command",
+            ),
+            (delete_ja.unwrap(), "下の abandon-input コマンドを実行"),
+        ] {
+            assert_eq!(output.status.code(), Some(5), "{output:?}");
+            let diagnostic = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                diagnostic.contains(wait) && diagnostic.contains(delivery),
+                "{diagnostic}"
+            );
+        }
 
         let abandon = [
             "team",
@@ -10243,10 +10274,28 @@ mod worker_connection {
         let report: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
         assert_eq!(report["code"], "delivery_input_lease_active");
         assert_eq!(report["retry_safe"], true);
-        assert_eq!(
-            report["next_commands"],
-            serde_json::json!(["azami team show --team='run:member-cli' --operator"])
+        let commands = report["next_commands"].as_array().unwrap();
+        assert_eq!(commands.len(), 1, "{report}");
+        let retry = commands[0].as_str().unwrap();
+        assert!(
+            retry.starts_with("azami team abandon-input --team='run:member-cli'"),
+            "{report}"
         );
+        assert!(
+            retry.contains(reference) && retry.contains("--command-id='abandon-fixture'"),
+            "{report}"
+        );
+        assert!(
+            retry.contains("--reason='The Worker could not confirm the input'")
+                && retry.ends_with(" --operator"),
+            "{report}"
+        );
+        assert!(
+            report["retry_after_seconds"]
+                .as_u64()
+                .is_some_and(|seconds| (1..=7).contains(&seconds))
+        );
+        assert!(report["message"].as_str().unwrap().contains("first check"));
         let deadline = report["abandon_after_unix_ms"].as_u64().unwrap();
         for (output, prefix, suffix) in [
             (
@@ -10264,12 +10313,12 @@ mod worker_connection {
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let terminal = String::from_utf8(output.stderr).unwrap();
             assert!(
-                terminal.contains("next: azami team show --team='run:member-cli'"),
+                terminal.contains("next: azami team abandon-input --team='run:member-cli'"),
                 "{terminal}"
             );
             let seconds = terminal
                 .lines()
-                .filter_map(|line| line.strip_prefix(prefix))
+                .filter_map(|line| line.split_once(prefix).map(|(_, rest)| rest))
                 .find_map(|line| line.strip_suffix(suffix))
                 .unwrap_or_else(|| panic!("{terminal}"))
                 .parse::<u64>()

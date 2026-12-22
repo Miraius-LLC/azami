@@ -254,15 +254,23 @@ impl MemberBindingFailure {
 #[derive(Debug, thiserror::Error)]
 pub enum TaskCompletionError {
     #[error("Delivery {delivery_id} has unresolved input.")]
-    UnresolvedInput { delivery_id: String },
+    UnresolvedInput {
+        delivery_id: String,
+        abandon_after_unix_ms: Option<i64>,
+        member_has_open_tasks: bool,
+    },
     #[error(transparent)]
     Client(#[from] ClientError),
 }
 
-fn unresolved_delivery(error: &ConnectError) -> Option<String> {
+fn unresolved_delivery(error: &ConnectError) -> Option<TaskCompletionError> {
     use azami_protocol::azami::v1::UnresolvedDeliveryInput;
+    let code = error.message.as_deref();
     if error.code != ErrorCode::FailedPrecondition
-        || error.message.as_deref() != Some("delivery_input_unresolved")
+        || !matches!(
+            code,
+            Some("delivery_input_unresolved" | "member_has_open_assignments")
+        )
     {
         return None;
     }
@@ -278,7 +286,11 @@ fn unresolved_delivery(error: &ConnectError) -> Option<String> {
             .or_else(|_| STANDARD.decode(value))
             .ok()?;
         let detail = UnresolvedDeliveryInput::decode_from_slice(&bytes).ok()?;
-        (!detail.delivery_id.is_empty()).then_some(detail.delivery_id)
+        (!detail.delivery_id.is_empty()).then(|| TaskCompletionError::UnresolvedInput {
+            delivery_id: detail.delivery_id,
+            abandon_after_unix_ms: delivery_input_lease_detail(error),
+            member_has_open_tasks: code == Some("member_has_open_assignments"),
+        })
     })
 }
 
@@ -286,7 +298,7 @@ fn task_completion_rejection<T>(
     error: ConnectError,
 ) -> Result<Result<T, TaskCompletionError>, ConnectError> {
     match unresolved_delivery(&error) {
-        Some(delivery_id) => Ok(Err(TaskCompletionError::UnresolvedInput { delivery_id })),
+        Some(rejection) => Ok(Err(rejection)),
         None => Err(error),
     }
 }
@@ -2495,6 +2507,27 @@ impl Client {
             },
         )
         .await
+    }
+
+    /// Apply a seating change and retain any blocking input admission for recovery.
+    pub async fn apply_seating_plan_with_input_guidance(
+        &self,
+        request: ApplySeatingPlanRequest,
+    ) -> Result<ApplySeatingPlanResponse, TaskCompletionError> {
+        let capability = role_add_capability(request.seating_intent.as_deref());
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            capability,
+            |error| self.classify_ledger_write_rpc_error(error, false),
+            async |client, options| match client
+                .apply_seating_plan_with_options(request.clone(), options)
+                .await
+            {
+                Ok(response) => Ok(Ok(response.into_owned())),
+                Err(error) => task_completion_rejection(error),
+            },
+        )
+        .await?
     }
 
     /// Apply the CLI's add-only seating command, retaining the resolved seats

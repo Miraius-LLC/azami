@@ -188,7 +188,10 @@ impl Run {
             .map(|(_, prior)| Some(prior.to_owned()))
     }
 
-    pub(super) fn unresolved_notice_task(&self, member: &MemberId) -> Option<TaskId> {
+    pub(super) fn unresolved_notice_input(
+        &self,
+        member: &MemberId,
+    ) -> Option<(TaskId, DeliveryId)> {
         self.cancellation_notices
             .iter()
             .filter(|(_, notice)| &notice.member == member)
@@ -197,8 +200,10 @@ impl Run {
                     .get(*id)
                     .is_some_and(DeliveryState::input_unresolved)
             })
-            .map(|(_, notice)| notice.task.clone())
-            .min_by(|a, b| a.0.cmp(&b.0))
+            .min_by(|(left_id, left), (right_id, right)| {
+                (&left.task.0, &left_id.0).cmp(&(&right.task.0, &right_id.0))
+            })
+            .map(|(delivery, notice)| (notice.task.clone(), delivery.clone()))
     }
 
     pub(super) fn withdraw_notices(&mut self, member: &MemberId) {

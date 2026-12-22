@@ -183,9 +183,15 @@ impl Failure {
                 })
             }
             Self::TaskInputUnresolved {
-                inspect_command, ..
+                inspect_command,
+                member_has_open_tasks,
+                ..
             } => (
-                "delivery_input_unresolved",
+                if *member_has_open_tasks {
+                    "member_has_open_assignments"
+                } else {
+                    "delivery_input_unresolved"
+                },
                 false,
                 inspect_command.as_str(),
                 5,

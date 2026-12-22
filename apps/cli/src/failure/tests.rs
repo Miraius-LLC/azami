@@ -1141,11 +1141,17 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
             delivery_id: "delivery:fixture".into(),
             inspect_command: "azami team show --team=run:fixture".into(),
             closing: true,
+            member_has_open_tasks: false,
+            abandon_command: None,
+            abandon_after_unix_ms: None,
         };
         let baseline = Failure::TaskInputUnresolved {
             delivery_id: "delivery:fixture".into(),
             inspect_command: "azami team show --team=run:fixture".into(),
             closing: false,
+            member_has_open_tasks: false,
+            abandon_command: None,
+            abandon_after_unix_ms: None,
         };
         let report = failure.terminal_report(language);
         println!("Before: {}", baseline.terminal_report(language).message);
@@ -1400,17 +1406,11 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
 }
 
 #[test]
-fn input_lease_retry_notes_round_up_and_omit_elapsed_deadlines() {
+fn input_lease_retry_seconds_round_up_and_saturate_at_zero() {
     let now = UNIX_EPOCH + std::time::Duration::from_millis(1_000);
-    assert_eq!(
-        input_lease_retry_note(6_001, now, Language::English).as_deref(),
-        Some("Wait about 6 s, then run the same command again."),
-    );
-    assert_eq!(
-        input_lease_retry_note(6_000, now, Language::Japanese).as_deref(),
-        Some("あと約 5 秒待って、同じコマンドを再実行してください。"),
-    );
-    assert_eq!(input_lease_retry_note(1_000, now, Language::English), None);
+    assert_eq!(input_lease_remaining_seconds(6_001, now), Some(6));
+    assert_eq!(input_lease_remaining_seconds(6_000, now), Some(5));
+    assert_eq!(input_lease_remaining_seconds(999, now), Some(0));
 }
 
 #[test]

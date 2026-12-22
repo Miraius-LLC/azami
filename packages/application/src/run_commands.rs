@@ -873,6 +873,14 @@ impl RunLifecycle {
             .await?)
     }
 
+    /// Read lease timing after an authorized command identifies a blocking Delivery.
+    pub async fn delivery_input_lease_times(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<Option<(i64, i64, i64)>, LedgerError> {
+        self.storage.delivery_input_lease_times(delivery).await
+    }
+
     /// Records an admitted Delivery as unknown for the current coordinator or owning Operator.
     ///
     /// # Errors
