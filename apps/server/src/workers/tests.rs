@@ -3325,16 +3325,25 @@ async fn compact_receipts_require_the_registered_bind_admission_for_either_id() 
 }
 
 #[tokio::test]
-async fn an_old_unresolved_input_only_waits_once_in_the_restarted_server() {
+async fn one_abandon_attempt_leaves_old_input_unresolved_after_server_uptime() {
+    old_unresolved_input_after_server_uptime(false).await;
+}
+
+#[tokio::test]
+async fn retry_after_reported_deadline_abandons_old_input_on_the_same_server() {
+    old_unresolved_input_after_server_uptime(true).await;
+}
+
+async fn old_unresolved_input_after_server_uptime(retry: bool) {
     let file = tempfile::NamedTempFile::new().unwrap();
     let url = format!("sqlite://{}", file.path().display());
-    delivery_worker_rpc(DeliveryWorkerRpcCase::ExpiredInput, &url).await;
+    delivery_worker_rpc(DeliveryWorkerRpcCase::ExpiredInput { retry }, &url).await;
 }
 
 enum DeliveryWorkerRpcCase {
     Receipt { recorded_before_disconnect: bool },
     CompactReceipt,
-    ExpiredInput,
+    ExpiredInput { retry: bool },
     NoInput,
     Closure,
 }
@@ -3496,7 +3505,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         )
         .await
         .unwrap();
-    if matches!(case, DeliveryWorkerRpcCase::ExpiredInput) {
+    if let DeliveryWorkerRpcCase::ExpiredInput { retry } = case {
         use azami_application::RunCommandError;
         use azami_formation::TransitionError;
 
@@ -3551,8 +3560,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 TransitionError::DeliveryInputUnresolved { delivery: blocked }
             ))) if blocked == delivery
         ));
-        let first_check = Instant::now();
-        let abandon = async |at| {
+        // The restarted registry is already about 19 hours old when the
+        // previous admission is checked for the first time.
+        let first_check = Instant::now() + Duration::from_secs(19 * 60 * 60);
+        let abandon = async |elapsed_ms| {
+            let at = first_check + Duration::from_millis(elapsed_ms);
             restarted
                 .lifecycle
                 .abandon_delivery_input(
@@ -3567,34 +3579,48 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     |id, admitted, deadline, now| {
                         assert_eq!(deadline - admitted, 6_001);
                         assert!(now - admitted >= TWO_DAYS_MS);
-                        restarted
+                        let result = restarted
                             .connections
-                            .confirm_input_lease(id, admitted, deadline, now, at)
+                            .confirm_input_lease(id, admitted, deadline, now, at);
+                        if let Err(LedgerError::DeliveryTransition(
+                            TransitionError::DeliveryInputLeaseActive { abandon_after_ms },
+                        )) = &result
+                        {
+                            assert_eq!(*abandon_after_ms - now, 6_002 - elapsed_ms as i64);
+                        }
+                        result
                     },
                 )
                 .await
         };
         assert!(matches!(
-            abandon(first_check).await,
+            abandon(0).await,
             Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
                 TransitionError::DeliveryInputLeaseActive { .. }
             )))
         ));
+        if !retry {
+            let projection = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert!(projection.has_unresolved_delivery_input(&delivery));
+            assert!(projection.delivery_receipts(&delivery).is_empty());
+            assert!(matches!(
+                cancel().await,
+                Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryInputUnresolved { .. }
+                )))
+            ));
+            return;
+        }
         restarted
             .connections
             .connect(&node, "replacement", WorkerResources::default(), vec![]);
         assert!(matches!(
-            abandon(first_check + Duration::from_millis(6_000)).await,
+            abandon(6_000).await,
             Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
                 TransitionError::DeliveryInputLeaseActive { .. }
             )))
         ));
-        assert_eq!(
-            abandon(first_check + Duration::from_millis(6_001))
-                .await
-                .unwrap(),
-            delivery,
-        );
+        assert_eq!(abandon(6_002).await.unwrap(), delivery,);
         cancel().await.unwrap();
         return;
     }
