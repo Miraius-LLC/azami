@@ -18,26 +18,47 @@ struct Fixture {
     transport: Arc<WorkerTransport>,
     origin: String,
     http: reqwest::Client,
-    server: tokio::task::JoinHandle<()>,
+    server: Option<tokio::task::JoinHandle<()>>,
     phase: watch::Sender<crate::ServerPhase>,
     active: Arc<tokio::sync::RwLock<()>>,
-    sqlite_fixture: Option<azami_storage::test_fixtures::SqliteFixture>,
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        self.server.abort();
+        if let Some(server) = &self.server {
+            server.abort();
+        }
     }
 }
 
 impl Fixture {
-    async fn new() -> Self {
-        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+    async fn sqlite(check: impl AsyncFnOnce(&mut Self)) {
+        let database = azami_storage::test_fixtures::SqliteFixture::new()
             .await
             .unwrap();
-        let mut fixture = Self::with_database(sqlite_fixture.url()).await;
-        fixture.sqlite_fixture = Some(sqlite_fixture);
-        fixture
+        Self::with_database(database.url()).await.run(check).await;
+        database.close().expect("remove the closed SQLite fixture");
+    }
+
+    async fn run(mut self, check: impl AsyncFnOnce(&mut Self)) {
+        use futures_util::FutureExt as _;
+
+        let result = std::panic::AssertUnwindSafe(check(&mut self))
+            .catch_unwind()
+            .await;
+        if self.server.is_some() {
+            Self::stop_http(&mut self.server).await;
+        }
+        azami_storage::test_fixtures::close_pool(&self.transport.storage).await;
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    async fn stop_http(server: &mut Option<tokio::task::JoinHandle<()>>) {
+        let server = server.take().expect("fixture server is running");
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 
     async fn with_database(url: &str) -> Self {
@@ -100,10 +121,9 @@ impl Fixture {
             transport,
             origin,
             http: Self::http_client(),
-            server,
+            server: Some(server),
             phase,
             active,
-            sqlite_fixture: None,
         }
     }
 
@@ -274,70 +294,72 @@ async fn warm_member_recipients_do_not_read_the_full_team_history() {
         test_fixtures::{count_cold_snapshot_replays, count_run_event_reads},
     };
 
-    let fixture = Fixture::new().await;
-    fixture.seed("a", "operator").await;
-    let transport = &fixture.transport;
-    let run = RunId("a".into());
-    let member = MemberId("leader".into());
-    let role = RoleId("lead".into());
-    let binding = SeatBinding {
-        node_id: "node".into(),
-        pane_id: "a".into(),
-        session_id: "a".into(),
-        window_id: None,
-    };
-    let (_, _, event_id) = transport
-        .storage
-        .read_member_placement_snapshot(&run, &member)
-        .await
-        .unwrap()
-        .unwrap();
-    let placement = MemberPlacement {
-        seat: ActiveMemberSeat {
-            run: run.clone(),
-            team_name: None,
-            member: member.clone(),
-            role: role.clone(),
-        },
-        event_id,
-        ended: false,
-        inferred_task: None,
-    };
-    let principal = RunPrincipal::Member {
-        run: run.clone(),
-        member,
-        role,
-        binding: binding.clone(),
-        placement_event: None,
-    };
-    let credential = digest("directory-worker");
-    let read = || {
-        crate::formation_reads::read_status_with_entry(
-            &transport.lifecycle,
-            &transport.connections,
-            &principal,
-            ReadRunStatusRequest {
-                run_id: run.0.clone(),
-                message_recipients_only: true,
-                ..Default::default()
+    Fixture::sqlite(async |fixture| {
+        fixture.seed("a", "operator").await;
+        let transport = &fixture.transport;
+        let run = RunId("a".into());
+        let member = MemberId("leader".into());
+        let role = RoleId("lead".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "a".into(),
+            session_id: "a".into(),
+            window_id: None,
+        };
+        let (_, _, event_id) = transport
+            .storage
+            .read_member_placement_snapshot(&run, &member)
+            .await
+            .unwrap()
+            .unwrap();
+        let placement = MemberPlacement {
+            seat: ActiveMemberSeat {
+                run: run.clone(),
+                team_name: None,
+                member: member.clone(),
+                role: role.clone(),
             },
-            Some(MemberReadScope {
-                placement: &placement,
-                binding: &binding,
-                credential: (&fixture.origin, &credential),
-                confirm_live: &|| Ok(()),
-                proof_access: Some(MemberEntryAccess::SharedReadSnapshot),
-            }),
-        )
-    };
-    let ((response, cold_reads), full_reads) =
-        count_run_event_reads(count_cold_snapshot_replays(read())).await;
-    let response = response.unwrap().body;
-    let recipients = response.message_recipients.as_option().unwrap();
-    assert_eq!(recipients.member_ids, ["leader"]);
-    assert_eq!(recipients.recipients[0].role_id, "lead");
-    assert_eq!(full_reads, (0, 0));
-    assert_eq!(cold_reads, (0, 0));
+            event_id,
+            ended: false,
+            inferred_task: None,
+        };
+        let principal = RunPrincipal::Member {
+            run: run.clone(),
+            member,
+            role,
+            binding: binding.clone(),
+            placement_event: None,
+        };
+        let credential = digest("directory-worker");
+        let read = || {
+            crate::formation_reads::read_status_with_entry(
+                &transport.lifecycle,
+                &transport.connections,
+                &principal,
+                ReadRunStatusRequest {
+                    run_id: run.0.clone(),
+                    message_recipients_only: true,
+                    ..Default::default()
+                },
+                Some(MemberReadScope {
+                    placement: &placement,
+                    binding: &binding,
+                    credential: (&fixture.origin, &credential),
+                    confirm_live: &|| Ok(()),
+                    proof_access: Some(MemberEntryAccess::SharedReadSnapshot),
+                }),
+            )
+        };
+        let ((response, cold_reads), full_reads) =
+            count_run_event_reads(count_cold_snapshot_replays(read())).await;
+        let response = response.unwrap().body;
+        let recipients = response.message_recipients.as_option().unwrap();
+        assert_eq!(recipients.member_ids, ["leader"]);
+        assert_eq!(recipients.recipients[0].role_id, "lead");
+        assert_eq!(full_reads, (0, 0));
+        assert_eq!(cold_reads, (0, 0));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -361,231 +383,124 @@ async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement(
         (Intent::MemberList, "a"),
     ] {
         let recipients_only = matches!(intent, Intent::MemberList) && !team.is_empty();
-        let fixture = Fixture::new().await;
-        fixture.seed("a", "operator").await;
-        fixture.observe(1, "a").await;
+        Fixture::sqlite(async |fixture| {
+            fixture.seed("a", "operator").await;
+            fixture.observe(1, "a").await;
 
-        let prepare = || async {
-            fixture
-                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-                .body(
-                    encode_proto(&PrepareFormationEntryRequest {
-                        version: 1,
-                        route: i32::from(intent.route() as u8).into(),
-                        team_id: team.into(),
-                        pane_id: "a".into(),
-                        session_id: "a".into(),
-                        payload_digest: intent.payload_digest().to_vec(),
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
-                .await
-                .unwrap()
-        };
-        let execute = |proof: reqwest::header::HeaderValue| async {
-            fixture
-                .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
-                .header(FORMATION_PREPARATION_HEADER, proof)
-                .body(
-                    encode_proto(&ExecuteFormationEntryRequest {
-                        command: Some(Command::from(ReadRunStatusRequest {
-                            run_id: team.into(),
-                            message_recipients_only: recipients_only,
+            let prepare = || async {
+                fixture
+                    .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                    .body(
+                        encode_proto(&PrepareFormationEntryRequest {
+                            version: 1,
+                            route: i32::from(intent.route() as u8).into(),
+                            team_id: team.into(),
+                            pane_id: "a".into(),
+                            session_id: "a".into(),
+                            payload_digest: intent.payload_digest().to_vec(),
                             ..Default::default()
-                        })),
-                        ..Default::default()
-                    })
-                    .unwrap(),
-                )
-                .send()
-                .await
-                .unwrap()
-        };
-        let proof = |response: reqwest::Response| {
-            response.error_for_status().unwrap().headers()[FORMATION_PREPARATION_HEADER].clone()
-        };
-        let during_gap = proof(prepare().await);
-        let after_snapshot = proof(prepare().await);
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+            };
+            let execute = |proof: reqwest::header::HeaderValue| async {
+                fixture
+                    .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+                    .header(FORMATION_PREPARATION_HEADER, proof)
+                    .body(
+                        encode_proto(&ExecuteFormationEntryRequest {
+                            command: Some(Command::from(ReadRunStatusRequest {
+                                run_id: team.into(),
+                                message_recipients_only: recipients_only,
+                                ..Default::default()
+                            })),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+            };
+            let proof = |response: reqwest::Response| {
+                response.error_for_status().unwrap().headers()[FORMATION_PREPARATION_HEADER].clone()
+            };
+            let during_gap = proof(prepare().await);
+            let after_snapshot = proof(prepare().await);
 
-        let connections = &fixture.transport.connections;
-        connections.request_disconnect("node", "generation");
-        connections.connect(
-            "node",
-            "replacement",
-            WorkerResources::default(),
-            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
-        );
-        for unavailable in [prepare().await, execute(during_gap.clone()).await] {
+            let connections = &fixture.transport.connections;
+            connections.request_disconnect("node", "generation");
+            connections.connect(
+                "node",
+                "replacement",
+                WorkerResources::default(),
+                vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+            );
+            for unavailable in [prepare().await, execute(during_gap.clone()).await] {
+                assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+                let error: serde_json::Value =
+                    serde_json::from_slice(&unavailable.bytes().await.unwrap()).unwrap();
+                assert_eq!(error["message"], MEMBER_OBSERVATION_UNAVAILABLE);
+            }
+            assert_eq!(execute(during_gap).await.status(), StatusCode::FORBIDDEN);
+
+            fixture
+                .observe_generation("replacement", 1, "a", false)
+                .await;
+            let unavailable = execute(after_snapshot).await;
             assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
             let error: serde_json::Value =
                 serde_json::from_slice(&unavailable.bytes().await.unwrap()).unwrap();
             assert_eq!(error["message"], MEMBER_OBSERVATION_UNAVAILABLE);
-        }
-        assert_eq!(execute(during_gap).await.status(), StatusCode::FORBIDDEN);
 
-        fixture
-            .observe_generation("replacement", 1, "a", false)
-            .await;
-        let unavailable = execute(after_snapshot).await;
-        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let error: serde_json::Value =
-            serde_json::from_slice(&unavailable.bytes().await.unwrap()).unwrap();
-        assert_eq!(error["message"], MEMBER_OBSERVATION_UNAVAILABLE);
+            let response = execute(proof(prepare().await))
+                .await
+                .error_for_status()
+                .unwrap();
+            let response: ExecuteFormationEntryResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            let Some(Result::Statuses(statuses)) = response.result else {
+                panic!("expected a Team view from the current generation");
+            };
+            assert_eq!(statuses.contexts.len(), 1);
+            assert_eq!(statuses.contexts[0].run_id, "a");
+            if recipients_only {
+                assert_eq!(
+                    statuses.contexts[0].message_recipients.member_ids,
+                    ["leader"]
+                );
+            } else {
+                let overview = statuses.contexts[0].member_overview.as_option().unwrap();
+                assert_eq!(overview.members[0].member_id, "leader");
+            }
 
-        let response = execute(proof(prepare().await))
-            .await
-            .error_for_status()
-            .unwrap();
-        let response: ExecuteFormationEntryResponse =
-            decode_proto(&response.bytes().await.unwrap()).unwrap();
-        let Some(Result::Statuses(statuses)) = response.result else {
-            panic!("expected a Team view from the current generation");
-        };
-        assert_eq!(statuses.contexts.len(), 1);
-        assert_eq!(statuses.contexts[0].run_id, "a");
-        if recipients_only {
+            let before_mismatch = proof(prepare().await);
+            fixture
+                .observe_generation("replacement", 2, "another-session", false)
+                .await;
             assert_eq!(
-                statuses.contexts[0].message_recipients.member_ids,
-                ["leader"]
+                execute(before_mismatch).await.status(),
+                StatusCode::FORBIDDEN
             );
-        } else {
-            let overview = statuses.contexts[0].member_overview.as_option().unwrap();
-            assert_eq!(overview.members[0].member_id, "leader");
-        }
-
-        let before_mismatch = proof(prepare().await);
-        fixture
-            .observe_generation("replacement", 2, "another-session", false)
-            .await;
-        assert_eq!(
-            execute(before_mismatch).await.status(),
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(prepare().await.status(), StatusCode::FORBIDDEN);
+            assert_eq!(prepare().await.status(), StatusCode::FORBIDDEN);
+        })
+        .await;
     }
 }
 
 #[tokio::test]
 async fn team_directory_rejects_replaced_coordinator_credential_and_cursor() {
-    let fixture = Fixture::new().await;
-    fixture.seed("a", "operator").await;
-    fixture.seed("c", "operator").await;
-    fixture.observe(1, "a").await;
-    let old = fixture.credential("leader", "a").await;
-    let first: ListActiveTeamsResponse = decode_proto(
-        &fixture
-            .page(&old, "")
-            .await
-            .error_for_status()
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(!first.next_page_token.is_empty());
-    let run = RunId("a".into());
-    let actor = SeatingActor::Operator {
-        operator_id: "operator".into(),
-    };
-    let changes = [
-        SeatingChange::Vacate {
-            role: RoleId("lead".into()),
-            member: MemberId("leader".into()),
-        },
-        SeatingChange::Add {
-            role: RoleId("lead".into()),
-            member: MemberId("replacement".into()),
-            binding: SeatBinding {
-                window_id: None,
-                node_id: "node".into(),
-                pane_id: "a".into(),
-                session_id: "new-session".into(),
-            },
-        },
-    ];
-    let revision = fixture
-        .transport
-        .lifecycle
-        .load_run(&run)
-        .await
-        .unwrap()
-        .unwrap()
-        .seating_revision(&changes);
-    fixture
-        .transport
-        .lifecycle
-        .apply_seating_plan(
-            &SeatingCommand {
-                run: &run,
-                command_id: "replace",
-                occurred_at: 2,
-                actor: &actor,
-            },
-            &revision,
-            &changes,
-            |_| true,
-        )
-        .await
-        .unwrap();
-    for token in ["", first.next_page_token.as_str()] {
-        assert_eq!(
-            fixture.page(&old, token).await.status(),
-            StatusCode::UNAUTHORIZED
-        );
-    }
-    fixture.observe(2, "new-session").await;
-    let current = fixture.credential("replacement", "new-session").await;
-    assert_eq!(
-        fixture
-            .page(&current, &first.next_page_token)
-            .await
-            .status(),
-        StatusCode::BAD_REQUEST
-    );
-    let pages = fixture.pages(&current).await;
-    assert_eq!(pages.len(), 2);
-    assert_eq!(pages[0].teams[0].team_id, "a");
-    assert_eq!(pages[1].teams[0].team_id, "c");
-    assert_ne!(pages[0].next_page_token, first.next_page_token);
-}
-
-#[tokio::test]
-async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
-    let fixture = Fixture::new().await;
-    for id in ["a", "c", "e"] {
-        fixture.seed(id, "operator").await;
-    }
-    fixture.observe(1, "a").await;
-    let member = fixture.credential("leader", "a").await;
-    for bearer in ["directory-operator", member.as_str()] {
-        let before = fixture.pages(bearer).await;
-        assert_eq!(before.len(), 3);
-        assert!(before.iter().all(|page| page.teams.len() == 1));
-        assert_eq!(
-            before
-                .iter()
-                .map(|page| page.teams[0].team_id.as_str())
-                .collect::<Vec<_>>(),
-            ["a", "c", "e"]
-        );
-        // Insert foreign rows between, before and after authorized rows.
-        let suffix = if bearer == "directory-operator" {
-            "1"
-        } else {
-            "2"
-        };
-        for prefix in ["0", "b", "d", "z"] {
-            fixture
-                .seed(&format!("{prefix}{suffix}"), "foreign-operator")
-                .await;
-        }
-        assert_eq!(fixture.pages(bearer).await, before);
-        let continuation: ListActiveTeamsResponse = decode_proto(
+    Fixture::sqlite(async |fixture| {
+        fixture.seed("a", "operator").await;
+        fixture.seed("c", "operator").await;
+        fixture.observe(1, "a").await;
+        let old = fixture.credential("leader", "a").await;
+        let first: ListActiveTeamsResponse = decode_proto(
             &fixture
-                .page(bearer, &before[0].next_page_token)
+                .page(&old, "")
                 .await
                 .error_for_status()
                 .unwrap()
@@ -594,8 +509,121 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(continuation, before[1]);
-    }
+        assert!(!first.next_page_token.is_empty());
+        let run = RunId("a".into());
+        let actor = SeatingActor::Operator {
+            operator_id: "operator".into(),
+        };
+        let changes = [
+            SeatingChange::Vacate {
+                role: RoleId("lead".into()),
+                member: MemberId("leader".into()),
+            },
+            SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: MemberId("replacement".into()),
+                binding: SeatBinding {
+                    window_id: None,
+                    node_id: "node".into(),
+                    pane_id: "a".into(),
+                    session_id: "new-session".into(),
+                },
+            },
+        ];
+        let revision = fixture
+            .transport
+            .lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .seating_revision(&changes);
+        fixture
+            .transport
+            .lifecycle
+            .apply_seating_plan(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "replace",
+                    occurred_at: 2,
+                    actor: &actor,
+                },
+                &revision,
+                &changes,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        for token in ["", first.next_page_token.as_str()] {
+            assert_eq!(
+                fixture.page(&old, token).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        fixture.observe(2, "new-session").await;
+        let current = fixture.credential("replacement", "new-session").await;
+        assert_eq!(
+            fixture
+                .page(&current, &first.next_page_token)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let pages = fixture.pages(&current).await;
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[0].teams[0].team_id, "a");
+        assert_eq!(pages[1].teams[0].team_id, "c");
+        assert_ne!(pages[0].next_page_token, first.next_page_token);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
+    Fixture::sqlite(async |fixture| {
+        for id in ["a", "c", "e"] {
+            fixture.seed(id, "operator").await;
+        }
+        fixture.observe(1, "a").await;
+        let member = fixture.credential("leader", "a").await;
+        for bearer in ["directory-operator", member.as_str()] {
+            let before = fixture.pages(bearer).await;
+            assert_eq!(before.len(), 3);
+            assert!(before.iter().all(|page| page.teams.len() == 1));
+            assert_eq!(
+                before
+                    .iter()
+                    .map(|page| page.teams[0].team_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["a", "c", "e"]
+            );
+            // Insert foreign rows between, before and after authorized rows.
+            let suffix = if bearer == "directory-operator" {
+                "1"
+            } else {
+                "2"
+            };
+            for prefix in ["0", "b", "d", "z"] {
+                fixture
+                    .seed(&format!("{prefix}{suffix}"), "foreign-operator")
+                    .await;
+            }
+            assert_eq!(fixture.pages(bearer).await, before);
+            let continuation: ListActiveTeamsResponse = decode_proto(
+                &fixture
+                    .page(bearer, &before[0].next_page_token)
+                    .await
+                    .error_for_status()
+                    .unwrap()
+                    .bytes()
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(continuation, before[1]);
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -616,191 +644,194 @@ async fn message_lookup_distinguishes_missing_submission_and_discarded_replies()
     };
     use sha2::{Digest as _, Sha256};
 
-    let fixture = Fixture::new().await;
-    fixture.observe(1, "a").await;
-    fixture.seed("a", "owner").await;
-    let prepare = async |intent: Intent<'_>, draft: Option<PrepareTeamMessage>, known: &str| {
-        let response = fixture
-            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-            .body(
-                encode_proto(&PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(intent.route() as u8).into(),
-                    team_id: "a".into(),
-                    pane_id: "a".into(),
-                    session_id: "a".into(),
-                    command_id: known.into(),
-                    message_write: draft.into(),
-                    payload_digest: intent.payload_digest().to_vec(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
-        let body: PrepareFormationEntryResponse =
-            decode_proto(&response.bytes().await.unwrap()).unwrap();
-        (proof, body.message_command_id)
-    };
-    let execute = async |proof, command| {
-        fixture
-            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
-            .header(FORMATION_PREPARATION_HEADER, proof)
-            .body(
-                encode_proto(&ExecuteFormationEntryRequest {
-                    command: Some(command),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-    };
-    let read = async |action| {
-        let request = TeamMessageRequest {
-            action: Some(action),
-            ..Default::default()
+    Fixture::sqlite(async |fixture| {
+        fixture.observe(1, "a").await;
+        fixture.seed("a", "owner").await;
+        let prepare = async |intent: Intent<'_>, draft: Option<PrepareTeamMessage>, known: &str| {
+            let response = fixture
+                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(intent.route() as u8).into(),
+                        team_id: "a".into(),
+                        pane_id: "a".into(),
+                        session_id: "a".into(),
+                        command_id: known.into(),
+                        message_write: draft.into(),
+                        payload_digest: intent.payload_digest().to_vec(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
+            let body: PrepareFormationEntryResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            (proof, body.message_command_id)
         };
-        let (proof, _) = prepare(Intent::MessageRead(&request), None, "").await;
-        execute(proof, Command::ReadMessage(Box::new(request))).await
-    };
-    let prepare_send = async |body: &str, id: &str| {
-        let digest: [u8; 32] = Sha256::digest(body).into();
-        let draft = PrepareTeamMessage {
-            destination: id.is_empty().then_some(Destination::OwnCoordinator(true)),
-            body_sha256: digest.to_vec(),
-            ..Default::default()
+        let execute = async |proof, command| {
+            fixture
+                .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+                .header(FORMATION_PREPARATION_HEADER, proof)
+                .body(
+                    encode_proto(&ExecuteFormationEntryRequest {
+                        command: Some(command),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
         };
-        prepare(Intent::MessageWrite(digest), Some(draft), id).await
-    };
-    let lookup = async |id: &str| {
-        read(Action::Lookup(Box::new(LookupTeamMessage {
-            command_id: id.into(),
-            ..Default::default()
-        })))
-        .await
-    };
-    let submit = async |proof, id: &str, body: &str| {
-        execute(
-            proof,
-            Command::SubmitMessage(Box::new(SubmitTeamMessage {
-                command_id: id.into(),
-                body: body.as_bytes().to_vec(),
+        let read = async |action| {
+            let request = TeamMessageRequest {
+                action: Some(action),
                 ..Default::default()
-            })),
-        )
-        .await
-    };
-    let outcome = async |reply: reqwest::Response| {
-        let execute: ExecuteFormationEntryResponse =
-            decode_proto(&reply.error_for_status().unwrap().bytes().await.unwrap()).unwrap();
-        let Some(EntryResult::Message(message)) = execute.result else {
-            panic!("expected a Message outcome");
+            };
+            let (proof, _) = prepare(Intent::MessageRead(&request), None, "").await;
+            execute(proof, Command::ReadMessage(Box::new(request))).await
         };
-        message.result.unwrap()
-    };
+        let prepare_send = async |body: &str, id: &str| {
+            let digest: [u8; 32] = Sha256::digest(body).into();
+            let draft = PrepareTeamMessage {
+                destination: id.is_empty().then_some(Destination::OwnCoordinator(true)),
+                body_sha256: digest.to_vec(),
+                ..Default::default()
+            };
+            prepare(Intent::MessageWrite(digest), Some(draft), id).await
+        };
+        let lookup = async |id: &str| {
+            read(Action::Lookup(Box::new(LookupTeamMessage {
+                command_id: id.into(),
+                ..Default::default()
+            })))
+            .await
+        };
+        let submit = async |proof, id: &str, body: &str| {
+            execute(
+                proof,
+                Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                    command_id: id.into(),
+                    body: body.as_bytes().to_vec(),
+                    ..Default::default()
+                })),
+            )
+            .await
+        };
+        let outcome = async |reply: reqwest::Response| {
+            let execute: ExecuteFormationEntryResponse =
+                decode_proto(&reply.error_for_status().unwrap().bytes().await.unwrap()).unwrap();
+            let Some(EntryResult::Message(message)) = execute.result else {
+                panic!("expected a Message outcome");
+            };
+            message.result.unwrap()
+        };
 
-    let text = "A synthetic private question";
-    let (proof, id) = prepare_send(text, "").await;
-    assert!(matches!(
-        outcome(lookup(&id).await).await,
-        Outcome::Pending(_)
-    ));
-    let (renewed, renewed_id) = prepare_send(text, &id).await;
-    assert_eq!(renewed_id, id);
+        let text = "A synthetic private question";
+        let (proof, id) = prepare_send(text, "").await;
+        assert!(matches!(
+            outcome(lookup(&id).await).await,
+            Outcome::Pending(_)
+        ));
+        let (renewed, renewed_id) = prepare_send(text, &id).await;
+        assert_eq!(renewed_id, id);
 
-    // Both proofs cover the same pending send. Discard both replies before lookup.
-    let (one, two) = tokio::join!(submit(proof, &id, text), submit(renewed, &id, text));
-    assert!(one.status().is_success() || two.status().is_success());
-    for reply in [one, two] {
-        // SQLite may reject one competing acquisition before it executes.
-        assert!(
-            reply.status().is_success()
-                || reply.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        // Both proofs cover the same pending send. Discard both replies before lookup.
+        let (one, two) = tokio::join!(submit(proof, &id, text), submit(renewed, &id, text));
+        assert!(one.status().is_success() || two.status().is_success());
+        for reply in [one, two] {
+            // SQLite may reject one competing acquisition before it executes.
+            assert!(
+                reply.status().is_success()
+                    || reply.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        let Outcome::Recorded(recorded) = outcome(lookup(&id).await).await else {
+            panic!("lookup did not recover the committed Message");
+        };
+        assert_eq!(recorded.message_id, format!("message:{id}"));
+        let rows = fixture
+            .transport
+            .storage
+            .read_run_events(&RunId("a".into()))
+            .await
+            .unwrap();
+        let count = |keep: fn(&RunTransition) -> bool| {
+            rows.iter()
+                .filter(|row| keep(&row.entry.event.transition))
+                .count()
+        };
+        assert_eq!(
+            count(|transition| matches!(transition, RunTransition::RecordMessage { .. })),
+            1
         );
-    }
-    let Outcome::Recorded(recorded) = outcome(lookup(&id).await).await else {
-        panic!("lookup did not recover the committed Message");
-    };
-    assert_eq!(recorded.message_id, format!("message:{id}"));
-    let rows = fixture
-        .transport
-        .storage
-        .read_run_events(&RunId("a".into()))
-        .await
-        .unwrap();
-    let count = |keep: fn(&RunTransition) -> bool| {
-        rows.iter()
-            .filter(|row| keep(&row.entry.event.transition))
-            .count()
-    };
-    assert_eq!(
-        count(|transition| matches!(transition, RunTransition::RecordMessage { .. })),
-        1
-    );
-    assert_eq!(
-        count(|transition| matches!(transition, RunTransition::RegisterMessageNotice { .. })),
-        1
-    );
+        assert_eq!(
+            count(|transition| matches!(transition, RunTransition::RegisterMessageNotice { .. })),
+            1
+        );
 
-    // A definitive refusal seals the pending row before the reply, even if the caller loses it.
-    let rejected = "Bearer aSyntheticFixtureValue123456";
-    let (proof, id) = prepare_send(rejected, "").await;
-    drop(submit(proof, &id, rejected).await);
-    let response = lookup(&id).await;
-    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
-    let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-    assert_eq!(refusal["code"], "failed_precondition");
-    assert_eq!(refusal["message"], "message_not_recorded");
-
-    // Failed one-shot reads must release the shared proof slot. Use alternating
-    // actions and more requests than the production capacity.
-    for index in 0..1025 {
-        let (action, reason) = if index % 2 == 0 {
-            (
-                Action::Lookup(Box::new(LookupTeamMessage {
-                    command_id: "missing-command".into(),
-                    ..Default::default()
-                })),
-                "message_outcome_unavailable",
-            )
-        } else {
-            (
-                Action::Read(Box::new(ReadTeamMessage {
-                    message_id: "message:missing".into(),
-                    ..Default::default()
-                })),
-                "message_not_found",
-            )
-        };
-        let response = read(action).await;
+        // A definitive refusal seals the pending row before the reply, even if the caller loses it.
+        let rejected = "Bearer aSyntheticFixtureValue123456";
+        let (proof, id) = prepare_send(rejected, "").await;
+        drop(submit(proof, &id, rejected).await);
+        let response = lookup(&id).await;
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
         let refusal: serde_json::Value =
             serde_json::from_str(&response.text().await.unwrap()).unwrap();
-        assert_eq!(refusal["message"], reason, "failed read {index}");
-    }
+        assert_eq!(refusal["code"], "failed_precondition");
+        assert_eq!(refusal["message"], "message_not_recorded");
 
-    let Outcome::Page(page) = outcome(read(Action::Read(Box::default())).await).await else {
-        panic!("expected the original mailbox");
-    };
-    assert_eq!(page.messages.len(), 1);
-    assert_eq!(page.messages[0].body.as_deref(), Some(text));
-    assert_eq!(page.messages[0].receipt.message_id, recorded.message_id);
-    assert!(!format!("{page:?}").contains(text));
+        // Failed one-shot reads must release the shared proof slot. Use alternating
+        // actions and more requests than the production capacity.
+        for index in 0..1025 {
+            let (action, reason) = if index % 2 == 0 {
+                (
+                    Action::Lookup(Box::new(LookupTeamMessage {
+                        command_id: "missing-command".into(),
+                        ..Default::default()
+                    })),
+                    "message_outcome_unavailable",
+                )
+            } else {
+                (
+                    Action::Read(Box::new(ReadTeamMessage {
+                        message_id: "message:missing".into(),
+                        ..Default::default()
+                    })),
+                    "message_not_found",
+                )
+            };
+            let response = read(action).await;
+            let refusal: serde_json::Value =
+                serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(refusal["message"], reason, "failed read {index}");
+        }
 
-    fixture.observe_with_continuity(2, "a", true).await;
-    let text = "A separate notice while the input socket is unavailable";
-    let (proof, id) = prepare_send(text, "").await;
-    for reply in [submit(proof, &id, text).await, lookup(&id).await] {
-        let Outcome::Recorded(receipt) = outcome(reply).await else {
-            panic!("the Message was not recorded");
+        let Outcome::Page(page) = outcome(read(Action::Read(Box::default())).await).await else {
+            panic!("expected the original mailbox");
         };
-        assert_eq!(receipt.notice_state, "observation_unavailable");
-    }
+        assert_eq!(page.messages.len(), 1);
+        assert_eq!(page.messages[0].body.as_deref(), Some(text));
+        assert_eq!(page.messages[0].receipt.message_id, recorded.message_id);
+        assert!(!format!("{page:?}").contains(text));
+
+        fixture.observe_with_continuity(2, "a", true).await;
+        let text = "A separate notice while the input socket is unavailable";
+        let (proof, id) = prepare_send(text, "").await;
+        for reply in [submit(proof, &id, text).await, lookup(&id).await] {
+            let Outcome::Recorded(receipt) = outcome(reply).await else {
+                panic!("the Message was not recorded");
+            };
+            assert_eq!(receipt.notice_state, "observation_unavailable");
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -925,26 +956,82 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
         ),
     ];
     for (label, update, status) in cases {
-        let fixture = Fixture::new().await;
-        fixture.seed("a", "owner").await;
-        fixture.observe(1, "a").await;
-        let prepare = async |session: &str| {
-            fixture
-                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-                .body(
-                    encode_proto(&PrepareFormationEntryRequest {
-                        version: 1,
-                        route: i32::from(Intent::MessageWrite(digest).route() as u8).into(),
-                        team_id: "a".into(),
-                        pane_id: "a".into(),
-                        session_id: session.into(),
-                        payload_digest: Intent::MessageWrite(digest).payload_digest().to_vec(),
-                        message_write: Some(PrepareTeamMessage {
-                            destination: Some(Destination::OwnCoordinator(true)),
-                            body_sha256: digest.to_vec(),
+        Fixture::sqlite(async |fixture| {
+            fixture.seed("a", "owner").await;
+            fixture.observe(1, "a").await;
+            let prepare = async |session: &str| {
+                fixture
+                    .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                    .body(
+                        encode_proto(&PrepareFormationEntryRequest {
+                            version: 1,
+                            route: i32::from(Intent::MessageWrite(digest).route() as u8).into(),
+                            team_id: "a".into(),
+                            pane_id: "a".into(),
+                            session_id: session.into(),
+                            payload_digest: Intent::MessageWrite(digest).payload_digest().to_vec(),
+                            message_write: Some(PrepareTeamMessage {
+                                destination: Some(Destination::OwnCoordinator(true)),
+                                body_sha256: digest.to_vec(),
+                                ..Default::default()
+                            })
+                            .into(),
                             ..Default::default()
                         })
-                        .into(),
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+            };
+            *fixture
+                .transport
+                .before_message_observation_recheck
+                .lock()
+                .unwrap() = Some(update);
+            let ready = prepare("a").await;
+            assert_eq!(ready.status().as_u16(), status, "{label}");
+            if status == 403 {
+                assert!(
+                    !ready.headers().contains_key(FORMATION_PREPARATION_HEADER),
+                    "{label}"
+                );
+                let refusal: serde_json::Value =
+                    serde_json::from_str(&ready.text().await.unwrap()).unwrap();
+                assert_eq!(
+                    refusal["message"], "Member binding is no longer current",
+                    "{label}"
+                );
+                assert_eq!(
+                    fixture_message_preparation_count(&fixture.transport.storage)
+                        .await
+                        .unwrap(),
+                    0,
+                    "{label}"
+                );
+                assert_eq!(recorded(fixture).await, 0, "{label}");
+                return;
+            }
+            let proof = ready.headers()[FORMATION_PREPARATION_HEADER].clone();
+            let reply: PrepareFormationEntryResponse =
+                decode_proto(&ready.bytes().await.unwrap()).unwrap();
+            assert_eq!(
+                fixture_message_preparation_count(&fixture.transport.storage)
+                    .await
+                    .unwrap(),
+                1,
+                "{label}"
+            );
+            fixture
+                .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+                .header(FORMATION_PREPARATION_HEADER, proof)
+                .body(
+                    encode_proto(&ExecuteFormationEntryRequest {
+                        command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                            command_id: reply.message_command_id,
+                            body: body.to_vec(),
+                            ..Default::default()
+                        }))),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -952,65 +1039,11 @@ async fn message_prepare_rechecks_the_original_session_before_issuing_a_proof() 
                 .send()
                 .await
                 .unwrap()
-        };
-        *fixture
-            .transport
-            .before_message_observation_recheck
-            .lock()
-            .unwrap() = Some(update);
-        let ready = prepare("a").await;
-        assert_eq!(ready.status().as_u16(), status, "{label}");
-        if status == 403 {
-            assert!(
-                !ready.headers().contains_key(FORMATION_PREPARATION_HEADER),
-                "{label}"
-            );
-            let refusal: serde_json::Value =
-                serde_json::from_str(&ready.text().await.unwrap()).unwrap();
-            assert_eq!(
-                refusal["message"], "Member binding is no longer current",
-                "{label}"
-            );
-            assert_eq!(
-                fixture_message_preparation_count(&fixture.transport.storage)
-                    .await
-                    .unwrap(),
-                0,
-                "{label}"
-            );
-            assert_eq!(recorded(&fixture).await, 0, "{label}");
-            continue;
-        }
-        let proof = ready.headers()[FORMATION_PREPARATION_HEADER].clone();
-        let reply: PrepareFormationEntryResponse =
-            decode_proto(&ready.bytes().await.unwrap()).unwrap();
-        assert_eq!(
-            fixture_message_preparation_count(&fixture.transport.storage)
-                .await
-                .unwrap(),
-            1,
-            "{label}"
-        );
-        fixture
-            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
-            .header(FORMATION_PREPARATION_HEADER, proof)
-            .body(
-                encode_proto(&ExecuteFormationEntryRequest {
-                    command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
-                        command_id: reply.message_command_id,
-                        body: body.to_vec(),
-                        ..Default::default()
-                    }))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        assert_eq!(recorded(&fixture).await, 1, "{label}");
+                .error_for_status()
+                .unwrap();
+            assert_eq!(recorded(fixture).await, 1, "{label}");
+        })
+        .await;
     }
 }
 
@@ -1028,164 +1061,167 @@ async fn refused_message_submissions_release_preparation_capacity() {
     use secrecy::ExposeSecret as _;
     use sha2::{Digest as _, Sha256};
 
-    let fixture = Fixture::new().await;
-    fixture.seed("a", "owner").await;
-    fixture.observe(1, "a").await;
-    let body = b"Fixture Message for a revoked sender";
-    let digest: [u8; 32] = Sha256::digest(body).into();
-    let intent = Intent::MessageWrite(digest);
-    let prepare = async |session: &str| {
-        let response = fixture
-            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-            .body(
-                encode_proto(&PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(intent.route() as u8).into(),
-                    team_id: "a".into(),
-                    pane_id: "a".into(),
-                    session_id: session.into(),
-                    payload_digest: intent.payload_digest().to_vec(),
-                    message_write: Some(PrepareTeamMessage {
-                        destination: Some(Destination::OwnCoordinator(true)),
-                        body_sha256: digest.to_vec(),
+    Fixture::sqlite(async |fixture| {
+        fixture.seed("a", "owner").await;
+        fixture.observe(1, "a").await;
+        let body = b"Fixture Message for a revoked sender";
+        let digest: [u8; 32] = Sha256::digest(body).into();
+        let intent = Intent::MessageWrite(digest);
+        let prepare = async |session: &str| {
+            let response = fixture
+                .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+                .body(
+                    encode_proto(&PrepareFormationEntryRequest {
+                        version: 1,
+                        route: i32::from(intent.route() as u8).into(),
+                        team_id: "a".into(),
+                        pane_id: "a".into(),
+                        session_id: session.into(),
+                        payload_digest: intent.payload_digest().to_vec(),
+                        message_write: Some(PrepareTeamMessage {
+                            destination: Some(Destination::OwnCoordinator(true)),
+                            body_sha256: digest.to_vec(),
+                            ..Default::default()
+                        })
+                        .into(),
                         ..Default::default()
                     })
-                    .into(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let token = response.headers()[FORMATION_PREPARATION_HEADER]
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let reply: PrepareFormationEntryResponse =
-            decode_proto(&response.bytes().await.unwrap()).unwrap();
-        (token, reply.message_command_id)
-    };
-    let submit = async |token: &str, id: &str, body: &[u8]| {
-        fixture
-            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
-            .header(FORMATION_PREPARATION_HEADER, token)
-            .body(
-                encode_proto(&ExecuteFormationEntryRequest {
-                    command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
-                        command_id: id.into(),
-                        body: body.to_vec(),
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let token = response.headers()[FORMATION_PREPARATION_HEADER]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let reply: PrepareFormationEntryResponse =
+                decode_proto(&response.bytes().await.unwrap()).unwrap();
+            (token, reply.message_command_id)
+        };
+        let submit = async |token: &str, id: &str, body: &[u8]| {
+            fixture
+                .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+                .header(FORMATION_PREPARATION_HEADER, token)
+                .body(
+                    encode_proto(&ExecuteFormationEntryRequest {
+                        command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                            command_id: id.into(),
+                            body: body.to_vec(),
+                            ..Default::default()
+                        }))),
                         ..Default::default()
-                    }))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-    };
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+        };
 
-    let (token, command) = prepare("a").await;
-    let proofs = &fixture.transport.formation_preparations;
-    let original = proofs
-        .lock()
-        .unwrap()
-        .inspect(&token, Instant::now().into_std())
-        .unwrap();
-    let run = RunId("a".into());
-    let changes = [
-        SeatingChange::Vacate {
-            role: RoleId("lead".into()),
-            member: MemberId("leader".into()),
-        },
-        SeatingChange::Add {
-            role: RoleId("lead".into()),
-            member: MemberId("replacement".into()),
-            binding: SeatBinding {
-                window_id: None,
-                session_id: "new-session".into(),
-                ..original.binding.clone()
-            },
-        },
-    ];
-    let revision = fixture
-        .transport
-        .lifecycle
-        .load_run(&run)
-        .await
-        .unwrap()
-        .unwrap()
-        .seating_revision(&changes);
-    fixture
-        .transport
-        .lifecycle
-        .apply_seating_plan(
-            &SeatingCommand {
-                run: &run,
-                command_id: "replace-sender",
-                occurred_at: 2,
-                actor: &SeatingActor::Operator {
-                    operator_id: "owner".into(),
-                },
-            },
-            &revision,
-            &changes,
-            |_| true,
-        )
-        .await
-        .unwrap();
-
-    // Reissue the captured scope to model in-flight proofs without minting
-    // more durable reservations than an authorized sender is allowed to hold.
-    for _ in 0..1025 {
-        let token = proofs
+        let (token, command) = prepare("a").await;
+        let proofs = &fixture.transport.formation_preparations;
+        let original = proofs
             .lock()
             .unwrap()
-            .issue(
-                original.clone(),
-                Instant::now().into_std(),
-                Duration::from_secs(30),
-            )
+            .inspect(&token, Instant::now().into_std())
             .unwrap();
-        let response = submit(token.expose_secret(), &command, body).await;
+        let run = RunId("a".into());
+        let changes = [
+            SeatingChange::Vacate {
+                role: RoleId("lead".into()),
+                member: MemberId("leader".into()),
+            },
+            SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: MemberId("replacement".into()),
+                binding: SeatBinding {
+                    window_id: None,
+                    session_id: "new-session".into(),
+                    ..original.binding.clone()
+                },
+            },
+        ];
+        let revision = fixture
+            .transport
+            .lifecycle
+            .load_run(&run)
+            .await
+            .unwrap()
+            .unwrap()
+            .seating_revision(&changes);
+        fixture
+            .transport
+            .lifecycle
+            .apply_seating_plan(
+                &SeatingCommand {
+                    run: &run,
+                    command_id: "replace-sender",
+                    occurred_at: 2,
+                    actor: &SeatingActor::Operator {
+                        operator_id: "owner".into(),
+                    },
+                },
+                &revision,
+                &changes,
+                |_| true,
+            )
+            .await
+            .unwrap();
+
+        // Reissue the captured scope to model in-flight proofs without minting
+        // more durable reservations than an authorized sender is allowed to hold.
+        for _ in 0..1025 {
+            let token = proofs
+                .lock()
+                .unwrap()
+                .issue(
+                    original.clone(),
+                    Instant::now().into_std(),
+                    Duration::from_secs(30),
+                )
+                .unwrap();
+            let response = submit(token.expose_secret(), &command, body).await;
+            let refusal: serde_json::Value =
+                serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(refusal["message"], "message_source_seat_required");
+        }
+        fixture.observe(2, "new-session").await;
+        let (replacement_proof, replacement_command) = prepare("new-session").await;
+        assert!(
+            fixture
+                .transport
+                .storage
+                .revoke_worker_registration("node")
+                .await
+                .unwrap()
+        );
+        let response = submit(&replacement_proof, &replacement_command, body).await;
         let refusal: serde_json::Value =
             serde_json::from_str(&response.text().await.unwrap()).unwrap();
         assert_eq!(refusal["message"], "message_source_seat_required");
-    }
-    fixture.observe(2, "new-session").await;
-    let (replacement_proof, replacement_command) = prepare("new-session").await;
-    assert!(
-        fixture
+        assert!(
+            proofs
+                .lock()
+                .unwrap()
+                .inspect(&replacement_proof, Instant::now().into_std())
+                .is_none()
+        );
+        let rows = fixture
             .transport
             .storage
-            .revoke_worker_registration("node")
+            .read_run_events(&run)
             .await
-            .unwrap()
-    );
-    let response = submit(&replacement_proof, &replacement_command, body).await;
-    let refusal: serde_json::Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
-    assert_eq!(refusal["message"], "message_source_seat_required");
-    assert!(
-        proofs
-            .lock()
-            .unwrap()
-            .inspect(&replacement_proof, Instant::now().into_std())
-            .is_none()
-    );
-    let rows = fixture
-        .transport
-        .storage
-        .read_run_events(&run)
-        .await
-        .unwrap();
-    assert!(!rows.iter().any(|row| matches!(
-        row.entry.event.transition,
-        azami_formation::RunTransition::RecordMessage { .. }
-            | azami_formation::RunTransition::RegisterMessageNotice { .. }
-    )));
+            .unwrap();
+        assert!(!rows.iter().any(|row| matches!(
+            row.entry.event.transition,
+            azami_formation::RunTransition::RecordMessage { .. }
+                | azami_formation::RunTransition::RegisterMessageNotice { .. }
+        )));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1205,7 +1241,7 @@ async fn notice_observation_gap(replace_generation: bool) {
     use futures_util::StreamExt as _;
     use tokio::{sync::Notify, time::timeout};
 
-    let fixture = Fixture::new().await;
+    Fixture::sqlite(async |fixture| {
     fixture.seed("a", "owner").await;
     fixture.seed("b", "owner").await;
     let transport = &fixture.transport;
@@ -1496,4 +1532,5 @@ async fn notice_observation_gap(replace_generation: bool) {
             .unwrap()
             .is_empty()
     );
+    }).await;
 }

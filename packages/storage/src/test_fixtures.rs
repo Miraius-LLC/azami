@@ -651,7 +651,7 @@ pub async fn sqlite_fixture_initialized(storage: &Storage) -> Result<bool, Ledge
 
 /// A disposable Ledger file with the runtime SQLite journal policy.
 pub struct SqliteFixture {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     url: String,
 }
 
@@ -668,13 +668,29 @@ impl SqliteFixture {
         create_concurrent_sqlite_fixture(&path).await?;
         Ok(Self {
             url: format!("sqlite://{}?mode=rwc", path.display()),
-            _directory: directory,
+            directory,
         })
+    }
+
+    /// Remove this fixture after all of its database connections have closed.
+    ///
+    /// # Errors
+    /// Returns a filesystem error if the directory could not be removed.
+    pub fn close(self) -> std::io::Result<()> {
+        self.directory.close()
     }
 
     #[must_use]
     pub fn url(&self) -> &str {
         &self.url
+    }
+}
+
+/// Wait for the test's checked-out connections and close its database pool.
+pub async fn close_pool(storage: &crate::Storage) {
+    match &storage.pool {
+        crate::Pool::Sqlite(pool) => pool.close().await,
+        crate::Pool::Postgres(pool) => pool.close().await,
     }
 }
 

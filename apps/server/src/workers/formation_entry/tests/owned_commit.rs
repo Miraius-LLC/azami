@@ -15,14 +15,11 @@ enum Loss {
 
 #[tokio::test]
 async fn sqlite_owned_formation_entry_loss_boundaries() {
-    let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
-        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
         .unwrap();
-    contract(&format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("owned-result.sqlite").display()
-    ))
-    .await;
+    contract(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -65,6 +62,7 @@ async fn contract(url: &str) {
             verify_order(&storage, &scenario, loss, write_first, lose_ack).await;
         }
     }
+    azami_storage::test_fixtures::close_pool(&storage).await;
 }
 
 async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {

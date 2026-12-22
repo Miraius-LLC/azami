@@ -17,167 +17,61 @@ use sha2::Sha256;
 
 #[tokio::test]
 async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
-    let fixture = Fixture::new().await;
-    let transport = &fixture.transport;
-    fixture.seed("a", "owner").await;
-    let team = RunId("a".into());
-    let principal = RunPrincipal::Operator {
-        operator_id: "owner".into(),
-    };
-    transport
-        .lifecycle
-        .rename_team(
-            &principal,
-            &team,
-            "name-closure-fixture",
-            2,
-            &azami_formation::TeamName::parse("closure-fixture").unwrap(),
-            || Ok(()),
-        )
-        .await
-        .unwrap();
-    transport.connections.connect(
-        "node",
-        "generation",
-        WorkerResources::default(),
-        vec![
-            WORKER_OBSERVATIONS_CAPABILITY.into(),
-            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
-            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-        ],
-    );
-    let mut deliveries = transport
-        .connections
-        .subscribe("node", "generation")
-        .unwrap();
-    fixture
-        .rpc("WorkerService/ReportObservations", "directory-worker")
-        .body(
-            encode_proto(&ReportObservationsRequest {
-                connection_generation: "generation".into(),
-                sequence: 1,
-                report: Some(report_observations_request::Report::Snapshot(Box::new(
-                    ObservationSnapshot {
-                        panes: vec![ObservedPane {
-                            pane_id: "a".into(),
-                            window_id: Some("closure-window".into()),
-                            session: ObservedSession {
-                                session_id: "a".into(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let command = azami_application::RunCommand {
-        run: &team,
-        command_id: "close-fixture",
-        occurred_at: 3,
-    };
-    let recipients = transport
-        .lifecycle
-        .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
-        .await
-        .unwrap()
-        .unwrap();
-    transport.push_direct_node("node", Some("a")).await;
-    let mut next = async || {
-        tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        fixture.seed("a", "owner").await;
+        let team = RunId("a".into());
+        let principal = RunPrincipal::Operator {
+            operator_id: "owner".into(),
+        };
+        transport
+            .lifecycle
+            .rename_team(
+                &principal,
+                &team,
+                "name-closure-fixture",
+                2,
+                &azami_formation::TeamName::parse("closure-fixture").unwrap(),
+                || Ok(()),
+            )
             .await
-            .expect("the Worker received an offer")
-            .unwrap()
-            .unwrap()
-    };
-    assert_eq!(next().await.message.body, "Advance");
-
-    let (_, gate) = transport.connections.direct_gate("node").unwrap();
-    let held = gate.lock().await;
-    let mut refusal = std::pin::pin!(transport.cancel_closure_notices(
-        &team,
-        command.command_id,
-        &recipients,
-        tokio::time::Instant::now(),
-        |_| Some("Correction".into()),
-    ));
-    assert!(futures_util::poll!(&mut refusal).is_pending());
-    // Queue a second holder behind withdrawal and ahead of correction dispatch.
-    let mut busy = std::pin::pin!(gate.lock());
-    assert!(futures_util::poll!(&mut busy).is_pending());
-    drop(held);
-    let roles = tokio::time::timeout(Duration::from_secs(2), refusal)
-        .await
-        .expect("the refusal did not wait for the blocked correction dispatch");
-    assert_eq!(roles, ["lead"]);
-    let waiting = transport
-        .storage
-        .waiting_direct_messages("node", Some("a"))
-        .await
-        .unwrap();
-    assert_eq!(
-        waiting
-            .iter()
-            .map(|notice| notice.body.as_str())
-            .collect::<Vec<_>>(),
-        ["Correction"],
-    );
-    drop(busy.await);
-
-    let withdrawn = next().await;
-    assert_eq!(
-        withdrawn.action.as_known(),
-        Some(DeliveryAction::WithdrawDirect)
-    );
-    assert_eq!(next().await.message.body, "Correction");
-}
-
-#[tokio::test]
-async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
-    use azami_formation::message::MessageRoute;
-    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
-    use futures_util::FutureExt as _;
-
-    let fixture = Fixture::new().await;
-    let transport = &fixture.transport;
-    let storage = &transport.storage;
-    let target = "run:recipient";
-    fixture.seed("a", "owner").await;
-    fixture.seed(target, "owner").await;
-    let connect = |generation| {
+            .unwrap();
         transport.connections.connect(
             "node",
-            generation,
+            "generation",
             WorkerResources::default(),
             vec![
                 WORKER_OBSERVATIONS_CAPABILITY.into(),
                 WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
                 WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
             ],
         );
-        transport.connections.subscribe("node", generation).unwrap()
-    };
-    let generation = "generation";
-    let mut deliveries = connect(generation);
-
-    let report = async |generation: &str, sequence, report| {
+        let mut deliveries = transport
+            .connections
+            .subscribe("node", "generation")
+            .unwrap();
         fixture
             .rpc("WorkerService/ReportObservations", "directory-worker")
             .body(
                 encode_proto(&ReportObservationsRequest {
-                    connection_generation: generation.into(),
-                    sequence,
-                    report: Some(report),
+                    connection_generation: "generation".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some("closure-window".into()),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
                     ..Default::default()
                 })
                 .unwrap(),
@@ -187,135 +81,245 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
             .unwrap()
             .error_for_status()
             .unwrap();
-    };
-    let pane = |id: &str, session: &str, window: &str| ObservedPane {
-        pane_id: id.into(),
-        window_id: Some(window.into()),
-        session: ObservedSession {
-            session_id: session.into(),
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
-    };
-    let snapshot = |mut recipient: Vec<ObservedPane>| {
-        recipient.push(pane("a", "a", "sender-window"));
-        report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
-            panes: recipient,
-            ..Default::default()
-        }))
-    };
-    let original = || pane(target, target, "recipient-window");
-    report(generation, 1, snapshot(vec![original()])).await;
-    report(generation, 2, snapshot(vec![])).await;
-
-    let team = RunId("a".into());
-    let member = MemberId("leader".into());
-    let binding = SeatBinding {
-        node_id: "node".into(),
-        pane_id: "a".into(),
-        session_id: "a".into(),
-        window_id: None,
-    };
-    let credential = digest("directory-worker");
-    let scope = MessageScope {
-        team: &team,
-        member: &member,
-        binding: &binding,
-        credential: (&fixture.origin, &credential),
-        confirm_live: &|_| Ok(()),
-    };
-    let body = b"A waiting Message";
-    let prepared = storage
-        .prepare_message(
-            scope,
-            MessageRoute::TeamCoordinator(RunId(target.into())),
-            Sha256::digest(body).into(),
-        )
-        .await
-        .unwrap();
-    let written = storage
-        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
-        .await
-        .unwrap();
-    let delivery = format!("delivery:{}", written.receipt.id);
-    transport.push_direct_to(&prepared.recipient).await;
-    let lookup = async || {
-        let MessageOutcome::Recorded(message) = storage
-            .lookup_message(scope, &prepared.command_id)
+        let command = azami_application::RunCommand {
+            run: &team,
+            command_id: "close-fixture",
+            occurred_at: 3,
+        };
+        let recipients = transport
+            .lifecycle
+            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
             .await
             .unwrap()
-        else {
-            panic!("the original Message must still exist");
+            .unwrap();
+        transport.push_direct_node("node", Some("a")).await;
+        let mut next = async || {
+            tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+                .await
+                .expect("the Worker received an offer")
+                .unwrap()
+                .unwrap()
         };
-        message.notice
-    };
-    let sent = storage.sent_messages(scope, true).await.unwrap();
-    assert_eq!(sent.messages.len(), 1);
-    let missing = Some("The recipient's seated window is no longer available.");
-    assert_eq!(sent.messages[0].reason.as_deref(), missing);
-    let notice = next(&mut deliveries).await;
-    assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+        assert_eq!(next().await.message.body, "Advance");
 
-    report(
-        generation,
-        3,
-        snapshot(vec![
-            original(),
-            pane("duplicate-pane", target, "recipient-window"),
-        ]),
-    )
-    .await;
-    assert!(
-        deliveries.next().now_or_never().is_none(),
-        "a duplicate window cannot receive input"
-    );
-    report(
-        generation,
-        4,
-        report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
-    )
-    .await;
+        let (_, gate) = transport.connections.direct_gate("node").unwrap();
+        let held = gate.lock().await;
+        let mut refusal = std::pin::pin!(transport.cancel_closure_notices(
+            &team,
+            command.command_id,
+            &recipients,
+            tokio::time::Instant::now(),
+            |_| Some("Correction".into()),
+        ));
+        assert!(futures_util::poll!(&mut refusal).is_pending());
+        // Queue a second holder behind withdrawal and ahead of correction dispatch.
+        let mut busy = std::pin::pin!(gate.lock());
+        assert!(futures_util::poll!(&mut busy).is_pending());
+        drop(held);
+        let roles = tokio::time::timeout(Duration::from_secs(2), refusal)
+            .await
+            .expect("the refusal did not wait for the blocked correction dispatch");
+        assert_eq!(roles, ["lead"]);
+        let waiting = transport
+            .storage
+            .waiting_direct_messages("node", Some("a"))
+            .await
+            .unwrap();
+        assert_eq!(
+            waiting
+                .iter()
+                .map(|notice| notice.body.as_str())
+                .collect::<Vec<_>>(),
+            ["Correction"],
+        );
+        drop(busy.await);
 
-    let offered = next_for(&mut deliveries, &delivery).await;
-    assert_eq!(offered.pane_id, target);
-    assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
-    assert_eq!(
-        offered.action.as_known(),
-        Some(DeliveryAction::DirectHandOff)
-    );
-    assert!(!offered.retransmission);
-    assert_eq!(offered.message.body.as_bytes(), body);
-    assert!(deliveries.next().now_or_never().is_none());
-    fixture
-        .rpc(
-            "DirectDeliveryService/ReportDirectDeliveryOutcome",
-            "directory-worker",
-        )
-        .body(
-            encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                delivery_id: delivery,
-                connection_generation: generation.into(),
-                window_id: offered.window_id.clone(),
-                direct_offer_reference: offered.direct_offer_reference.clone(),
-                outcome: DirectDeliveryOutcome::HandedOff.into(),
-                route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+        let withdrawn = next().await;
+        assert_eq!(
+            withdrawn.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        assert_eq!(next().await.message.body, "Correction");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+    use futures_util::FutureExt as _;
+
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let target = "run:recipient";
+        fixture.seed("a", "owner").await;
+        fixture.seed(target, "owner").await;
+        let connect = |generation| {
+            transport.connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                ],
+            );
+            transport.connections.subscribe("node", generation).unwrap()
+        };
+        let generation = "generation";
+        let mut deliveries = connect(generation);
+
+        let report = async |generation: &str, sequence, report| {
+            fixture
+                .rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(
+                    encode_proto(&ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let pane = |id: &str, session: &str, window: &str| ObservedPane {
+            pane_id: id.into(),
+            window_id: Some(window.into()),
+            session: ObservedSession {
+                session_id: session.into(),
                 ..Default::default()
-            })
-            .unwrap(),
+            }
+            .into(),
+            ..Default::default()
+        };
+        let snapshot = |mut recipient: Vec<ObservedPane>| {
+            recipient.push(pane("a", "a", "sender-window"));
+            report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: recipient,
+                ..Default::default()
+            }))
+        };
+        let original = || pane(target, target, "recipient-window");
+        report(generation, 1, snapshot(vec![original()])).await;
+        report(generation, 2, snapshot(vec![])).await;
+
+        let team = RunId("a".into());
+        let member = MemberId("leader".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "a".into(),
+            session_id: "a".into(),
+            window_id: None,
+        };
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &team,
+            member: &member,
+            binding: &binding,
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+        };
+        let body = b"A waiting Message";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(RunId(target.into())),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let written = storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", written.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+        let lookup = async || {
+            let MessageOutcome::Recorded(message) = storage
+                .lookup_message(scope, &prepared.command_id)
+                .await
+                .unwrap()
+            else {
+                panic!("the original Message must still exist");
+            };
+            message.notice
+        };
+        let sent = storage.sent_messages(scope, true).await.unwrap();
+        assert_eq!(sent.messages.len(), 1);
+        let missing = Some("The recipient's seated window is no longer available.");
+        assert_eq!(sent.messages[0].reason.as_deref(), missing);
+        let notice = next(&mut deliveries).await;
+        assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+
+        report(
+            generation,
+            3,
+            snapshot(vec![
+                original(),
+                pane("duplicate-pane", target, "recipient-window"),
+            ]),
         )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    assert!(matches!(
-        lookup().await,
-        MessageNotice::Direct {
-            stage: "handed_off",
-            ..
-        }
-    ));
+        .await;
+        assert!(
+            deliveries.next().now_or_never().is_none(),
+            "a duplicate window cannot receive input"
+        );
+        report(
+            generation,
+            4,
+            report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
+        )
+        .await;
+
+        let offered = next_for(&mut deliveries, &delivery).await;
+        assert_eq!(offered.pane_id, target);
+        assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
+        assert_eq!(
+            offered.action.as_known(),
+            Some(DeliveryAction::DirectHandOff)
+        );
+        assert!(!offered.retransmission);
+        assert_eq!(offered.message.body.as_bytes(), body);
+        assert!(deliveries.next().now_or_never().is_none());
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: delivery,
+                    connection_generation: generation.into(),
+                    window_id: offered.window_id.clone(),
+                    direct_offer_reference: offered.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(matches!(
+            lookup().await,
+            MessageNotice::Direct {
+                stage: "handed_off",
+                ..
+            }
+        ));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -324,6 +328,7 @@ async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
         .await
         .unwrap();
     direct_delivery(database.url(), false, false).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -340,6 +345,7 @@ async fn sqlite_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
         .await
         .unwrap();
     direct_delivery(database.url(), true, false).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -356,6 +362,7 @@ async fn sqlite_unloaded_codex_needs_a_new_offer_before_input() {
         .await
         .unwrap();
     direct_delivery(database.url(), false, true).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -367,7 +374,7 @@ async fn postgres_unloaded_codex_needs_a_new_offer_before_input() {
 }
 
 async fn direct_delivery(url: &str, failures: bool, codex: bool) {
-    let fixture = Fixture::with_database(url).await;
+    Fixture::with_database(url).await.run(async |fixture| {
     for team in ["a", "run:b", "run:c", "run:legacy"] {
         fixture.seed(team, "owner").await;
     }
@@ -2889,7 +2896,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     let message = send("run:b", "History confirms input without a start hook").await;
     let original = next_for(&mut final_worker, &format!("delivery:{message}")).await;
 
-    let mut sender = Box::pin(sender_node_for_notice(&fixture)).await;
+    let mut sender = Box::pin(sender_node_for_notice(fixture)).await;
     report_with_reference(
         "final-worker",
         &original.delivery_id,
@@ -2968,6 +2975,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .await
         .is_err()
     );
+    }).await;
 }
 
 async fn sender_node_for_notice(fixture: &Fixture) -> ServiceStream<Delivery> {
@@ -3068,6 +3076,7 @@ async fn report_responds_while_the_direct_dispatch_gate_is_held() {
         .await
         .unwrap();
     report_handover_with_locked_dispatch(database.url(), None).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -3076,6 +3085,7 @@ async fn direct_report_does_not_follow_a_different_native_conversation() {
         .await
         .unwrap();
     report_handover_with_locked_dispatch(database.url(), Some("tty:report-fixture")).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -3084,6 +3094,7 @@ async fn direct_report_does_not_follow_a_different_herdr_conversation() {
         .await
         .unwrap();
     report_handover_with_locked_dispatch(database.url(), Some("herdr:report-fixture")).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -3117,7 +3128,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
         ListAssignmentReportsRequest, ReportKind, SubmitReportRequest,
     };
 
-    let mut fixture = Fixture::with_database(url).await;
+    Fixture::with_database(url).await.run(async |fixture| {
     let transport = &fixture.transport;
     let team = RunId("reports".into());
     let operator = SeatingActor::Operator {
@@ -3864,8 +3875,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     )
     .await;
     assert!(*fixture.phase.borrow() == crate::ServerPhase::Draining);
-    fixture.server.abort();
-    assert!((&mut fixture.server).await.unwrap_err().is_cancelled());
+    Fixture::stop_http(&mut fixture.server).await;
     drop(subscription);
     drop(dispatch);
     transport
@@ -3895,7 +3905,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     let address = fixture.origin.strip_prefix("http://").unwrap();
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();
     let router = replacement.router(false);
-    fixture.server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    fixture.server = Some(tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }));
     // The origin stays the same for the enrolled credential. The replacement
     // Worker must still open a fresh connection to the new listener.
     fixture.http = Fixture::http_client();
@@ -3921,6 +3931,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     assert_eq!(offered.pane_id, "successor");
     assert_eq!(offered.expected_session_id, next_session);
     assert!(offered.message.body.ends_with(body));
+    }).await;
 }
 
 #[tokio::test]
@@ -3929,6 +3940,7 @@ async fn expired_direct_bodies_notify_the_connected_sender_once() {
         .await
         .unwrap();
     expiry_notifies_connected_sender(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
@@ -3944,7 +3956,7 @@ async fn expiry_notifies_connected_sender(url: &str) {
     use azami_storage::messages::MessageScope;
     use futures_util::FutureExt as _;
 
-    let fixture = Fixture::with_database(url).await;
+    Fixture::with_database(url).await.run(async |fixture| {
     let transport = &fixture.transport;
     let storage = &transport.storage;
     let team = RunId("expiry".into());
@@ -4175,6 +4187,7 @@ async fn expiry_notifies_connected_sender(url: &str) {
     );
     transport.push_direct_node("node", None).await;
     assert!(subscription.next().now_or_never().is_none());
+    }).await;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4210,36 +4223,180 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
     use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
     use futures_util::FutureExt as _;
 
-    let fixture = Fixture::new().await;
-    let transport = &fixture.transport;
-    let storage = &transport.storage;
-    let target = "run:recipient";
-    fixture.seed("a", "owner").await;
-    fixture.seed(target, "owner").await;
-    let connect = |generation| {
-        transport.connections.connect(
-            "node",
-            generation,
-            WorkerResources::default(),
-            vec![
-                WORKER_OBSERVATIONS_CAPABILITY.into(),
-                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-            ],
-        );
-        transport.connections.subscribe("node", generation).unwrap()
-    };
-    let mut generation = "generation";
-    let mut deliveries = connect(generation);
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let target = "run:recipient";
+        fixture.seed("a", "owner").await;
+        fixture.seed(target, "owner").await;
+        let connect = |generation| {
+            transport.connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                ],
+            );
+            transport.connections.subscribe("node", generation).unwrap()
+        };
+        let mut generation = "generation";
+        let mut deliveries = connect(generation);
 
-    let report = async |generation: &str, sequence, report| {
+        let report = async |generation: &str, sequence, report| {
+            fixture
+                .rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(
+                    encode_proto(&ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let pane = |id: &str, session: &str, window: &str| ObservedPane {
+            pane_id: id.into(),
+            window_id: Some(window.into()),
+            session: ObservedSession {
+                session_id: session.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let snapshot = |mut recipient: Vec<ObservedPane>| {
+            recipient.push(pane("a", "a", "sender-window"));
+            report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: recipient,
+                ..Default::default()
+            }))
+        };
+        let original = || pane(target, target, "recipient-window");
+        report(generation, 1, snapshot(vec![original()])).await;
+        if returning == ReturningWindow::ReconnectBeforeSend {
+            generation = "replacement";
+            deliveries = connect(generation);
+        } else {
+            report(generation, 2, snapshot(vec![])).await;
+        }
+
+        let team = RunId("a".into());
+        let member = MemberId("leader".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "a".into(),
+            session_id: "a".into(),
+            window_id: None,
+        };
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &team,
+            member: &member,
+            binding: &binding,
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+        };
+        let body = b"A waiting Message";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(RunId(target.into())),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let written = storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", written.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+        let lookup = async || {
+            let MessageOutcome::Recorded(message) = storage
+                .lookup_message(scope, &prepared.command_id)
+                .await
+                .unwrap()
+            else {
+                panic!("the original Message must still exist");
+            };
+            message.notice
+        };
+        let sent = storage.sent_messages(scope, true).await.unwrap();
+        assert_eq!(sent.messages.len(), 1);
+        let missing = Some("The recipient's seated window is no longer available.");
+        if returning == ReturningWindow::ReconnectBeforeSend {
+            assert_ne!(sent.messages[0].reason.as_deref(), missing);
+            assert!(deliveries.next().now_or_never().is_none());
+        } else {
+            assert_eq!(sent.messages[0].reason.as_deref(), missing);
+            let notice = next(&mut deliveries).await;
+            assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+        }
+
+        match returning {
+            ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
+            ReturningWindow::ReconnectAfterMissing => {
+                generation = "replacement";
+                deliveries = connect(generation);
+                report(generation, 1, snapshot(vec![original()])).await;
+            }
+            ReturningWindow::ReconnectBeforeSend => {
+                report(generation, 1, snapshot(vec![original()])).await;
+            }
+            ReturningWindow::Different => {
+                report(
+                    generation,
+                    3,
+                    snapshot(vec![pane(target, target, "different-window")]),
+                )
+                .await;
+                assert!(
+                    deliveries.next().now_or_never().is_none(),
+                    "reusing the pane does not authorize delivery"
+                );
+                assert!(matches!(
+                    lookup().await,
+                    MessageNotice::Direct {
+                        stage: "waiting",
+                        ..
+                    }
+                ));
+                return;
+            }
+        }
+
+        let offered = next_for(&mut deliveries, &delivery).await;
+        assert_eq!(offered.pane_id, target);
+        assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
+        assert_eq!(
+            offered.action.as_known(),
+            Some(DeliveryAction::DirectHandOff)
+        );
+        assert!(!offered.retransmission);
+        assert_eq!(offered.message.body.as_bytes(), body);
+        assert!(deliveries.next().now_or_never().is_none());
         fixture
-            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
             .body(
-                encode_proto(&ReportObservationsRequest {
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: delivery,
                     connection_generation: generation.into(),
-                    sequence,
-                    report: Some(report),
+                    window_id: offered.window_id.clone(),
+                    direct_offer_reference: offered.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
                     ..Default::default()
                 })
                 .unwrap(),
@@ -4249,155 +4406,13 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
             .unwrap()
             .error_for_status()
             .unwrap();
-    };
-    let pane = |id: &str, session: &str, window: &str| ObservedPane {
-        pane_id: id.into(),
-        window_id: Some(window.into()),
-        session: ObservedSession {
-            session_id: session.into(),
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
-    };
-    let snapshot = |mut recipient: Vec<ObservedPane>| {
-        recipient.push(pane("a", "a", "sender-window"));
-        report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
-            panes: recipient,
-            ..Default::default()
-        }))
-    };
-    let original = || pane(target, target, "recipient-window");
-    report(generation, 1, snapshot(vec![original()])).await;
-    if returning == ReturningWindow::ReconnectBeforeSend {
-        generation = "replacement";
-        deliveries = connect(generation);
-    } else {
-        report(generation, 2, snapshot(vec![])).await;
-    }
-
-    let team = RunId("a".into());
-    let member = MemberId("leader".into());
-    let binding = SeatBinding {
-        node_id: "node".into(),
-        pane_id: "a".into(),
-        session_id: "a".into(),
-        window_id: None,
-    };
-    let credential = digest("directory-worker");
-    let scope = MessageScope {
-        team: &team,
-        member: &member,
-        binding: &binding,
-        credential: (&fixture.origin, &credential),
-        confirm_live: &|_| Ok(()),
-    };
-    let body = b"A waiting Message";
-    let prepared = storage
-        .prepare_message(
-            scope,
-            MessageRoute::TeamCoordinator(RunId(target.into())),
-            Sha256::digest(body).into(),
-        )
-        .await
-        .unwrap();
-    let written = storage
-        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
-        .await
-        .unwrap();
-    let delivery = format!("delivery:{}", written.receipt.id);
-    transport.push_direct_to(&prepared.recipient).await;
-    let lookup = async || {
-        let MessageOutcome::Recorded(message) = storage
-            .lookup_message(scope, &prepared.command_id)
-            .await
-            .unwrap()
-        else {
-            panic!("the original Message must still exist");
-        };
-        message.notice
-    };
-    let sent = storage.sent_messages(scope, true).await.unwrap();
-    assert_eq!(sent.messages.len(), 1);
-    let missing = Some("The recipient's seated window is no longer available.");
-    if returning == ReturningWindow::ReconnectBeforeSend {
-        assert_ne!(sent.messages[0].reason.as_deref(), missing);
-        assert!(deliveries.next().now_or_never().is_none());
-    } else {
-        assert_eq!(sent.messages[0].reason.as_deref(), missing);
-        let notice = next(&mut deliveries).await;
-        assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
-    }
-
-    match returning {
-        ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
-        ReturningWindow::ReconnectAfterMissing => {
-            generation = "replacement";
-            deliveries = connect(generation);
-            report(generation, 1, snapshot(vec![original()])).await;
-        }
-        ReturningWindow::ReconnectBeforeSend => {
-            report(generation, 1, snapshot(vec![original()])).await;
-        }
-        ReturningWindow::Different => {
-            report(
-                generation,
-                3,
-                snapshot(vec![pane(target, target, "different-window")]),
-            )
-            .await;
-            assert!(
-                deliveries.next().now_or_never().is_none(),
-                "reusing the pane does not authorize delivery"
-            );
-            assert!(matches!(
-                lookup().await,
-                MessageNotice::Direct {
-                    stage: "waiting",
-                    ..
-                }
-            ));
-            return;
-        }
-    }
-
-    let offered = next_for(&mut deliveries, &delivery).await;
-    assert_eq!(offered.pane_id, target);
-    assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
-    assert_eq!(
-        offered.action.as_known(),
-        Some(DeliveryAction::DirectHandOff)
-    );
-    assert!(!offered.retransmission);
-    assert_eq!(offered.message.body.as_bytes(), body);
-    assert!(deliveries.next().now_or_never().is_none());
-    fixture
-        .rpc(
-            "DirectDeliveryService/ReportDirectDeliveryOutcome",
-            "directory-worker",
-        )
-        .body(
-            encode_proto(&ReportDirectDeliveryOutcomeRequest {
-                delivery_id: delivery,
-                connection_generation: generation.into(),
-                window_id: offered.window_id.clone(),
-                direct_offer_reference: offered.direct_offer_reference.clone(),
-                outcome: DirectDeliveryOutcome::HandedOff.into(),
-                route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    assert!(matches!(
-        lookup().await,
-        MessageNotice::Direct {
-            stage: "handed_off",
-            ..
-        }
-    ));
+        assert!(matches!(
+            lookup().await,
+            MessageNotice::Direct {
+                stage: "handed_off",
+                ..
+            }
+        ));
+    })
+    .await;
 }
