@@ -815,7 +815,7 @@ async fn host_negotiates_supported_protocols_and_falls_back_from_v4() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
     let fixture = Fixture::new();
     let (mut child, mut peer) = fixture.child();
@@ -873,7 +873,10 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
     );
     assert!(later.unwrap());
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(fixture.receipts.claim(&identity).unwrap().is_none());
+    // The settlement has already failed. Move the clock to the first
+    // claim's backoff boundary while keeping the same child attached.
+    tokio::time::advance(Duration::from_millis(250)).await;
     let (retried, retry_attempt) = tokio::join!(
         forward_one(&mut child, &activation, false),
         accept(&mut peer, "hook-turn-started:test-delivery"),
