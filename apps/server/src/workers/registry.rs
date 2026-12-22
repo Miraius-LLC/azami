@@ -74,6 +74,8 @@ pub struct WorkerConnections {
     pub(super) recovery_clock: Mutex<Option<Instant>>,
     #[cfg(test)]
     pub(super) recovery_waiting_for_admission: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) recovery_scan_idle: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -349,6 +351,8 @@ impl WorkerConnections {
             recovery_clock: Mutex::default(),
             #[cfg(test)]
             recovery_waiting_for_admission: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            recovery_scan_idle: tokio::sync::Notify::new(),
         }
     }
 
@@ -2521,10 +2525,30 @@ impl DeliveryRecovery {
                     self.next_scan.min(Instant::now() + remaining)
                 })
         };
-        tokio::select! {
-            () = sleep_until(deadline.min(self.next_message_scan)) => true,
-            changed = self.observations_changed.changed() => changed.is_ok(),
-        }
+        let wait = async {
+            tokio::select! {
+                () = sleep_until(deadline.min(self.next_message_scan)) => true,
+                changed = self.observations_changed.changed() => changed.is_ok(),
+            }
+        };
+        #[cfg(test)]
+        let wait = async {
+            use std::future::{Future as _, poll_fn};
+
+            let mut wait = std::pin::pin!(wait);
+            let mut idle = Some(&self.connections.recovery_scan_idle);
+            poll_fn(|cx| {
+                let state = wait.as_mut().poll(cx);
+                if state.is_pending()
+                    && let Some(idle) = idle.take()
+                {
+                    idle.notify_one();
+                }
+                state
+            })
+            .await
+        };
+        wait.await
     }
 }
 
