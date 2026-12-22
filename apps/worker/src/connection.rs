@@ -665,7 +665,7 @@ async fn run_connections(
                         .and_then(|store| store.node_directory().ok())
                 };
                 #[cfg(not(unix))]
-                let replay_directory = None;
+                let replay_directory: Option<std::path::PathBuf> = None;
                 let mut renewed = false;
                 let result = serve_connection(
                     &worker,
