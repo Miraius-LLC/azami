@@ -174,7 +174,8 @@ the [fixture lockfile](fixtures/managed-image-pin/pin-cargo.lock) to
 `SCRATCH/Cargo.lock`, then run `cargo build --release --locked` in
 that directory. From the Azami checkout root, run
 `cargo xtask experiment managed-image-pin measure REPO SCRATCH IMAGE`
-for the CSV. For the five copy-only samples, run
+for the CSV. The runner uses Linux `/proc` and GNU `/usr/bin/time` for
+the sampled and peak RSS columns. For the five copy-only samples, run
 `/usr/bin/time -f %M env -i PATH=/usr/bin:/bin cp -- IMAGE OUTPUT`
 with a new output each time.
 

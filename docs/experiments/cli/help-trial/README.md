@@ -7,7 +7,7 @@ They do not contact a model or run a command suggested by an answer.
 
 ## Capture and prepare inputs
 
-From this directory, provide an absolute path to a trusted, pinned Azami
+From the Azami checkout root, provide an absolute path to a trusted, pinned Azami
 binary. Capture each version in a separate disposable runner. Record its
 revision, and keep the raw files in the private evidence directory.
 
@@ -38,9 +38,15 @@ Use a disposable local Docker engine on the fixture host and a reviewed,
 already locally loaded, volume-free Linux image containing the compiled
 [probe](isolation-probe.rs) at `/usr/local/bin/azami-help-probe`. On a Linux
 build host matching the image architecture and C library, compile it with
-`rustc --edition 2024 -O isolation-probe.rs -o azami-help-probe` and add the
-executable to the reviewed image. Run the following commands from the
-Azami checkout root. Use its full local `sha256:…` image ID. Point
+the following command from the Azami checkout root, then add the executable
+to the reviewed image.
+
+```sh
+rustc --edition 2024 -O docs/experiments/cli/help-trial/isolation-probe.rs \
+  -o azami-help-probe
+```
+
+Use the full local `sha256:…` image ID. Point
 `docker_socket` to its absolute Unix socket path. The staging directory must
 be accessible to the engine for a read-only bind mount. The script uses
 fresh Docker client configuration and disables pulls.
