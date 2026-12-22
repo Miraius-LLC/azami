@@ -2,6 +2,7 @@ use crate::writer_diagnostics::{WriterDiagnostics, writer_entry};
 use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::pool::PoolConnection;
+use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
@@ -15,13 +16,47 @@ mod admission_tests;
     reason = "The SQLite adapter owns its pool."
 )]
 pub(super) async fn connect(url: &str) -> Result<SqlitePool, StorageError> {
-    SqlitePool::connect(url).await.map_err(|error| {
+    let failed = |error| StorageError::Connect(Backend::Sqlite, connection_failure(error));
+    let mut options: SqliteConnectOptions = url.parse().map_err(failed)?;
+    let location = url
+        .trim_start_matches("sqlite://")
+        .trim_start_matches("sqlite:");
+    let (database, query) = location.split_once('?').unwrap_or((location, ""));
+    let memory = database == ":memory:"
+        || url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "mode" && value == "memory");
+    if !memory {
+        options = options.shared_cache(false);
+    }
+    SqlitePool::connect_with(options).await.map_err(|error| {
         if not_a_database(&error) {
             StorageError::Migrate(Backend::Sqlite, MigrationFailure::UnrecognizedLedger)
         } else {
             StorageError::Connect(Backend::Sqlite, connection_failure(error))
         }
     })
+}
+
+// File-backed deployments serve one Ledger per process. Hold the startup
+// gate through the post-admission journal switch, which SQLite cannot
+// execute inside the migration transaction.
+pub(super) static STARTUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn enable_wal(pool: &SqlitePool, deadline: Instant) -> Result<(), StorageError> {
+    compatibility::within_startup(Some(deadline), async {
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
+            .fetch_one(pool)
+            .await
+            .map_err(|error| {
+                compatibility::database_failure(Some(deadline), &error, MigrationFailure::Apply)
+            })?;
+        match mode.as_str() {
+            "wal" | "memory" => Ok(()),
+            _ => Err(MigrationFailure::Apply),
+        }
+    })
+    .await
+    .map_err(|cause| StorageError::Migrate(Backend::Sqlite, cause))
 }
 
 fn not_a_database(error: &sqlx::Error) -> bool {
@@ -647,7 +682,8 @@ async fn sqlite_startup_timeout_does_not_wait_for_busy_handler_restoration() {
 #[cfg(test)]
 #[tokio::test]
 async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
-    let pool = connect("sqlite::memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let pool = connect(sqlite_fixture.url()).await.unwrap();
     let original: i32 = sqlx::query_scalar("PRAGMA busy_timeout")
         .fetch_one(&pool)
         .await

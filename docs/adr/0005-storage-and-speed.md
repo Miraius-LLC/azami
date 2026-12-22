@@ -67,8 +67,11 @@ covers work already in flight.
 
 Formation event storage and replay are implemented on SQLite and
 PostgreSQL. CI exercises both backends, including a disposable PostgreSQL 19
-service. SQLite starts ledger writes with `BEGIN IMMEDIATE`. PostgreSQL
-uses `READ COMMITTED` and takes a transaction-scoped advisory lock for the
+service. SQLite starts ledger writes with `BEGIN IMMEDIATE`. After admission,
+the file-backed Server uses a private cache and WAL so reads can retain
+their snapshot while a writer commits. Startup enables WAL within its
+existing deadline. The SQLite synchronous setting remains at its default.
+PostgreSQL uses `READ COMMITTED` and takes a transaction-scoped advisory lock for the
 ledger before reading state for a write. PostgreSQL ledger read transactions
 use `REPEATABLE READ READ ONLY` and do not take the writer lock. Both
 backends use renewable reader leases to gate event kind and version activation.

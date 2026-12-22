@@ -20,10 +20,16 @@ struct Fixture {
     assignee: RunPrincipal,
     stale_leader: RunPrincipal,
     initial_event_count: usize,
+    sqlite_fixture: Option<azami_storage::test_fixtures::SqliteFixture>,
 }
 
 async fn seated_run() -> Fixture {
-    seated_run_in("sqlite://:memory:").await
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let mut fixture = seated_run_in(sqlite_fixture.url()).await;
+    fixture.sqlite_fixture = Some(sqlite_fixture);
+    fixture
 }
 
 async fn seated_run_in(database: &str) -> Fixture {
@@ -94,6 +100,7 @@ async fn seated_run_in(database: &str) -> Fixture {
         assignee: worker_principal,
         stale_leader: stale_lead,
         initial_event_count: first.sequences.len(),
+        sqlite_fixture: None,
     }
 }
 
@@ -966,6 +973,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         assignee,
         stale_leader,
         initial_event_count,
+        sqlite_fixture: _sqlite_fixture,
     } = seated_run().await;
     let RunPrincipal::Member {
         member, binding, ..
@@ -1275,6 +1283,7 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
         assignee,
         stale_leader,
         initial_event_count,
+        sqlite_fixture: _sqlite_fixture,
     } = seated_run().await;
     let end = RunCommand {
         run: &run,
@@ -1325,6 +1334,7 @@ async fn records_the_verified_coordinator_as_the_end_actor() {
         run,
         leader,
         stale_leader,
+        sqlite_fixture: _sqlite_fixture,
         ..
     } = seated_run().await;
     let RunPrincipal::Member {

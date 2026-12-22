@@ -30,7 +30,10 @@ async fn twelve_task_capacity_burst_trial() {
 }
 
 async fn capacity_burst(count: usize, no_scheduled_retry: bool, worker_overflow: bool) {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await

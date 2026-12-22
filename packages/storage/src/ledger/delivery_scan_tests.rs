@@ -5,7 +5,8 @@ use super::{
 
 #[tokio::test]
 async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage
         .migrate(crate::MigrationMode::Explicit)
         .await
@@ -92,7 +93,8 @@ async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
 
 #[tokio::test]
 async fn candidate_pages_restore_each_team_once_in_registration_order() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage
         .migrate(crate::MigrationMode::Explicit)
         .await

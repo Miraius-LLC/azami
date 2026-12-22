@@ -544,7 +544,10 @@ mod tests {
 
     #[tokio::test]
     async fn owner_rebind_checks_authority_before_resolving_an_unobserved_target() {
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let transport = WorkerTransport::new(

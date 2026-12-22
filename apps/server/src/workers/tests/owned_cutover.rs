@@ -243,7 +243,10 @@ async fn owned_cutover_waits_for_the_legacy_generation_to_be_fenced() {
 
 #[tokio::test]
 async fn retired_stock_observation_invalidates_an_issued_member_credential() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
     let worker = WorkerTransport::new(
         storage,

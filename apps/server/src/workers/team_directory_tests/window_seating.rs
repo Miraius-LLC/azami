@@ -17,7 +17,10 @@ use azami_protocol::{
 
 #[tokio::test]
 async fn sqlite_window_seating_waits_and_attaches_once() {
-    exercise("sqlite://:memory:", Arrival::Immediate).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(sqlite_fixture.url(), Arrival::Immediate).await;
 }
 
 #[tokio::test]
@@ -29,17 +32,26 @@ async fn postgres_window_seating_waits_and_attaches_once() {
 
 #[tokio::test]
 async fn sqlite_window_seating_retries_an_unchanged_session_on_heartbeat() {
-    exercise("sqlite://:memory:", Arrival::HeartbeatRetry).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(sqlite_fixture.url(), Arrival::HeartbeatRetry).await;
 }
 
 #[tokio::test]
 async fn sqlite_window_seating_uses_the_current_session_after_new() {
-    exercise("sqlite://:memory:", Arrival::ReplacedBeforeCommit).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise(sqlite_fixture.url(), Arrival::ReplacedBeforeCommit).await;
 }
 
 #[tokio::test]
 async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
-    exercise_observed_rebind("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_observed_rebind(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -685,12 +697,15 @@ async fn team_start_records_a_verified_window_without_a_delivery_subscription() 
 
 #[tokio::test]
 async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::DeliveryAction;
 
     let fixture = Fixture::with_notice_renderer(
-        "sqlite://:memory:",
+        sqlite_fixture.url(),
         Some(|tag, _, member, _, tasks| {
             assert_eq!(tag, Some("ja"));
             Some(format!(
@@ -1109,13 +1124,16 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
 
 #[tokio::test]
 async fn snapshot_dispatches_while_pending_window_notice_waits_for_its_coordinator() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
     use futures_util::StreamExt as _;
 
     let render: crate::WindowTaskNoticeRenderer =
         |_, _, _, _, tasks| Some(format!("Window closed during {}", tasks[0].0));
-    let fixture = Fixture::with_notice_renderer("sqlite://:memory:", Some(render)).await;
+    let fixture = Fixture::with_notice_renderer(sqlite_fixture.url(), Some(render)).await;
     let transport = &fixture.transport;
     let lifecycle = &transport.lifecycle;
     let run = RunId("run:pending-window-notice".into());

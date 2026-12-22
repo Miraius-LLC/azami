@@ -258,3 +258,84 @@ async fn baseline_reopens_with_updated_seed_values_after_fresh_lock_wait() {
         100
     );
 }
+
+#[tokio::test]
+async fn startup_allows_a_writer_to_commit_during_a_ledger_read() {
+    for options in ["", "&cache=shared"] {
+        assert_startup_reader_allows_commit(options).await;
+    }
+}
+
+async fn assert_startup_reader_allows_commit(options: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = url(&directory.path().join("concurrent.sqlite"));
+    let startup = MigrationMode::Startup {
+        budget: crate::MIGRATION_STARTUP_BUDGET,
+    };
+    let storage = Storage::open_ledger(&format!("{database}{options}"), startup)
+        .await
+        .unwrap();
+    let crate::Pool::Sqlite(pool) = &storage.pool else {
+        panic!("expected SQLite storage");
+    };
+    let mut reader = pool.begin().await.unwrap();
+    const READ: &str = "SELECT COUNT(*) FROM azami_message_body_usage";
+    let before: i64 = sqlx::query_scalar(READ)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM azami_message_body_usage WHERE team = '' AND member = ''")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+    let snapshot: i64 = sqlx::query_scalar(READ)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    assert_eq!(snapshot, before);
+    reader.commit().await.unwrap();
+    let after: i64 = sqlx::query_scalar(READ).fetch_one(pool).await.unwrap();
+    assert_eq!(after, before - 1);
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[tokio::test]
+async fn startup_leaves_a_rejected_sqlite_journal_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("rejected.sqlite");
+    let database = url(&path);
+    let pool = connect(&database).await.unwrap();
+    sqlx::query("CREATE TABLE unrelated (id INTEGER)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        Storage::open_ledger(
+            &database,
+            MigrationMode::Startup {
+                budget: crate::MIGRATION_STARTUP_BUDGET
+            }
+        )
+        .await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::UnrecognizedLedger
+        ))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let pool = connect(&database).await.unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "delete");
+}

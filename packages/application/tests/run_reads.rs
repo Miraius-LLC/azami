@@ -14,7 +14,10 @@ use azami_storage::{LedgerActor, MigrationMode, NewLedgerEvent, Storage};
 
 #[tokio::test]
 async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
@@ -493,7 +496,10 @@ async fn reads_committed_work_without_delivery_and_pages_only_the_recipient() {
 
 #[tokio::test]
 async fn task_list_includes_the_receipt_from_a_rebound_delivery() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());

@@ -1,0 +1,75 @@
+phase	sample	sqlite	suite	wall_seconds	exit	fixture_files
+prototype	warm-1	memory	azami_storage	2.913385	0	0
+prototype	warm-1	memory	azami_server	5.259291	0	0
+prototype	warm-2	file	azami_storage	2.921320	0	34
+prototype	warm-2	file	azami_server	5.991626	0	87
+prototype	p1-1	memory	azami_storage	2.847228	0	0
+prototype	p1-1	memory	azami_server	5.867982	0	0
+prototype	p1-2	memory	azami_storage	2.862180	0	0
+prototype	p1-2	memory	azami_server	5.905634	101	0
+prototype	p2-1	memory	azami_storage	2.875424	0	0
+prototype	p2-1	memory	azami_server	5.947160	101	0
+prototype	p2-2	memory	azami_storage	2.889724	0	0
+prototype	p2-2	memory	azami_server	5.247874	0	0
+prototype	p3-1	memory	azami_storage	2.907488	0	0
+prototype	p3-1	memory	azami_server	5.212007	101	0
+prototype	p3-2	file	azami_storage	2.865664	0	34
+prototype	p3-2	file	azami_server	6.003228	0	87
+prototype	p4-1	file	azami_storage	2.891494	0	34
+prototype	p4-1	file	azami_server	6.013471	101	87
+prototype	p4-2	memory	azami_storage	2.834548	0	0
+prototype	p4-2	memory	azami_server	5.265879	101	0
+prototype	p5-1	memory	azami_storage	2.912540	0	0
+prototype	p5-1	memory	azami_server	5.869732	101	0
+prototype	p5-2	file	azami_storage	2.922425	0	34
+prototype	p5-2	file	azami_server	6.062697	101	87
+before	before-1	mixed	azami_server	5.440895	0NA
+before	before-2	mixed	azami_server	5.415204	0NA
+before	before-3	mixed	azami_server	5.449951	0NA
+before	before-1	mixed	azami_storage	3.402351	0NA
+before	before-2	mixed	azami_storage	3.203505	0NA
+before	before-3	mixed	azami_storage	3.308566	0NA
+red	red	rollback	azami_storage	5.403852	101NA
+switch-after-admission	wal-1	wal	azami_server	6.320568	0NA
+switch-after-admission	wal-2	wal	azami_server	5.745018	0NA
+switch-after-admission	wal-3	wal	azami_server	6.399149	0NA
+switch-after-admission	wal-1	wal	azami_storage	3.545464	101NA
+switch-after-admission	wal-2	wal	azami_storage	2.974666	101NA
+switch-after-admission	wal-3	wal	azami_storage	2.898756	101NA
+switch-after-admission	final	wal	storage	0.322132	0NA
+switch-after-admission	final	wal	ledger	0.494337	0NA
+switch-after-admission	final	wal	run_commands	0.352783	0NA
+switch-after-admission	final	wal	credential_boundaries	0.024718	0NA
+switch-after-admission	final	wal	formation_reads	0.149645	0NA
+switch-after-admission	final	wal	member_status	0.045770	0NA
+switch-after-admission	final	wal	run_reads	0.078078	0NA
+switch-after-admission	final	wal	team_directory	0.044899	0NA
+exclusive-switch	exclusive	wal	azami_storage	11.027139	101NA
+exclusive-switch	wal-1	wal	azami_server	5.581598	0NA
+exclusive-switch	wal-2	wal	azami_server	6.637483	0NA
+exclusive-switch	wal-3	wal	azami_server	6.950921	0NA
+exclusive-switch	wal-1	wal	azami_storage	11.890139	101NA
+exclusive-switch	wal-2	wal	azami_storage	11.955340	101NA
+exclusive-switch	wal-3	wal	azami_storage	11.772690	101NA
+exclusive-switch	final	wal	storage	0.257632	0NA
+exclusive-switch	final	wal	ledger	0.489071	0NA
+exclusive-switch	final	wal	run_commands	0.312904	0NA
+exclusive-switch	final	wal	credential_boundaries	0.024714	0NA
+exclusive-switch	final	wal	formation_reads	0.138251	0NA
+exclusive-switch	final	wal	member_status	0.041791	0NA
+exclusive-switch	final	wal	run_reads	0.084941	0NA
+exclusive-switch	final	wal	team_directory	0.043644	0NA
+final	wal-1	wal	azami_server	5.585098	0NA
+final	wal-2	wal	azami_server	5.574801	0NA
+final	wal-3	wal	azami_server	5.770424	0NA
+final	wal-1	wal	azami_storage	4.659947	0NA
+final	wal-2	wal	azami_storage	3.775267	0NA
+final	wal-3	wal	azami_storage	3.604019	0NA
+final	final	wal	storage	0.369750	0NA
+final	final	wal	ledger	0.668425	0NA
+final	final	wal	run_commands	0.448580	0NA
+final	final	wal	credential_boundaries	0.045345	0NA
+final	final	wal	formation_reads	0.307873	0NA
+final	final	wal	member_status	0.074404	0NA
+final	final	wal	run_reads	0.136654	0NA
+final	final	wal	team_directory	0.073107	0NA

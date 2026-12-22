@@ -1250,8 +1250,11 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_requires_a_current_reader_even_when_storage_is_reachable() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         let storage = Arc::new(
-            migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            migrate_at_startup(SecretString::from(sqlite_fixture.url()))
                 .await
                 .unwrap(),
         );
@@ -1277,9 +1280,12 @@ mod tests {
 
     #[tokio::test]
     async fn team_read_reports_an_unavailable_ledger_reader_without_dispatch() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         use azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC;
 
-        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+        let storage = migrate_at_startup(SecretString::from(sqlite_fixture.url()))
             .await
             .unwrap();
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
@@ -1314,10 +1320,13 @@ mod tests {
 
     #[tokio::test]
     async fn drain_refuses_new_commands_before_releasing_the_worker() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         use azami_protocol::azami::v1 as wire;
         use tokio::sync::Notify;
 
-        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+        let storage = migrate_at_startup(SecretString::from(sqlite_fixture.url()))
             .await
             .unwrap();
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
@@ -1437,7 +1446,10 @@ mod tests {
 
     #[tokio::test]
     async fn migrated_sqlite_pool_passes_the_ledger_probe() {
-        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = migrate_at_startup(SecretString::from(sqlite_fixture.url()))
             .await
             .unwrap();
         assert!(storage.is_reachable().await);
@@ -1472,13 +1484,16 @@ mod tests {
 
     #[tokio::test]
     async fn production_api_distinguishes_retired_rpcs_from_unavailable_admission() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         let token = "test-only-client-token";
         let hashes = TokenHashes {
             client: Some(Sha256::digest(token.as_bytes()).into()),
             worker: None,
         };
         let storage = Arc::new(
-            migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            migrate_at_startup(SecretString::from(sqlite_fixture.url()))
                 .await
                 .unwrap(),
         );
@@ -1556,7 +1571,7 @@ mod tests {
         let token = "test-only-client-token";
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let workers = api_auth_fixture(&base, Some(token)).await;
+        let (workers, _sqlite_fixture) = api_auth_fixture(&base, Some(token)).await;
         let router = workers::with_request_origin(api(TokenHashes::default()), false)
             .layer(axum::Extension(workers));
         let task = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -1587,9 +1602,18 @@ mod tests {
         }
         task.abort();
     }
-    async fn api_auth_fixture(origin: &str, token: Option<&str>) -> Arc<workers::WorkerTransport> {
+    async fn api_auth_fixture(
+        origin: &str,
+        token: Option<&str>,
+    ) -> (
+        Arc<workers::WorkerTransport>,
+        azami_storage::test_fixtures::SqliteFixture,
+    ) {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         let storage = Arc::new(
-            Storage::open_ledger("sqlite://:memory:", MigrationMode::Explicit)
+            Storage::open_ledger(sqlite_fixture.url(), MigrationMode::Explicit)
                 .await
                 .unwrap(),
         );
@@ -1603,12 +1627,13 @@ mod tests {
             .await
             .unwrap();
         }
-        Arc::new(workers::WorkerTransport::new(
+        let workers = Arc::new(workers::WorkerTransport::new(
             storage,
             Duration::from_secs(30),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
-        ))
+        ));
+        (workers, sqlite_fixture)
     }
 
     #[tokio::test]
@@ -1633,7 +1658,8 @@ mod tests {
         for client_configured in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            let workers = api_auth_fixture(&base, client_configured.then_some(client_token)).await;
+            let (workers, _sqlite_fixture) =
+                api_auth_fixture(&base, client_configured.then_some(client_token)).await;
             let api = workers::with_request_origin(
                 authenticated_api(router(), TokenHashes::default()),
                 false,

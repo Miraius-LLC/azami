@@ -21,6 +21,7 @@ struct Fixture {
     server: tokio::task::JoinHandle<()>,
     phase: watch::Sender<crate::ServerPhase>,
     active: Arc<tokio::sync::RwLock<()>>,
+    sqlite_fixture: Option<azami_storage::test_fixtures::SqliteFixture>,
 }
 
 impl Drop for Fixture {
@@ -31,7 +32,12 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_database("sqlite://:memory:").await
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let mut fixture = Self::with_database(sqlite_fixture.url()).await;
+        fixture.sqlite_fixture = Some(sqlite_fixture);
+        fixture
     }
 
     async fn with_database(url: &str) -> Self {
@@ -97,6 +103,7 @@ impl Fixture {
             server,
             phase,
             active,
+            sqlite_fixture: None,
         }
     }
 

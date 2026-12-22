@@ -6,7 +6,7 @@ use azami_protocol::azami::v1::{
     ReportDeliveryRecoveryRequest, ReportDeliveryRecoveryResponse, TaskCreateDeliveryStatus,
 };
 use futures_util::{FutureExt as _, StreamExt as _};
-use tokio::time::{sleep, timeout, timeout_at};
+use tokio::time::{sleep, timeout};
 
 const NORMAL_WAIT: Duration = Duration::from_secs(5);
 
@@ -48,7 +48,10 @@ async fn connect(fixture: &Fixture, generation: &str, extra: &[&str]) {
 
 #[tokio::test]
 async fn delivery_recovery_capabilities_on_sqlite() {
-    delivery_recovery_capabilities("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_recovery_capabilities(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
@@ -198,52 +201,36 @@ async fn first_deferred_check_rechecks_the_task_at_its_due_time() {
         )
         .unwrap();
     let clock = Instant::now();
-    let deadline = clock + NORMAL_WAIT;
-    let connections = &transport.connections;
-    *connections.recovery_clock.lock().unwrap() = Some(clock);
-    let expect_idle_without_offer = async |stream: &mut ServiceStream<Delivery>| {
-        tokio::select! {
-            biased;
-            idle = timeout_at(deadline, connections.recovery_scan_idle.notified()) => {
-                idle.expect("the recovery scan must reach its idle wait");
+    *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
+    tokio::select! {
+        offer = stream.next() => panic!("offered before its due time: {offer:?}"),
+        scheduled = timeout(NORMAL_WAIT, async {
+            while transport.connections.recovery_next_retry("delivery:deferred-first-check").is_none() {
+                sleep(Duration::from_millis(10)).await;
             }
-            offer = stream.next() => panic!("unexpected offer: {offer:?}"),
-        }
-    };
-    // Scheduling the check happens before the rest of this scan. Wait until
-    // the stream has finished its reads before pausing it for cancellation.
-    expect_idle_without_offer(&mut stream).await;
-    assert!(
-        connections
-            .recovery_next_retry("delivery:deferred-first-check")
-            .is_some()
-    );
-    let cancelled = timeout_at(deadline, async {
-        transport
-            .lifecycle
-            .cancel_task(
-                &RunCommand {
-                    command_id: "cancel-before-first-check",
-                    ..command
-                },
-                &principal(&run),
-                task,
-                "The Task is no longer needed".into(),
-            )
-            .await
-            .unwrap();
-        transport.storage.read_run_events(&run).await.unwrap()
-    })
-    .await
-    .expect("the cancellation must commit before the check");
-
-    *connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(2));
-    connections.wake_delivery_recovery("node", Some(generation));
-    expect_idle_without_offer(&mut stream).await;
-    let after = timeout_at(deadline, transport.storage.read_run_events(&run))
+        }) => scheduled.unwrap(),
+    }
+    transport
+        .lifecycle
+        .cancel_task(
+            &RunCommand {
+                command_id: "cancel-before-first-check",
+                ..command
+            },
+            &principal(&run),
+            task,
+            "The Task is no longer needed".into(),
+        )
         .await
-        .unwrap()
         .unwrap();
+    let cancelled = transport.storage.read_run_events(&run).await.unwrap();
+    *transport.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(2));
+    assert!(
+        timeout(Duration::from_millis(1300), stream.next())
+            .await
+            .is_err()
+    );
+    let after = transport.storage.read_run_events(&run).await.unwrap();
     let new_events = after.strip_prefix(cancelled.as_slice()).unwrap();
     assert!(new_events.iter().all(|event| matches!(
         &event.entry.event.transition,

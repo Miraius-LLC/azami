@@ -671,7 +671,8 @@ mod tests {
 
     #[tokio::test]
     async fn writer_snapshot_bypasses_replay_slots_and_old_read_preserves_newer_prefix() {
-        let mut storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let mut storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage
             .migrate(crate::MigrationMode::Explicit)
             .await
@@ -725,8 +726,9 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_cold_snapshots_wait_without_holding_connections() {
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
         cold_snapshots_wait_without_holding_connections(
-            Storage::connect("sqlite://:memory:").await.unwrap(),
+            Storage::connect(sqlite_fixture.url()).await.unwrap(),
         )
         .await;
     }
