@@ -12,7 +12,13 @@ HTTPS, or deploy a container on a Linux host.
 
 ## Database and startup
 
-Use one database per deployment. For SQLite, use a persistent, writable path.
+Use one database per deployment. For SQLite, use a persistent path in a
+writable directory on a local filesystem. Run one Server per SQLite Ledger.
+Server startup enables
+write-ahead logging (WAL) after verifying or initializing the Ledger.
+Keep the Ledger and its `-wal` and `-shm` sidecar files in the same directory.
+For a consistent backup, use SQLite's backup command as described in the
+[upgrade procedure](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement).
 Azami requires PostgreSQL 19 for its PostgreSQL backend and will consider
 Supabase support once Supabase offers PostgreSQL 19. Keep database credentials
 in protected configuration.

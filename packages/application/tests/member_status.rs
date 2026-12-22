@@ -65,7 +65,10 @@ async fn append(storage: &Storage, n: i64, transition: RunTransition) {
 }
 #[tokio::test]
 async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
@@ -223,7 +226,10 @@ async fn canceled_work_reports_and_multiple_tasks_have_authorized_owners() {
 
 #[tokio::test]
 async fn legacy_unowned_runs_retain_their_authorization_rejection() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());

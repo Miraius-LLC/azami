@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-22 | check | Compare SQLite Ledger fixture runtime under default parallelism | Adopted | A private-cache WAL fixture preserves the production read and write overlap. Library test timings are descriptive. | [Record](../check/sqlite-runtime-fixtures.md) |
 | 2026-12-21 | cli | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/picker-overlay-opening.md) |
 | 2026-12-21 | cli | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/picker-staged-opening.md) |
 | 2026-12-21 | cli | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/tcp-nodelay-routine-reads.md) |

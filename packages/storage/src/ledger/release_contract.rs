@@ -12,6 +12,7 @@ struct Sample {
 
 #[tokio::test]
 async fn release_002_event_encodings_are_unchanged() {
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     let mut covered = std::collections::BTreeSet::new();
     let mut populated = std::collections::BTreeSet::new();
     let mut source_time = false;
@@ -55,7 +56,7 @@ async fn release_002_event_encodings_are_unchanged() {
                 );
             }
         }
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage
             .migrate(crate::MigrationMode::Explicit)
             .await
@@ -131,7 +132,8 @@ async fn release_002_event_encodings_are_unchanged() {
 
 #[tokio::test]
 async fn release_002_sqlite_ledger_replays_and_retries() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage
         .migrate(crate::MigrationMode::Explicit)
         .await

@@ -184,11 +184,24 @@ impl Storage {
     pub async fn open_ledger(url: &str, mode: MigrationMode) -> Result<Self, StorageError> {
         let backend = Backend::from_url(url).map_err(|_| StorageError::InvalidUrl)?;
         let deadline = mode.deadline(backend)?;
+        let _sqlite_startup = match (backend, deadline) {
+            (Backend::Sqlite, Some(deadline)) => Some(
+                tokio::time::timeout_at(deadline, sqlite::STARTUP.lock())
+                    .await
+                    .map_err(|_| {
+                        StorageError::Migrate(backend, MigrationFailure::StartupTimeout)
+                    })?,
+            ),
+            _ => None,
+        };
         let budget = deadline
             .map(|end| end.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::from_secs(30));
         let storage = Self::connect_with_timeout(url, budget).await?;
         storage.migrate_before(deadline).await?;
+        if let (Pool::Sqlite(pool), Some(deadline)) = (&storage.pool, deadline) {
+            sqlite::enable_wal(pool, deadline).await?;
+        }
         Ok(storage)
     }
 

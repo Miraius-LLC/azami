@@ -2,6 +2,7 @@ use crate::writer_diagnostics::{WriterDiagnostics, writer_entry};
 use crate::{Backend, ConnectionFailure, MigrationFailure, StorageError, compatibility};
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::pool::PoolConnection;
+use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::time::Instant;
 
@@ -15,13 +16,56 @@ mod admission_tests;
     reason = "The SQLite adapter owns its pool."
 )]
 pub(super) async fn connect(url: &str) -> Result<SqlitePool, StorageError> {
-    SqlitePool::connect(url).await.map_err(|error| {
+    let failed = |error| StorageError::Connect(Backend::Sqlite, connection_failure(error));
+    let mut options: SqliteConnectOptions = url.parse().map_err(failed)?;
+    let location = url
+        .trim_start_matches("sqlite://")
+        .trim_start_matches("sqlite:");
+    let (database, query) = location.split_once('?').unwrap_or((location, ""));
+    let memory = database == ":memory:"
+        || url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "mode" && value == "memory");
+    if !memory {
+        options = options.shared_cache(false);
+    }
+    SqlitePool::connect_with(options).await.map_err(|error| {
         if not_a_database(&error) {
             StorageError::Migrate(Backend::Sqlite, MigrationFailure::UnrecognizedLedger)
         } else {
             StorageError::Connect(Backend::Sqlite, connection_failure(error))
         }
     })
+}
+
+// File-backed deployments serve one Ledger per process. Hold the startup
+// gate through the post-admission journal switch, which SQLite cannot
+// execute inside the migration transaction.
+pub(super) static STARTUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn enable_wal(pool: &SqlitePool, deadline: Instant) -> Result<(), StorageError> {
+    let result = async {
+        compatibility::remaining_timeout_ms(deadline)?;
+        let mut lease = MigrationConnection::acquire(pool, Some(deadline)).await?;
+        let result = compatibility::within_startup(Some(deadline), async {
+            lease.cap_busy_timeout(deadline).await?;
+            // The async deadline alone cannot stop SQL already queued on the worker.
+            compatibility::remaining_timeout_ms(deadline)?;
+            let mode: String = sqlx::query_scalar("PRAGMA journal_mode = WAL")
+                .fetch_one(&mut *lease.connection)
+                .await
+                .map_err(|error| {
+                    compatibility::database_failure(Some(deadline), &error, MigrationFailure::Apply)
+                })?;
+            match mode.as_str() {
+                "wal" | "memory" => Ok(()),
+                _ => Err(MigrationFailure::Apply),
+            }
+        })
+        .await;
+        lease.finish(result, Some(deadline)).await
+    }
+    .await;
+    result.map_err(|cause| StorageError::Migrate(Backend::Sqlite, cause))
 }
 
 fn not_a_database(error: &sqlx::Error) -> bool {
@@ -93,14 +137,7 @@ async fn migrate_with_diagnostics(
     deadline: Option<Instant>,
     diagnostics: &WriterDiagnostics,
 ) -> Result<(), MigrationFailure> {
-    let failed = |error| compatibility::database_failure(deadline, &error, MigrationFailure::Apply);
-    let connection =
-        compatibility::within_startup(deadline, async { pool.acquire().await.map_err(failed) })
-            .await?;
-    let mut lease = MigrationConnection {
-        connection,
-        restore_busy_timeout: None,
-    };
+    let mut lease = MigrationConnection::acquire(pool, deadline).await?;
     let result = lease.migrate(migrations, deadline, diagnostics).await;
     lease.finish(result, deadline).await
 }
@@ -121,6 +158,33 @@ impl Drop for MigrationConnection {
 }
 
 impl MigrationConnection {
+    async fn acquire(
+        pool: &SqlitePool,
+        deadline: Option<Instant>,
+    ) -> Result<Self, MigrationFailure> {
+        let connection = compatibility::within_startup(deadline, async {
+            pool.acquire().await.map_err(|error| {
+                compatibility::database_failure(deadline, &error, MigrationFailure::Apply)
+            })
+        })
+        .await?;
+        Ok(Self {
+            connection,
+            restore_busy_timeout: None,
+        })
+    }
+
+    async fn cap_busy_timeout(&mut self, deadline: Instant) -> Result<(), MigrationFailure> {
+        let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&mut *self.connection)
+            .await
+            .map_err(|error| {
+                compatibility::database_failure(Some(deadline), &error, MigrationFailure::Apply)
+            })?;
+        self.restore_busy_timeout = Some(timeout);
+        set_busy_timeout(&mut self.connection, Some(deadline)).await
+    }
+
     async fn finish(
         mut self,
         result: Result<(), MigrationFailure>,
@@ -157,13 +221,8 @@ impl MigrationConnection {
             }
         };
         compatibility::within_startup(deadline, async {
-            if deadline.is_some() {
-                let timeout = sqlx::query_scalar("PRAGMA busy_timeout")
-                    .fetch_one(&mut *self.connection)
-                    .await
-                    .map_err(failed)?;
-                self.restore_busy_timeout = Some(timeout);
-                set_busy_timeout(&mut self.connection, deadline).await?;
+            if let Some(deadline) = deadline {
+                self.cap_busy_timeout(deadline).await?;
             }
             Ok(())
         })
@@ -647,7 +706,8 @@ async fn sqlite_startup_timeout_does_not_wait_for_busy_handler_restoration() {
 #[cfg(test)]
 #[tokio::test]
 async fn sqlite_startup_keeps_the_connection_and_restores_its_busy_timeout() {
-    let pool = connect("sqlite::memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let pool = connect(sqlite_fixture.url()).await.unwrap();
     let original: i32 = sqlx::query_scalar("PRAGMA busy_timeout")
         .fetch_one(&pool)
         .await

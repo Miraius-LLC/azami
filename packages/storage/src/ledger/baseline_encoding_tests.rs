@@ -9,7 +9,8 @@ use super::*;
 
 #[tokio::test]
 async fn sqlite_baseline_event_encodings_preserve_populated_fields() {
-    let storage = Storage::open_ledger("sqlite://:memory:", crate::MigrationMode::Explicit)
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::open_ledger(sqlite_fixture.url(), crate::MigrationMode::Explicit)
         .await
         .unwrap();
     check_baseline_event_encodings(storage).await;

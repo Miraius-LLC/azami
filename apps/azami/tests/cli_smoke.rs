@@ -2639,7 +2639,13 @@ impl ServerConfigFixture {
             .env("HOME", self.0.join("home"))
             .env("XDG_CONFIG_HOME", self.0.join("xdg"))
             .env("XDG_DATA_HOME", self.0.join("data"))
-            .env("AZAMI_DATABASE_URL", "sqlite://:memory:");
+            .env(
+                "AZAMI_DATABASE_URL",
+                format!(
+                    "sqlite://{}?mode=rwc",
+                    self.0.join("ledger.sqlite").display()
+                ),
+            );
         #[cfg(windows)]
         if let Some(system_root) = std::env::var_os("SystemRoot") {
             // Winsock loads its providers relative to this system directory.

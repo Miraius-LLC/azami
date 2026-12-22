@@ -258,3 +258,178 @@ async fn baseline_reopens_with_updated_seed_values_after_fresh_lock_wait() {
         100
     );
 }
+
+#[tokio::test]
+async fn startup_allows_a_writer_to_commit_during_a_ledger_read() {
+    for options in ["", "&cache=shared"] {
+        assert_startup_reader_allows_commit(options).await;
+    }
+}
+
+async fn assert_startup_reader_allows_commit(options: &str) {
+    let directory = tempfile::tempdir().unwrap();
+    let database = url(&directory.path().join("concurrent.sqlite"));
+    let startup = MigrationMode::Startup {
+        budget: crate::MIGRATION_STARTUP_BUDGET,
+    };
+    let storage = Storage::open_ledger(&format!("{database}{options}"), startup)
+        .await
+        .unwrap();
+    let crate::Pool::Sqlite(pool) = &storage.pool else {
+        panic!("expected SQLite storage");
+    };
+    let mut reader = pool.begin().await.unwrap();
+    const READ: &str = "SELECT COUNT(*) FROM azami_message_body_usage";
+    let before: i64 = sqlx::query_scalar(READ)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM azami_message_body_usage WHERE team = '' AND member = ''")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+    let snapshot: i64 = sqlx::query_scalar(READ)
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    assert_eq!(snapshot, before);
+    reader.commit().await.unwrap();
+    let after: i64 = sqlx::query_scalar(READ).fetch_one(pool).await.unwrap();
+    assert_eq!(after, before - 1);
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[tokio::test]
+async fn startup_leaves_a_rejected_sqlite_journal_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("rejected.sqlite");
+    let database = url(&path);
+    let pool = connect(&database).await.unwrap();
+    sqlx::query("CREATE TABLE unrelated (id INTEGER)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        Storage::open_ledger(
+            &database,
+            MigrationMode::Startup {
+                budget: crate::MIGRATION_STARTUP_BUDGET
+            }
+        )
+        .await,
+        Err(StorageError::Migrate(
+            _,
+            MigrationFailure::UnrecognizedLedger
+        ))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let pool = connect(&database).await.unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, "delete");
+}
+
+#[tokio::test]
+async fn wal_switch_respects_the_existing_deadline_and_restores_the_busy_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let address = url(&directory.path().join("switch.sqlite"));
+    // Explicit migration creates a valid current Ledger in rollback journal mode.
+    Storage::open_ledger(&address, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Keep the same connection for the timeout assertion."
+    )]
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&address)
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    set_busy_timeout_ms(&mut connection, 1234).await.unwrap();
+    sqlx::query("CREATE TEMP TABLE wal_connection_marker (id INTEGER)")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    drop(connection);
+
+    assert!(matches!(
+        enable_wal(&pool, Instant::now()).await,
+        Err(StorageError::Migrate(
+            Backend::Sqlite,
+            MigrationFailure::StartupTimeout
+        ))
+    ));
+    let before: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, "delete");
+
+    enable_wal(&pool, Instant::now() + crate::MIGRATION_STARTUP_BUDGET)
+        .await
+        .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let timeout: i32 = sqlx::query_scalar("PRAGMA busy_timeout")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+    assert_eq!((mode.as_str(), timeout), ("wal", 1234));
+    sqlx::query("SELECT id FROM wal_connection_marker")
+        .fetch_all(&mut *connection)
+        .await
+        .expect("the WAL switch returns the original connection to the pool");
+}
+
+#[tokio::test]
+async fn a_blocked_wal_switch_cannot_change_the_journal_after_timeout() {
+    let directory = tempfile::tempdir().unwrap();
+    let address = url(&directory.path().join("blocked.sqlite"));
+    let storage = Storage::open_ledger(&address, MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let crate::Pool::Sqlite(holder) = &storage.pool else {
+        panic!("expected SQLite")
+    };
+    let mut reader = holder.begin().await.unwrap();
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM azami_ledger_events")
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    let pool = connect(&address).await.unwrap();
+    let deadline = Instant::now() + std::time::Duration::from_millis(75);
+    assert!(matches!(
+        enable_wal(&pool, deadline).await,
+        Err(StorageError::Migrate(
+            Backend::Sqlite,
+            MigrationFailure::StartupTimeout
+        ))
+    ));
+    // The worker must exit while the reader still holds its lock. A switch
+    // queued with the normal busy timeout could run after the reader leaves.
+    tokio::time::timeout(std::time::Duration::from_secs(2), pool.close())
+        .await
+        .unwrap();
+    reader.commit().await.unwrap();
+    let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(holder)
+        .await
+        .unwrap();
+    assert_eq!(mode, "delete");
+}

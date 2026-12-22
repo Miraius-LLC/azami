@@ -93,7 +93,8 @@ async fn waiting_rows(tx: &mut LedgerWriteTx, sql: &str, pane: Option<&str>) -> 
 
 #[tokio::test]
 async fn sqlite_waiting_delivery_keeps_all_columns_in_order() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     compare_waiting_rows(storage, false).await;
 }
 
@@ -148,7 +149,8 @@ async fn compare_waiting_rows(storage: Storage, postgres: bool) {
 
 #[tokio::test]
 async fn sqlite_waiting_delivery_skips_resolved_message_notices() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     assert_waiting_notices(storage, false).await;
 }
 

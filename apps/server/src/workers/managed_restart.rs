@@ -426,7 +426,10 @@ mod tests {
 
     #[tokio::test]
     async fn managed_restart_rolls_back_when_the_replacement_observation_becomes_continuity_only() {
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
             .await

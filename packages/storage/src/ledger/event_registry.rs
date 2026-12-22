@@ -885,7 +885,8 @@ mod tests {
     }
 
     async fn renewal_timeout_at_finish(reject_body: bool) -> ReaderRenewalFailure {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let reader = storage.register_ledger_reader().await.unwrap();
         if reject_body {
@@ -917,7 +918,8 @@ mod tests {
 
     #[tokio::test]
     async fn owned_delivery_versions_wait_for_the_old_reader_to_retire() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let old_versions: Vec<_> = gated_event_versions()
             .filter(|pair| {
@@ -954,7 +956,8 @@ mod tests {
 
     #[tokio::test]
     async fn reader_renewal_can_finish_after_a_delay_within_its_budget() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let reader = storage.register_ledger_reader().await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
@@ -979,7 +982,8 @@ mod tests {
 
     #[tokio::test]
     async fn reader_renewal_database_error_keeps_its_failure_category() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let reader = storage.register_ledger_reader().await.unwrap();
         let mut tx = storage.begin_ledger_write().await.unwrap();
@@ -1275,7 +1279,8 @@ mod tests {
     }
 
     async fn assert_deferral_codec_activation(version: i64) {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let kind = GatedEventKind::DeliveryDeferred.name();
         let legacy: Vec<_> = gated_event_versions()
@@ -1307,7 +1312,8 @@ mod tests {
 
     #[tokio::test]
     async fn version_one_delivery_events_wait_for_readers_with_the_new_codecs() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let delivery = [
             GatedEventKind::DeliveryRegistered.name(),
@@ -1370,7 +1376,8 @@ mod tests {
 
     #[tokio::test]
     async fn old_readers_block_fenced_reservations_until_they_retire() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let legacy_kind = GatedEventKind::DeliveryOfferReserved.name();
         let fenced_kind = GatedEventKind::DeliveryFencedOfferReserved.name();
@@ -1415,7 +1422,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_old_delivery_reader_allows_binding_but_blocks_input_admission() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let readable: Vec<_> = GatedEventKind::ALL
             .into_iter()
@@ -1614,7 +1622,8 @@ mod tests {
     }
     #[tokio::test]
     async fn old_readers_block_recovery_and_cannot_rejoin_after_activation() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let old_versions: Vec<_> = gated_event_versions()
             .filter(|(kind, _)| {

@@ -22,7 +22,10 @@ use tokio::net::TcpListener;
 
 #[tokio::test]
 async fn serves_committed_formation_reads_at_the_authenticated_boundary() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));

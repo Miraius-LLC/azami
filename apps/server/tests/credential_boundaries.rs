@@ -313,6 +313,9 @@ fn repository_reads_follow_active_seating_and_server_exclusions() {
 
 #[tokio::test]
 async fn issued_member_credentials_can_apply_seating_within_the_repository_scope() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use std::{collections::HashSet, sync::Arc};
 
     use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
@@ -379,7 +382,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
                     session.session_id == binding.session_id))
     };
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));

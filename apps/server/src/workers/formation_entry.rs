@@ -2112,7 +2112,10 @@ mod tests {
 
     #[tokio::test]
     async fn named_task_create_excludes_a_seat_without_create_authority() {
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let (_lifecycle, binding, name) = named_team_fixture(&storage, true).await;
@@ -2156,7 +2159,10 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_named_task_inference_counts_only_seats_with_open_tasks() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         verify_named_task_inference(storage).await;
     }
 
@@ -2313,6 +2319,9 @@ mod tests {
 
     #[tokio::test]
     async fn announcements_keep_seats_without_confirmed_replacement_sessions() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         use azami_protocol::azami::v1::{
             ObservationSnapshot, ObservedPane, ObservedSession, ReportObservationsRequest,
             WorkerResources,
@@ -2322,7 +2331,7 @@ mod tests {
 
         const TEAM: &str = "run:named-team-lead";
         const BODY: &[u8] = b"Announcement fixture";
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let (_, binding, _) = named_team_fixture(&storage, false).await;
@@ -2889,8 +2898,11 @@ mod tests {
 
     #[tokio::test]
     async fn exhausted_report_hold_slots_still_read_a_snapshot() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         let transport = WorkerTransport::new(
-            Arc::new(Storage::connect("sqlite://:memory:").await.unwrap()),
+            Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap()),
             Duration::from_secs(60),
             azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
