@@ -4,8 +4,8 @@
 pub mod brand_logo;
 mod build_identity;
 mod code_enrollment;
-#[cfg(unix)]
 mod formation_copy;
+#[cfg(unix)]
 mod formation_entry;
 #[cfg(all(
     feature = "bundled-herdr",
@@ -1611,12 +1611,9 @@ async fn run_command(
             Ok(())
         }
         #[cfg(not(unix))]
-        Command::Task(TaskCommand::Create(args)) => {
-            let client = configured_member_client(&args.actor, &mut binding).await?;
-            *recorded = Some(args.execute(&client, &mut *output, json, language).await?);
-            Ok(())
-        }
-        #[cfg(unix)]
+        Command::Task(TaskCommand::Write(_)) => Err(Failure::MemberConnection(
+            ClientError::MemberCredentialRejected,
+        )),
         Command::Task(TaskCommand::Close(_)) => Err(Failure::MemberConnection(
             ClientError::MemberCredentialRejected,
         )),
@@ -4938,12 +4935,9 @@ async fn run_task_wait_batches(
 }
 
 struct TaskWaitReader {
-    #[cfg(unix)]
     reader: TaskWaitChannel,
     #[cfg(unix)]
     binding: MemberConnectionBinding,
-    #[cfg(not(unix))]
-    reader: Box<azami_client::ReportReader>,
 }
 
 enum TaskWaitChannel {
