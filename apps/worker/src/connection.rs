@@ -498,6 +498,7 @@ async fn run_connections(
     };
 
     let direct_windows = Arc::new(direct::DirectWindows::default());
+    #[cfg(unix)]
     let worker_receipt = Arc::new(WorkerReceiptSlot::default());
     let seating_notices = host
         .as_deref()
@@ -673,7 +674,13 @@ async fn run_connections(
                     timing,
                     shutdown.as_mut(),
                     &mut renewed,
-                    (&mut deliver, receipts, &worker_receipt, control.as_mut()),
+                    ConnectionDelivery {
+                        deliver: &mut deliver,
+                        receipt_slot: receipts,
+                        #[cfg(unix)]
+                        worker_receipt: &worker_receipt,
+                        control: control.as_mut(),
+                    },
                     (
                         observation_reports,
                         &observe,
@@ -761,18 +768,30 @@ async fn run_connections(
     }
 }
 
+struct ConnectionDelivery<'a, D> {
+    deliver: &'a mut D,
+    receipt_slot: &'a HookReceiptQueue,
+    #[cfg(unix)]
+    worker_receipt: &'a Arc<WorkerReceiptSlot>,
+    control: Option<&'a mut ManagedConnection>,
+}
+
 async fn serve_connection(
     worker: &ConnectedWorker,
     mut subscription: Option<DeliverySubscription>,
     timing: WorkerTiming,
     mut shutdown: Pin<&mut impl Future<Output = ()>>,
     renewed: &mut bool,
-    (deliver, receipt_slot, worker_receipt, mut control): (
-        &mut impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
-        &HookReceiptQueue,
-        &Arc<WorkerReceiptSlot>,
-        Option<&mut ManagedConnection>,
-    ),
+    ConnectionDelivery {
+        deliver,
+        receipt_slot,
+        #[cfg(unix)]
+        worker_receipt,
+        mut control,
+    }: ConnectionDelivery<
+        '_,
+        impl AsyncFnMut(&ConnectedWorker, &DeliveryInputGate, Delivery) -> Result<(), ClientError>,
+    >,
     (reports, observe, direct_windows, replay_directory): (
         Option<&mut ObservationReports>,
         &impl Fn(WorkerLifecycle),
@@ -780,17 +799,20 @@ async fn serve_connection(
         Option<&std::path::Path>,
     ),
 ) -> ConnectionEnd {
-    // Resolve the previous handoff before taking another offer. This slot
-    // only holds a Receipt, so reconnecting cannot start another socket write.
-    let replay = tokio::select! {
-        biased;
-        () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
-        result = worker_receipt.submit(worker) => result,
-    };
-    if let Err(error) = replay
-        && !offer_refused(&error)
+    #[cfg(unix)]
     {
-        return ConnectionEnd::Disconnected(error);
+        // Resolve the previous handoff before taking another offer. This slot
+        // only holds a Receipt, so reconnecting cannot start another socket write.
+        let replay = tokio::select! {
+            biased;
+            () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
+            result = worker_receipt.submit(worker) => result,
+        };
+        if let Err(error) = replay
+            && !offer_refused(&error)
+        {
+            return ConnectionEnd::Disconnected(error);
+        }
     }
 
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
@@ -927,11 +949,14 @@ async fn serve_connection(
             }
             continue;
         }
+        #[cfg(unix)]
         let input = DeliveryInputGate::with_worker_receipt(
             &offer,
             worker.generation(),
             Arc::clone(worker_receipt),
         );
+        #[cfg(not(unix))]
+        let input = DeliveryInputGate::for_offer(&offer, worker.generation());
         let mut delivery = Box::pin(deliver(worker, &input, offer));
         let stop = async {
             tokio::select! {
@@ -1032,11 +1057,12 @@ async fn serve_connection(
 
 /// One input handler runs at a time. Keep its confirmed socket handoff across
 /// Server connections without taking ownership of the hook Receipt store.
+#[cfg(unix)]
 #[derive(Default)]
 pub(crate) struct WorkerReceiptSlot(Mutex<Option<(String, RecordDeliveryReceiptRequest)>>);
 
+#[cfg(unix)]
 impl WorkerReceiptSlot {
-    #[cfg(unix)]
     pub(crate) async fn record(
         &self,
         worker: &ConnectedWorker,

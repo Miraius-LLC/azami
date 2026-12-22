@@ -7,7 +7,7 @@ use std::{
     net::TcpListener,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use azami_application::{InitialSeating, RunCommand, RunLifecycle, RunPrincipal, SeatingCommand};
@@ -2381,7 +2381,7 @@ impl ReceiptServerProcess {
     }
 
     async fn stop(mut self) -> (Duration, String) {
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let status = tokio::process::Command::new("kill")
             .args(["-TERM", &self.child.id().unwrap().to_string()])
             .status()
@@ -2452,7 +2452,7 @@ async fn measure_replacement_drain(database_url: Option<&str>) {
                 } else {
                     None
                 };
-                let replacement_started = Instant::now();
+                let replacement_started = std::time::Instant::now();
                 let (old_exit, log) = server.stop().await;
                 drop(stream);
                 let replacement = ReceiptServerProcess::start(binary, &config).await;
@@ -3072,7 +3072,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         net::UnixStream,
     };
 
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     let stage =
         move |step: &str| eprintln!("Managed Worker fixture: {step} at {:?}", started.elapsed());
     let directory = tempfile::tempdir_in("/tmp").unwrap();

@@ -339,19 +339,34 @@ pub struct DeliveryInputGate {
     open: AtomicBool,
     closed: tokio::sync::Notify,
     admission_started: AtomicBool,
+    #[cfg(unix)]
     pub(crate) worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
 }
 
 impl DeliveryInputGate {
-    #[cfg(test)]
+    #[cfg(any(test, not(unix)))]
     pub(crate) fn for_offer(offer: &Delivery, connection_generation: &str) -> Self {
-        Self::with_worker_receipt(offer, connection_generation, Arc::default())
+        Self::new(
+            offer,
+            connection_generation,
+            #[cfg(unix)]
+            Arc::default(),
+        )
     }
 
+    #[cfg(unix)]
     pub(crate) fn with_worker_receipt(
         offer: &Delivery,
         connection_generation: &str,
         worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
+    ) -> Self {
+        Self::new(offer, connection_generation, worker_receipt)
+    }
+
+    fn new(
+        offer: &Delivery,
+        connection_generation: &str,
+        #[cfg(unix)] worker_receipt: Arc<crate::connection::WorkerReceiptSlot>,
     ) -> Self {
         Self {
             delivery_id: offer.delivery_id.clone(),
@@ -362,6 +377,7 @@ impl DeliveryInputGate {
             )),
             closed: tokio::sync::Notify::new(),
             admission_started: AtomicBool::new(false),
+            #[cfg(unix)]
             worker_receipt,
         }
     }

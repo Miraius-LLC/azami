@@ -3508,6 +3508,7 @@ mod worker_connection {
             }
         }
 
+        #[cfg(unix)]
         async fn enroll_worker(&self) -> super::enrolled_worker::EnrolledWorker {
             super::enrolled_worker::register(&self.database_url, &self.origin, "fixture-bootstrap")
                 .await

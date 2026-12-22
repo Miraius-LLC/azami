@@ -13,7 +13,9 @@ use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DirectDeliveryOutcome,
     DirectDeliveryRoute, DirectStart, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
-use azami_plugin::{SessionId, Submission, SubmissionOutcome, TargetId, WorkerHost};
+#[cfg(any(unix, test))]
+use azami_plugin::{SessionId, Submission};
+use azami_plugin::{SubmissionOutcome, TargetId, WorkerHost};
 use tokio::{task::JoinSet, time::sleep};
 
 use crate::{
@@ -41,10 +43,32 @@ pub(super) enum AttemptOutcome {
     RetryReceiptCheck,
     RetryUnconfirmed,
     CodexRetryUnconfirmed,
+    #[cfg(any(unix, test))]
     Uncertain,
+    #[cfg(any(unix, test))]
     RecheckOnReconnect,
     #[cfg(unix)]
     AwaitCodexEndpoint,
+}
+
+impl AttemptOutcome {
+    fn is_unconfirmed(&self) -> bool {
+        match self {
+            Self::RetryUnconfirmed | Self::CodexRetryUnconfirmed => true,
+            #[cfg(any(unix, test))]
+            Self::Uncertain | Self::RecheckOnReconnect => true,
+            _ => false,
+        }
+    }
+
+    fn ends_attempt(&self) -> bool {
+        match self {
+            Self::Complete => true,
+            #[cfg(any(unix, test))]
+            Self::Uncertain | Self::RecheckOnReconnect => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,18 +78,24 @@ pub(super) enum DirectFailure {
     #[cfg(unix)]
     #[error(transparent)]
     Window(DirectWindowError),
+    #[cfg(unix)]
     #[error("Could not submit the delivery to the recipient's window.")]
     WindowUnavailable,
     #[error("The Worker could not identify the agent in the recipient's window.")]
     AgentUnavailable,
+    #[cfg(unix)]
     #[error("The agent could not accept input through its native route.")]
     NativeUnavailable,
+    #[cfg(unix)]
     #[error("Input timed out on the agent's native route.")]
     NativeDeadline,
+    #[cfg(unix)]
     #[error("The agent refused input on its native route.")]
     NativeRefused,
+    #[cfg(unix)]
     #[error("The recipient's conversation changed before input.")]
     NativeSessionChanged,
+    #[cfg(unix)]
     #[error("The agent's native route did not confirm input.")]
     NativeUnconfirmed,
     #[cfg(unix)]
@@ -77,6 +107,7 @@ pub(super) enum DirectFailure {
     #[cfg(unix)]
     #[error("{CODEX_THREAD_MISSING}")]
     CodexThreadMissing,
+    #[cfg(unix)]
     #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
     Uncertain,
     #[cfg(unix)]
@@ -101,18 +132,21 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         Err(DirectFailure::Window(DirectWindowError::ReceiptCheckUnavailable)) => {
             AttemptOutcome::RetryReceiptCheck
         }
+        Err(DirectFailure::AgentUnavailable) => AttemptOutcome::Retry,
+        #[cfg(unix)]
         Err(
             DirectFailure::WindowUnavailable
-            | DirectFailure::AgentUnavailable
             | DirectFailure::NativeUnavailable
             | DirectFailure::NativeDeadline
             | DirectFailure::NativeRefused,
         ) => AttemptOutcome::Retry,
+        #[cfg(unix)]
         Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         #[cfg(unix)]
         Err(DirectFailure::CodexUnconfirmed | DirectFailure::CodexAwaitingPickup) => {
             AttemptOutcome::CodexRetryUnconfirmed
         }
+        #[cfg(unix)]
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
         #[cfg(unix)]
         Err(DirectFailure::CodexRecheckOnReconnect) => AttemptOutcome::RecheckOnReconnect,
@@ -184,6 +218,7 @@ pub(super) async fn submit(
         (route, Ok(()))
     } else {
         match input {
+            #[cfg(unix)]
             Some((host, agents)) => {
                 submit_body(
                     worker,
@@ -195,6 +230,13 @@ pub(super) async fn submit(
                 )
                 .await
             }
+            #[cfg(not(unix))]
+            Some(_) if offer.message.as_option().is_none() => (
+                DirectDeliveryRoute::Unspecified,
+                Err(DirectFailure::MissingBody),
+            ),
+            #[cfg(not(unix))]
+            Some(_) => submit_current(std::future::ready(DirectInput::Unobserved)).await,
             None => (
                 DirectDeliveryRoute::Unspecified,
                 Err(DirectFailure::AgentUnavailable),
@@ -218,6 +260,7 @@ async fn report_attempt(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
+    #[cfg(unix)]
     let outcome = if matches!(outcome, Err(DirectFailure::NativeSessionChanged))
         && (offer.retransmission || tracking.retransmission)
     {
@@ -245,7 +288,8 @@ async fn report_attempt(
         }
         _ => false,
     };
-    if matches!(disposition, AttemptOutcome::Uncertain) {
+    #[cfg(any(unix, test))]
+    if disposition == AttemptOutcome::Uncertain {
         tracking.window.remember_uncertain(&offer);
     }
     emit(
@@ -256,7 +300,7 @@ async fn report_attempt(
                 "event": "direct_delivery_attempt",
                 "delivery_id": offer.delivery_id,
                 "route": format!("{route:?}"),
-                "outcome": if outcome.is_ok() { "handed_off" } else if awaiting_endpoint || matches!(disposition, AttemptOutcome::Uncertain | AttemptOutcome::RetryUnconfirmed | AttemptOutcome::CodexRetryUnconfirmed | AttemptOutcome::RecheckOnReconnect) {
+                "outcome": if outcome.is_ok() { "handed_off" } else if awaiting_endpoint || disposition.is_unconfirmed() {
                     "unconfirmed"
                 } else { "not_handed_off" },
             })
@@ -312,7 +356,7 @@ async fn report_attempt(
         disposition = AttemptOutcome::Complete;
     } else if retrying
         && (matches!(disposition, AttemptOutcome::Retry)
-            || (matches!(disposition, AttemptOutcome::RetryUnconfirmed) && tracking.retransmission))
+            || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
     {
         return Ok(disposition);
     }
@@ -328,16 +372,7 @@ async fn report_attempt(
     }
     let (outcome, reason) = match outcome {
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
-        Err(reason)
-            if awaiting_endpoint
-                || matches!(
-                    disposition,
-                    AttemptOutcome::RetryUnconfirmed
-                        | AttemptOutcome::CodexRetryUnconfirmed
-                        | AttemptOutcome::Uncertain
-                        | AttemptOutcome::RecheckOnReconnect
-                ) =>
-        {
+        Err(reason) if awaiting_endpoint || disposition.is_unconfirmed() => {
             (DirectDeliveryOutcome::InputUnknown, reason.to_string())
         }
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),
@@ -364,10 +399,8 @@ async fn report_attempt(
         reconciliation_pending,
         ..Default::default()
     };
-    if matches!(
-        disposition,
-        AttemptOutcome::Complete | AttemptOutcome::Uncertain | AttemptOutcome::RecheckOnReconnect
-    ) && let Some(end_report) = &tracking.end_report
+    if disposition.ends_attempt()
+        && let Some(end_report) = &tracking.end_report
     {
         report.reconciliation_pending = Some(false);
         *end_report.lock().unwrap() = report;
@@ -473,6 +506,7 @@ async fn submit_seating_notice(host: &dyn WorkerHost, offer: &Delivery) {
     );
 }
 
+#[cfg(unix)]
 async fn submit_body(
     worker: &ConnectedWorker,
     host: &dyn WorkerHost,
@@ -488,7 +522,6 @@ async fn submit_body(
         );
     };
     let target = TargetId(offer.pane_id.clone());
-    #[cfg(unix)]
     let deadline = Instant::now() + budget;
     let mut body = if tracking.retransmission || offer.retransmission {
         format!(
@@ -515,57 +548,49 @@ async fn submit_body(
         azami_message::DeliveryFrame::append_reference(&body, &offer.short_reference)
     };
     let native = async {
-        #[cfg(unix)]
-        {
-            use crate::delivery::native_input::CodexReconciliation;
-            use sha2::{Digest, Sha256};
+        use crate::delivery::native_input::CodexReconciliation;
+        use sha2::{Digest, Sha256};
 
-            let digest = Sha256::digest(offer.short_reference.as_bytes()).into();
-            let reconciliation = if tracking.codex_unconfirmed && message.body.is_empty() {
-                CodexReconciliation::WaitForListener
-            } else if tracking.retransmission || offer.retransmission {
-                CodexReconciliation::Check
-            } else {
-                CodexReconciliation::None
-            };
-            crate::delivery::native_input::try_direct_input(
-                host,
-                agents,
-                offer,
-                &target,
-                &text,
-                (
-                    deadline,
-                    reconciliation,
-                    tracking.codex_unconfirmed
-                        || (reconciliation != CodexReconciliation::None
-                            && message.message_id.starts_with("message:")),
-                    &tracking.history_scans,
-                ),
-                (
-                    |session: &str, route| {
-                        if *tracking.cancelled.borrow() {
-                            return false;
-                        }
-                        worker.watch_direct_start(
-                            &offer.short_reference,
-                            digest,
-                            session,
-                            route,
-                            &tracking.started,
-                        );
-                        tracking.started.route().is_none() && !*tracking.cancelled.borrow()
-                    },
-                    || check_saved_receipt(tracking.receipt.as_ref(), deadline),
-                ),
-            )
-            .await
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (worker, agents);
-            DirectInput::Unobserved
-        }
+        let digest = Sha256::digest(offer.short_reference.as_bytes()).into();
+        let reconciliation = if tracking.codex_unconfirmed && message.body.is_empty() {
+            CodexReconciliation::WaitForListener
+        } else if tracking.retransmission || offer.retransmission {
+            CodexReconciliation::Check
+        } else {
+            CodexReconciliation::None
+        };
+        crate::delivery::native_input::try_direct_input(
+            host,
+            agents,
+            offer,
+            &target,
+            &text,
+            (
+                deadline,
+                reconciliation,
+                tracking.codex_unconfirmed
+                    || (reconciliation != CodexReconciliation::None
+                        && message.message_id.starts_with("message:")),
+                &tracking.history_scans,
+            ),
+            (
+                |session: &str, route| {
+                    if *tracking.cancelled.borrow() {
+                        return false;
+                    }
+                    worker.watch_direct_start(
+                        &offer.short_reference,
+                        digest,
+                        session,
+                        route,
+                        &tracking.started,
+                    );
+                    tracking.started.route().is_none() && !*tracking.cancelled.borrow()
+                },
+                || check_saved_receipt(tracking.receipt.as_ref(), deadline),
+            ),
+        )
+        .await
     };
     submit_current(native, async {
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
@@ -579,7 +604,6 @@ async fn submit_body(
             return Ok(SubmissionOutcome::Unavailable);
         };
         let deadline = Instant::now() + budget;
-        #[cfg(unix)]
         check_saved_receipt(tracking.receipt.as_ref(), deadline)
             .await
             .map_err(DirectFailure::Window)?;
@@ -660,10 +684,8 @@ async fn check_saved_receipt(
 
 async fn submit_current(
     native: impl Future<Output = DirectInput>,
-    terminal: impl Future<Output = Result<SubmissionOutcome, DirectFailure>>,
+    #[cfg(unix)] terminal: impl Future<Output = Result<SubmissionOutcome, DirectFailure>>,
 ) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
-    #[cfg(not(unix))]
-    let _ = terminal;
     match native.await {
         #[cfg(unix)]
         DirectInput::Window(error) => (
@@ -746,6 +768,7 @@ struct DirectWindow {
 }
 
 impl DirectWindow {
+    #[cfg(any(unix, test))]
     fn remember_uncertain(&self, offer: &Delivery) {
         self.uncertain
             .lock()
@@ -771,9 +794,11 @@ pub(super) struct DirectTracking {
     #[cfg(unix)]
     history_scans: Arc<std::sync::atomic::AtomicU8>,
     started: Arc<DirectStart>,
+    #[cfg(any(unix, test))]
     window: Arc<DirectWindow>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
+    #[cfg(any(unix, test))]
     codex_unconfirmed: bool,
     end_report: Option<Arc<Mutex<ReportDirectDeliveryOutcomeRequest>>>,
     #[cfg(unix)]
@@ -830,6 +855,7 @@ struct Attempt {
     started: Arc<DirectStart>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
+    #[cfg(any(unix, test))]
     codex_unconfirmed: bool,
     end_report: Option<Arc<Mutex<ReportDirectDeliveryOutcomeRequest>>>,
     receipt: Option<ReceiptProbe>,
@@ -974,6 +1000,7 @@ impl DirectDeliveries {
             started: Arc::default(),
             cancelled,
             retransmission: false,
+            #[cfg(any(unix, test))]
             codex_unconfirmed: false,
             end_report,
             receipt,
@@ -1072,8 +1099,11 @@ impl DirectDeliveries {
                                 AttemptOutcome::RetryUnconfirmed
                                     | AttemptOutcome::CodexRetryUnconfirmed
                             );
-                            attempt.codex_unconfirmed |=
-                                outcome == AttemptOutcome::CodexRetryUnconfirmed;
+                            #[cfg(any(unix, test))]
+                            {
+                                attempt.codex_unconfirmed |=
+                                    outcome == AttemptOutcome::CodexRetryUnconfirmed;
+                            }
                             attempt.retransmission |= unconfirmed;
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
@@ -1092,9 +1122,14 @@ impl DirectDeliveries {
                                 Event::RetryReady(attempt)
                             });
                         }
-                        AttemptOutcome::Complete | AttemptOutcome::RecheckOnReconnect => {
+                        AttemptOutcome::Complete => {
                             self.finish_offer(&attempt.offer.delivery_id);
                         }
+                        #[cfg(any(unix, test))]
+                        AttemptOutcome::RecheckOnReconnect => {
+                            self.finish_offer(&attempt.offer.delivery_id);
+                        }
+                        #[cfg(any(unix, test))]
                         AttemptOutcome::Uncertain => {
                             attempt.window.remember_uncertain(&attempt.offer);
                             self.finish_offer(&attempt.offer.delivery_id);
@@ -1209,9 +1244,11 @@ impl DirectDeliveries {
                 #[cfg(unix)]
                 history_scans: attempt.history_scans.clone(),
                 started: attempt.started.clone(),
+                #[cfg(any(unix, test))]
                 window: attempt.window.clone(),
                 cancelled: attempt.cancelled.clone(),
                 retransmission: attempt.retransmission,
+                #[cfg(any(unix, test))]
                 codex_unconfirmed: attempt.codex_unconfirmed,
                 end_report: attempt.end_report.clone(),
                 #[cfg(unix)]
@@ -2320,9 +2357,13 @@ while True:
 
     #[tokio::test]
     async fn an_unobserved_agent_never_uses_the_terminal() {
-        let (_, result) = submit_current(std::future::ready(DirectInput::Unobserved), async {
-            panic!("a missing observation is not evidence of a terminal-only agent");
-        })
+        let (_, result) = submit_current(
+            std::future::ready(DirectInput::Unobserved),
+            #[cfg(unix)]
+            async {
+                panic!("a missing observation is not evidence of a terminal-only agent");
+            },
+        )
         .await;
         assert!(matches!(result, Err(DirectFailure::AgentUnavailable)));
     }
