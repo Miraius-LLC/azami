@@ -1151,8 +1151,11 @@ async fn verify_owned_delivery_receipt(
                 .connections
                 .wake_delivery_recovery(&binding.node_id, Some(GENERATION));
             tokio::select! {
+                biased;
                 result = subscription.next() => panic!("offer before old reader retirement: {result:?}"),
-                () = tokio::time::sleep(Duration::from_millis(80)) => {}
+                checked = tokio::time::timeout_at(deadline, transport.connections.recovery_due_scan_finished.notified()) => {
+                    checked.expect("the first due scan must finish while the old reader is present");
+                }
             }
             assert!(!storage.owned_delivery_events_active().await.unwrap());
             reader.retire().await.unwrap();
