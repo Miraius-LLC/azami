@@ -318,9 +318,23 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
     ));
 }
 
+// The dispatcher reads while the fixture writes. Use the same private-cache
+// SQLite file and default journal mode as ordinary Server deployments.
+fn sqlite_dispatch_ledger() -> (tempfile::TempDir, String) {
+    let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+        .unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("dispatch.sqlite").display()
+    );
+    (directory, url)
+}
+
 #[tokio::test]
 async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
-    direct_delivery("sqlite://:memory:", false, false).await;
+    let (_directory, url) = sqlite_dispatch_ledger();
+    direct_delivery(&url, false, false).await;
 }
 
 #[tokio::test]
@@ -333,7 +347,8 @@ async fn postgres_direct_delivery_uses_committed_messages_and_waiting_outcomes()
 
 #[tokio::test]
 async fn sqlite_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
-    direct_delivery("sqlite://:memory:", true, false).await;
+    let (_directory, url) = sqlite_dispatch_ledger();
+    direct_delivery(&url, true, false).await;
 }
 
 #[tokio::test]
@@ -346,7 +361,8 @@ async fn postgres_direct_delivery_isolates_broken_rows_and_retries_seats_once() 
 
 #[tokio::test]
 async fn sqlite_unloaded_codex_needs_a_new_offer_before_input() {
-    direct_delivery("sqlite://:memory:", false, true).await;
+    let (_directory, url) = sqlite_dispatch_ledger();
+    direct_delivery(&url, false, true).await;
 }
 
 #[tokio::test]
@@ -3055,17 +3071,20 @@ async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
 
 #[tokio::test]
 async fn report_responds_while_the_direct_dispatch_gate_is_held() {
-    report_handover_with_locked_dispatch("sqlite://:memory:", None).await;
+    let (_directory, url) = sqlite_dispatch_ledger();
+    report_handover_with_locked_dispatch(&url, None).await;
 }
 
 #[tokio::test]
 async fn direct_report_does_not_follow_a_different_native_conversation() {
-    report_handover_with_locked_dispatch("sqlite://:memory:", Some("tty:report-fixture")).await;
+    let (_directory, url) = sqlite_dispatch_ledger();
+    report_handover_with_locked_dispatch(&url, Some("tty:report-fixture")).await;
 }
 
 #[tokio::test]
 async fn direct_report_does_not_follow_a_different_herdr_conversation() {
-    report_handover_with_locked_dispatch("sqlite://:memory:", Some("herdr:report-fixture")).await;
+    let (_directory, url) = sqlite_dispatch_ledger();
+    report_handover_with_locked_dispatch(&url, Some("herdr:report-fixture")).await;
 }
 
 #[tokio::test]
@@ -3907,7 +3926,8 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
 
 #[tokio::test]
 async fn expired_direct_bodies_notify_the_connected_sender_once() {
-    expiry_notifies_connected_sender("sqlite://:memory:").await;
+    let (_directory, url) = sqlite_dispatch_ledger();
+    expiry_notifies_connected_sender(&url).await;
 }
 
 #[tokio::test]
