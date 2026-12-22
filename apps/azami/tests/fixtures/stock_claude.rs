@@ -227,8 +227,8 @@ fn launch(root: &Path) -> ! {
     let stock = std::env::var_os(STOCK_BINARY).unwrap();
     let mut profile = root.join("claude.sb");
     let mut native = None;
-    if mode == "reports" {
-        let socket = reports::pid_socket(std::process::id());
+    if uses_pid_socket(&mode) {
+        let socket = pid_socket(std::process::id());
         assert!(socket.symlink_metadata().is_err());
         let rules = fs::read_to_string(&profile).unwrap();
         profile = root.join(format!("{role}.sb"));
@@ -423,7 +423,7 @@ impl Window {
             child,
             pid,
             screen: Vec::new(),
-            pid_socket: mode == "reports",
+            pid_socket: uses_pid_socket(mode),
         }
     }
 }
@@ -435,9 +435,18 @@ impl Drop for Window {
         }
         let _ = self.child.start_kill();
         if self.pid_socket {
-            let _ = fs::remove_file(reports::pid_socket(self.pid));
+            let _ = fs::remove_file(pid_socket(self.pid));
         }
     }
+}
+
+fn uses_pid_socket(mode: &str) -> bool {
+    // The Herdr observation path looks up Claude's socket by PID.
+    matches!(mode, "reports" | "herdr" | "mixed" | "alias-restart")
+}
+
+fn pid_socket(pid: u32) -> PathBuf {
+    PathBuf::from("/private/tmp/cc-socks").join(format!("{pid}.sock"))
 }
 
 fn config(root: &Path, mode: &str, role: &str) -> PathBuf {
@@ -527,8 +536,8 @@ impl Windows {
             .canonicalize()
             .unwrap();
         let pid = self.children[role].pid;
-        if self.model.mode == "reports" {
-            assert_eq!(path, reports::pid_socket(pid));
+        if uses_pid_socket(&self.model.mode) {
+            assert_eq!(path, pid_socket(pid));
         } else {
             assert!(path.starts_with(&self.root), "{path:?}");
         }

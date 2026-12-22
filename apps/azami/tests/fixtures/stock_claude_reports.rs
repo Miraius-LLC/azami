@@ -3,10 +3,6 @@ use super::*;
 pub(super) const LEAD: &str = "fixture-pane";
 pub(super) const REVIEWER: &str = "review-pane";
 
-pub(super) fn pid_socket(pid: u32) -> PathBuf {
-    PathBuf::from("/private/tmp/cc-socks").join(format!("{pid}.sock"))
-}
-
 fn progress() -> String {
     format!("fixture progress\n{}", "p".repeat(1100))
 }
