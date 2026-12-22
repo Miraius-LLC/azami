@@ -128,9 +128,12 @@ unsent work and eligible unadmitted notices. After commit, wake the
 normal dispatch path for B. New Messages addressed to the moved Member
 must go to B once. During the interval before commit, leave delivery
 decisions to the current placement and existing mismatch handling.
-A completed hook alone is not a delivery-ready signal. The acceptance
-fixture waits for the Server placement before sending its positive
-Message, and separately tests a stale offer during the transition.
+A completed hook alone is not a delivery-ready signal. Extend the isolated
+stock Claude Rust fixture delivered by R61. It waits for the Server placement
+before sending its positive Message and separately tests a stale offer during
+the transition. Run the same fixture assertions against the R61 baseline
+before the R59 product change and against the fixed build. This isolates the
+delivery behavior from the fixture migration.
 
 ### Qualify clear independently of prompt use
 
