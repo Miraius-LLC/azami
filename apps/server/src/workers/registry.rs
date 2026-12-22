@@ -72,6 +72,8 @@ pub struct WorkerConnections {
     pub(super) recovery_clock: Mutex<Option<Instant>>,
     #[cfg(test)]
     pub(super) recovery_waiting_for_admission: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) recovery_due_scan_finished: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -347,6 +349,8 @@ impl WorkerConnections {
             recovery_clock: Mutex::default(),
             #[cfg(test)]
             recovery_waiting_for_admission: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            recovery_due_scan_finished: tokio::sync::Notify::new(),
         }
     }
 

@@ -1560,15 +1560,20 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
     )
     .await;
 
-    let waiting = read();
+    use crate::writer_diagnostics::TEST_WRITER_ACQUIRING;
+    let acquiring = std::sync::Arc::new(tokio::sync::Notify::new());
+    let waiting = TEST_WRITER_ACQUIRING.scope(std::sync::Arc::clone(&acquiring), read());
     tokio::pin!(waiting);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), &mut waiting)
-            .await
-            .is_err()
-    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    tokio::select! {
+        biased;
+        result = &mut waiting => panic!("placement read returned before the writer completed: {result:?}"),
+        started = tokio::time::timeout_at(deadline, acquiring.notified()) => {
+            started.expect("placement read must reach the writer fence");
+        }
+    }
     transaction.finish(Ok(())).await.unwrap();
-    let returned = tokio::time::timeout(Duration::from_secs(5), waiting)
+    let returned = tokio::time::timeout_at(deadline, waiting)
         .await
         .unwrap()
         .unwrap();

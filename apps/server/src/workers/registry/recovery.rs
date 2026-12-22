@@ -437,6 +437,10 @@ impl DeliveryRecovery {
             return Ok(Some(offer));
         }
         self.deferred.advance_cursor(scanning_capacity, next_cursor);
+        #[cfg(test)]
+        if first_check_due {
+            self.connections.recovery_due_scan_finished.notify_one();
+        }
         Ok(None)
     }
 }

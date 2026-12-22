@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pty
 import pwd
+import re
 import select
 import shlex
 import signal
@@ -167,7 +168,10 @@ data = [os.environ["AZAMI_FIXTURE_ROLE"], event["hook_event_name"],
         event.get("source"), event["session_id"], event.get("prompt", "")]
 with pathlib.Path(sys.argv[1]).open("a") as file:
     file.write(json.dumps(data) + "\\n")
-subprocess.run([sys.argv[2], "hook-receipt"], input=raw, check=True)
+if event["hook_event_name"] != "Stop":
+    subprocess.run([sys.argv[2], "hook-receipt"], input=raw, check=True)
+if event["hook_event_name"] == "SessionStart" and event.get("source") == "clear":
+    pathlib.Path(sys.argv[1]).with_name("reviewer-cleared").write_text(event["session_id"])
 ''')
 handler = {"type": "command", "command": shlex.join([
     "/usr/bin/python3", str(hook), str(journal), str(azami)
@@ -176,7 +180,7 @@ handler = {"type": "command", "command": shlex.join([
     "permissions": {"defaultMode": "default",
                     "allow": [f"Bash({command})" for command in commands.values()]},
     "hooks": {event: [{"hooks": [handler]}]
-              for event in ("SessionStart", "UserPromptSubmit", "SessionEnd")},
+              for event in ("SessionStart", "UserPromptSubmit", "SessionEnd", "Stop")},
 }))
 children = {}
 screens = {}
@@ -365,12 +369,18 @@ try:
                 wait_for(lambda: matches("leader", "fixture-alias-recovered", lead))
                 assert len(matches("leader", "fixture-alias-recovered", lead)) == 1
         if turn == "two" and mode not in ("restart", "alias-restart"):
-            os.write(children["reviewer"][1], b"\x03")
-            time.sleep(0.3)
-            os.write(children["reviewer"][1], b"/clear")
-            time.sleep(0.2)
-            os.write(children["reviewer"][1], b"\r")
-            wait_for(lambda: registration(reviewer).get("sessionId") not in (None, original))
+            wait_for(lambda: any(row[:2] == ["reviewer", "Stop"] and row[3] == original
+                                 for row in records()))
+            fd = children["reviewer"][1]
+            offset = len(screens["reviewer"])
+            os.write(fd, b"/clear")
+            wait_for(lambda: b"/clear" in re.sub(
+                rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", screens["reviewer"][offset:]))
+            os.write(fd, b"\r")
+            cleared = root / "reviewer-cleared"
+            wait_for(lambda: cleared.exists()
+                     and (session := registration(reviewer).get("sessionId")) not in (None, original)
+                     and session == cleared.read_text())
         current = registration(reviewer)["sessionId"]
         native_seed("leader", f"fixture-seed-{turn}")
         incoming = f"fixture-message-{turn}"

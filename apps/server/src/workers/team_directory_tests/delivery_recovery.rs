@@ -230,11 +230,14 @@ async fn first_deferred_check_rechecks_the_task_at_its_due_time() {
         .unwrap();
     let cancelled = transport.storage.read_run_events(&run).await.unwrap();
     *transport.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(2));
-    assert!(
-        timeout(Duration::from_millis(1300), stream.next())
-            .await
-            .is_err()
-    );
+    transport.connections.wake_delivery_recovery("node", Some(generation));
+    tokio::select! {
+        biased;
+        offer = stream.next() => panic!("offered after the Task was cancelled: {offer:?}"),
+        checked = timeout(Duration::from_millis(1300), transport.connections.recovery_due_scan_finished.notified()) => {
+            checked.expect("the first due scan must recheck the cancelled Task");
+        }
+    }
     let after = transport.storage.read_run_events(&run).await.unwrap();
     let new_events = after.strip_prefix(cancelled.as_slice()).unwrap();
     assert!(new_events.iter().all(|event| matches!(
