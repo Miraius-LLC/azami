@@ -32,6 +32,35 @@ fn workspace_root() -> &'static Path {
         .expect("xtask must be inside the workspace")
 }
 
+fn check_tracked_fixture_sources(root: &Path) -> bool {
+    let output = git_environment::command("git")
+        .current_dir(root)
+        // Remove the exception once the experiment fixtures have been migrated.
+        .args(["ls-files", "--", "*.py", ":(exclude)docs/experiments/**"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() && output.stdout.is_empty() => true,
+        Ok(output) if output.status.success() => {
+            eprintln!(
+                "Use shell, TypeScript, or Rust for fixtures. Replace these tracked files:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+            );
+            false
+        }
+        Ok(output) => {
+            eprintln!(
+                "Could not list tracked fixture sources: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!("Could not list tracked fixture sources ({error}).");
+            false
+        }
+    }
+}
+
 fn validate_openspec() -> bool {
     let root = workspace_root();
     run_openspec_validator(
@@ -111,6 +140,7 @@ fn main() -> ExitCode {
         }
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
+                && check_tracked_fixture_sources(workspace_root())
                 && check_workspace()
                 && check_skill_revisions(false)
                 && command_surface::check(workspace_root())
@@ -974,6 +1004,32 @@ fn check_skill_revisions(write: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn source_check_rejects_tracked_fixtures_outside_the_experiment_exception() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(
+                super::git_test_support::isolated_command("git")
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir_all(root.join("docs/experiments")).unwrap();
+        std::fs::write(root.join("docs/experiments/existing.py"), b"").unwrap();
+        std::fs::write(root.join("fixture.py"), b"").unwrap();
+        git(&["add", "-f", "docs/experiments/existing.py"]);
+        assert!(super::check_tracked_fixture_sources(root));
+        git(&["add", "-f", "fixture.py"]);
+        assert!(!super::check_tracked_fixture_sources(root));
+    }
+
     use super::*;
 
     #[test]
