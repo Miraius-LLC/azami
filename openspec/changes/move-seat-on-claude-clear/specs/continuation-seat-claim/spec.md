@@ -88,7 +88,7 @@ verified window address in the continuation commit.
 #### Scenario: Delivery overlaps the transition
 
 - **WHEN** an offer for A arrives during or after the clear and B is already the live session
-- **THEN** the offer is withheld or rejected without input to B
+- **THEN** the offer is withheld or rejected without starting input in A or B
 - **AND** an admitted, unresolved or started attempt and its late Receipts stay with the original Delivery
 
 ### Requirement: Qualify provider behavior separately for a clear
