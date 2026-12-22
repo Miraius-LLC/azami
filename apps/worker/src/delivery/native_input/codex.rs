@@ -951,7 +951,7 @@ mod tests {
                         deadline: budget,
                     },
                     (
-                        || false,
+                        (|| false, None),
                         async || {
                             if directory.path().join("window-changed").exists() {
                                 Err(NonSubmissionReason::RejectedBeforeInput)

@@ -30,9 +30,7 @@ use azami_protocol::{
         WorkerResources, report_observations_request, report_observations_response,
     },
 };
-use azami_storage::{
-    CommittedDeliveryInput, DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage,
-};
+use azami_storage::{DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -1692,25 +1690,11 @@ impl WorkerConnections {
         .ok_or(LedgerError::TargetSessionIneligible)
     }
 
-    fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
+    pub(super) fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
         self.input_admissions
             .lock()
             .expect("Delivery lease mutex")
-            .entry(delivery.clone())
-            .or_insert(now);
-    }
-
-    pub(super) fn observe_committed_input_admission(
-        &self,
-        delivery: &DeliveryId,
-        committed: Result<Option<CommittedDeliveryInput>, LedgerError>,
-        now: impl FnOnce() -> Instant,
-    ) -> Result<Option<CommittedDeliveryInput>, LedgerError> {
-        let admission = committed?;
-        if admission.is_some() {
-            self.note_input_admission(delivery, now());
-        }
-        Ok(admission)
+            .insert(delivery.clone(), now);
     }
 
     pub(crate) fn forget_input_admission(&self, delivery: &DeliveryId) {
@@ -3249,34 +3233,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_admission_commit_does_not_start_the_next_permits_lease() {
+    fn a_new_admission_does_not_inherit_an_earlier_observation() {
         let connections = WorkerConnections::new(Duration::from_secs(5));
         let delivery = DeliveryId("delivery".into());
-        assert_eq!(
-            connections.observe_committed_input_admission(
-                &delivery,
-                Err(LedgerError::Write),
-                || panic!("a failed commit has no admission timestamp"),
-            ),
-            Err(LedgerError::Write),
-        );
-        assert_eq!(
-            connections.observe_committed_input_admission(&delivery, Ok(None), || panic!(
-                "a missing Delivery has no admission timestamp"
-            ),),
-            Ok(None),
-        );
-        let committed_at = Instant::now() + Duration::from_secs(10);
-        let admission = || CommittedDeliveryInput {
-            event_id: "event".into(),
-            validity_ms: 5_000,
-        };
-        assert_eq!(
-            connections.observe_committed_input_admission(&delivery, Ok(Some(admission())), || {
-                committed_at
-            },),
-            Ok(Some(admission()))
-        );
+        let earlier = Instant::now();
+        let committed_at = earlier + Duration::from_secs(10);
+        connections.note_input_admission(&delivery, earlier);
+        connections.note_input_admission(&delivery, committed_at);
 
         let wall_clock_after_jump = 30_000;
         let check = |now| {

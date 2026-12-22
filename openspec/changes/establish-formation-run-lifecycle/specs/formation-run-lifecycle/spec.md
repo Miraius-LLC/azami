@@ -610,6 +610,20 @@ as unknown after the lease and grace period.
 - **WHEN** the host resumes after the permit elapsed during suspend
 - **THEN** the Worker does not call the native adapter and can report definite non-submission
 
+#### Scenario: A native write resumes after its input permit expires
+
+- **WHEN** a native socket, stdio, or WebSocket input write or flush resumes
+- **THEN** the Worker SHALL verify the same input permit against the suspend-aware deadline before writing again
+- **AND** expiry SHALL close the connection without appending the rest of the frame
+- **AND** the Worker SHALL report definitive non-submission only when no input bytes were written
+- **AND** a partial write SHALL leave the original admission unresolved for read-only reconciliation
+
+#### Scenario: An admission commits before its reply is available
+
+- **WHEN** a committed input admission is visible before the Begin reply completes
+- **THEN** the Server SHALL already have its monotonic observation
+- **AND** an earlier rolled-back admission SHALL NOT determine the lifetime of a later permit
+
 #### Scenario: A late receipt follows an unknown outcome
 
 - **GIVEN** the Operator recorded an unknown outcome after the admission expired, and the Run ended

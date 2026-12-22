@@ -836,6 +836,9 @@ pub mod native_input {
     use super::*;
 
     mod codex;
+    mod input_write;
+
+    use input_write::{InputDeadline, InputWriteOutcome, InputWriter};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub(crate) enum CodexReconciliation {
@@ -1378,7 +1381,7 @@ pub mod native_input {
                                 deadline,
                             },
                             (
-                                || !watch(&identity.id, Route::SessionQueue),
+                                (|| !watch(&identity.id, Route::SessionQueue), None),
                                 async || {
                                     verify_window().await.map_err(DirectQueueError::Window)?;
                                     if let Some(window) = &endpoint.window {
@@ -2752,7 +2755,10 @@ pub mod native_input {
             permit: &'a DeliveryInputPermit,
         ) -> HostFuture<'a, SubmissionOutcome> {
             Box::pin(async move {
-                let expired = || permit.is_expired();
+                let input_deadline = InputDeadline {
+                    io: request.deadline,
+                    suspend: permit.suspend_deadline(),
+                };
                 let sessions = match until(
                     request.deadline,
                     self.host.native_sessions_at(request.target),
@@ -2797,7 +2803,7 @@ pub mod native_input {
                             &self.identity.id,
                             &self.offer.delivery_id,
                             request,
-                            expired,
+                            input_deadline,
                             async || match legacy_codex_listener(
                                 self.host,
                                 self.offer,
@@ -2821,7 +2827,7 @@ pub mod native_input {
                             socket,
                             &self.identity,
                             request,
-                            expired,
+                            input_deadline,
                             &mut stage,
                         )
                         .await
@@ -2829,7 +2835,12 @@ pub mod native_input {
                     #[cfg(target_os = "macos")]
                     (Endpoint::Claude(socket), NativeRoute::SessionSocket) => {
                         submit_macos_claude(
-                            self.offer, self.host, socket, request, expired, &mut stage,
+                            self.offer,
+                            self.host,
+                            socket,
+                            request,
+                            input_deadline,
+                            &mut stage,
                         )
                         .await
                     }
@@ -3000,15 +3011,17 @@ pub mod native_input {
         codex::protected_socket_path(alias)
     }
 
+    type CodexSocket = tokio_tungstenite::WebSocketStream<InputWriter<tokio::net::UnixStream>>;
+
     struct CodexStdio {
         _child: tokio::process::Child,
-        input: tokio::process::ChildStdin,
+        input: InputWriter<tokio::process::ChildStdin>,
         output: tokio::io::BufReader<tokio::process::ChildStdout>,
     }
 
     enum CodexConnection {
         Stdio(Box<CodexStdio>),
-        Socket(Box<tokio_tungstenite::WebSocketStream<tokio::net::UnixStream>>),
+        Socket(Box<CodexSocket>),
     }
 
     impl CodexConnection {
@@ -3039,7 +3052,7 @@ pub mod native_input {
             let output = tokio::io::BufReader::new(child.stdout.take()?);
             Some(Self::Stdio(Box::new(CodexStdio {
                 _child: child,
-                input,
+                input: InputWriter::new(input),
                 output,
             })))
         }
@@ -3071,7 +3084,7 @@ pub mod native_input {
                 .max_frame_size(Some(Self::MAX_REPLY_BYTES));
             let (socket, _) = tokio_tungstenite::client_async_with_config(
                 "ws://localhost/",
-                stream,
+                InputWriter::new(stream),
                 Some(config),
             )
             .await
@@ -3094,6 +3107,53 @@ pub mod native_input {
                     ))
                     .await
                     .ok(),
+            }
+        }
+
+        fn begin_input(&mut self, deadline: InputDeadline) {
+            match self {
+                Self::Stdio(stdio) => stdio.input.begin(deadline, false),
+                Self::Socket(socket) => socket.get_mut().begin(deadline, false),
+            }
+        }
+
+        fn finish_input(&mut self, sent: bool) -> InputWriteOutcome {
+            match self {
+                Self::Stdio(stdio) => stdio.input.finish(sent),
+                Self::Socket(socket) => socket.get_mut().finish(sent),
+            }
+        }
+
+        async fn send_input(
+            &mut self,
+            json: &str,
+            deadline: Instant,
+            input_deadline: Option<InputDeadline>,
+        ) -> InputWriteOutcome {
+            if let Some(fence) = input_deadline {
+                self.begin_input(fence);
+            }
+            let sent = matches!(
+                until(deadline, async {
+                    use tokio::io::AsyncWriteExt as _;
+
+                    self.send(json).await?;
+                    if input_deadline.is_some()
+                        && let Self::Stdio(stdio) = self
+                    {
+                        stdio.input.flush().await.ok()?;
+                    }
+                    Some(())
+                })
+                .await,
+                Some(Some(()))
+            );
+            if input_deadline.is_some() {
+                self.finish_input(sent)
+            } else if sent {
+                InputWriteOutcome::Sent
+            } else {
+                InputWriteOutcome::Uncertain
             }
         }
 
@@ -3198,7 +3258,7 @@ pub mod native_input {
         session: &str,
         delivery_id: &str,
         request: Submission<'_>,
-        permit_expired: impl Fn() -> bool,
+        input_deadline: InputDeadline,
         verify_window: impl Fn() -> F,
         stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
@@ -3209,7 +3269,7 @@ pub mod native_input {
             (None, false),
             request,
             (
-                permit_expired,
+                (|| input_deadline.expired(), Some(input_deadline)),
                 verify_window,
                 None,
                 (false, std::future::ready(Ok(false))),
@@ -3226,21 +3286,25 @@ pub mod native_input {
         }
     }
 
+    type CodexInputChecks<'a, DeadlineCheck, VerifyWindow, Foreground> = (
+        (DeadlineCheck, Option<InputDeadline>),
+        VerifyWindow,
+        Option<CodexHistoryCheck<'a>>,
+        (bool, Foreground),
+    );
+
     async fn submit_codex<E: From<NonSubmissionReason>, F: Future<Output = Result<(), E>>>(
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
         (client_message_id, steer_message): (Option<&str>, bool),
         request: Submission<'_>,
-        (permit_expired, verify_window, reconciliation, (held, foreground)): (
+        ((permit_expired, input_deadline), verify_window, reconciliation, (held, foreground)): CodexInputChecks<
+            '_,
             impl Fn() -> bool,
             impl Fn() -> F,
-            Option<CodexHistoryCheck<'_>>,
-            (
-                bool,
-                impl Future<Output = Result<bool, azami_plugin::worker::HostUnavailable>> + Send,
-            ),
-        ),
+            impl Future<Output = Result<bool, azami_plugin::worker::HostUnavailable>> + Send,
+        >,
         mut stage: Option<&mut DeadlineStage>,
     ) -> Result<codex::QueueReply, E> {
         let verify_conversation = async |connection: &mut CodexConnection| {
@@ -3411,12 +3475,15 @@ pub mod native_input {
                     },
                 })
                 .to_string();
-                let reply = until(request.deadline, async {
-                    connection.send(&steer).await?;
-                    connection.reply(4).await
-                })
-                .await
-                .flatten();
+                match connection
+                    .send_input(&steer, request.deadline, input_deadline)
+                    .await
+                {
+                    InputWriteOutcome::Sent => {}
+                    InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
+                    InputWriteOutcome::Uncertain => return Ok(codex::QueueReply::Uncertain),
+                }
+                let reply = until(request.deadline, connection.reply(4)).await.flatten();
                 let Some(refusal) = codex::steer_refusal(reply.as_ref(), &turn) else {
                     // An acknowledged steer can still be dropped on interruption,
                     // before a hook or history records the input.
@@ -3477,12 +3544,15 @@ pub mod native_input {
         if Instant::now() >= request.deadline || permit_expired() {
             return Err(before_input().into());
         }
-        let reply = until(request.deadline, async {
-            connection.send(&queue).await?;
-            connection.reply(2).await
-        })
-        .await;
-        let reply = codex::record_queue_reply(reply.flatten(), delivery_id);
+        let reply = match connection
+            .send_input(&queue, request.deadline, input_deadline)
+            .await
+        {
+            InputWriteOutcome::Sent => until(request.deadline, connection.reply(2)).await.flatten(),
+            InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
+            InputWriteOutcome::Uncertain => None,
+        };
+        let reply = codex::record_queue_reply(reply, delivery_id);
         if client_message_id.is_some() {
             let reason = match (queue_reason, status) {
                 ("no_in_progress_turn", Some(codex::ThreadStatus::NotLoaded)) => {
@@ -3541,7 +3611,7 @@ pub mod native_input {
         socket: &NativeSocket,
         identity: &NativeSessionIdentity,
         request: Submission<'_>,
-        permit_expired: impl Fn() -> bool,
+        input_deadline: InputDeadline,
         stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
         use tokio::net::UnixStream;
@@ -3574,33 +3644,42 @@ pub mod native_input {
         }
         *stage = DeadlineStage::BeforeWrite;
         let payload = claude_payload(&identity.id, request.text);
-        if Instant::now() >= request.deadline || permit_expired() {
+        if input_deadline.expired() {
             return SubmissionOutcome::DefinitiveNonSubmission(
                 NonSubmissionReason::DeadlineExpired,
             );
         }
-        finish_claude_write(stream, payload.as_bytes(), request.deadline).await
+        finish_claude_write(stream, payload.as_bytes(), input_deadline, false).await
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn finish_claude_write(
-        mut stream: tokio::net::UnixStream,
+        stream: tokio::net::UnixStream,
         remaining: &[u8],
-        deadline: Instant,
+        deadline: InputDeadline,
+        wrote_bytes: bool,
     ) -> SubmissionOutcome {
         use tokio::io::AsyncWriteExt as _;
 
-        if !remaining.is_empty()
-            && !matches!(
-                until(deadline, stream.write_all(remaining)).await,
+        let mut writer = InputWriter::new(stream);
+        writer.begin(deadline, wrote_bytes);
+        let sent = remaining.is_empty()
+            || matches!(
+                until(deadline.io, async {
+                    writer.write_all(remaining).await?;
+                    writer.flush().await
+                })
+                .await,
                 Some(Ok(()))
-            )
-        {
-            return SubmissionOutcome::Uncertain;
+            );
+        // Dropping the socket closes the connection even after a partial frame.
+        match writer.finish(sent) {
+            InputWriteOutcome::Sent => confirmed_handoff(),
+            InputWriteOutcome::ExpiredBeforeInput => {
+                SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::DeadlineExpired)
+            }
+            InputWriteOutcome::Uncertain => SubmissionOutcome::Uncertain,
         }
-        // The complete frame is already written. Close the write side for the peer.
-        let _ = stream.shutdown().await;
-        confirmed_handoff()
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3624,7 +3703,7 @@ pub mod native_input {
         host: &dyn WorkerHost,
         expected: &NativeSocket,
         request: Submission<'_>,
-        permit_expired: impl Fn() -> bool,
+        input_deadline: InputDeadline,
         stage: &mut DeadlineStage,
     ) -> SubmissionOutcome {
         use tokio::net::UnixStream;
@@ -3664,7 +3743,7 @@ pub mod native_input {
             expected,
             Some(&observed),
             payload.as_bytes(),
-            (request.deadline, permit_expired),
+            input_deadline,
         )
         .await
     }
@@ -3748,7 +3827,7 @@ pub mod native_input {
         expected: &NativeSocket,
         observed: Option<&NativeSocket>,
         payload: &[u8],
-        (deadline, permit_expired): (Instant, impl FnOnce() -> bool),
+        input_deadline: InputDeadline,
     ) -> SubmissionOutcome {
         let Some(observed) = observed else {
             return defer_claude_input(offer, NativeRouteRejection::SocketMissing);
@@ -3759,12 +3838,12 @@ pub mod native_input {
         if let Err(reason) = macos_claude_peer(&stream, uid, expected.process_id) {
             return defer_claude_input(offer, reason);
         }
-        if Instant::now() >= deadline || permit_expired() {
+        if input_deadline.expired() {
             return defer_claude_input(offer, NativeRouteRejection::DeadlineExpired);
         }
         match stream.try_write(payload) {
             Ok(written) if written > 0 => {
-                finish_claude_write(stream, &payload[written..], deadline).await
+                finish_claude_write(stream, &payload[written..], input_deadline, true).await
             }
             _ => defer_claude_input(offer, NativeRouteRejection::NoBytesWritten),
         }
@@ -3835,7 +3914,10 @@ pub mod native_input {
                         text: "fixture input",
                         deadline: Instant::now() + Duration::from_secs(1),
                     },
-                    || false,
+                    InputDeadline {
+                        io: Instant::now() + Duration::from_secs(1),
+                        suspend: Duration::MAX
+                    },
                     &mut stage,
                 ),
                 listener.accept(),
@@ -3913,10 +3995,10 @@ pub mod native_input {
                     &expected,
                     observed.as_ref(),
                     payload,
-                    (
-                        (tokio::time::Instant::now() + Duration::from_secs(1)).into_std(),
-                        || false,
-                    ),
+                    InputDeadline {
+                        io: (tokio::time::Instant::now() + Duration::from_secs(1)).into_std(),
+                        suspend: Duration::MAX,
+                    },
                 )
                 .await;
                 let received = buffered_input(peer.into_std().unwrap());
@@ -4218,7 +4300,10 @@ pub mod native_input {
                     text: "fixture input",
                     deadline,
                 },
-                || false,
+                InputDeadline {
+                    io: deadline,
+                    suspend: Duration::MAX,
+                },
                 &mut stage,
             )
             .await;
@@ -5028,7 +5113,7 @@ done
                         deadline,
                     },
                     (
-                        || false,
+                        (|| false, None),
                         async || {
                             assert!(replied.get());
                             Err(DirectQueueError::Window(DirectWindowError::Changed))
@@ -5167,7 +5252,7 @@ done
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
                         (
-                            || false,
+                            (|| false, None),
                             async || Ok(()),
                             Some(CodexHistoryCheck {
                                 reference,
@@ -5447,7 +5532,7 @@ done
                             deadline: Instant::now() + Duration::from_secs(5),
                         },
                         (
-                            || false,
+                            (|| false, None),
                             async || Ok(()),
                             reconciliation.map(|reference| CodexHistoryCheck {
                                 reference,
@@ -7233,21 +7318,28 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     deadline,
                 };
                 let mut stage = DeadlineStage::Connect;
-                assert_eq!(
-                    submit_legacy_codex(
-                        &endpoint,
-                        SESSION,
-                        "delivery",
-                        request,
-                        || replied.get(),
+                let result: Result<codex::QueueReply, NonSubmissionReason> = submit_codex(
+                    &endpoint,
+                    SESSION,
+                    "delivery",
+                    (None, false),
+                    request,
+                    (
+                        (
+                            || replied.get(),
+                            Some(InputDeadline {
+                                io: deadline,
+                                suspend: Duration::MAX,
+                            }),
+                        ),
                         async || Ok(()),
-                        &mut stage,
-                    )
-                    .await,
-                    SubmissionOutcome::DefinitiveNonSubmission(
-                        NonSubmissionReason::DeadlineExpired
-                    )
-                );
+                        None,
+                        (false, std::future::ready(Ok(false))),
+                    ),
+                    Some(&mut stage),
+                )
+                .await;
+                assert!(matches!(result, Err(NonSubmissionReason::DeadlineExpired)));
                 assert!(replied.get());
                 assert!(matches!(stage, DeadlineStage::BeforeWrite));
             };
@@ -7680,7 +7772,10 @@ azami message write member --member-id='{sender}' --team='{team}'
                         text: "fixture",
                         deadline: Instant::now() + budget,
                     },
-                    || false,
+                    InputDeadline {
+                        io: Instant::now() + budget,
+                        suspend: Duration::MAX,
+                    },
                     &mut DeadlineStage::Initialize,
                 )
                 .await;

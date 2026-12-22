@@ -1597,6 +1597,9 @@ impl WorkerService for WorkerTransport {
         }
         let timing = self.delivery_input_timing.millis();
         let delivery = DeliveryId(request.delivery_id);
+        let mut observed = false;
+        let mark_observed = &mut observed;
+        let id = &delivery;
         let committed = self
             .storage
             .append_delivery_input_with_guard(
@@ -1633,16 +1636,23 @@ impl WorkerService for WorkerTransport {
                             self.connections
                                 .confirm_input_binding(&destination, generation)?;
                         }
+                        // The Worker starts its lease before Begin. This sample
+                        // is later, and the writer still excludes abandonment
+                        // until the reservation and this observation are visible.
+                        self.connections.note_input_admission(id, Instant::now());
+                        *mark_observed = true;
                         Ok(gate)
                     }
                 },
             )
             .await;
-        // An Operator who observes the durable row first may already have
-        // started a conservative wait. Neither observation precedes commit.
-        let admission = self
-            .connections
-            .observe_committed_input_admission(&delivery, committed, Instant::now)
+        if observed && committed.is_err() {
+            // A failed Begin cannot return a usable permit. A later Begin
+            // samples its own time, and an uncertain commit can rediscover
+            // the durable reservation through the normal conservative check.
+            self.connections.forget_input_admission(&delivery);
+        }
+        let admission = committed
             .map_err(|error| match error {
                 LedgerError::DeliveryTransition(
                     azami_formation::TransitionError::InvalidDeliveryDestination,

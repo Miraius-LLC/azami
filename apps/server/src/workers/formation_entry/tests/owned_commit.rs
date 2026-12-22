@@ -1258,13 +1258,45 @@ async fn verify_owned_delivery_receipt(
     .await
     .unwrap()
     .expect("placement lookup must finish while the Ledger writer is held");
-    transport
-        .begin_delivery_input(
-            ctx.clone(),
-            ServiceRequest::from_parts(begin.view(), begin.bytes()),
-        )
-        .await
-        .unwrap();
+    let (committed, resume) = storage.pause_owned_commit_completion();
+    let begin_input = transport.begin_delivery_input(
+        ctx.clone(),
+        ServiceRequest::from_parts(begin.view(), begin.bytes()),
+    );
+    let check_before_reply = async {
+        committed.await.unwrap();
+        let history = storage.read_run_events(&team).await.unwrap();
+        let entry = &history.last().unwrap().entry;
+        let azami_formation::RunTransition::AdmitDeliveryInput {
+            delivery,
+            admission,
+        } = &entry.event.transition
+        else {
+            panic!("the paused Begin must already be visible in the Ledger");
+        };
+        let elapsed = Duration::from_millis(
+            u64::try_from(admission.abandon_after_ms - entry.occurred_at).unwrap(),
+        );
+        // Query the lease as if the period elapsed while the reply was paused.
+        // A missing registry observation would start a fresh wait right here.
+        assert_eq!(
+            transport.connections.confirm_input_lease(
+                delivery,
+                entry.occurred_at,
+                admission.abandon_after_ms,
+                admission.abandon_after_ms,
+                tokio::time::Instant::now() + elapsed,
+            ),
+            Ok(())
+        );
+        resume.send(()).unwrap();
+    };
+    let (acknowledged, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(begin_input, check_before_reply)
+    })
+    .await
+    .unwrap();
+    acknowledged.unwrap();
     assert_eq!(read_placement(pinned.clone()).await, pinned);
     let prepared = transport
         .prepare_formation_scope(&ctx, placement_request(1, pinned))
