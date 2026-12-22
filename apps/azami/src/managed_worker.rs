@@ -61,7 +61,6 @@ const ADAPTER_STATUS_CHILD_VERSION: u32 = 7;
 const CHILD_VERSION: u32 = 5;
 const OWNED_RECEIPT_CHILD_VERSION: u32 = 6;
 const SESSION_START_CHILD_VERSION: u32 = 8;
-const LOCAL_SESSION_START_CHILD_VERSION: u32 = 9;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -85,7 +84,6 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
         Some(value) if value == "7" => Ok(ADAPTER_STATUS_CHILD_VERSION),
         Some(value) if value == "8" => Ok(SESSION_START_CHILD_VERSION),
-        Some(value) if value == "9" => Ok(LOCAL_SESSION_START_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -797,7 +795,6 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     }
     let mut supported = None;
     for offered in [
-        LOCAL_SESSION_START_CHILD_VERSION,
         SESSION_START_CHILD_VERSION,
         ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
@@ -838,7 +835,6 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     .await
     .map_err(|_| Error::Timeout)??;
     Ok([
-        LOCAL_SESSION_START_CHILD_VERSION,
         SESSION_START_CHILD_VERSION,
         ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
@@ -1948,13 +1944,8 @@ async fn serve_host(
                 }
             }
             Some(SessionStartHint { generation, frame }) = session_starts.recv() => {
-                let version = match frame {
-                    ToChild::SessionStart { .. } => SESSION_START_CHILD_VERSION,
-                    ToChild::LocalSessionStart(_) => LOCAL_SESSION_START_CHILD_VERSION,
-                    _ => unreachable!("only session startup hints use this channel"),
-                };
                 if let Some(current) = child.as_mut().filter(|current| {
-                    current.protocol_version >= version
+                    current.protocol_version >= SESSION_START_CHILD_VERSION
                         && current.opened && current.committing.is_none()
                         && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
                 }) && current.link.try_send_hint(&frame).is_err() {
@@ -2201,7 +2192,7 @@ async fn child_bridge(
                     }
                 }
                 Some(ToChild::LocalSessionStart(observation)) => {
-                    if version >= LOCAL_SESSION_START_CHILD_VERSION && let Some(worker) = &worker {
+                    if let Some(worker) = &worker {
                         hints.schedule_local(worker.generation().into(), Arc::clone(&provider), observation);
                     }
                 }

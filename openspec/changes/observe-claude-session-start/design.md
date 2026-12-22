@@ -32,7 +32,7 @@ SessionStart hook identifies a foreground ancestor and its registered
 session. Learn only that process's configuration and wake the existing
 observation. The managed host captures the running process before
 acknowledging the hook, then forwards the PID, generation and session to
-children that support the hint. The child rechecks those facts and
+the delivery child. The child rechecks those facts and
 reads the configuration from the process. The existing observation
 still validates the native socket before offering a picker reference.
 
