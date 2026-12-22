@@ -1,0 +1,159 @@
+# Design
+
+## Context
+
+R59 reproduced on a plain macOS terminal with Claude Code 2.1.354. The
+Claude registration had changed from A to B while the Ledger still seated A.
+When the Server already knew B, it withheld the body. When a stale offer
+for A reaches the Worker first, the live Session check can refuse it.
+Those delivery checks protect the intended recipient. The missing step
+is a verified change of placement.
+
+The current clear handlers retain lineage for a later unmarked prompt
+and require a qualified plugin pane. Plain Claude observations already
+publish an independently checked foreground launch and the live
+Session binding. In an isolated 2.1.354 probe, the B hook had a matching
+session marker and a transcript path, but no prompt ID or transcript file
+at the time of the hook. With a prior turn in A, B's transcript appeared
+after the hook, before input. Clearing a just-seated A with no prior
+prompt left both transcripts absent at that point. These are macOS
+observations. Qualification still needs both terminal paths and the
+target platforms. The
+[Claude hook contract](https://code.claude.com/docs/en/hooks#sessionstart)
+describes the lifecycle events and asynchronous transcript writes.
+
+## Goals and scope
+
+Move eligible seats after a verified foreground `/clear` without waiting for
+a prompt. Support plain terminals and qualified plugin panes. Use the
+existing continuation writer, placement revisions, and Delivery rules.
+Fork, resume, detached sessions, replacement processes, and changes of
+terminal continue through their existing paths.
+
+## Decisions
+
+### Pair clear hooks from the same live launch
+
+- Use the installed local hook relay for `SessionEnd(reason=clear)` from A
+  and `SessionStart(source=clear)` from B. Capture the peer UID, PID,
+  provider session marker and process ancestry while each hook is
+  connected. Match End against a previously observed live A. A late End
+  can use that captured A if the provider registration has already advanced.
+  Resolve B from its live registration and corroborate the native socket
+  peer. Require distinct Sessions, the same foreground Claude process
+  (PID, start marker and boot identity), the same terminal instance and
+  the same published target. Neither a session marker nor a matching
+  window ID is sufficient by itself.
+- Plain uses the controlling terminal and its recorded leader generation
+  from the native route. Read the PID-owned registration again and verify
+  the socket peer, running version and transcript identities from the
+  qualified local configuration. The qualified path uses the adapter's
+  current pane plus the Worker's existing terminal peer, foreground
+  process and registration checks. Keep the published binding namespace
+  in both paths. A provider alias change during the pair needs a fresh
+  verified transition. Never merge two seats based on a shared PID or TTY.
+- Assign ingress order before verification can suspend. The Start's order
+  participates in the same ordering as prompt-based claims. Use the
+  existing bounded, volatile clear-pair evidence and consume a pair once.
+  Keep one absolute deadline from End ingress through observe and
+  commit, using the existing two-second clear window and suspend-aware
+  freshness checks. Order is taken at ingress even if one verifier
+  completes later. Discard incomplete, superseded or expired pairs and
+  evidence from a replaced Worker generation. Require the clear's exact A
+  as the current lineage head. A delayed pair cannot move a different head.
+- Acknowledge capture to the hook after obtaining the process evidence.
+  Hook acknowledgement is distinct from a committed placement. Let the
+  existing refresh signal local readiness when the verified B route is
+  available. Use the accepted observation reply to signal the Server's B
+  revision to the claim. Recheck the current target immediately before
+  Commit. Use the same deadline for both signals. An observation gap that
+  invalidates the source leaves the seat for the existing recovery path.
+
+### Keep unfinished transcripts out of the prompt trust path
+
+Use the current file pin when a transcript exists. Open it by the existing
+local lookup and keep its device, inode and creation identity. A known file
+pin still has to match. For a verified same-launch clear with no file yet,
+allow a branch bound to its exact window, Session and launch. Store a
+distinct no-transcript state in the existing branch transcript column.
+That state contains no purported transcript identity. No file is created
+by Azami, and a hook-supplied path or a failed verification of an existing
+file cannot produce this state.
+
+A branch in this state can be the exact source of another verified clear
+in the same live launch. It cannot prove ancestry for a prompt-driven
+fork or resume. The existing writer may replace the state with the verified
+file pin when a qualified unmarked prompt runs on that exact current
+branch and launch. Compare and record the pin inside the existing write.
+A known file pin is never downgraded to the no-transcript state. Existing
+Readers retain the established placement and Delivery Event formats.
+An older Server after a rollback cannot use a branch with no file pin as
+prompt ancestry.
+
+### Use the existing placement writer and fence Delivery by Session
+
+Keep Observe, Commit and read-only Lookup on `ClaimContinuationSeat`.
+Add an explicit clear evidence kind to the existing request and negotiate
+it with a new capability. A legacy request with the field absent keeps
+its prompt semantics. Mixed peers continue to use that path. The Worker
+sends clear claims only to a Server that accepts the new kind. Bind the
+kind to the scope and replay identity while preserving old prompt intent
+digests. One Worker-generated UUID identifies the accepted pair across
+Observe, Commit and Lookup. It fits the existing request correlation and
+deadline fields without requiring a Claude prompt ID.
+
+For a clear claim, the Server checks that the authenticated generation
+observed A and currently sees B on the same target, window and launch.
+Under the continuation writer compare the exact A head and intended
+placement Events, current B revision and the unchanged scope. Keep the
+same Member, Role and window address on the new placement. Reuse the
+existing seating window update against the newly committed placement in
+the same transaction, so the seat projection remains routable. The
+usual Team conflict handling and continuation notice still apply.
+Reconcile a lost reply by Lookup of the original intent without another
+write. There is no new RPC, event version or migration.
+
+A is retired for new commands and offers when the move commits. Direct
+Message claims and fenced Begin still compare the exact Session and
+placement. The Worker revalidates the live socket and binding immediately
+before input and sends a frame naming the intended native Session. A
+version must show that stock Claude rejects stale-session input during
+a clear, including a write that began before the switch and completes
+after it. This is the provider-side check for the remaining interval
+between the Worker's last verification and Claude consuming the frame.
+
+Keep accepted, unknown and started input and late Receipts on the
+original Delivery. Use the current successor rules for definitively
+unsent work and eligible unadmitted notices. After commit, wake the
+normal dispatch path for B. New Messages addressed to the moved Member
+must go to B once. During the interval before commit, leave delivery
+decisions to the current placement and existing mismatch handling.
+A completed hook alone is not a delivery-ready signal. The acceptance
+fixture waits for the Server placement before sending its positive
+Message, and separately tests a stale offer during the transition.
+
+### Qualify clear independently of prompt use
+
+Replace the single version constant with one source of verified behavior
+by version and operation. Keep 2.1.348's existing prompt-classification
+eligibility. Target 2.1.354 for clear, per platform and observation path
+where the real-provider fixture passes. The clear profile validates the
+lifecycle pair, matching local hook callers and foreground identity,
+before-prompt identity with or without a transcript, and rejection of
+stale-session input. Prompt eligibility on 2.1.354 requires the existing unmarked-input
+and automatic-completion controls independently. Do not infer support
+from a version range, a matching JSON shape, or official documentation
+alone. Keep an unsupported or unknown version out of the automatic move
+and retain the existing explicit recovery path. No operator-maintained
+list or runtime probe is needed.
+
+## Risks and trade-offs
+
+The same-launch proof permits a clear before either conversation has a
+transcript. Until a file pin is established, the placement supports ordinary
+delivery and further verified clears on that launch. A fork or resume
+still needs its existing transcript proof. Two clears can overlap. An older claim cannot commit after B stops being current. When
+the second clear starts before its predecessor becomes the committed
+head and the Worker cannot match the exact seated source, leave the
+seat for explicit recovery. Chaining across an uncommitted intermediate
+placement is outside this first change.
