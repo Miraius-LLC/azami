@@ -71,8 +71,10 @@ for live Receipt and recovery evidence.
 On Windows 11 x64, an enrolled foreground Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 A coordinator on Linux or macOS seats the Windows Member. The Member
-lists assigned Tasks and submits Results from the conversation. Use matching
-development builds while the Windows release package is being qualified.
+lists assigned Tasks and submits Results from the conversation.
+Ask Codex to use the `task_list` and `task_result` MCP tools in that conversation.
+Use matching development builds while the Windows release package is being
+qualified.
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
