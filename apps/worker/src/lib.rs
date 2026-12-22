@@ -77,6 +77,9 @@ pub use claude_binding::matches_claude_session;
 #[cfg(all(test, unix))]
 const SYNTHETIC_PID: u32 = i32::MAX as u32 + 1;
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod test_terminal;
+
 #[cfg(test)]
 mod tests {
     use super::*;
