@@ -15,16 +15,17 @@ async fn start_peer(
 
     let root = fixture.directory.path();
     std::fs::write(root.join("claude-session"), A).unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude_pty_peer.py");
-    let mut command = fixture_command(root, Path::new("/usr/bin/python3"));
+    let terminal = fixture_terminal::Terminal::new();
+    let mut command = fixture_command(root, &std::env::current_exe().unwrap());
     command
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env("CLAUDE_CONFIG_DIR", root.join("home/.claude"))
-        .arg(script)
-        .arg(root)
+        .env(claude_pty_peer::ROOT, root)
+        .args(["--exact", "claude_pty_peer::entry"])
+        .stdin(terminal.slave.try_clone().unwrap())
+        .stdout(Stdio::null())
         .kill_on_drop(true);
     if record_receipts {
-        command.arg(CURRENT);
+        command.env(claude_pty_peer::RECEIPTS, "1");
     }
     let mut peer = command.spawn().unwrap();
     let pid = timeout(Duration::from_secs(5), async {
@@ -57,6 +58,7 @@ async fn start_peer(
     let peer = ManagedFixtureChild {
         process: peer,
         socket: endpoint,
+        _terminal: Some(terminal),
     };
     verify_registered_socket(&registration, modified, &peer.socket, uid).unwrap();
     let socket = tokio::net::UnixStream::connect(&peer.socket).await.unwrap();
@@ -343,7 +345,7 @@ async fn legacy_tty_seat_rebind_preview_and_target_restore_claude_input() {
 }
 
 #[tokio::test]
-#[ignore = "requires Python 3 and a disposable controlling terminal"]
+#[ignore = "requires a disposable controlling terminal"]
 async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_replacement() {
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;

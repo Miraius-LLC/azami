@@ -4255,6 +4255,17 @@ async fn check_announcement_entry(database: Option<&str>) {
 mod announcement_budget;
 
 #[cfg(target_os = "macos")]
+#[path = "fixtures/claude_pty_peer.rs"]
+mod claude_pty_peer;
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+#[path = "support/pairing_terminal.rs"]
+mod fixture_terminal;
+#[cfg(target_os = "macos")]
+#[path = "fixtures/stock_claude.rs"]
+mod stock_claude;
+
+#[cfg(target_os = "macos")]
 #[path = "shared_entry_compat/native_seat_acceptance.rs"]
 mod native_seat_acceptance;
 
@@ -8617,6 +8628,8 @@ async fn relay_claude_report(
 struct ManagedFixtureChild {
     process: Child,
     socket: PathBuf,
+    #[cfg(target_os = "macos")]
+    _terminal: Option<fixture_terminal::Terminal>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -8700,6 +8713,8 @@ async fn managed_fixture_peer(
     ManagedFixtureChild {
         process,
         socket: managed_fixture_socket_name(&config, pid),
+        #[cfg(target_os = "macos")]
+        _terminal: None,
     }
 }
 
@@ -9810,9 +9825,33 @@ async fn assert_fixture_codex_exits(mut child: Child) {
     assert!(status.success(), "{status}");
 }
 
+#[test]
+fn withheld_native_reply_fixture() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use std::io::Read as _;
+
+    let Some(home) = std::env::var_os("AZAMI_TEST_HELD_REPLY_HOME").map(PathBuf::from) else {
+        return;
+    };
+    let input = std::io::stdin();
+    let mut descriptors = [PollFd::new(&input, PollFlags::IN)];
+    let tick = Timespec {
+        tv_sec: 0,
+        tv_nsec: 10_000_000,
+    };
+    while home.join("lose-native-reply").is_file() && !home.join("drop-native-reply").exists() {
+        if rustix::io::retry_on_intr(|| poll(&mut descriptors, Some(&tick))).unwrap() != 0
+            && input.lock().read(&mut [0; 4096]).unwrap() == 0
+        {
+            break;
+        }
+    }
+}
+
 fn install_fixture_codex(root: &Path) {
     let bin = root.join("native-bin");
     std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), bin.join("hold-reply")).unwrap();
     let script = bin.join("codex");
     executable_fixture::write_executable(
         &script,
@@ -9896,18 +9935,8 @@ case "$*" in
     printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ "$lose_reply" = yes ]; then
       # Replace the fixture process so parent EOF also ends the withheld reply.
-      HOME=/var/empty exec /usr/bin/python3 -c '
-import os
-import select
-import sys
-from pathlib import Path
-
-home = Path(sys.argv[1])
-while (home / "lose-native-reply").is_file() and not (home / "drop-native-reply").exists():
-    readable, _, _ = select.select([0], [], [], 0.01)
-    if readable and not os.read(0, 4096):
-        break
-' "$HOME"
+      AZAMI_TEST_HELD_REPLY_HOME="$HOME" HOME=/var/empty \
+        exec "${0%/*}/hold-reply" --exact withheld_native_reply_fixture >/dev/null
     fi
     printf '%s\n' '{"id":2,"result":{}}'
     ;;
@@ -11379,31 +11408,13 @@ async fn stock_claude_keeps_both_seat_addresses_after_server_and_worker_replacem
 
 #[cfg(target_os = "macos")]
 async fn stock_claude_round_trip(mode: &str) {
-    let script = std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_FIXTURE")
-        .expect("set AZAMI_TEST_STOCK_CLAUDE_FIXTURE to the isolated terminal fixture");
     let binary = Path::new(CURRENT);
     let mut fixture = Fixture::start(binary, false).await;
     let directory = fixture.directory.path().to_owned();
     let path = directory.as_path();
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    let python = std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_PYTHON")
-        .unwrap_or_else(|| "/usr/bin/python3".into());
-    let mut terminals = fixture_command(path, Path::new(&python))
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .arg(script)
-        .arg(path)
-        .arg(binary)
-        .arg(mode)
-        .env(
-            "AZAMI_TEST_STOCK_CLAUDE_BINARY",
-            std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_BINARY").unwrap(),
-        )
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut terminals = stock_claude::spawn(path, mode, &fixture.database_url, &fixture.socket);
     if matches!(mode, "herdr" | "mixed" | "alias-restart") {
         let socket = path.join("config/herdr/herdr.sock");
         timeout(Duration::from_secs(10), async {
@@ -11666,27 +11677,8 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
     let path = fixture.directory.path();
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    let mut terminals = fixture_command(path, Path::new("/usr/bin/python3"));
-    if let Some(database) = database {
-        terminals
-            .env("AZAMI_TEST_POSTGRES_REPORT_PUSH_URL", database)
-            .env(
-                "AZAMI_TEST_POSTGRES_PSQL",
-                std::env::var_os("AZAMI_TEST_POSTGRES_PSQL").unwrap(),
-            );
-    }
-    let mut terminals = terminals
-        .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env(
-            "AZAMI_TEST_STOCK_CLAUDE_BINARY",
-            std::env::var_os("AZAMI_TEST_STOCK_CLAUDE_BINARY").unwrap(),
-        )
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stock_claude_reports.py"))
-        .arg(path)
-        .arg(binary)
-        .arg(&fixture.socket)
-        .spawn()
-        .unwrap();
+    let mut terminals =
+        stock_claude::spawn(path, "reports", &fixture.database_url, &fixture.socket);
     timeout(Duration::from_secs(15), async {
         while !path.join("terminal-fixture-ready").exists() {
             assert!(terminals.try_wait().unwrap().is_none());

@@ -985,3 +985,51 @@ pub async fn seed_unkeyed_event(
     let outcome = append_worker_event_in_write(&mut tx, entry).await;
     tx.finish(outcome.map(|_| ())).await
 }
+
+/// Read state, body, and start evidence for Reports in a disposable Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if the rows cannot be read.
+pub async fn fixture_direct_report_rows(
+    storage: &Storage,
+) -> Result<Vec<(String, String, bool)>, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT d.state, r.body, d.started_ms IS NOT NULL
+               FROM azami_direct_deliveries d
+               JOIN azami_report_content r ON r.event_sequence = d.event_sequence
+               WHERE d.kind = 'report' ORDER BY d.event_sequence";
+    let rows = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => sqlx::query_as(sql).fetch_all(conn).await,
+        LedgerConnection::Postgres(conn) => sqlx::query_as(sql).fetch_all(conn).await,
+    };
+    tx.finish(rows.map_err(|_| LedgerError::Read)).await
+}
+
+/// Read the states of deliveries for the two exact Message bodies in a fixture.
+///
+/// # Errors
+/// Returns a Ledger error if the rows cannot be read.
+pub async fn fixture_direct_message_states(
+    storage: &Storage,
+    incoming: &str,
+    reply: &str,
+) -> Result<Vec<String>, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT d.state FROM azami_direct_deliveries d
+               JOIN azami_message_bodies m ON m.sequence = d.message_sequence
+               WHERE d.kind = 'message' AND m.body IN ($1, $2)";
+    macro_rules! states {
+        ($conn:expr) => {
+            sqlx::query_scalar(sql)
+                .bind(incoming.as_bytes())
+                .bind(reply.as_bytes())
+                .fetch_all($conn)
+                .await
+        };
+    }
+    let rows = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => states!(conn),
+        LedgerConnection::Postgres(conn) => states!(conn),
+    };
+    tx.finish(rows.map_err(|_| LedgerError::Read)).await
+}
