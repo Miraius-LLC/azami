@@ -35,8 +35,7 @@ fn workspace_root() -> &'static Path {
 fn check_tracked_fixture_sources(root: &Path) -> bool {
     let output = git_environment::command("git")
         .current_dir(root)
-        // Remove the exception once the experiment fixtures have been migrated.
-        .args(["ls-files", "--", "*.py", ":(exclude)docs/experiments/**"])
+        .args(["ls-files", "--", "*.py"])
         .output();
     match output {
         Ok(output) if output.status.success() && output.stdout.is_empty() => true,
@@ -1006,7 +1005,7 @@ fn check_skill_revisions(write: bool) -> bool {
 mod tests {
 
     #[test]
-    fn source_check_rejects_tracked_fixtures_outside_the_experiment_exception() {
+    fn source_check_rejects_tracked_experiment_fixtures() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let git = |args: &[&str]| {
@@ -1023,10 +1022,8 @@ mod tests {
         git(&["init", "-q"]);
         std::fs::create_dir_all(root.join("docs/experiments")).unwrap();
         std::fs::write(root.join("docs/experiments/existing.py"), b"").unwrap();
-        std::fs::write(root.join("fixture.py"), b"").unwrap();
-        git(&["add", "-f", "docs/experiments/existing.py"]);
         assert!(super::check_tracked_fixture_sources(root));
-        git(&["add", "-f", "fixture.py"]);
+        git(&["add", "-f", "docs/experiments/existing.py"]);
         assert!(!super::check_tracked_fixture_sources(root));
     }
 
