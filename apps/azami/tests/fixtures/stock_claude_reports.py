@@ -14,6 +14,7 @@ import socket
 import socketserver
 import stat
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -264,6 +265,25 @@ def delivered():
     return rows == [("handed_off", PROGRESS, 1), ("handed_off", RESULT, 1)]
 
 
+def submit_native_prompt(role, prompt):
+    pid, _ = children[role]
+    registration_data = registration(pid)
+    path = Path(registration_data["messagingSocketPath"])
+    assert path == Path("/private/tmp/cc-socks") / f"{pid}.sock", path
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(3)
+        peer.connect(str(path))
+        assert struct.unpack("i", peer.getsockopt(0, 2, 4))[0] == pid
+        peer.sendall((json.dumps({
+            "type": "user", "session_id": registration_data["sessionId"],
+            "message": {"role": "user", "content": prompt},
+        }) + "\n").encode())
+    wait_for(lambda: any(
+        row[:2] == [role, "UserPromptSubmit"] and prompt in row[4]
+        for row in records()
+    ))
+
+
 def check_prompts():
     prompts = [row[4].split("\n", 1)[1] for row in records()
                if row[0] == LEAD and row[4].startswith("<cross-session-message ")]
@@ -289,16 +309,10 @@ try:
         assert path == Path("/private/tmp/cc-socks") / f"{pid}.sock", path
     for role, (_, fd) in children.items():
         wait_for(lambda: b"Make auto mode your default permission mode?" in screens[role])
-        os.write(fd, b"\x1b[B")
-        time.sleep(0.08)
-        os.write(fd, b"\r")
-        time.sleep(0.12)
-        os.write(fd, b"fixture bootstrap")
-        time.sleep(0.08)
-        os.write(fd, b"\r")
-        wait_for(lambda: any(
-            row[0] == role and "fixture bootstrap" in row[4] for row in records()
-        ))
+        # Escape declines the one confirmation. The native queue supplies the
+        # whole bootstrap prompt and the hook confirms that Claude accepted it.
+        os.write(fd, b"\x1b")
+        submit_native_prompt(role, "fixture bootstrap")
     server = socketserver.ThreadingUnixStreamServer(str(endpoint), TerminalPlugin)
     server.daemon_threads = True
     server.subscribers = set()
@@ -328,7 +342,9 @@ try:
     (root / "terminal-fixture-ready").touch()
     wait_for(lambda: check_prompts() and delivered(), seconds=45)
     (root / "reports-received").touch()
-    wait_for(lambda: (root / "verification-complete").exists(), seconds=10)
+    wait_for(lambda: (root / "worker-stopped").exists(), seconds=10)
+    # Earlier inputs in the same native queue precede this prompt.
+    submit_native_prompt(LEAD, "fixture report verification barrier")
     assert check_prompts()
     assert delivered()
     print("stock Claude received each whole Report once", flush=True)

@@ -11807,8 +11807,8 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
     .await
     .unwrap();
     assert!(path.join("result-while-active").exists());
-    sleep(Duration::from_millis(500)).await;
-    std::fs::write(path.join("verification-complete"), "").unwrap();
+    stop(&mut worker).await;
+    std::fs::write(path.join("worker-stopped"), "").unwrap();
     assert!(
         timeout(Duration::from_secs(8), terminals.wait())
             .await
@@ -11816,7 +11816,6 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
             .unwrap()
             .success()
     );
-    stop(&mut worker).await;
     stop(&mut fixture.server).await;
 }
 
