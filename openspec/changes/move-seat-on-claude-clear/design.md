@@ -77,6 +77,12 @@ terminal continue through their existing paths.
   A, even if C is verified first. Keep this check within the original
   deadline and generation. Seeing the same unchanged Session again
   does not invalidate it.
+- A clear-end and clear-start pair alone cannot distinguish a direct
+  A-to-B clear from A-to-C-to-B when every hook and observation for C
+  is lost. Require independent evidence that ties End and Start to one
+  transition, or a provider continuity guarantee that exposes a gap in
+  that interval. A gap invalidates the pair. Matching launch, window,
+  order and deadline cannot fill that gap.
 - Acknowledge capture to the hook after obtaining the process evidence.
   Hook acknowledgement is distinct from a committed placement. Let the
   existing refresh signal local readiness when the verified B route is
@@ -182,13 +188,20 @@ eligibility. Target 2.1.354 for clear, per platform and observation path
 where the real-provider fixture passes. The clear profile validates the
 lifecycle pair, matching local hook callers and foreground identity,
 before-prompt identity with or without a transcript, and rejection of
-stale-session input. Declare verified version, OS and observation path
+stale-session input. It must also distinguish a direct clear from the
+case where no lifecycle hook, observation, or End for an intervening
+Session reaches the Worker. In the negative fixture withhold every C
+signal on those channels and verify that independent transition evidence
+or a continuity gap still prevents the claim. If a version, OS and path
+cannot make this distinction, leave automatic clear disabled for that
+combination, including 2.1.354 until qualified. The positive fixture must
+still move the seat on a direct clear. Declare verified version, OS and observation path
 combinations in one source shared by both Worker paths. Reuse the same
 Rust acceptance fixture with the candidate Claude executable supplied
 through `AZAMI_TEST_STOCK_CLAUDE_BINARY`. Check the observed version and
 path before attributing a pass. Prompt eligibility on 2.1.354 requires the
-existing unmarked-input and automatic-completion controls independently. Do not infer support
-from a version range, a matching JSON shape, or official documentation
+existing unmarked-input and automatic-completion controls independently.
+Do not infer support from a version range, a matching JSON shape, or official documentation
 alone. Keep an unsupported or unknown version out of the automatic move
 and retain the existing explicit recovery path. No operator-maintained
 list or runtime probe is needed.

@@ -6,6 +6,7 @@
 - [ ] 1.2 Run the stock 2.1.354 controls for each plain or qualified path and OS to be enabled. Reuse the same Rust fixture with the candidate binary as an input, verify the actual version and path, and list qualified combinations in one place. Keep clear and prompt qualification separate.
 - [ ] 1.3 In separate real Claude cases, pause A after the final target check before sending and pause an incomplete A frame after its prefix is written. In each case prove that B is live before release, assert zero old input in A, B and a separate live control window, then assert one complete new Message in B. A case that cannot reproduce its ordering does not qualify the combination.
 - [ ] 1.4 Cover file present, uniquely resolved but absent, unreadable, and ambiguous transcript evidence. Only positive absence can use the same-launch no-transcript state.
+- [ ] 1.5 For each candidate version, OS and path, compare a normal clear from A to B with End A followed by an intervening C and clear Start B. Withhold all C lifecycle hooks, observations and End from the Worker. Demonstrate independent transition evidence or an observable continuity gap, and assert that the negative case leaves the seat and Deliveries unchanged. Leave automatic clear disabled for combinations where the two cases cannot be distinguished.
 
 ## 2. Capture and commit
 

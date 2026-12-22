@@ -22,6 +22,34 @@ Genuine reports SHALL use the existing Delivery evidence checks.
 - **THEN** it does not move the seat even before its Receipt commits or when the correlation cannot be verified
 - **AND** any genuine Receipt is recorded on its original Delivery
 
+### Requirement: Exclude recognized automatic notifications
+
+For prompt-driven moves, the hook SHALL classify the input locally and
+forward only classification and hook identity without the prompt body.
+Known completion envelopes, whitespace, other input starting with `<`,
+unsupported Claude versions and changed prompt hook formats SHALL NOT
+authorize prompt-driven moves. Qualifying unmarked plaintext on an
+eligible branch MAY move seats without an independent assertion of
+who sent it.
+
+#### Scenario: A retained background command completes after a foreground switch
+
+- **WHEN** Claude emits its own completion notification on B
+- **THEN** the hook classifies it as an automatic notification
+- **AND** it does not move seats or advance use order
+
+#### Scenario: Notification evidence cannot be classified
+
+- **WHEN** the version or hook format is unsupported for prompt classification
+- **THEN** that prompt does not move the seat
+
+#### Scenario: An indistinguishable plain automatic input is counted
+
+- **WHEN** an automatic submission has the same qualifying plain input shape as user or peer input
+- **THEN** the observed branch may move the seat
+- **AND** until the seat moves again, the replacement placement may receive Deliveries and exercise Member authority
+- **AND** a later move does not undo those effects
+
 ### Requirement: Verify foreground attachment
 
 The provider check SHALL independently establish current foreground
@@ -116,3 +144,13 @@ existing prompt behavior.
 - **WHEN** the version is unsupported or unknown, or the Server and Worker do not both support clear evidence
 - **THEN** a clear does not automatically move the seat
 - **AND** the existing explicit recovery remains available
+
+#### Scenario: An intermediate Session is missing from the Worker evidence
+
+- **WHEN** a version, OS and observation path cannot distinguish a direct clear from a transition through an unobserved intervening Session
+- **THEN** automatic clear stays disabled for that combination
+
+#### Scenario: A version qualifies for clear only
+
+- **WHEN** the version qualifies for clear but lacks prompt classification support
+- **THEN** a verified clear can move the seat and a prompt does not authorize a move
