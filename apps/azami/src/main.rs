@@ -3810,9 +3810,9 @@ async fn run_worker(
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Use(report) => {
                             let worker = generation.borrow().clone();
-                            if let Some(worker) =
-                                worker.filter(|worker| worker.supports_continuations())
-                            {
+                            if let Some(worker) = worker.filter(|worker| {
+                                report.observation_only() || worker.supports_continuations()
+                            }) {
                                 let provider = local_host.clone();
                                 let active = generation.clone();
                                 let epoch = worker.generation().to_owned();
@@ -3821,6 +3821,12 @@ async fn run_worker(
                                     peer,
                                     provider.clone(),
                                     epoch,
+                                    {
+                                        let provider = provider.clone();
+                                        move |observation| async move {
+                                            provider.refresh_local_terminal(observation).await;
+                                        }
+                                    },
                                     move |evidence, _deadline| async move {
                                         if active.borrow().as_ref().is_some_and(|current| {
                                             current.generation() == evidence.generation

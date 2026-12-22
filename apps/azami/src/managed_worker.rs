@@ -19,6 +19,7 @@ use azami_client::{Client, ClientError};
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
 use azami_worker::{
+    claude::LocalClaudeStart,
     continuation::{ContinuationIngress, VerifiedContinuationUse, report_discard},
     diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::LocalHookReport,
@@ -60,6 +61,7 @@ const ADAPTER_STATUS_CHILD_VERSION: u32 = 7;
 const CHILD_VERSION: u32 = 5;
 const OWNED_RECEIPT_CHILD_VERSION: u32 = 6;
 const SESSION_START_CHILD_VERSION: u32 = 8;
+const LOCAL_SESSION_START_CHILD_VERSION: u32 = 9;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -83,6 +85,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
         Some(value) if value == "7" => Ok(ADAPTER_STATUS_CHILD_VERSION),
         Some(value) if value == "8" => Ok(SESSION_START_CHILD_VERSION),
+        Some(value) if value == "9" => Ok(LOCAL_SESSION_START_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -163,6 +166,7 @@ enum ToChild {
         target: String,
         session: String,
     },
+    LocalSessionStart(LocalClaudeStart),
     Reconnect {
         attempt: u64,
         evidence: Box<VerifiedReconnect>,
@@ -793,6 +797,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     }
     let mut supported = None;
     for offered in [
+        LOCAL_SESSION_START_CHILD_VERSION,
         SESSION_START_CHILD_VERSION,
         ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
@@ -833,6 +838,7 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     .await
     .map_err(|_| Error::Timeout)??;
     Ok([
+        LOCAL_SESSION_START_CHILD_VERSION,
         SESSION_START_CHILD_VERSION,
         ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
@@ -1544,8 +1550,7 @@ fn parse_host_origin(origin: &str) -> Result<String, Error> {
 
 struct SessionStartHint {
     generation: String,
-    target: String,
-    session: String,
+    frame: ToChild,
 }
 
 enum LocalSeatRequest {
@@ -1604,8 +1609,10 @@ pub(crate) async fn run_host(
                                 if let Some((target, session)) = report.session_start_hint(&peer) {
                                     let _ = hints.try_send(SessionStartHint {
                                         generation: child.generation,
-                                        target: target.to_owned(),
-                                        session: session.to_owned(),
+                                        frame: ToChild::SessionStart {
+                                            target: target.to_owned(),
+                                            session: session.to_owned(),
+                                        },
                                     });
                                     tokio::spawn(async move {
                                         let mut peer = peer;
@@ -1615,11 +1622,19 @@ pub(crate) async fn run_host(
                                     return;
                                 }
                                 let uses = uses.clone();
+                                let local_starts = hints.clone();
+                                let local_generation = child.generation.clone();
                                 continuation.receive(
                                     report,
                                     peer,
                                     provider,
                                     child.generation.to_string(),
+                                    move |observation| async move {
+                                        let _ = local_starts.try_send(SessionStartHint {
+                                            generation: local_generation,
+                                            frame: ToChild::LocalSessionStart(observation),
+                                        });
+                                    },
                                     move |evidence, deadline| async move {
                                         let prompt = evidence.prompt_id().to_owned();
                                         let send =
@@ -1932,12 +1947,17 @@ async fn serve_host(
                     });
                 }
             }
-            Some(SessionStartHint { generation, target, session }) = session_starts.recv() => {
+            Some(SessionStartHint { generation, frame }) = session_starts.recv() => {
+                let version = match frame {
+                    ToChild::SessionStart { .. } => SESSION_START_CHILD_VERSION,
+                    ToChild::LocalSessionStart(_) => LOCAL_SESSION_START_CHILD_VERSION,
+                    _ => unreachable!("only session startup hints use this channel"),
+                };
                 if let Some(current) = child.as_mut().filter(|current| {
-                    current.protocol_version >= SESSION_START_CHILD_VERSION
+                    current.protocol_version >= version
                         && current.opened && current.committing.is_none()
                         && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
-                }) && current.link.try_send_hint(&ToChild::SessionStart { target, session }).is_err() {
+                }) && current.link.try_send_hint(&frame).is_err() {
                     current.disconnect(activation.receipts);
                 }
             }
@@ -2178,6 +2198,11 @@ async fn child_bridge(
                         hints.schedule(worker.generation().into(), target, session, move |target, session| async move {
                             provider.refresh_session_start(&target, &session).await;
                         });
+                    }
+                }
+                Some(ToChild::LocalSessionStart(observation)) => {
+                    if version >= LOCAL_SESSION_START_CHILD_VERSION && let Some(worker) = &worker {
+                        hints.schedule_local(worker.generation().into(), Arc::clone(&provider), observation);
                     }
                 }
                 Some(ToChild::Reconnect { attempt, evidence }) => {

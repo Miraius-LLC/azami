@@ -82,8 +82,10 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
         sender
             .try_send(SessionStartHint {
                 generation: generation.into(),
-                target: target.into(),
-                session: "session".into(),
+                frame: ToChild::SessionStart {
+                    target: target.into(),
+                    session: "session".into(),
+                },
             })
             .unwrap();
     }
@@ -95,6 +97,66 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
         message = timeout(Duration::from_secs(2), recv::<ToChild>(&mut peer)) => {
             assert!(matches!(message.unwrap().unwrap(), ToChild::SessionStart { target, session }
                 if target == "pane" && session == "session"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_session_start_requires_a_child_that_supports_it() {
+    for version in [
+        SESSION_START_CHILD_VERSION,
+        LOCAL_SESSION_START_CHILD_VERSION,
+    ] {
+        let fixture = Fixture::new();
+        let (_installs, mut requests) = mpsc::channel(1);
+        let (mut initial, mut peer) = fixture.child();
+        initial.protocol_version = version;
+        initial
+            .link
+            .writer
+            .as_ref()
+            .unwrap()
+            .writable()
+            .await
+            .unwrap();
+        let mut child = Some(initial);
+        let (sender, mut hints) = mpsc::channel(2);
+        let (_seat, mut seat) = mpsc::channel(1);
+        sender
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                frame: ToChild::LocalSessionStart(
+                    serde_json::from_value(serde_json::json!({
+                        "pid": 12, "start": 34, "session": "session"
+                    }))
+                    .unwrap(),
+                ),
+            })
+            .ok()
+            .unwrap();
+        sender
+            .try_send(SessionStartHint {
+                generation: "old-generation".into(),
+                frame: ToChild::SessionStart {
+                    target: "pane".into(),
+                    session: "session".into(),
+                },
+            })
+            .ok()
+            .unwrap();
+        let activation = fixture.activation();
+        tokio::select! {
+            result = serve_host(&mut requests, &mut seat, &mut hints, &mut child, &activation) => {
+                panic!("host exited before forwarding its observation hint: {result:?}");
+            }
+            message = timeout(Duration::from_secs(2), recv::<ToChild>(&mut peer)) => {
+                let message = message.unwrap().unwrap();
+                if version == LOCAL_SESSION_START_CHILD_VERSION {
+                    assert!(matches!(message, ToChild::LocalSessionStart(_)));
+                } else {
+                    assert!(matches!(message, ToChild::SessionStart { target, .. } if target == "pane"));
+                }
+            }
         }
     }
 }
@@ -125,8 +187,10 @@ async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
         send_hint
             .try_send(SessionStartHint {
                 generation: "old-generation".into(),
-                target: "busy-pane".into(),
-                session: "session".into(),
+                frame: ToChild::SessionStart {
+                    target: "busy-pane".into(),
+                    session: "session".into(),
+                },
             })
             .ok()
             .unwrap();
@@ -229,8 +293,7 @@ async fn an_incomplete_hint_closes_only_the_child_link() {
         send_hint
             .try_send(SessionStartHint {
                 generation: "old-generation".into(),
-                target,
-                session,
+                frame: ToChild::SessionStart { target, session },
             })
             .ok()
             .unwrap();
@@ -1318,8 +1381,10 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
         hints_tx
             .try_send(SessionStartHint {
                 generation: "old-generation".into(),
-                target: "test-pane".into(),
-                session: "test-session".into(),
+                frame: ToChild::SessionStart {
+                    target: "test-pane".into(),
+                    session: "test-session".into(),
+                },
             })
             .ok()
             .unwrap();

@@ -27,10 +27,14 @@ Placement recovery and process control remain separate changes.
 
 Use the existing snapshot, lifecycle events and quiet reconciliation.
 Keep the launcher-scoped startup hook used by managed restart separate.
-A lifecycle report has no role in the first implementation's Worker
-observation. Adding an immediate wake-up can be evaluated separately
-if the existing refresh misses the restart budget. A future hint could
-request a fresh check without assigning identity or holding a refusal.
+For an ordinary terminal opened after subscription, the authenticated
+SessionStart hook identifies a foreground ancestor and its registered
+session. Learn only that process's configuration and wake the existing
+observation. The managed host captures the running process before
+acknowledging the hook, then forwards the PID, generation and session to
+children that support the hint. The child rechecks those facts and
+reads the configuration from the process. The existing observation
+still validates the native socket before offering a picker reference.
 
 Recheck known Claude panes outside the discovery rotation. Prioritize
 a pane whose provider observation now indicates a different or missing
