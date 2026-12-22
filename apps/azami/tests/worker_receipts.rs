@@ -487,10 +487,31 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
         .unwrap();
     assert_eq!(status.window_notices.len(), 2);
     drop(plugin);
-    assert!(matches!(
-        next_mixed_report(&mut reports).await,
-        ObservationPayload::ContinuityLost(azami_plugin::ContinuityLost::Disconnected)
-    ));
+    let mut withdrawn = Vec::new();
+    for sequence in 13..=14 {
+        let ObservationPayload::PaneRemoved(target) = next_mixed_report(&mut reports).await else {
+            panic!("disconnecting Herdr must withdraw only its pane observations");
+        };
+        withdrawn.push(target.clone());
+        send(
+            sequence,
+            WorkerObservationReport::PaneRemovedId(target),
+            false,
+        )
+        .await;
+    }
+    withdrawn.sort_unstable();
+    assert_eq!(withdrawn, ["lead", "new-pane"]);
+    let status = lifecycle
+        .read_status(
+            &RunPrincipal::Operator {
+                operator_id: owner.into(),
+            },
+            &run,
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.window_notices.len(), 2);
     stop_server(server).await;
 }
 
