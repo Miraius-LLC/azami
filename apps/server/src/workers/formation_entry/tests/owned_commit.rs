@@ -890,10 +890,109 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
     );
 }
 
+#[tokio::test]
+async fn failed_begin_commit_discards_its_observation_before_retry() {
+    let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+        .unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("failed-begin.sqlite").display()
+    );
+    let storage = Arc::new(Storage::connect(&url).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::FailedBeginCommit).await;
+}
+
+async fn verify_begin_commit_retry(
+    storage: &Storage,
+    transport: &WorkerTransport,
+    ctx: &RequestContext,
+    team: &RunId,
+    delivery: &azami_formation::DeliveryId,
+    begin: &azami_protocol::azami::v1::BeginDeliveryInputRequestOwnedView,
+) {
+    use azami_storage::test_fixtures::reject_delivery_input_commit;
+
+    let before = storage.read_run_events(team).await.unwrap();
+    let begin_input = || {
+        transport.begin_delivery_input(
+            ctx.clone(),
+            ServiceRequest::from_parts(begin.view(), begin.bytes()),
+        )
+    };
+    reject_delivery_input_commit(storage, true).await.unwrap();
+    let (completed, resume) = storage.pause_owned_commit_completion();
+    let sample_failed_begin = async {
+        completed.await.unwrap();
+        let observed = transport
+            .connections
+            .input_admission_observed_at(delivery)
+            .expect("Begin records the observation before attempting COMMIT");
+        resume.send(()).unwrap();
+        observed
+    };
+    let (failed, failed_at) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(begin_input(), sample_failed_begin)
+    })
+    .await
+    .unwrap();
+    let error = failed
+        .err()
+        .expect("the deferred constraint must reject COMMIT");
+    assert_eq!(error.code, connectrpc::ErrorCode::Unavailable);
+    assert_eq!(storage.read_run_events(team).await.unwrap(), before);
+    assert_eq!(
+        transport.connections.input_admission_observed_at(delivery),
+        None
+    );
+
+    reject_delivery_input_commit(storage, false).await.unwrap();
+    let retry_started_at = tokio::time::Instant::now();
+    begin_input().await.unwrap();
+    let retried_at = transport
+        .connections
+        .input_admission_observed_at(delivery)
+        .expect("the retry records a fresh observation");
+    assert!(retry_started_at > failed_at);
+    assert!(retried_at >= retry_started_at);
+    let history = storage.read_run_events(team).await.unwrap();
+    let entry = &history.last().unwrap().entry;
+    let azami_formation::RunTransition::AdmitDeliveryInput {
+        admission,
+        delivery: recorded,
+    } = &entry.event.transition
+    else {
+        panic!("the retried Begin must commit its admission");
+    };
+    assert_eq!(recorded, delivery);
+    let elapsed = Duration::from_millis(
+        u64::try_from(admission.abandon_after_ms - entry.occurred_at).unwrap(),
+    );
+    let check_lease = |now| {
+        transport.connections.confirm_input_lease(
+            delivery,
+            entry.occurred_at,
+            admission.abandon_after_ms,
+            admission.abandon_after_ms,
+            now,
+        )
+    };
+    assert!(matches!(
+        check_lease(failed_at + elapsed),
+        Err(LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::DeliveryInputLeaseActive { .. }
+        ))
+    ));
+    assert_eq!(check_lease(retried_at + elapsed), Ok(()));
+}
+
 const TASK_SUMMARY: &str = "The assigned Task staged for the owned Member";
 
 #[derive(Clone, Copy)]
 enum OwnedDeliveryBoundary<'a> {
+    FailedBeginCommit,
     Receipt,
     Replacement,
     WaitForOwner,
@@ -907,6 +1006,7 @@ async fn verify_owned_delivery_receipt(
     use azami_protocol::azami::v1 as wire;
 
     let scenario = match boundary {
+        OwnedDeliveryBoundary::FailedBeginCommit => "owned-delivery-failed-begin",
         OwnedDeliveryBoundary::Receipt => "owned-delivery-receipt",
         OwnedDeliveryBoundary::Replacement => "owned-delivery-before-begin",
         OwnedDeliveryBoundary::WaitForOwner => "owned-delivery-wait-for-owner",
@@ -1179,6 +1279,18 @@ async fn verify_owned_delivery_receipt(
             ..Default::default()
         })
         .unwrap();
+    if matches!(boundary, OwnedDeliveryBoundary::FailedBeginCommit) {
+        verify_begin_commit_retry(
+            storage,
+            &transport,
+            &ctx,
+            &team,
+            &azami_formation::DeliveryId(delivery_id),
+            &begin,
+        )
+        .await;
+        return;
+    }
     let list = Intent::TaskList {
         open_only: true,
         cursor: None,

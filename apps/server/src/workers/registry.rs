@@ -1704,6 +1704,15 @@ impl WorkerConnections {
             .remove(delivery);
     }
 
+    #[cfg(test)]
+    pub(super) fn input_admission_observed_at(&self, delivery: &DeliveryId) -> Option<Instant> {
+        self.input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .get(delivery)
+            .copied()
+    }
+
     pub(crate) fn confirm_input_lease(
         &self,
         delivery: &DeliveryId,

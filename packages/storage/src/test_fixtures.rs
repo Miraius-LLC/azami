@@ -526,6 +526,42 @@ pub async fn reject_delivery_reoffer(storage: &Storage, reject: bool) -> Result<
     tx.finish(outcome).await
 }
 
+/// Reject the next SQLite Delivery input commit through a deferred foreign key.
+/// # Errors
+/// Returns a storage error if the disposable fixture cannot change the schema.
+pub async fn reject_delivery_input_commit(
+    storage: &Storage,
+    reject: bool,
+) -> Result<(), LedgerError> {
+    let mut tx = crate::ledger::ledger_write!(storage).await?;
+    let outcome = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let statement = if reject {
+            "CREATE TABLE fixture_input_commit_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE fixture_input_commit_child (
+                 id INTEGER REFERENCES fixture_input_commit_parent(id)
+                     DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER reject_fixture_input_commit AFTER INSERT ON azami_ledger_events
+             WHEN NEW.event_type = 'delivery_input_admitted'
+             BEGIN INSERT INTO fixture_input_commit_child VALUES (1); END;"
+        } else {
+            "DROP TRIGGER reject_fixture_input_commit;
+             DROP TABLE fixture_input_commit_child;
+             DROP TABLE fixture_input_commit_parent;"
+        };
+        sqlx::raw_sql(statement)
+            .execute(connection)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        Ok(())
+    }
+    .await;
+    tx.finish(outcome).await
+}
+
 /// Toggle a SQLite fault while a pending window's conversation is being attached.
 ///
 /// # Errors
