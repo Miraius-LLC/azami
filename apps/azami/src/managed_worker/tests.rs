@@ -850,8 +850,8 @@ async fn external_io_with_paused_time<T>(
 async fn paused_receipt_intake_does_not_drop_a_peer_before_its_io_deadline() {
     use tokio::io::AsyncReadExt as _;
 
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("receipt.sock");
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let path = directory.path().join("hooks/receipt.sock");
     let listener = Listener::bind(&path).unwrap();
     let mut sender = UnixStream::connect(&path).await.unwrap();
     let start = Instant::now();
