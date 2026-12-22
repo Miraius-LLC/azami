@@ -67,9 +67,16 @@ terminal continue through their existing paths.
   Session, a reversal to A after the observed change, an authenticated
   non-clear lifecycle transition, a second unmatched clear, or loss of
   observation continuity invalidates the pending End. A late Start or
-  late completion of asynchronous evidence cannot revive it. Preserve the
-  order of these invalidating events even when hook verification completes
-  later. Seeing the same unchanged Session again does not invalidate it.
+  late completion of asynchronous evidence cannot revive it. At ingress
+  associate lifecycle hooks with the launch using the captured local
+  caller evidence. Record the event in launch order before waiting for
+  registration, peer or transcript verification. An intervening hook
+  from that launch blocks consumption of the older End while its
+  classification is pending. An invalidating transition closes that
+  pair, so a missing Start for B cannot let a later Start for C use End
+  A, even if C is verified first. Keep this check within the original
+  deadline and generation. Seeing the same unchanged Session again
+  does not invalidate it.
 - Acknowledge capture to the hook after obtaining the process evidence.
   Hook acknowledgement is distinct from a committed placement. Let the
   existing refresh signal local readiness when the verified B route is
@@ -114,13 +121,22 @@ digests. One Worker-generated UUID identifies the accepted pair across
 Observe, Commit and Lookup. It fits the existing request correlation and
 deadline fields without requiring a Claude prompt ID.
 
-For a clear claim, the Server checks that the authenticated generation
-observed A and currently sees B on the same target, window and launch.
-Under the continuation writer compare the exact A head and intended
-placement Events, current B revision and the unchanged scope. Keep the
-same Member, Role and window address on the new placement. Reuse the
-existing seating window update against the newly committed placement in
-the same transaction, so the seat projection remains routable. The
+For a clear claim, retain A's observed window ID alongside its binding
+and foreground launch in the Server's existing generation-scoped
+foreground history. Use the A observation that precedes the transition.
+A later observation of B, reuse of a pane ID, or an older history entry
+with a convenient window cannot supply A's window. Missing or ambiguous
+A evidence is insufficient. The Server compares the nonempty window ID
+from that observation, the committed window of each source placement,
+and B's current observed window ID. All three must agree, along with
+the published target and launch. Exclude a placement with missing or
+mismatched window evidence.
+
+Pin that comparison to the Observe scope and repeat it under the
+continuation writer with the exact A head, intended placement Events,
+and current B revision. A change between Observe and Commit cannot move
+the seat. Use the existing seating window update in that transaction to
+keep the same Member, Role and window address on the new placement. The
 usual Team conflict handling and continuation notice still apply.
 Reconcile a lost reply by Lookup of the original intent without another
 write. There is no new RPC, event version or migration.

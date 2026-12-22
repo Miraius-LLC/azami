@@ -80,6 +80,17 @@ verified window address in the continuation commit.
 - **WHEN** either hook is missing, caller evidence disagrees, the window or launch changes, or the verification deadline expires
 - **THEN** the automatic claim leaves the placement and its Deliveries unchanged
 
+#### Scenario: A later start cannot consume an interrupted clear
+
+- **WHEN** another same-launch lifecycle hook intervenes and its verification is pending, or the Worker observes an intervening Session
+- **THEN** the earlier End cannot be consumed while the pair is unresolved
+- **AND** a confirmed interruption prevents a later Start from moving the seat or its Deliveries with that End
+
+#### Scenario: The same pane has a different window
+
+- **WHEN** the historical A window, the committed placement window and the current B window are not all known and equal
+- **THEN** the clear claim leaves that placement and its Deliveries unchanged
+
 #### Scenario: A clear is superseded or replayed
 
 - **WHEN** a newer transition replaces the destination, the current lineage head differs from the exact clear source, or the same completed pair is seen again
