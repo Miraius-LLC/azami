@@ -3667,7 +3667,46 @@ mod worker_connection {
             .unwrap();
         assert_eq!(worker.node_id(), enrolled.node_id);
         super::fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
+        #[cfg(windows)]
+        let save_started = std::time::SystemTime::now();
         let saved = super::fixture_operator::FixtureOperator::save(&cli.0, &origin, OPERATOR);
+        #[cfg(windows)]
+        let first_cli = std::cell::Cell::new((None, None));
+        #[cfg(windows)]
+        let saved = {
+            use azami_config::{
+                CredentialKeyring as _, CredentialScope, CredentialTarget, OsKeyring,
+            };
+            use std::time::SystemTime;
+
+            let save_finished = SystemTime::now();
+            let target = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
+            let first_cli = &first_cli;
+            let origin = &origin;
+            core::mem::DropGuard::new(saved, move |saved| {
+                if !std::thread::panicking() {
+                    return;
+                }
+                let probe = || match OsKeyring.read(&target) {
+                    Ok(Some(_)) => "present",
+                    Ok(None) => "missing",
+                    Err(_) => "read_error",
+                };
+                let remaining_at = SystemTime::now();
+                let remaining = probe();
+                let cleanup_started = SystemTime::now();
+                drop(saved);
+                let cleanup_finished = SystemTime::now();
+                let after_cleanup = probe();
+                eprintln!(
+                    "Native Ledger fixture credential target=client:{origin} \
+                     save=({save_started:?}, {save_finished:?}) first_cli={:?} \
+                     parent_read=({remaining_at:?}, {remaining}) \
+                     cleanup=({cleanup_started:?}, {cleanup_finished:?}) after_cleanup={after_cleanup}",
+                    first_cli.get(),
+                );
+            })
+        };
         let list = || {
             let mut process = tokio::process::Command::from(cli.azami());
             process
@@ -3676,7 +3715,11 @@ mod worker_connection {
                 .kill_on_drop(true);
             process
         };
+        #[cfg(windows)]
+        first_cli.set((Some(std::time::SystemTime::now()), None));
         let allowed = list().output().await.unwrap();
+        #[cfg(windows)]
+        first_cli.set((first_cli.get().0, Some(std::time::SystemTime::now())));
         assert!(allowed.status.success(), "{allowed:?}");
         assert!(
             serde_json::from_slice::<serde_json::Value>(&allowed.stdout).unwrap()["result"]
