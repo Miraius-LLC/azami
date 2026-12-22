@@ -4257,7 +4257,7 @@ mod announcement_budget;
 #[cfg(target_os = "macos")]
 #[path = "fixtures/claude_pty_peer.rs"]
 mod claude_pty_peer;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod fixture_terminal;

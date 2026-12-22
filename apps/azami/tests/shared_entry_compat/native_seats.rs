@@ -2,9 +2,7 @@ use super::*;
 use azami_formation::{MemberId, RunEvent, RunId, RunTransition, Task, TaskId};
 use azami_storage::{LedgerActor, NewLedgerEvent, Storage};
 
-#[path = "../support/pairing_terminal.rs"]
-#[allow(dead_code)]
-mod pairing_terminal;
+use super::fixture_terminal as pairing_terminal;
 
 struct NativeSeat {
     _terminal: pairing_terminal::Terminal,
