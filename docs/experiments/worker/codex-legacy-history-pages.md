@@ -54,8 +54,8 @@ transport. The harness creates a fresh home and App Server per fixture
 size, sends no prompts, and closes the App Server before removing the
 temporary files.
 
-Run the [fixture](codex-legacy-history-pages.py) with
-`python3 docs/experiments/worker/codex-legacy-history-pages.py 114688` and
+Run the [fixture](../../../xtask/src/experiments/native/codex_pages.rs) with
+`cargo xtask experiment codex-legacy-history-pages 114688` and
 then with `196608`. It generates real legacy JSONL records with no
 prebuilt turn index. The 1 KiB setup probe found the marker in 1 RPC
 (2.560 ms) and exhausted the list in 8 RPCs (15.156 ms). Its console

@@ -2,6 +2,7 @@
 
 mod command_surface;
 mod decisions;
+mod experiments;
 mod figures;
 mod git_environment;
 #[cfg(test)]
@@ -74,6 +75,9 @@ fn run_openspec_validator(
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("experiment") {
+        return experiments::run(args);
+    }
     match (
         command.as_deref(),
         args.next().as_deref(),
@@ -195,6 +199,7 @@ fn main() -> ExitCode {
             eprintln!("usage: cargo xtask check [--postgres]");
             eprintln!("       cargo xtask release-workflow [--write]");
             eprintln!("       cargo xtask trial");
+            eprintln!("       cargo xtask experiment <name> [arguments...]");
             eprintln!("       cargo xtask check-command-surface");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");

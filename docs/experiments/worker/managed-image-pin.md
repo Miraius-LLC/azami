@@ -166,13 +166,14 @@ the same image and pin entry point with the actual overlapping launch.
 A candidate must prevent the inherited writer before comparing its
 paired latency and peak memory.
 
-The [fixture](fixtures/managed-image-pin/measure.py) generates the pin
+The [fixture](../../../xtask/src/experiments/native/image_pin.rs) generates the pin
 harness from the recorded revisions. With both commits available in a
 checkout, create a private scratch directory and copy the reference
-image there. Run `python3 measure.py prepare REPO SCRATCH IMAGE`, copy
+image there. Run `cargo xtask experiment managed-image-pin prepare REPO SCRATCH IMAGE`, copy
 the [fixture lockfile](fixtures/managed-image-pin/pin-cargo.lock) to
 `SCRATCH/Cargo.lock`, then run `cargo build --release --locked` in
-that directory. Run `python3 measure.py measure REPO SCRATCH IMAGE`
+that directory. From the Azami checkout root, run
+`cargo xtask experiment managed-image-pin measure REPO SCRATCH IMAGE`
 for the CSV. For the five copy-only samples, run
 `/usr/bin/time -f %M env -i PATH=/usr/bin:/bin cp -- IMAGE OUTPUT`
 with a new output each time.

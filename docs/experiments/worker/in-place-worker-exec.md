@@ -47,8 +47,10 @@ socket tree, and the hook had only synthetic envelope data. Two
 separately compiled fixture images have distinct internal entry checks.
 The local receiver performs a file and directory sync before sending
 `saved\n`. Both platforms ran through their shared check queues. The
-[receiver](in-place-worker-exec.rs) and [driver](in-place-worker-exec.py)
-are isolated fixtures and do not add a public command or product dependency.
+[receiver](in-place-worker-exec.rs) and
+[driver](../../../xtask/src/experiments/native/handoff.rs) are isolated
+fixtures. After compiling the receiver images, run
+`cargo xtask experiment in-place-worker-exec HOOK OLD NEW`.
 
 The fixture duplicates the real listener with `AsFd::try_clone_to_owned`
 and uses `CommandExt::exec` and `Stdio::from(OwnedFd)` to place it on
