@@ -40,6 +40,17 @@ impl TerminalPeer {
         if let Some(socket) = socket {
             command.env("AZAMI_TEST_TERMINAL_SOCKET", socket);
         }
+        #[cfg(target_os = "linux")]
+        if mode == "idle" {
+            // The observer finds the slave through the foreground process's stdio.
+            let terminal = open(
+                Path::new(slave.to_str().unwrap()),
+                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap();
+            command.stderr(Stdio::from(terminal));
+        }
         let mut child = command.spawn().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
         Self {
