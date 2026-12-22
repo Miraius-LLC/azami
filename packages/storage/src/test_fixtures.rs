@@ -72,6 +72,40 @@ use crate::{
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
 };
 
+/// Backdate a disposable SQLite input admission without changing its lease duration.
+///
+/// # Errors
+/// Returns a storage error unless exactly one SQLite admission is updated.
+pub async fn backdate_fixture_input_admission(
+    storage: &Storage,
+    event: &str,
+    age_ms: i64,
+) -> Result<(), LedgerError> {
+    let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
+    let result = async {
+        let LedgerConnection::Sqlite(connection) = tx.connection() else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let changed = sqlx::query(
+            "UPDATE azami_ledger_events SET occurred_at = occurred_at - $2,
+             transition = json_set(transition, '$.delivery_input_admitted.abandon_after_ms',
+                json_extract(transition, '$.delivery_input_admitted.abandon_after_ms') - $2)
+             WHERE event_id = $1 AND event_type = 'delivery_input_admitted'",
+        )
+        .bind(event)
+        .bind(age_ms)
+        .execute(connection)
+        .await
+        .map_err(|_| LedgerError::Write)?;
+        if changed.rows_affected() != 1 {
+            return Err(LedgerError::InvalidEvent);
+        }
+        Ok(())
+    }
+    .await;
+    tx.finish(result).await
+}
+
 /// Expire a fixture Message and return its previous deadline.
 ///
 /// # Errors

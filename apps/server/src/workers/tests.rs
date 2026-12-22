@@ -3324,9 +3324,17 @@ async fn compact_receipts_require_the_registered_bind_admission_for_either_id() 
     delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt, "sqlite://:memory:").await;
 }
 
+#[tokio::test]
+async fn an_old_unresolved_input_only_waits_once_in_the_restarted_server() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let url = format!("sqlite://{}", file.path().display());
+    delivery_worker_rpc(DeliveryWorkerRpcCase::ExpiredInput, &url).await;
+}
+
 enum DeliveryWorkerRpcCase {
     Receipt { recorded_before_disconnect: bool },
     CompactReceipt,
+    ExpiredInput,
     NoInput,
     Closure,
 }
@@ -3488,6 +3496,108 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         )
         .await
         .unwrap();
+    if matches!(case, DeliveryWorkerRpcCase::ExpiredInput) {
+        use azami_application::RunCommandError;
+        use azami_formation::TransitionError;
+
+        let admission = storage
+            .append_delivery_input_admission(
+                &delivery,
+                &node,
+                DeliveryInputBinding {
+                    generation: "before",
+                    expected_session_id: &binding.session_id,
+                    bind_event_id: &bind_event_id,
+                },
+                transport.delivery_input_timing.millis(),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        const TWO_DAYS_MS: i64 = 2 * 24 * 60 * 60 * 1_000;
+        azami_storage::test_fixtures::backdate_fixture_input_admission(
+            &storage,
+            &admission,
+            TWO_DAYS_MS,
+        )
+        .await
+        .unwrap();
+
+        let restarted = WorkerTransport::new(
+            Arc::new(Storage::connect(url).await.unwrap()),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+            crate::config::TokenHashes::default(),
+        );
+        let cancel = async || {
+            restarted
+                .lifecycle
+                .cancel_task(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "cancel",
+                        occurred_at: 4,
+                    },
+                    &coordinator,
+                    task.clone(),
+                    "The Task is no longer needed".into(),
+                )
+                .await
+        };
+        assert!(matches!(
+            cancel().await,
+            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputUnresolved { delivery: blocked }
+            ))) if blocked == delivery
+        ));
+        let first_check = Instant::now();
+        let abandon = async |at| {
+            restarted
+                .lifecycle
+                .abandon_delivery_input(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "abandon",
+                        occurred_at: 0,
+                    },
+                    &coordinator,
+                    delivery.clone(),
+                    "The recipient window closed".into(),
+                    |id, admitted, deadline, now| {
+                        assert_eq!(deadline - admitted, 6_001);
+                        assert!(now - admitted >= TWO_DAYS_MS);
+                        restarted
+                            .connections
+                            .confirm_input_lease(id, admitted, deadline, now, at)
+                    },
+                )
+                .await
+        };
+        assert!(matches!(
+            abandon(first_check).await,
+            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputLeaseActive { .. }
+            )))
+        ));
+        restarted
+            .connections
+            .connect(&node, "replacement", WorkerResources::default(), vec![]);
+        assert!(matches!(
+            abandon(first_check + Duration::from_millis(6_000)).await,
+            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputLeaseActive { .. }
+            )))
+        ));
+        assert_eq!(
+            abandon(first_check + Duration::from_millis(6_001))
+                .await
+                .unwrap(),
+            delivery,
+        );
+        cancel().await.unwrap();
+        return;
+    }
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder()
