@@ -2,6 +2,7 @@
 
 mod command_surface;
 mod decisions;
+mod experiments;
 mod figures;
 mod git_environment;
 #[cfg(test)]
@@ -29,6 +30,34 @@ fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask must be inside the workspace")
+}
+
+fn check_tracked_fixture_sources(root: &Path) -> bool {
+    let output = git_environment::command("git")
+        .current_dir(root)
+        .args(["ls-files", "--", "*.py"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() && output.stdout.is_empty() => true,
+        Ok(output) if output.status.success() => {
+            eprintln!(
+                "Use shell, TypeScript, or Rust for fixtures. Replace these tracked files:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+            );
+            false
+        }
+        Ok(output) => {
+            eprintln!(
+                "Could not list tracked fixture sources: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!("Could not list tracked fixture sources ({error}).");
+            false
+        }
+    }
 }
 
 fn validate_openspec() -> bool {
@@ -74,6 +103,9 @@ fn run_openspec_validator(
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("experiment") {
+        return experiments::run(args);
+    }
     match (
         command.as_deref(),
         args.next().as_deref(),
@@ -107,6 +139,7 @@ fn main() -> ExitCode {
         }
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
+                && check_tracked_fixture_sources(workspace_root())
                 && check_workspace()
                 && check_skill_revisions(false)
                 && command_surface::check(workspace_root())
@@ -195,6 +228,7 @@ fn main() -> ExitCode {
             eprintln!("usage: cargo xtask check [--postgres]");
             eprintln!("       cargo xtask release-workflow [--write]");
             eprintln!("       cargo xtask trial");
+            eprintln!("       cargo xtask experiment <name> [arguments...]");
             eprintln!("       cargo xtask check-command-surface");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
@@ -969,6 +1003,30 @@ fn check_skill_revisions(write: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn source_check_rejects_tracked_experiment_fixtures() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(
+                super::git_test_support::isolated_command("git")
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir_all(root.join("docs/experiments")).unwrap();
+        std::fs::write(root.join("docs/experiments/existing.py"), b"").unwrap();
+        assert!(super::check_tracked_fixture_sources(root));
+        git(&["add", "-f", "docs/experiments/existing.py"]);
+        assert!(!super::check_tracked_fixture_sources(root));
+    }
+
     use super::*;
 
     #[test]

@@ -7,13 +7,13 @@ They do not contact a model or run a command suggested by an answer.
 
 ## Capture and prepare inputs
 
-From this directory, provide an absolute path to a trusted, pinned Azami
+From the Azami checkout root, provide an absolute path to a trusted, pinned Azami
 binary. Capture each version in a separate disposable runner. Record its
 revision, and keep the raw files in the private evidence directory.
 
 ```sh
 printf '%s\n' '[[], ["task"], ["task", "write"]]' > "$evidence/help-paths.json"
-python3 capture.py "$binary" "$evidence/help-paths.json" "$evidence/capture-a"
+cargo xtask experiment help-capture "$binary" "$evidence/help-paths.json" "$evidence/capture-a"
 ```
 
 The JSON list starts with root help. Its group and leaf paths are examples
@@ -35,23 +35,33 @@ packet commands below.
 ## Verify isolation and export a packet
 
 Use a disposable local Docker engine on the fixture host and a reviewed,
-already locally loaded, volume-free Linux Python image with
-`/usr/local/bin/python3`. Use its full local `sha256:…` image ID. Point
+already locally loaded, volume-free Linux image containing the compiled
+[probe](isolation-probe.rs) at `/usr/local/bin/azami-help-probe`. On a Linux
+build host matching the image architecture and C library, compile it with
+the following command from the Azami checkout root, then add the executable
+to the reviewed image.
+
+```sh
+rustc --edition 2024 -O docs/experiments/cli/help-trial/isolation-probe.rs \
+  -o azami-help-probe
+```
+
+Use the full local `sha256:…` image ID. Point
 `docker_socket` to its absolute Unix socket path. The staging directory must
 be accessible to the engine for a read-only bind mount. The script uses
 fresh Docker client configuration and disables pulls.
 
 ```sh
-python3 isolate.py verify --socket "$docker_socket" --image "$image_id" \
+cargo xtask experiment help-isolate verify --socket "$docker_socket" --image "$image_id" \
   --help-file "$packet/help.txt" --scenarios "$packet/scenarios.txt" \
   --prompt "$packet/prompt.txt"
-python3 isolate.py packet --socket "$docker_socket" --image "$image_id" \
+cargo xtask experiment help-isolate packet --socket "$docker_socket" --image "$image_id" \
   --help-file "$packet/help.txt" --scenarios "$packet/scenarios.txt" \
   --prompt "$packet/prompt.txt" > "$evidence/packet.json"
 ```
 
 The host hands the sandbox exactly three documents through its read-only
-input mount. Image files, including the Python runtime, remain visible.
+input mount. Image files, including the fixed Rust probe, remain visible.
 The sandbox has an empty temporary working directory, an unprivileged
 user, a read-only root, dropped capabilities and bounded resources.
 Host repositories, home directories, configuration, sockets and
@@ -143,7 +153,7 @@ one.
 ```
 
 ```sh
-python3 score.py "$evidence/rubric.json" "$frozen_rubric_sha256" \
+cargo xtask experiment help-score "$evidence/rubric.json" "$frozen_rubric_sha256" \
   "$evidence/session-01-labels.json" > "$evidence/session-01-score.json"
 ```
 
@@ -163,8 +173,8 @@ elapsed time, status, and cleanup. Document access restrictions. Then create
 the manifest outside that directory.
 
 ```sh
-python3 evidence.py write "$evidence" "$manifest"
-python3 evidence.py verify "$evidence" "$manifest"
+cargo xtask experiment help-evidence write "$evidence" "$manifest"
+cargo xtask experiment help-evidence verify "$evidence" "$manifest"
 ```
 
 The manifest records each relative filename, byte count and SHA-256.

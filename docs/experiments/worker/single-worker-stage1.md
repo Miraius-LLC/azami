@@ -33,8 +33,8 @@ used. Stop each fixture and verify its temporary state is gone.
 
 ## Conditions
 
-Run the [stage-one fixture](single-worker-stage1.py) through the shared
-queues. The [normalized output](single-worker-stage1.txt) identifies the
+Run `cargo xtask experiment single-worker-stage1 NEW OLD` through the shared
+queues on Linux. On macOS, omit `OLD`. The [normalized output](single-worker-stage1.txt) identifies the
 artifacts (SHA-256 `24c995431e95a4bbc060c775e9de0b34d02defd75207914ae7ff757240b0001d`). Linux used x86-64 and the same release settings for the old
 and new binaries with the fixed one-pane workload. macOS used arm64
 and a unique disposable LaunchAgent. Both used a synthetic, local
@@ -144,9 +144,9 @@ spread as inconclusive.
 
 ## Restart intake conditions
 
-Run [the service fixture](single-worker-stage1-restart.py) as
-`python3 single-worker-stage1-restart.py retry 20` and then with
-`manager 20`. It uses a disposable Linux user unit or macOS user
+Run `cargo xtask experiment single-worker-stage1-restart retry 20` and
+then run the same command with `manager 20`. The macOS Rust fixture
+uses launchd’s listening descriptor through its inetd compatibility option. It uses a disposable Linux user unit or macOS user
 LaunchAgent. Linux paced trials waited 2.2 seconds with the service up
 before each stop. macOS waited for eleven seconds of service age when
 the age was under one minute. An isolated receiver appends and syncs

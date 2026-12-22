@@ -148,68 +148,26 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires Python 3 and a disposable controlling terminal"]
+    #[ignore = "requires a disposable controlling terminal"]
     fn live_terminal_identity_survives_foreground_process_replacement() {
-        use std::{
-            io::{BufRead as _, BufReader, Write as _},
-            process::{Command, Stdio},
-        };
+        use std::io::Write as _;
 
-        let lab = r#"
-import os
-import pty
-import signal
-
-control_input, control_output = os.dup(0), os.dup(1)
-leader, master = pty.fork()
-if leader:
-    _, status = os.waitpid(leader, 0)
-    os.close(master)
-    raise SystemExit(os.waitstatus_to_exitcode(status))
-
-signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-for _ in range(2):
-    foreground = os.fork()
-    if foreground == 0:
-        os.setpgid(0, 0)
-        signal.pause()
-        os._exit(0)
-    try:
-        os.setpgid(foreground, foreground)
-        os.tcsetpgrp(0, foreground)
-        os.write(control_output, f"{os.getpid()} {foreground}\n".encode())
-        if not os.read(control_input, 1):
-            break
-    finally:
-        os.kill(foreground, signal.SIGTERM)
-        os.waitpid(foreground, 0)
-os._exit(0)
-"#;
-
-        let mut fixture = Command::new("python3")
-            .args(["-c", lab])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start controlling terminal fixture");
-        let mut input = fixture.stdin.take().unwrap();
-        let output = BufReader::new(fixture.stdout.take().unwrap());
+        let mut terminal = crate::test_terminal::TerminalPeer::spawn("replace", None);
+        let mut input = terminal.input();
         let uid = azami_plugin::claude_process::worker_effective_uid().unwrap();
-        let samples: Vec<_> = output
-            .lines()
-            .take(2)
-            .map(|line| {
-                let line = line.unwrap();
-                let (leader, process) = line.split_once(' ').unwrap();
-                let leader: u32 = leader.parse().unwrap();
-                let process: u32 = process.parse().unwrap();
-                let window = TerminalWindow::foreground(process, uid);
+        let samples: Vec<_> = (0..2)
+            .map(|_| {
+                let ids = terminal.ready();
+                let [leader, process] = ids.as_slice() else {
+                    panic!("expected two terminal process IDs");
+                };
+                let window = TerminalWindow::foreground(*process, uid);
                 input.write_all(b"\n").unwrap();
-                (leader, process, window)
+                (*leader, *process, window)
             })
             .collect();
         drop(input);
-        assert!(fixture.wait().unwrap().success());
+        assert!(terminal.child.wait().unwrap().success());
         let [(leader, first, Some(before)), (_, replacement, Some(after))] = samples.as_slice()
         else {
             panic!("expected two verified foreground processes");
@@ -224,48 +182,19 @@ os._exit(0)
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires Python 3 and a disposable controlling terminal"]
+    #[ignore = "requires a disposable controlling terminal"]
     fn native_terminal_observer_requires_pty_master_hangup() {
-        use std::io::{BufRead as _, BufReader, Write as _};
-        use std::process::{Command, Stdio};
-
-        // The control pipe stays live after closing the disposable PTY master.
-        let lab = r#"
-import os
-import pty
-import signal
-
-control_in, control_out = os.dup(0), os.dup(1)
-pid, master = pty.fork()
-if pid:
-    os.read(control_in, 1)
-    os.close(master)
-    os.write(control_out, b"closed\n")
-    os.kill(pid, signal.SIGTERM)
-    os.waitpid(pid, 0)
-else:
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    os.write(control_out, f"{os.getpid()}\n".encode())
-    signal.pause()
-"#;
-        let mut child = Command::new("python3")
-            .args(["-c", lab])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = child.stdin.take().unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let pid = lines.next().unwrap().unwrap().parse().unwrap();
+        let mut terminal = crate::test_terminal::TerminalPeer::spawn("idle", None);
+        let input = terminal.input();
+        let pid = terminal.ready()[0];
         let uid = azami_plugin::claude_process::worker_effective_uid().unwrap();
         let window = TerminalWindow::foreground(pid, uid).unwrap();
         let watcher = TerminalHangup::open(window, pid, uid).unwrap();
         assert!(!watcher.closed());
-        input.write_all(b"\n").unwrap();
-        assert_eq!(lines.next().unwrap().unwrap(), "closed");
+        drop(terminal.master.take());
         assert!(watcher.closed());
         drop(input);
-        assert!(child.wait().unwrap().success());
+        assert!(terminal.child.wait().unwrap().success());
     }
 
     #[test]

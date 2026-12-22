@@ -18,8 +18,8 @@ sha2.workspace = true
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 getrandom = "0.4"
 rustix = { version = "1", features = ["process"] }
-nix = { version = "0.32", features = ["term", "process", "signal", "fs"] }
-tokio = { version = "1", features = ["rt", "signal", "time", "macros"] }
+nix = { version = "0.32", features = ["term", "process", "signal", "fs", "socket"] }
+tokio = { version = "1", features = ["rt", "signal", "sync", "time", "macros"] }
 zeroize = "1"
 
 [lints]

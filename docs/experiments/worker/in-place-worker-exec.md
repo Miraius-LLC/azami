@@ -47,8 +47,17 @@ socket tree, and the hook had only synthetic envelope data. Two
 separately compiled fixture images have distinct internal entry checks.
 The local receiver performs a file and directory sync before sending
 `saved\n`. Both platforms ran through their shared check queues. The
-[receiver](in-place-worker-exec.rs) and [driver](in-place-worker-exec.py)
-are isolated fixtures and do not add a public command or product dependency.
+[receiver](in-place-worker-exec.rs) and
+[driver](../../../xtask/src/experiments/native/handoff.rs) are isolated
+fixtures. From the checkout root, set `scratch` to a disposable build
+directory and `hook` to the Azami binary for the recorded revision.
+
+```sh
+rustc --edition 2024 docs/experiments/worker/in-place-worker-exec.rs -o "$scratch/old"
+rustc --edition 2024 --cfg candidate_image \
+  docs/experiments/worker/in-place-worker-exec.rs -o "$scratch/new"
+cargo xtask experiment in-place-worker-exec "$hook" "$scratch/old" "$scratch/new"
+```
 
 The fixture duplicates the real listener with `AsFd::try_clone_to_owned`
 and uses `CommandExt::exec` and `Stdio::from(OwnedFd)` to place it on

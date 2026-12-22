@@ -37,7 +37,9 @@ in-scope gap rules out a standalone stop/start cutover for this contract.
 
 ## Conditions
 
-The [fixture](single-process-worker.py) reused a release binary built
+Reproduce the [fixture](../../../xtask/src/experiments/native/worker.rs)
+with `cargo xtask experiment single-process-worker BINARY` on Linux.
+The recorded run reused a release binary built
 at the baseline revision, with embedded revision checked and the same
 bytes used in both modes until a replacement image was needed. The
 [recorded output](single-process-worker.txt) has SHA-256

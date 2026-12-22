@@ -47,7 +47,7 @@ jobs:
 
       - name: Match the release tag to the workspace version
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -er '.packages[] | select(.name == "azami") | .version')
           test "$RELEASE_TAG" = "v$version"
 
       - name: Build the Linux amd64 image locally

@@ -67,7 +67,7 @@ previous schema and delivery rows in place. Successful migration preserved
 all 80,000 Event rows and 32,000 delivery rows. No historical Report was
 backfilled. Timings depend on the machine and load.
 
-- [Probe](fixtures/direct-report-migration/measure.py), SHA-256 `b294aa58505815ffeef8d41176c96147cd381fbf6392d764bed4e38eb24013e5`.
+- Run `cargo xtask experiment direct-report-migration` with `psql` pointed at a disposable PostgreSQL 19 instance and `AZAMI_TEST_POSTGRES_DISPOSABLE=1`. The runner loads the historical SQL from Git. The original probe at `144ef2ec5` has SHA-256 `b294aa58505815ffeef8d41176c96147cd381fbf6392d764bed4e38eb24013e5`.
 - [Fixture](fixtures/direct-report-migration/seed.sql), SHA-256 `d3d114b8f1c416c2210039d57ab76e195d9f734b02671638ad7f290558824c36`.
 - [Sample output](fixtures/direct-report-migration/samples.tsv), SHA-256 `879a3324d43b16b72827840e4d52b24cfb507499d58f08a1d0ce25cc93dbb8f7`.
 

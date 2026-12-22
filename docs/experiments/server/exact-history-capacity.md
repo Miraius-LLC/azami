@@ -188,9 +188,10 @@ comparison and preserve response and Event-count checks.
 Use the [build wrapper](exact-history-capacity/build.sh) for each arm
 on the pinned tree with `AZAMI_TRIAL_TARGET` and `AZAMI_TRIAL_BIN`
 set to disposable paths. The overlay is restored when the build
-ends. Run the [fixture driver](exact-history-capacity/run.py) with
-the local PostgreSQL 19 bin directory, the two binaries, and an
+ends. Run `cargo xtask experiment exact-history-capacity PG_BIN BASELINE CANDIDATE OUTPUT`
+with the local PostgreSQL 19 bin directory, the two binaries, and an
 output directory. Use `--legs A1,A2` first, followed by
 `--legs A3,B1,B2,A4` with a separate output directory. The
 [manifest](exact-history-capacity/SHA256SUMS) covers the fixture
-sources and numeric originals.
+sources and numeric originals. The previous runner and its manifest
+entry are available at `144ef2ec5`.

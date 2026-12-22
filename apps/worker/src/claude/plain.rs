@@ -595,70 +595,23 @@ mod tests {
             resource::{UsageWho, getrusage},
             time::TimeValLike as _,
         };
-        use std::{
-            io::{BufRead as _, BufReader, Write as _},
-            process::{Command, Stdio},
-            time::Instant,
-        };
+        use std::time::Instant;
 
         const PASSES: usize = 100;
         const WINDOWS: usize = 30;
         let directory = tempfile::tempdir_in("/tmp").unwrap();
-        let script = r#"
-import json
-import os
-from pathlib import Path
-import pty
-import signal
-import socket
-import sys
-import time
-
-root, count = Path(sys.argv[1]), int(sys.argv[2])
-sessions = root / "sessions"
-sessions.mkdir()
-terminals = []
-try:
-    for index in range(count):
-        pid, terminal = pty.fork()
-        if pid == 0:
-            endpoint = root / f"{index}.sock"
-            with socket.socket(socket.AF_UNIX) as listener:
-                listener.bind(str(endpoint))
-                listener.listen()
-                (sessions / f"{os.getpid()}.json").write_text(json.dumps({
-                    "pid": os.getpid(), "sessionId": f"fixture-{index}",
-                    "messagingSocketPath": str(endpoint)
-                }))
-                while True:
-                    peer, _ = listener.accept()
-                    peer.close()
-        terminals.append((pid, terminal))
-    deadline = time.monotonic() + 10
-    while len(list(sessions.iterdir())) != count:
-        if time.monotonic() >= deadline:
-            raise RuntimeError("registrations incomplete")
-        time.sleep(0.01)
-    print("ready", flush=True)
-    sys.stdin.buffer.read(1)
-finally:
-    for pid, terminal in terminals:
-        os.kill(pid, signal.SIGTERM)
-        os.waitpid(pid, 0)
-        os.close(terminal)
-"#;
-        let mut fixture = Command::new("python3")
-            .args(["-c", script])
-            .arg(directory.path())
-            .arg(WINDOWS.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = fixture.stdin.take().unwrap();
-        let mut output = BufReader::new(fixture.stdout.take().unwrap());
-        let mut ready = String::new();
-        output.read_line(&mut ready).unwrap();
+        let sessions = directory.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let mut terminals = Vec::new();
+        for index in 0..WINDOWS {
+            let socket = directory.path().join(format!("{index}.sock"));
+            let mut terminal = crate::test_terminal::TerminalPeer::spawn("accept", Some(&socket));
+            let pid = terminal.ready()[0];
+            std::fs::write(sessions.join(format!("{pid}.json")), serde_json::json!({
+                "pid": pid, "sessionId": format!("fixture-{index}"), "messagingSocketPath": socket
+            }).to_string()).unwrap();
+            terminals.push(terminal);
+        }
 
         let host = PlainClaude {
             configs: Arc::new(Mutex::new(HashSet::from([directory.path().to_owned()]))),
@@ -689,10 +642,10 @@ finally:
             assert_eq!(current, target.identity);
         }
         let targeted = (cpu() - before, started.elapsed().as_micros());
-        input.write_all(b"\n").unwrap();
-        drop(input);
-        assert!(fixture.wait().unwrap().success());
-        assert_eq!(ready.trim(), "ready");
+        for mut terminal in terminals {
+            drop(terminal.input());
+            assert!(terminal.child.wait().unwrap().success());
+        }
         assert_eq!(warm.len(), WINDOWS);
         println!(
             "windows={WINDOWS} passes={PASSES} cpu_us_wall_us scans={scans:?} targeted={targeted:?}"
