@@ -13,8 +13,10 @@ use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DirectDeliveryOutcome,
     DirectDeliveryRoute, DirectStart, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
+#[cfg(unix)]
+use azami_plugin::SessionId;
 #[cfg(any(unix, test))]
-use azami_plugin::{SessionId, Submission};
+use azami_plugin::Submission;
 use azami_plugin::{SubmissionOutcome, TargetId, WorkerHost};
 use tokio::{task::JoinSet, time::sleep};
 

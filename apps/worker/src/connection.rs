@@ -799,20 +799,27 @@ async fn serve_connection(
         Option<&std::path::Path>,
     ),
 ) -> ConnectionEnd {
-    #[cfg(unix)]
-    {
-        // Resolve the previous handoff before taking another offer. This slot
-        // only holds a Receipt, so reconnecting cannot start another socket write.
-        let replay = tokio::select! {
-            biased;
-            () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
-            result = worker_receipt.submit(worker) => result,
-        };
-        if let Err(error) = replay
-            && !offer_refused(&error)
+    // Resolve any previous handoff before taking another offer. Reconnect
+    // replays only the Receipt, so it cannot start another socket write.
+    let replay_receipt = async {
+        #[cfg(unix)]
         {
-            return ConnectionEnd::Disconnected(error);
+            worker_receipt.submit(worker).await
         }
+        #[cfg(not(unix))]
+        {
+            Ok(())
+        }
+    };
+    let replay = tokio::select! {
+        biased;
+        () = &mut shutdown => return ConnectionEnd::Stopped(Ok(())),
+        result = replay_receipt => result,
+    };
+    if let Err(error) = replay
+        && !offer_refused(&error)
+    {
+        return ConnectionEnd::Disconnected(error);
     }
 
     let heartbeat = Duration::from_millis(timing.heartbeat_interval_ms.get());
