@@ -431,11 +431,36 @@ async fn postgres_baseline_waits_for_lock_and_rolls_back_after_ddl_timeout() {
         Err(MigrationFailure::StartupTimeout)
     );
     assert!(catalog(&pool).await.is_empty());
-    let open = migrate(&pool, Some(Instant::now() + Duration::from_secs(10)));
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let open = migrate(&pool, Some(deadline));
     tokio::pin!(open);
+    let advisory_wait = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+                 WHERE locktype = 'advisory' AND NOT granted
+                   AND $1 = ANY(pg_catalog.pg_blocking_pids(pid)))",
+            )
+            .bind(holder)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
     tokio::select! {
+        biased;
         result = &mut open => panic!("migration returned while the SQLx lock was held: {result:?}"),
-        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+        waiting = tokio::time::timeout_at(deadline, advisory_wait) => {
+            waiting.expect("migration must reach the SQLx advisory lock");
+        }
     }
     lock.unlock().await.unwrap();
     drop(lock);

@@ -217,19 +217,25 @@ async fn baseline_reopens_with_updated_seed_values_after_fresh_lock_wait() {
     let address = url(&directory.path().join("ledger"));
     let pool = connect(&address).await.unwrap();
     let holder = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    let startup = MigrationMode::Startup {
-        budget: crate::MIGRATION_STARTUP_BUDGET,
-    };
+    let budget = crate::MIGRATION_STARTUP_BUDGET;
+    let startup = MigrationMode::Startup { budget };
+    let deadline = Instant::now() + budget;
     let open = async {
         tokio::join!(
             Storage::open_ledger(&address, startup),
             Storage::open_ledger(&address, startup),
         )
     };
+    use crate::writer_diagnostics::TEST_WRITER_ACQUIRING;
+    let acquiring = std::sync::Arc::new(tokio::sync::Notify::new());
+    let open = TEST_WRITER_ACQUIRING.scope(std::sync::Arc::clone(&acquiring), open);
     tokio::pin!(open);
     tokio::select! {
+        biased;
         _ = &mut open => panic!("startup finished while locked"),
-        () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+        started = tokio::time::timeout_at(deadline, acquiring.notified()) => {
+            started.expect("the first startup must enter BEGIN IMMEDIATE");
+        }
     }
     holder.rollback().await.unwrap();
     let (first, second) = open.await;

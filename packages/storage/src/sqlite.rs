@@ -601,11 +601,16 @@ async fn sqlite_startup_inspects_objects_committed_by_the_previous_writer() {
         .execute(&mut *writer)
         .await
         .unwrap();
-    let migration = migrate(&pool, Some(Instant::now() + Duration::from_secs(5)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (diagnostics, _records, mut acquiring) = crate::writer_diagnostics::tests::recorder(1);
+    let migration = migrate_diagnosed(&pool, Some(deadline), &diagnostics);
     tokio::pin!(migration);
     tokio::select! {
+        biased;
         result = &mut migration => panic!("migration completed while the writer held the lock: {result:?}"),
-        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+        started = tokio::time::timeout_at(deadline, acquiring.recv()) => {
+            started.unwrap().expect("migration must enter BEGIN IMMEDIATE");
+        }
     }
     writer.commit().await.unwrap();
     assert_eq!(migration.await, Err(MigrationFailure::UnrecognizedLedger));

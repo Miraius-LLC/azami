@@ -16,6 +16,11 @@ use crate::{Backend, Pool, Storage};
 const LEASE: Duration = Duration::from_secs(30);
 const RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(250);
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_RENEWAL_RETRYING: std::sync::Arc<tokio::sync::Notify>;
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum GatedEventKind {
     DeliveryFencedOfferReserved,
@@ -510,6 +515,8 @@ impl LedgerReaderLease {
             let Some(deadline) = deadline else {
                 return Err(failure);
             };
+            #[cfg(test)]
+            let _ = TEST_RENEWAL_RETRYING.try_with(|retrying| retrying.notify_one());
             sleep_until(deadline.min(Instant::now() + RENEWAL_RETRY_DELAY)).await;
             if !self.is_current() {
                 *failure.error = LedgerError::ReaderLeaseExpired;
@@ -1092,11 +1099,16 @@ mod tests {
             );
         }
 
-        let renewal = reader.renew_with_retry();
+        let retrying = std::sync::Arc::new(tokio::sync::Notify::new());
+        let renewal = TEST_RENEWAL_RETRYING
+            .scope(std::sync::Arc::clone(&retrying), reader.renew_with_retry());
         tokio::pin!(renewal);
         tokio::select! {
+            biased;
             outcome = &mut renewal => panic!("renewal completed while the writer was blocked: {outcome:?}"),
-            () = tokio::time::sleep(Duration::from_millis(125)) => {}
+            result = timeout_at(original_deadline.unwrap(), retrying.notified()) => {
+                result.expect("renewal must observe writer contention before the lease expires");
+            }
         }
         assert!(reader.is_current());
         assert_eq!(*reader.local_deadline.read().unwrap(), original_deadline);
