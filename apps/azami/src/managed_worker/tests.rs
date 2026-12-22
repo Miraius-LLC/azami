@@ -559,13 +559,23 @@ impl Fixture {
             .env(RECEIPT_SENDER_PATH, &path)
             .env("AZAMI_TEST_RECEIPT_SESSION", session)
             .env("AZAMI_TEST_RECEIPT_PROMPT", prompt);
-        let (saved, output) = tokio::join!(
-            self.receipts.receive(&listener, Some(&Provider), budget),
-            Command::from(sender).kill_on_drop(true).output(),
-        );
-        saved.unwrap();
-        let output = output.unwrap();
-        assert!(output.status.success(), "{output:?}");
+        let receive = self.receipts.receive(&listener, Some(&Provider), budget);
+        let mut sender = Command::from(sender);
+        let output = sender.kill_on_drop(true).output();
+        tokio::pin!(output);
+        timeout(budget, async {
+            // Intake can discard a report and keep listening. This fixture has
+            // only one sender, so its exit before intake is a terminal failure.
+            tokio::select! {
+                biased;
+                saved = receive => saved.unwrap(),
+                exited = &mut output => panic!("Receipt sender exited before intake: {:?}", exited.unwrap()),
+            }
+            let output = output.await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+        })
+        .await
+        .expect("Receipt intake and sender did not finish within the fixture budget");
     }
 }
 
@@ -815,7 +825,56 @@ async fn host_negotiates_supported_protocols_and_falls_back_from_v4() {
     }
 }
 
+async fn external_io_with_paused_time<T>(
+    budget: Duration,
+    operation: impl Future<Output = T>,
+) -> Option<T> {
+    let deadline = std::time::Instant::now() + budget;
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    // Tokio suppresses automatic clock advancement while a blocking task
+    // runs. The blocking wait also bounds this real I/O in wall-clock time.
+    let mut watchdog = tokio::task::spawn_blocking(move || {
+        let _ = waiting.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+    });
+    let result = tokio::select! {
+        biased;
+        _ = &mut watchdog => return None,
+        result = operation => result,
+    };
+    drop(done);
+    watchdog.await.unwrap();
+    Some(result)
+}
+
 #[tokio::test(start_paused = true)]
+async fn paused_receipt_intake_does_not_drop_a_peer_before_its_io_deadline() {
+    use tokio::io::AsyncReadExt as _;
+
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let path = directory.path().join("hooks/receipt.sock");
+    let listener = Listener::bind(&path).unwrap();
+    let mut sender = UnixStream::connect(&path).await.unwrap();
+    let start = Instant::now();
+    // The only peer has connected but sends no frame. The listener would
+    // discard it and await another peer if its virtual timer fired here.
+    let result = external_io_with_paused_time(Duration::from_millis(20), async {
+        let mut byte = [0];
+        tokio::select! {
+            _ = listener.receive_hook(Duration::from_secs(1)) => {
+                panic!("intake unexpectedly returned");
+            }
+            read = sender.read(&mut byte) => read.unwrap(),
+        }
+    })
+    .await;
+    assert_eq!(
+        result, None,
+        "the real I/O deadline must fire before intake"
+    );
+    assert_eq!(Instant::now(), start);
+}
+
+#[tokio::test]
 async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
     let fixture = Fixture::new();
     let (mut child, mut peer) = fixture.child();
@@ -823,6 +882,7 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
     fixture
         .save_receipt_for("later-delivery", "test-session")
         .await;
+    tokio::time::pause();
     let identity = child.identity.clone().unwrap();
     let spool = fixture
         .plan
@@ -859,28 +919,40 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
     };
 
     std::fs::rename(&spool, &held).unwrap();
-    let (failed, first_attempt) = tokio::join!(
-        forward_one(&mut child, &activation, false),
-        accept(&mut peer, "hook-turn-started:test-delivery"),
-    );
+    let (failed, first_attempt) = external_io_with_paused_time(Duration::from_secs(5), async {
+        tokio::join!(
+            forward_one(&mut child, &activation, false),
+            accept(&mut peer, "hook-turn-started:test-delivery"),
+        )
+    })
+    .await
+    .expect("the first Receipt did not settle on the child");
     std::fs::rename(&held, &spool).unwrap();
     assert!(!failed.unwrap());
     assert_eq!(child.identity.as_ref(), Some(&identity));
 
-    let (later, _) = tokio::join!(
-        forward_one(&mut child, &activation, false),
-        accept(&mut peer, "hook-turn-started:later-delivery"),
-    );
+    let (later, _) = external_io_with_paused_time(Duration::from_secs(5), async {
+        tokio::join!(
+            forward_one(&mut child, &activation, false),
+            accept(&mut peer, "hook-turn-started:later-delivery"),
+        )
+    })
+    .await
+    .expect("the later Receipt did not settle on the same child");
     assert!(later.unwrap());
 
     assert!(fixture.receipts.claim(&identity).unwrap().is_none());
     // The settlement has already failed. Move the clock to the first
     // claim's backoff boundary while keeping the same child attached.
     tokio::time::advance(Duration::from_millis(250)).await;
-    let (retried, retry_attempt) = tokio::join!(
-        forward_one(&mut child, &activation, false),
-        accept(&mut peer, "hook-turn-started:test-delivery"),
-    );
+    let (retried, retry_attempt) = external_io_with_paused_time(Duration::from_secs(5), async {
+        tokio::join!(
+            forward_one(&mut child, &activation, false),
+            accept(&mut peer, "hook-turn-started:test-delivery"),
+        )
+    })
+    .await
+    .expect("the retained Receipt did not settle on the same child");
     assert!(retried.unwrap());
     assert_ne!(first_attempt, retry_attempt);
     assert!(fixture.receipts.claim(&identity).unwrap().is_none());
