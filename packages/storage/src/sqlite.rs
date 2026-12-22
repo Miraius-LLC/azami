@@ -11,6 +11,11 @@ pub(crate) static MIGRATIONS: Migrator = sqlx::migrate!("./migrations/sqlite");
 #[cfg(test)]
 mod admission_tests;
 
+#[cfg(test)]
+tokio::task_local! {
+    static EXPIRE_BEFORE_SCHEMA_WRITE: bool;
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "The SQLite adapter owns its pool."
@@ -240,6 +245,11 @@ impl MigrationConnection {
         })
         .await?;
         let result = compatibility::within_startup(deadline, async {
+            #[cfg(test)]
+            if EXPIRE_BEFORE_SCHEMA_WRITE.try_with(|expire| *expire) == Ok(true) {
+                // Let the startup deadline expire with the transaction open.
+                std::future::pending::<()>().await;
+            }
             validate_and_apply(&mut transaction, migrations, deadline).await?;
             set_busy_timeout(&mut transaction, deadline).await
         })
@@ -483,6 +493,22 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 #[cfg(test)]
 #[tokio::test]
 async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
+    fresh_sqlite_expiry_rolls_back(false).await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fresh_sqlite_expiry_rolls_back_before_the_first_schema_write() {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        fresh_sqlite_expiry_rolls_back(true),
+    )
+    .await
+    .expect("the rollback fixture timed out before releasing the hook");
+}
+
+#[cfg(test)]
+async fn fresh_sqlite_expiry_rolls_back(expire_before_write: bool) {
     use std::{
         future::{Future, poll_fn},
         sync::{
@@ -549,32 +575,33 @@ async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
     drop(connection);
 
     let deadline = Instant::now() + Duration::from_secs(2);
-    let migration = migrate(&pool, Some(deadline));
+    let migration =
+        EXPIRE_BEFORE_SCHEMA_WRITE.scope(expire_before_write, migrate(&pool, Some(deadline)));
     tokio::pin!(migration);
-    tokio::select! {
-        result = &mut migration => panic!("migration returned before writing the schema: {result:?}"),
-        () = paused.notified() => {}
-    }
-    tokio::select! {
-        result = &mut migration => panic!("migration returned while the write was paused: {result:?}"),
-        () = sleep_until(deadline) => {}
-    }
-    release_write.send(()).unwrap();
-    let early_result = tokio::select! {
-        biased;
-        result = &mut migration => Some(result),
-        () = rolled_back.notified() => {
-            poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
-                Poll::Ready(result) => Some(result),
-                Poll::Pending => None,
-            })).await
-        }
+    let wrote_before_rollback = tokio::select! {
+        result = &mut migration => panic!("migration returned before rollback: {result:?}"),
+        () = paused.notified() => true,
+        () = rolled_back.notified() => false,
     };
+    if wrote_before_rollback {
+        tokio::select! {
+            result = &mut migration => panic!("migration returned while the write was paused: {result:?}"),
+            () = sleep_until(deadline) => {}
+        }
+        release_write.send(()).unwrap();
+        tokio::select! {
+            result = &mut migration => panic!("migration returned before rollback: {result:?}"),
+            () = rolled_back.notified() => {}
+        }
+    }
+    let early_result = poll_fn(|cx| Poll::Ready(migration.as_mut().poll(cx))).await;
     release_rollback.send(()).unwrap();
-    assert!(
-        early_result.is_none(),
-        "migration returned before SQLite finished rollback: {early_result:?}"
+    assert_eq!(
+        early_result,
+        Poll::Pending,
+        "migration returned before SQLite finished rollback"
     );
+    assert_eq!(wrote_before_rollback, !expire_before_write);
     assert_eq!(migration.await, Err(MigrationFailure::StartupTimeout));
     let objects: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
