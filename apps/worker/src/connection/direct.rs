@@ -1403,28 +1403,28 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    #[ignore = "requires disposable controlling terminals"]
     async fn an_unreadable_pin_delivers_once_to_the_current_conversation() {
         check_claude_pin_delivery(ClaudePinFixture::UnreadablePin).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    #[ignore = "requires disposable controlling terminals"]
     async fn unavailable_pin_storage_does_not_stop_delivery() {
         check_claude_pin_delivery(ClaudePinFixture::UnavailableDirectory).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    #[ignore = "requires disposable controlling terminals"]
     async fn ambiguous_plugin_targets_cannot_receive_direct_delivery() {
         check_claude_pin_delivery(ClaudePinFixture::AmbiguousPlugin).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    #[ignore = "requires disposable controlling terminals"]
     async fn ambiguous_plugin_targets_hide_a_saved_alias_that_is_still_reported() {
         check_claude_pin_delivery(ClaudePinFixture::SavedAlias {
             still_reported: true,
@@ -1434,7 +1434,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    #[ignore = "requires disposable controlling terminals"]
     async fn ambiguous_plugin_targets_hide_a_saved_alias_that_is_absent() {
         check_claude_pin_delivery(ClaudePinFixture::SavedAlias {
             still_reported: false,
@@ -1444,17 +1444,14 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
-    #[ignore = "requires Python 3 and disposable controlling terminals"]
+    #[ignore = "requires disposable controlling terminals"]
     async fn a_reused_plugin_target_delivers_to_its_new_process_during_ambiguity() {
         check_claude_pin_delivery(ClaudePinFixture::ReusedAlias).await;
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn check_claude_pin_delivery(fixture: ClaudePinFixture) {
-        use std::{
-            io::{BufRead as _, BufReader, Read as _, Write as _},
-            process::{Command, Stdio},
-        };
+        use std::io::{Read as _, Write as _};
 
         use azami_plugin::{
             HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
@@ -1594,36 +1591,6 @@ mod tests {
             }
         }
 
-        const TERMINAL: &str = r#"
-import os
-import pty
-import socket
-import sys
-
-control, output = os.dup(0), os.dup(1)
-pid, master = pty.fork()
-if pid:
-    _, status = os.waitpid(pid, 0)
-    os.close(master)
-    raise SystemExit(os.waitstatus_to_exitcode(status))
-
-listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-listener.bind(sys.argv[1])
-os.chmod(sys.argv[1], 0o600)
-listener.listen()
-os.write(output, f"{os.getpid()}\n".encode())
-os.read(control, 1)
-listener.setblocking(False)
-while True:
-    try:
-        stream, _ = listener.accept()
-    except BlockingIOError:
-        break
-    with stream:
-        for chunk in iter(lambda: stream.recv(4096), b""):
-            os.write(output, chunk)
-"#;
-
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let pins = root.path().join("windows");
         let sessions = root.path().join("sessions");
@@ -1634,17 +1601,8 @@ while True:
         let mut delayed_registration = None;
         for session in ["broken", "healthy"] {
             let socket = root.path().join(format!("{session}.sock"));
-            let mut terminal = Command::new("python3")
-                .args(["-c", TERMINAL])
-                .arg(&socket)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let mut output = BufReader::new(terminal.stdout.take().unwrap());
-            let mut pid = String::new();
-            output.read_line(&mut pid).unwrap();
-            let pid_number = pid.trim().parse::<u32>().unwrap();
+            let mut terminal = crate::test_terminal::TerminalPeer::spawn("capture", Some(&socket));
+            let pid_number = terminal.ready()[0];
             if session == "broken" {
                 let (generation, _) =
                     process_stamp(pid_number, worker_effective_uid().unwrap()).unwrap();
@@ -1655,13 +1613,13 @@ while True:
                 "sessionId": session,
                 "messagingSocketPath": socket,
             });
-            let path = sessions.join(format!("{}.json", pid.trim()));
+            let path = sessions.join(format!("{pid_number}.json"));
             if reused_alias && session == "healthy" {
                 delayed_registration = Some((path, registration));
             } else {
                 std::fs::write(path, registration.to_string()).unwrap();
             }
-            terminals.push((terminal, output));
+            terminals.push(terminal);
         }
 
         let host = |panes: &'static [&'static str], reused| {
@@ -1868,13 +1826,11 @@ while True:
         } else {
             "replacement-conversation"
         };
-        for ((mut terminal, mut output), session) in
-            terminals.into_iter().zip([conversation, "healthy"])
-        {
-            terminal.stdin.take().unwrap().write_all(b"\n").unwrap();
+        for (mut terminal, session) in terminals.into_iter().zip([conversation, "healthy"]) {
+            terminal.input().write_all(b"\n").unwrap();
             let mut bytes = Vec::new();
-            output.read_to_end(&mut bytes).unwrap();
-            assert!(terminal.wait().unwrap().success());
+            terminal.output.read_to_end(&mut bytes).unwrap();
+            assert!(terminal.child.wait().unwrap().success());
             // Parsing exactly one JSON value also rejects a duplicate input.
             let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(payload["session_id"], session);
