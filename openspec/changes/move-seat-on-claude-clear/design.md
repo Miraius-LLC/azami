@@ -61,6 +61,15 @@ terminal continue through their existing paths.
   completes later. Discard incomplete, superseded or expired pairs and
   evidence from a replaced Worker generation. Require the clear's exact A
   as the current lineage head. A delayed pair cannot move a different head.
+- Require one uninterrupted change from A to B on the same launch.
+  One direct observation of B may precede the Start hook. Bind it to the
+  pending change and confirm that it is the Session in Start. A third
+  Session, a reversal to A after the observed change, an authenticated
+  non-clear lifecycle transition, a second unmatched clear, or loss of
+  observation continuity invalidates the pending End. A late Start or
+  late completion of asynchronous evidence cannot revive it. Preserve the
+  order of these invalidating events even when hook verification completes
+  later. Seeing the same unchanged Session again does not invalidate it.
 - Acknowledge capture to the hook after obtaining the process evidence.
   Hook acknowledgement is distinct from a committed placement. Let the
   existing refresh signal local readiness when the verified B route is
@@ -77,8 +86,11 @@ pin still has to match. For a verified same-launch clear with no file yet,
 allow a branch bound to its exact window, Session and launch. Store a
 distinct no-transcript state in the existing branch transcript column.
 That state contains no purported transcript identity. No file is created
-by Azami, and a hook-supplied path or a failed verification of an existing
-file cannot produce this state.
+by Azami. Distinguish a positively absent file at the uniquely resolved
+local transcript path from unavailable evidence. Ambiguous candidates,
+access or I/O errors, a registration mismatch, and a failed file
+identity check are unavailable evidence and block the claim. A
+hook-supplied path cannot establish either a file pin or absence.
 
 A branch in this state can be the exact source of another verified clear
 in the same live launch. It cannot prove ancestry for a prompt-driven
@@ -118,9 +130,20 @@ Message claims and fenced Begin still compare the exact Session and
 placement. The Worker revalidates the live socket and binding immediately
 before input and sends a frame naming the intended native Session. A
 version must show that stock Claude rejects stale-session input during
-a clear, including a write that began before the switch and completes
-after it. This is the provider-side check for the remaining interval
-between the Worker's last verification and Claude consuming the frame.
+a clear in two independently controlled cases:
+
+1. Pause an A offer after the Worker's final target check and before any
+   byte is written. Wait for B to be live, then release the old send.
+2. Write an incomplete A frame on the verified socket, then complete the
+   frame on that connection only after B is live.
+
+In both cases, assert zero old input in A, B and a separate live control
+window, then verify one full new Message in B. Use the Rust fixture's
+lifecycle, registration and input observations with absolute deadlines.
+Record which signal proved each ordering. A case that cannot exercise
+the intended ordering leaves that version, OS and route unqualified.
+These tests cover the interval between the final Worker check and Claude
+consuming the frame.
 
 Keep accepted, unknown and started input and late Receipts on the
 original Delivery. Use the current successor rules for definitively
@@ -143,8 +166,12 @@ eligibility. Target 2.1.354 for clear, per platform and observation path
 where the real-provider fixture passes. The clear profile validates the
 lifecycle pair, matching local hook callers and foreground identity,
 before-prompt identity with or without a transcript, and rejection of
-stale-session input. Prompt eligibility on 2.1.354 requires the existing unmarked-input
-and automatic-completion controls independently. Do not infer support
+stale-session input. Declare verified version, OS and observation path
+combinations in one source shared by both Worker paths. Reuse the same
+Rust acceptance fixture with the candidate Claude executable supplied
+through `AZAMI_TEST_STOCK_CLAUDE_BINARY`. Check the observed version and
+path before attributing a pass. Prompt eligibility on 2.1.354 requires the
+existing unmarked-input and automatic-completion controls independently. Do not infer support
 from a version range, a matching JSON shape, or official documentation
 alone. Keep an unsupported or unknown version out of the automatic move
 and retain the existing explicit recovery path. No operator-maintained
