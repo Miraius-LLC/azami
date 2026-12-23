@@ -1,17 +1,27 @@
 # CLI experiments
 
-Experiments for the command-line interface in `apps/cli`.
-
 [Experiment guide](../README.md) · [Improvements index](../improvements/README.md)
 
-## Records
+Write new CLI experiments in the directory for the command being measured.
 
-- [CLI presentation startup](cli-presentation-startup.md)
-- [CLI runtime startup](cli-runtime-startup.md)
+| Command | Records |
+| --- | --- |
+| [Team](team/README.md) | Team lists and lifecycle writes |
+| [Member](member/README.md) | Member discovery, status, and seating |
+| [Task](task/README.md) | Task reads, writes, and waits |
+| [Message](message/README.md) | Message reads, writes, and announcements |
+| [Pane](pane/README.md) | Pane lists and Picker opening |
+| [Agent](agent/README.md) | Agent launch and first output |
+| [Node](node/README.md) | Node lookup |
+| [Worker](worker/README.md) | Worker enrollment, startup, and status |
+| [Server](server/README.md) | Server readiness and startup commands |
+| [Startup](startup/README.md) | Help, version, and shared measurements |
 
-## Raw samples
-
-- [cli-presentation-startup-samples.csv](cli-presentation-startup-samples.csv)
+The command pages use the [installed CLI baseline](startup/command-latency-baseline.md)
+for warm p50 and p95. 🔴 marks p50 or p95 of at least 500 ms. 🟡 marks p95 of
+at least 100 ms below the red threshold. Counts cover outgoing Server
+connections and RPCs in separate diagnostic traces. Local adapter traffic
+is outside that count. A dash marks an unmeasured count.
 
 <!-- Generated topic decisions -->
 
@@ -19,18 +29,18 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/picker-overlay-opening.md) |
-| 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/picker-staged-opening.md) |
-| 2026-12-21 | Latency | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/tcp-nodelay-routine-reads.md) |
-| 2026-12-19 | Latency | Qualify targetless held Task waits after integration | Adopted | Targetless waits used no Task refresh or per-Task RPC, and explicit waits retained the four-RPC immediate path and the drain budget. | [Record](../cli/open-task-wait-qualification.md) |
-| 2026-12-16 | Diagnosis | Count the Formation entry calls for a coordinator announcement | Adopted | Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL. | [Record](../cli/coordinator-announcement-entry.md) |
-| 2026-12-16 | Latency | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/held-task-wait-qualification.md) |
-| 2026-12-16 | Latency | Use shared Formation entry for seated lists | Adopted | All three seated lists used one connection and two RPCs instead of three and seven. Their JSON outputs agreed. | [Record](../cli/seated-list-entry.md#results) |
-| 2026-12-16 | Diagnosis | Count connections and RPCs for seated Task close and cancel | Adopted | Both commands went from three connections and seven RPCs to one connection and two RPCs on SQLite and PostgreSQL. | [Record](../cli/seated-task-completion-entry.md) |
-| 2026-12-16 | Diagnosis | Count connections and RPCs for seated Team rename and close | Adopted | Seated Team rename and close each fell from three connections and seven RPCs to one connection and two RPCs. | [Record](../cli/seated-team-mutation-entry.md) |
-| 2026-12-14 | Latency | Drain pending Task report pages before idle backoff | Adopted | The deterministic eight-target regression passes the five-second observation gate only with global pending-page tracking. | [Record](../cli/task-wait-backoff.md) |
-| 2026-12-11 | Instructions | Return help and version before Tokio startup | Adopted | All presentation cases cleared 5% and their A/A p95, other cases stayed within the regression gate, and output and exits matched. | [Record](../cli/cli-runtime-startup.md#trial-help-and-version) |
-| 2026-12-11 | Instructions | One Tokio worker for short-lived commands | Adopted | Both targeted cases cleared their instruction gates with matched outputs and exits. Server and Worker retained their default runtime settings. | [Record](../cli/cli-runtime-startup.md#trial-single-worker) |
+| 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/pane/picker-overlay-opening.md) |
+| 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/pane/picker-staged-opening.md) |
+| 2026-12-21 | Latency | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/startup/tcp-nodelay-routine-reads.md) |
+| 2026-12-19 | Latency | Qualify targetless held Task waits after integration | Adopted | Targetless waits used no Task refresh or per-Task RPC, and explicit waits retained the four-RPC immediate path and the drain budget. | [Record](../cli/task/open-task-wait-qualification.md) |
+| 2026-12-16 | Diagnosis | Count the Formation entry calls for a coordinator announcement | Adopted | Both authorities used one connection and two shared-entry RPCs on SQLite and PostgreSQL. | [Record](../cli/message/coordinator-announcement-entry.md) |
+| 2026-12-16 | Latency | Qualify five-second Task wait holds | Adopted | The candidate passed the registered gates, received approval, and was integrated and deployed. | [Record](../cli/task/held-task-wait-qualification.md) |
+| 2026-12-16 | Diagnosis | Count connections and RPCs for seated Task close and cancel | Adopted | Both commands went from three connections and seven RPCs to one connection and two RPCs on SQLite and PostgreSQL. | [Record](../cli/task/seated-task-completion-entry.md) |
+| 2026-12-16 | Latency | Use shared Formation entry for seated lists | Adopted | All three seated lists used one connection and two RPCs instead of three and seven. Their JSON outputs agreed. | [Record](../cli/team/seated-list-entry.md#results) |
+| 2026-12-16 | Diagnosis | Count connections and RPCs for seated Team rename and close | Adopted | Seated Team rename and close each fell from three connections and seven RPCs to one connection and two RPCs. | [Record](../cli/team/seated-team-mutation-entry.md) |
+| 2026-12-14 | Latency | Drain pending Task report pages before idle backoff | Adopted | The deterministic eight-target regression passes the five-second observation gate only with global pending-page tracking. | [Record](../cli/task/task-wait-backoff.md) |
+| 2026-12-11 | Instructions | Return help and version before Tokio startup | Adopted | All presentation cases cleared 5% and their A/A p95, other cases stayed within the regression gate, and output and exits matched. | [Record](../cli/startup/cli-runtime-startup.md#trial-help-and-version) |
+| 2026-12-11 | Instructions | One Tokio worker for short-lived commands | Adopted | Both targeted cases cleared their instruction gates with matched outputs and exits. Server and Worker retained their default runtime settings. | [Record](../cli/startup/cli-runtime-startup.md#trial-single-worker) |
 | 2026-12-08 | Instructions | Share the parsed CLI message catalog | Adopted | Help and terminal diagnostics can share the parsed product catalog within an invocation. | [Record](../decisions/shared-cli-presentation-catalog.md) |
 
 ## Declined
@@ -43,48 +53,50 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Latency | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/command-latency-baseline.md) |
-| 2026-12-16 | Latency | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/all-commands-census.md#results) |
-| 2026-12-16 | Latency | Collect CLI census with only the range history probe | On hold | The first four cohorts completed, but the range probe missed histories from streaming reads. The expanded census supersedes these history counts. | [Record](../cli/all-commands-census.md#range-only) |
-| 2026-12-16 | Latency | Compare explicit and targetless Task wait reads | On hold | An immediate match used fewer reads, while idle wait decoded more rows and latency was not measured. | [Record](../cli/open-task-wait-cost.md) |
-| 2026-12-15 | Latency | Attribute seated Formation and Message hot-path latency | On hold | The pinned CLI uses 15–20 PostgreSQL exchanges for the scoped Task and Team cases and 33–63 for Message. No optimization was tested. | [Record](../cli/formation-hot-path-latency.md#one-successful-invocation) |
-| 2026-12-15 | Latency | Measure Report write to Task wait and body read | On hold | A report written just after a capped poll took about 4.98 seconds from write exit to wait exit. Progress and eight-target first-sweep cases took about 235 milliseconds. | [Record](../cli/formation-hot-path-latency.md#report-written-to-wait-return-and-body-access) |
-| 2026-12-15 | Latency | Start the five-second Task wait hold with its first snapshot | On hold | The fixed-hold candidate passed the four idle count comparisons; the original latency tail gate remains unmeasured. | [Record](../cli/held-task-wait.md#fixed-hold-follow-up) |
-| 2026-12-14 | Diagnosis | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/help-discovery-trial.md#preregistration) |
+| 2026-12-24 | Latency | Count PostgreSQL and Server exchanges by CLI command | On hold | The baseline identifies repeated ledger reads and closure polling. Candidate changes have not been measured. | [Record](../cli/postgres-command-round-trips.md#results) |
+| 2026-12-24 | Latency | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/startup/command-latency-baseline.md) |
+| 2026-12-16 | Latency | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/startup/all-commands-census.md#results) |
+| 2026-12-16 | Latency | Collect CLI census with only the range history probe | On hold | The first four cohorts completed, but the range probe missed histories from streaming reads. The expanded census supersedes these history counts. | [Record](../cli/startup/all-commands-census.md#range-only) |
+| 2026-12-16 | Latency | Compare explicit and targetless Task wait reads | On hold | An immediate match used fewer reads, while idle wait decoded more rows and latency was not measured. | [Record](../cli/task/open-task-wait-cost.md) |
+| 2026-12-15 | Latency | Attribute seated Formation and Message hot-path latency | On hold | The pinned CLI uses 15–20 PostgreSQL exchanges for the scoped Task and Team cases and 33–63 for Message. No optimization was tested. | [Record](../cli/task/formation-hot-path-latency.md#one-successful-invocation) |
+| 2026-12-15 | Latency | Measure Report write to Task wait and body read | On hold | A report written just after a capped poll took about 4.98 seconds from write exit to wait exit. Progress and eight-target first-sweep cases took about 235 milliseconds. | [Record](../cli/task/formation-hot-path-latency.md#report-written-to-wait-return-and-body-access) |
+| 2026-12-15 | Latency | Start the five-second Task wait hold with its first snapshot | On hold | The fixed-hold candidate passed the four idle count comparisons; the original latency tail gate remains unmeasured. | [Record](../cli/task/held-task-wait.md#fixed-hold-follow-up) |
+| 2026-12-14 | Diagnosis | Preregister novice-agent help discovery trials | On hold | The pilot exposed missing guidance. Provider variation, sample bias and operating cost need a controlled comparison. | [Record](../cli/startup/help-discovery-trial.md#preregistration) |
 | 2026-12-12 | Wall | Measure baseline Member Report CLI fixture duration | On hold | The passing runs establish a baseline; one run per backend cannot establish a backend difference. | [Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation) |
-| 2026-12-11 | Latency | Renewed-control and second-pass loopback CLI survey | On hold | The load bands differ and the optimized executable chooses its own runtime. This survey retains observations without attributing a wall-time change. | [Record](../cli/cli-runtime-startup.md#trial-renewed-loopback) |
-| Unknown | Diagnosis | Apple Silicon first-output diagnosis | On hold | Whole Member-path gap identifies where to investigate. Stacks cannot isolate waiting or attribute a wall-time saving. | [Record](../cli/cli-runtime-startup.md#trial-apple-silicon-profile) |
-| Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/cli-runtime-startup.md#trial-linux-profile) |
+| 2026-12-11 | Latency | Renewed-control and second-pass loopback CLI survey | On hold | The load bands differ and the optimized executable chooses its own runtime. This survey retains observations without attributing a wall-time change. | [Record](../cli/startup/cli-runtime-startup.md#trial-renewed-loopback) |
+| Unknown | Diagnosis | Apple Silicon first-output diagnosis | On hold | Whole Member-path gap identifies where to investigate. Stacks cannot isolate waiting or attribute a wall-time saving. | [Record](../cli/startup/cli-runtime-startup.md#trial-apple-silicon-profile) |
+| Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/startup/cli-runtime-startup.md#trial-linux-profile) |
 | Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
 
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | Latency | Start the initial CLI census database | Stopped | The unpacked PostgreSQL client could not link against the installed libpq. No timed command ran. | [Record](../cli/all-commands-census.md#stopped-fixtures) |
-| 2026-12-16 | Latency | Qualify the initial CLI census terminal fixture | Stopped | The disposable terminal assertion stopped the fixture after 25 warm-up commands. | [Record](../cli/all-commands-census.md#stopped-fixtures) |
-| 2026-12-15 | Latency | Keep a pending Task wait open through Server replacement | Stopped | A writer recorded the Result after replacement, but the existing waiter exited with team_actor_required. A fresh Task read recovered the body. | [Record](../cli/formation-hot-path-latency.md#stopped-pending-wait-replacement) |
-| 2026-12-15 | Latency | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/held-task-wait.md#original-implementation) |
-| Unknown | Instructions | First stage 1 warm-up | Stopped | Different executable filenames changed the clap usage text. | [Record](../cli/cli-runtime-startup.md#trial-stage-1-warm-up) |
+| 2026-12-16 | Latency | Start the initial CLI census database | Stopped | The unpacked PostgreSQL client could not link against the installed libpq. No timed command ran. | [Record](../cli/startup/all-commands-census.md#stopped-fixtures) |
+| 2026-12-16 | Latency | Qualify the initial CLI census terminal fixture | Stopped | The disposable terminal assertion stopped the fixture after 25 warm-up commands. | [Record](../cli/startup/all-commands-census.md#stopped-fixtures) |
+| 2026-12-15 | Latency | Keep a pending Task wait open through Server replacement | Stopped | A writer recorded the Result after replacement, but the existing waiter exited with team_actor_required. A fresh Task read recovered the body. | [Record](../cli/task/formation-hot-path-latency.md#stopped-pending-wait-replacement) |
+| 2026-12-15 | Latency | Hold Task wait in the Server and return the matching Report body | Stopped | One idle Task increased from 7 to 9 batch RPCs and from 39 to 47 SQL exchanges in 15 seconds. | [Record](../cli/task/held-task-wait.md#original-implementation) |
+| Unknown | Instructions | First stage 1 warm-up | Stopped | Different executable filenames changed the clap usage text. | [Record](../cli/startup/cli-runtime-startup.md#trial-stage-1-warm-up) |
 
 ## Revisit conditions
 
-- **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/command-latency-baseline.md))
-- **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/all-commands-census.md#results))
-- **Start the initial CLI census database** — Repeat the 5,900-Event qualification with a working compatible PostgreSQL client and verify successful seeding. ([Record](../cli/all-commands-census.md#stopped-fixtures))
-- **Qualify the initial CLI census terminal fixture** — Repeat the same 5,900-Event fixture with its own disposable PTY and verify Worker pairing exits successfully without exposing its input or output. ([Record](../cli/all-commands-census.md#stopped-fixtures))
-- **Collect CLI census with only the range history probe** — Use the expanded history probes and compare the same command cases. The range-only cohort is retained for its original timings and other counts. ([Record](../cli/all-commands-census.md#range-only))
-- **Compare explicit and targetless Task wait reads** — Repeat the same fixture after sharing the initial idle snapshot with the held read and add commit-to-body latency samples. ([Record](../cli/open-task-wait-cost.md))
-- **Attribute seated Formation and Message hot-path latency** — Preregister one change at a time. On matched scoped CLI fixtures require the predicted count reduction and a paired wall-time gain larger than A/A variation without changing authority or results. ([Record](../cli/formation-hot-path-latency.md#one-successful-invocation))
-- **Measure Report write to Task wait and body read** — Use the same writer and wait phases to compare an interval candidate against A/A and count total RPC and SQL work under multiple concurrent waiters. ([Record](../cli/formation-hot-path-latency.md#report-written-to-wait-return-and-body-access))
-- **Keep a pending Task wait open through Server replacement** — First reproduce with an already-open reader and previously empty poll; verify authenticated issuer-change requalification and zero lost or duplicate effects before restarting timing. ([Record](../cli/formation-hot-path-latency.md#stopped-pending-wait-replacement))
-- **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/held-task-wait.md#original-implementation))
-- **Start the five-second Task wait hold with its first snapshot** — Run the registered ten-pair latency and CPU qualification with the same bounds and authority checks. ([Record](../cli/held-task-wait.md#fixed-hold-follow-up))
-- **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/help-discovery-trial.md#preregistration))
+- **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
+- **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
+- **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/startup/all-commands-census.md#results))
+- **Start the initial CLI census database** — Repeat the 5,900-Event qualification with a working compatible PostgreSQL client and verify successful seeding. ([Record](../cli/startup/all-commands-census.md#stopped-fixtures))
+- **Qualify the initial CLI census terminal fixture** — Repeat the same 5,900-Event fixture with its own disposable PTY and verify Worker pairing exits successfully without exposing its input or output. ([Record](../cli/startup/all-commands-census.md#stopped-fixtures))
+- **Collect CLI census with only the range history probe** — Use the expanded history probes and compare the same command cases. The range-only cohort is retained for its original timings and other counts. ([Record](../cli/startup/all-commands-census.md#range-only))
+- **Compare explicit and targetless Task wait reads** — Repeat the same fixture after sharing the initial idle snapshot with the held read and add commit-to-body latency samples. ([Record](../cli/task/open-task-wait-cost.md))
+- **Attribute seated Formation and Message hot-path latency** — Preregister one change at a time. On matched scoped CLI fixtures require the predicted count reduction and a paired wall-time gain larger than A/A variation without changing authority or results. ([Record](../cli/task/formation-hot-path-latency.md#one-successful-invocation))
+- **Measure Report write to Task wait and body read** — Use the same writer and wait phases to compare an interval candidate against A/A and count total RPC and SQL work under multiple concurrent waiters. ([Record](../cli/task/formation-hot-path-latency.md#report-written-to-wait-return-and-body-access))
+- **Keep a pending Task wait open through Server replacement** — First reproduce with an already-open reader and previously empty poll; verify authenticated issuer-change requalification and zero lost or duplicate effects before restarting timing. ([Record](../cli/task/formation-hot-path-latency.md#stopped-pending-wait-replacement))
+- **Hold Task wait in the Server and return the matching Report body** — Repeat the same idle workload without the duplicate startup and deadline reads, then qualify latency and CPU. ([Record](../cli/task/held-task-wait.md#original-implementation))
+- **Start the five-second Task wait hold with its first snapshot** — Run the registered ten-pair latency and CPU qualification with the same bounds and authority checks. ([Record](../cli/task/held-task-wait.md#fixed-hold-follow-up))
+- **Preregister novice-agent help discovery trials** — When help navigation changes, pin both binaries and the rubric, validate isolation and run the capped A/A and A/B pairs. ([Record](../cli/startup/help-discovery-trial.md#preregistration))
 - **Measure baseline Member Report CLI fixture duration** — Repeat the same Member Report selectors on both backends under matched conditions and establish A/A spread. Measure the deadline and replacement phases separately while preserving the test inventory and fault assertions. ([Record](../decisions/split-member-report-cli-fixture.md#baseline-timing-observation))
-- **Renewed-control and second-pass loopback CLI survey** — Repeat fixed CLI inputs with matched load and verified periodic renewals. For config explain and picker, hold outputs and ordering constant and isolate each path before choosing a candidate. No numeric cutoff for these follow-ups was recorded. ([Record](../cli/cli-runtime-startup.md#trial-renewed-loopback))
-- **First stage 1 warm-up** — Give both binaries the filename `azami` in separate directories, and repeat the same help/version inputs. Require byte-identical output and exit before timing. The recorded retrial used this condition. ([Record](../cli/cli-runtime-startup.md#trial-stage-1-warm-up))
-- **Apple Silicon first-output diagnosis** — Use the same two-pane fixture and fixed output with separate measurements for observation, credential exchange, negotiation, and read. Revisit only for a reproducible first-output wall-time effect with the same verification behavior. No numeric cutoff was recorded. ([Record](../cli/cli-runtime-startup.md#trial-apple-silicon-profile))
-- **Shared Linux first-output diagnosis** — Repeat the fixed CLI and two-pane fixture under matched load with separate wall and CPU measures. Isolate Member exchange or clap/Fluent construction and require a reproducible first-output effect with unchanged output and verification. No numeric cutoff was recorded. ([Record](../cli/cli-runtime-startup.md#trial-linux-profile))
+- **Renewed-control and second-pass loopback CLI survey** — Repeat fixed CLI inputs with matched load and verified periodic renewals. For config explain and picker, hold outputs and ordering constant and isolate each path before choosing a candidate. No numeric cutoff for these follow-ups was recorded. ([Record](../cli/startup/cli-runtime-startup.md#trial-renewed-loopback))
+- **First stage 1 warm-up** — Give both binaries the filename `azami` in separate directories, and repeat the same help/version inputs. Require byte-identical output and exit before timing. The recorded retrial used this condition. ([Record](../cli/startup/cli-runtime-startup.md#trial-stage-1-warm-up))
+- **Apple Silicon first-output diagnosis** — Use the same two-pane fixture and fixed output with separate measurements for observation, credential exchange, negotiation, and read. Revisit only for a reproducible first-output wall-time effect with the same verification behavior. No numeric cutoff was recorded. ([Record](../cli/startup/cli-runtime-startup.md#trial-apple-silicon-profile))
+- **Shared Linux first-output diagnosis** — Repeat the fixed CLI and two-pane fixture under matched load with separate wall and CPU measures. Isolate Member exchange or clap/Fluent construction and require a reproducible first-output effect with unchanged output and verification. No numeric cutoff was recorded. ([Record](../cli/startup/cli-runtime-startup.md#trial-linux-profile))
 - **Initial CLI and loopback survey** — Repeat the fixed help and Formation fixture with verified periodic Worker renewals and matched load. Compare paired first-output time against its A/A p95. For Assignment and read replay, hold history length constant and isolate request RTT before setting an optimization threshold. No numeric cutoff for those follow-ups was recorded. ([Record](../decisions/cli-runtime-startup.md#trial-initial-loopback))
 - **Standalone Rustls roots and plain HTTP client construction** — Repeat the locked root-store and client-construction harness with the same allocation and timing boundaries. Revisit only if the first-construction saving meets both preregistered tests (at least 5 µs and above A/A p95) and a paired CLI first-output comparison with fixed inputs shows a repeatable wall-time effect while preserving HTTPS verification, origin validation, and redirect handling. ([Record](../decisions/cli-runtime-startup.md#trial-standalone-client))

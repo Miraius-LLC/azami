@@ -27,9 +27,11 @@ use crate::{managed_worker::InstallOutcome, private_state::ExclusiveFileLock};
 
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
+mod restart_request;
 mod systemd;
 #[cfg(target_os = "macos")]
 pub(super) use logging::{save_identity, start_from_environment as managed_start};
+use restart_request::{OWNED_RESTART_REQUEST, atomic_write, directory, safe_path};
 #[cfg(target_os = "linux")]
 pub(super) use systemd::{managed_start, save_identity};
 
@@ -285,47 +287,6 @@ fn parse_job(text: &str) -> Result<Job, Error> {
     Ok(job)
 }
 
-fn safe_path(path: &Path, uid: u32, directory: bool, private: bool) -> Result<bool, Error> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err(Error::OperationFailed),
-    };
-    if metadata.file_type().is_symlink()
-        || metadata.is_dir() != directory
-        || (!directory && (!metadata.is_file() || metadata.nlink() != 1))
-        || metadata.uid() != uid
-    {
-        return Err(Error::DefinitionConflict);
-    }
-    if metadata.mode() & if private { 0o077 } else { 0o022 } != 0 {
-        return Err(if directory {
-            let path = format!("{path:?}");
-            if private {
-                Error::DirectoryNotPrivate { path }
-            } else {
-                Error::DirectoryWritable { path }
-            }
-        } else {
-            Error::DefinitionConflict
-        });
-    }
-    Ok(true)
-}
-
-fn directory(path: &Path, uid: u32, private: bool) -> Result<(), Error> {
-    if safe_path(path, uid, true, private)? {
-        return Ok(());
-    }
-    let parent = path.parent().ok_or(Error::ConfigurationInvalid)?;
-    directory(parent, uid, false)?;
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(path)
-        .map_err(|_| Error::OperationFailed)
-}
-
 fn read_private(path: &Path, uid: u32) -> Result<Option<Vec<u8>>, Error> {
     if !safe_path(path, uid, false, true)? {
         return Ok(None);
@@ -345,17 +306,6 @@ fn read_private(path: &Path, uid: u32) -> Result<Option<Vec<u8>>, Error> {
     Ok(Some(bytes))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let mut file =
-        tempfile::NamedTempFile::new_in(path.parent().ok_or(Error::ConfigurationInvalid)?)
-            .map_err(|_| Error::OperationFailed)?;
-    file.write_all(bytes)
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|_| Error::OperationFailed)?;
-    file.persist(path).map_err(|_| Error::OperationFailed)?;
-    Ok(())
-}
-
 fn create_new_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().ok_or(Error::ConfigurationInvalid)?)
@@ -371,6 +321,66 @@ fn create_new_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
         }
     })?;
     Ok(())
+}
+
+const OWNED_RESTART_RECORDS: &str = "owned-restart-launches";
+
+fn take_owned_restart_file(name: &str, accept: impl FnOnce(&[u8]) -> bool) -> Option<Vec<u8>> {
+    let paths = service_paths().ok()?;
+    let recovery = paths.state.join("recovery");
+    if !safe_path(&paths.state, paths.uid, true, true).ok()?
+        || !safe_path(&recovery, paths.uid, true, true).ok()?
+    {
+        return None;
+    }
+    let path = recovery.join(name);
+    let data = read_private(&path, paths.uid).ok()??;
+    if !accept(&data) {
+        return None;
+    }
+    fs::remove_file(path).ok()?;
+    Some(data)
+}
+
+pub(super) fn take_owned_restart_request() -> bool {
+    take_owned_restart_file(OWNED_RESTART_REQUEST, |data| {
+        let Ok((issued, host, expected_birth)) =
+            serde_json::from_slice::<(u64, u32, std::num::NonZeroU64)>(data)
+        else {
+            return false;
+        };
+        let recent = azami_client::suspend_aware_now()
+            .and_then(|now| now.as_secs().checked_sub(issued))
+            .is_some_and(|age| age < 60);
+        if !recent {
+            return false;
+        }
+        let uid = nix::unistd::Uid::effective().as_raw();
+        let mut pid = std::process::id();
+        for _ in 0..8 {
+            let Some((birth, parent)) = azami_plugin::unix_process::process_stamp(pid, uid) else {
+                return false;
+            };
+            if pid == host {
+                return birth == expected_birth;
+            }
+            pid = parent;
+        }
+        false
+    })
+    .is_some()
+}
+
+pub(super) fn take_owned_restart_records(accept: impl FnOnce(&[u8]) -> bool) -> Option<Vec<u8>> {
+    take_owned_restart_file(OWNED_RESTART_RECORDS, accept)
+}
+
+pub(super) fn save_owned_restart_records(bytes: &[u8]) -> Result<(), Failure> {
+    let paths = service_paths()?;
+    let recovery = paths.state.join("recovery");
+    directory(&paths.state, paths.uid, true).map_err(Failure::Service)?;
+    directory(&recovery, paths.uid, true).map_err(Failure::Service)?;
+    atomic_write(&recovery.join(OWNED_RESTART_RECORDS), bytes).map_err(Failure::Service)
 }
 
 /// Retain the moved file permanently: even an edit through an open descriptor
@@ -926,11 +936,7 @@ async fn restore_update(
 ) -> Result<(), Error> {
     let (_, mut job) = validate_update(paths, manager, update)?;
     if job.as_ref().is_some_and(|job| job.pid.is_some()) {
-        if paths.platform == Platform::Linux {
-            systemd::stop(paths, manager).await?;
-        } else {
-            stop(paths, manager, STOP_BUDGET).await?;
-        }
+        stop_for_restart(paths, manager, job.as_ref(), RestartDefinition::Replace).await?;
         (_, job) = validate_update(paths, manager, update)?;
     }
     replace_update_definition(
@@ -1211,13 +1217,7 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
     if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&receipt)? {
         return Err(Error::ForegroundWorker);
     }
-    if paths.platform == Platform::Linux {
-        if job.is_some() {
-            systemd::stop(paths, manager).await?;
-        }
-    } else {
-        stop(paths, manager, STOP_BUDGET).await?;
-    }
+    stop_for_restart(paths, manager, job.as_ref(), RestartDefinition::Replace).await?;
     if receipt_running(&receipt)? {
         return Err(Error::ForegroundWorker);
     }
@@ -1241,6 +1241,34 @@ async fn preflight_adapter_restart(plan: &Plan) -> Result<(), Error> {
     verify_install_provider(plan, true, None).await
 }
 
+#[derive(Clone, Copy)]
+enum RestartDefinition {
+    Keep,
+    Replace,
+}
+
+async fn stop_for_restart(
+    paths: &Paths,
+    manager: &impl Manager,
+    job: Option<&Job>,
+    definition: RestartDefinition,
+) -> Result<(), Error> {
+    restart_request::stop(
+        &paths.state,
+        paths.uid,
+        job.and_then(|job| job.pid),
+        async || match (paths.platform, definition) {
+            (Platform::Linux, _) if job.is_some() => systemd::stop(paths, manager).await,
+            (Platform::Linux, _) => Ok(()),
+            (Platform::Mac, RestartDefinition::Keep) => {
+                stop_process(paths, manager, STOP_BUDGET).await
+            }
+            (Platform::Mac, RestartDefinition::Replace) => stop(paths, manager, STOP_BUDGET).await,
+        },
+    )
+    .await
+}
+
 async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
     if paths.platform == Platform::Linux {
         return systemd::restart(paths, manager).await;
@@ -1256,7 +1284,7 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
-    stop_process(paths, manager, STOP_BUDGET).await?;
+    stop_for_restart(paths, manager, job.as_ref(), RestartDefinition::Keep).await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }

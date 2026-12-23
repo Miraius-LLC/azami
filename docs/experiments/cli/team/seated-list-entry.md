@@ -18,7 +18,7 @@ Compare seated `team list`, `member list --team run:entry-compat`, and
 The primary measures are successful connections and application RPCs
 including negotiation. Require one connection and two RPCs per candidate
 invocation with the same JSON result and actor shape. Compare against
-the same three forms in the [command census](all-commands-census.md),
+the same three forms in the [command census](../startup/all-commands-census.md),
 which used three connections and seven RPCs for each on a larger
 fixture. Report wall time for the two pinned builds on the small fixture.
 The command forms and RPC counts are comparable with the census.
@@ -77,8 +77,8 @@ Use the connection and RPC reductions as the adoption evidence. All
 three paired medians exceeded the measured A/A spread for the two
 revisions on the small loopback fixture. The revisions include other
 changes, so the timings describe their combined effect. The census used
-a larger ledger and provides context for counts and command forms. See the [raw samples](fixtures/seated-list-entry/samples.csv)
-and their [checksums](fixtures/seated-list-entry/SHA256SUMS).
+a larger ledger and provides context for counts and command forms. See the [raw samples](../fixtures/seated-list-entry/samples.csv)
+and their [checksums](../fixtures/seated-list-entry/SHA256SUMS).
 
 An untimed development check first included fixture startup requests in
 the count because it reset the ordered trace without clearing the
@@ -90,7 +90,7 @@ and removed the disposable PostgreSQL cluster after sampling.
 
 Provide a compatible `psql` and the PostgreSQL 19 Server binary directory
 in `AZAMI_TEST_PG_BIN`. Build the baseline archive with the pinned toolchain
-and use the existing [disposable fixture runner](../storage/fixtures/message-shared-entry/postgres.sh).
+and use the existing [disposable fixture runner](../../storage/fixtures/message-shared-entry/postgres.sh).
 
 ```sh
 mkdir -p target/list-baseline-src target/list-baseline-bin

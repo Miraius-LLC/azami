@@ -1,6 +1,6 @@
 # Reproduce the installed CLI latency baseline
 
-Start from [the experiment record](../../command-latency-baseline.md).
+Start from [the experiment record](../../startup/command-latency-baseline.md).
 Use an absolute path to the installed CLI. The live run requires the
 same authorized Member seat, an existing Result and a Task with no
 Report. Publish only time, status and generic case names. The raw TSV
@@ -256,6 +256,6 @@ marked with an em dash.
 ```sh
 ev="$fixture/evidence"
 sh "$fixture/summarize-round-trips.sh" \
-    "$fixture/../../all-commands-census.md" "$fixture/coverage.tsv" \
+    "$fixture/../../startup/all-commands-census.md" "$fixture/coverage.tsv" \
     "$ev/round-trips-postgres.tsv" "$ev/round-trips-sqlite.tsv" "$ev/round-trips-local.tsv"
 ```

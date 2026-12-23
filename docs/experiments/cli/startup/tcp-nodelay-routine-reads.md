@@ -115,7 +115,7 @@ name/address selection before the IPv4 connection. The previous
 experiment did not capture packets and its particular tail samples
 cannot be classified retrospectively.
 
-[Raw numeric evidence](fixtures/tcp-nodelay-routine-reads/) includes
+[Raw numeric evidence](../fixtures/tcp-nodelay-routine-reads/) includes
 each timed command, packet timestamps and lengths, the longest
 concurrent logged database duration, and the per-arm summaries.
 Database log timestamps have millisecond resolution; the recorded
@@ -146,9 +146,9 @@ effect inconclusive. The Server-side contribution was outside the
 crossover. Separate 20-run summaries collected before and after
 deployment are retained as context. Their starting one-minute
 loads were 8.47 and 16.11, so they are excluded from the comparison.
-See the [crossover summary](fixtures/tcp-nodelay-routine-reads/deployed-client-crossover.txt),
-[pre-deployment summary](fixtures/tcp-nodelay-routine-reads/deployed-before.txt),
-and [post-deployment summary](fixtures/tcp-nodelay-routine-reads/deployed-after.txt).
+See the [crossover summary](../fixtures/tcp-nodelay-routine-reads/deployed-client-crossover.txt),
+[pre-deployment summary](../fixtures/tcp-nodelay-routine-reads/deployed-before.txt),
+and [post-deployment summary](../fixtures/tcp-nodelay-routine-reads/deployed-after.txt).
 
 ## Decision
 
