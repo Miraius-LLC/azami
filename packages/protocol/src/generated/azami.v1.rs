@@ -12476,6 +12476,10 @@ pub struct OwnedLaunchObservation {
     ///
     /// Field 4: `message_delivery_supported`
     pub message_delivery_supported: bool,
+    /// A previously verified launch in this window that has been confirmed ended.
+    ///
+    /// Field 5: `ended_launch_id`
+    pub ended_launch_id: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12486,6 +12490,7 @@ impl ::core::fmt::Debug for OwnedLaunchObservation {
             .field("provider", &self.provider)
             .field("task_delivery_supported", &self.task_delivery_supported)
             .field("message_delivery_supported", &self.message_delivery_supported)
+            .field("ended_launch_id", &self.ended_launch_id)
             .finish()
     }
 }
@@ -12495,6 +12500,18 @@ impl OwnedLaunchObservation {
     ///
     /// Format: `type.googleapis.com/<fully.qualified.TypeName>`
     pub const TYPE_URL: &'static str = "type.googleapis.com/azami.v1.OwnedLaunchObservation";
+}
+impl OwnedLaunchObservation {
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::ended_launch_id`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_ended_launch_id(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.ended_launch_id = Some(value.into());
+        self
+    }
 }
 ::buffa::impl_default_instance!(OwnedLaunchObservation);
 impl ::buffa::MessageName for OwnedLaunchObservation {
@@ -12531,6 +12548,9 @@ impl ::buffa::Message for OwnedLaunchObservation {
         if self.message_delivery_supported {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if let Some(ref v) = self.ended_launch_id {
+            size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12555,6 +12575,9 @@ impl ::buffa::Message for OwnedLaunchObservation {
         }
         if self.message_delivery_supported {
             ::buffa::types::put_bool_field(4u32, self.message_delivery_supported, buf);
+        }
+        if let Some(ref v) = self.ended_launch_id {
+            ::buffa::types::put_string_field(5u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12599,6 +12622,18 @@ impl ::buffa::Message for OwnedLaunchObservation {
                 )?;
                 self.message_delivery_supported = ::buffa::types::decode_bool(buf)?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .ended_launch_id
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12611,6 +12646,7 @@ impl ::buffa::Message for OwnedLaunchObservation {
         self.provider = ::buffa::EnumValue::from(0);
         self.task_delivery_supported = false;
         self.message_delivery_supported = false;
+        self.ended_launch_id = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -55293,6 +55329,10 @@ pub mod __buffa {
             ///
             /// Field 4: `message_delivery_supported`
             pub message_delivery_supported: bool,
+            /// A previously verified launch in this window that has been confirmed ended.
+            ///
+            /// Field 5: `ended_launch_id`
+            pub ended_launch_id: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for OwnedLaunchObservationView<'a> {
@@ -55365,6 +55405,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.ended_launch_id = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -55398,6 +55447,7 @@ pub mod __buffa {
                     provider: self.provider,
                     task_delivery_supported: self.task_delivery_supported,
                     message_delivery_supported: self.message_delivery_supported,
+                    ended_launch_id: self.ended_launch_id.map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -55428,6 +55478,9 @@ pub mod __buffa {
                 }
                 if self.message_delivery_supported {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
+                if let Some(ref v) = self.ended_launch_id {
+                    size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
@@ -55462,6 +55515,9 @@ pub mod __buffa {
                         self.message_delivery_supported,
                         buf,
                     );
+                }
+                if let Some(ref v) = self.ended_launch_id {
+                    ::buffa::types::put_string_field(5u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -55585,6 +55641,13 @@ pub mod __buffa {
             #[must_use]
             pub fn message_delivery_supported(&self) -> bool {
                 self.0.reborrow().message_delivery_supported
+            }
+            /// A previously verified launch in this window that has been confirmed ended.
+            ///
+            /// Field 5: `ended_launch_id`
+            #[must_use]
+            pub fn ended_launch_id(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().ended_launch_id
             }
         }
         impl ::core::convert::From<

@@ -276,8 +276,9 @@ Typed ownership checks and late-Receipt tests can land earlier.
   replacement with owner continuity and no intervention, including a Task
   Delivery in flight. This is the shared Worker acceptance for both
   changes. A separate
-  lost-continuity test requires withdrawal and explicit reseating. It
-  cannot pass the normal replacement release check.
+  lost-continuity test keeps the conversation local and authority withdrawn.
+  Any move outside verified same-window continuation requires authorized
+  seating. This case cannot pass the normal replacement release check.
 - [ ] 3.3 Qualify the macOS upgrade with pre-upgrade notice and runtime
   status. State that the owned pane is Member-only. Explain automatic
   Task Delivery on qualified Codex panes and the manual Task list and

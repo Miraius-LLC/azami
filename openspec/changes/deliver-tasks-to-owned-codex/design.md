@@ -329,10 +329,12 @@ its own gate.
   unknown delivery to the coordinator and keep the reason available in
   the authorized Task view. Receiving a notice does not prove that work stopped. Keep
   interruption and approval under human control.
-- **Restart.** Decouple machine and Codex restart from routine service
-  replacement. On a fresh launch, use explicit authorized reseating and
-  identify the original open Task and retained Messages on the same
-  Ledger. Continue unsent work only after the existing fences or
+- **Restart.** Routine Worker replacement keeps the live owner, provider
+  and thread through [verified reattachment](../own-member-sessions/design.md#keep-a-live-codex-owner-through-worker-replacement).
+  A fresh Codex launch can use the existing verified same-window rebind.
+  Other placements require existing authorized seating. Identify the
+  original open Task and retained Messages on the same Ledger. Continue
+  unsent work only after the existing fences or
   definitive non-submission prove that it can safely be offered at the
   authorized destination. If rebind requires a follow-on recovery
   change, qualify it before retirement. Keep unknown effects in

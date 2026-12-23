@@ -191,6 +191,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
                             connection_generation: Arc::clone(&generation),
                             task_delivery_supported: false,
                             message_delivery_supported: false,
+                            ended_launch_id: None,
                         });
                         true
                     });
@@ -278,6 +279,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
             connection_generation: generation,
             task_delivery_supported: false,
             message_delivery_supported: false,
+            ended_launch_id: None,
         }));
         let refreshed = picker_when(&operator, |view| {
             view.panes
@@ -418,6 +420,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             connection_generation: generation,
             task_delivery_supported: false,
             message_delivery_supported: false,
+            ended_launch_id: None,
         })
     };
     let start = |name: &str, initial_seats| StartRunRequest {

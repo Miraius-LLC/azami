@@ -34,17 +34,32 @@ revision and placement.
 
 ### Requirement: Order attachment withdrawal and final authorization
 
-The seat identity SHALL include a nonreusable launch generation. Exit,
-replacement or loss of the verified connection SHALL invalidate it. The
-Server SHALL order withdrawal, protected response release and Result
+The seat identity SHALL include a nonreusable launch ID. Loss or replacement
+of the verified Worker connection SHALL invalidate that attachment and its
+preparations immediately. The Server SHALL order withdrawal, protected
+response release and Result
 commit at the same per-Node gate. The final write guard SHALL cover
 completion or a determined unknown outcome. Pending withdrawal SHALL
 bar subsequent admission for that attachment.
 
-#### Scenario: The same native ID appears again
+#### Scenario: The Worker is replaced while the owner stays alive
 
-- **WHEN** a replacement launch returns the same provider conversation ID or an old notification arrives late
-- **THEN** the old seat remains invalid and a fresh explicit placement is required
+- **WHEN** the replacement Worker proves continuity of the same live owner, provider, tool adapter, window and stdio conversation
+- **THEN** it SHALL register the same launch and placement under a fresh Worker generation
+- **AND** Member operations SHALL require fresh preparation and current observation before resuming
+- **AND** the foreground client SHALL keep the provider process, thread, terminal input and ongoing turn across the interruption
+
+#### Scenario: The owner exits and a new launch starts
+
+- **WHEN** a verified new owned Codex launch replaces a confirmed ended launch of the same provider in the same unique, recorded window on the same Node and pane
+- **THEN** the existing observation rebind SHALL create a fresh placement for the same Member in an open Team with a vacant destination
+- **AND** the old placement, credentials and preparations SHALL stay invalid
+
+#### Scenario: Continuity cannot be proved
+
+- **WHEN** a different window opens, the old launch is still alive or its end is unconfirmed, or a repeated native ID or late notification is the only continuity evidence
+- **THEN** Azami SHALL leave the placement unchanged and SHALL grant no Member authority through that evidence
+- **AND** any move outside verified same-window continuation SHALL require existing authorized seating
 
 #### Scenario: A prepared Member loses the connection
 

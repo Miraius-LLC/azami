@@ -359,6 +359,30 @@ pub async fn direct_delivery_row_counts(storage: &Storage) -> Result<(i64, i64),
     tx.finish(result.map_err(|_| LedgerError::Read)).await
 }
 
+/// Count copies of a Message body in a disposable Ledger.
+///
+/// # Errors
+/// Returns a Ledger error if the body table cannot be read.
+pub async fn fixture_message_body_count(storage: &Storage, body: &str) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT COUNT(*) FROM azami_message_bodies WHERE body = $1";
+    let result = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar(sql)
+                .bind(body.as_bytes())
+                .fetch_one(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar(sql)
+                .bind(body.as_bytes())
+                .fetch_one(conn)
+                .await
+        }
+    };
+    tx.finish(result.map_err(|_| LedgerError::Read)).await
+}
+
 /// Count Events and recorded Command results in a disposable Ledger.
 ///
 /// # Errors

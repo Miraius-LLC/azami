@@ -385,6 +385,7 @@ pub struct MessageScope<'a> {
     pub binding: &'a SeatBinding,
     pub credential: (&'a str, &'a [u8; 32]),
     pub confirm_live: &'a (dyn Fn(&MessagePlacement) -> Result<(), LedgerError> + Sync),
+    pub commit_gate: Option<&'a std::sync::Arc<tokio::sync::Mutex<()>>>,
 }
 
 async fn source(
@@ -1013,6 +1014,7 @@ impl Storage {
     ) -> Result<MessageWriteReceipt, MessageError> {
         let body = body.as_ref();
         let mut tx = crate::ledger::ledger_write!(self).await?;
+        let mut commit_guard = None;
         let result = async {
             let actor = current_message_source(&mut tx.0, scope).await?;
             (scope.confirm_live)(&actor)?;
@@ -1147,7 +1149,7 @@ impl Storage {
                     direct_notice.expect("the direct route recorded a row")
                 };
                 remove_preparation(&mut tx, command).await?;
-                (scope.confirm_live)(&actor)?;
+                commit_guard = self.fence_message_commit(scope, &actor).await?;
                 Ok(receipt(command, now, intent, notice))
             }
             .await;
@@ -1172,21 +1174,54 @@ impl Storage {
             }
         }
         .await;
-        self.finish_message_submission(tx, result, |receipt| vec![receipt.receipt.recipient])
-            .await
+        self.finish_message_submission(tx, result, commit_guard, |receipt| {
+            vec![receipt.receipt.recipient]
+        })
+        .await
+    }
+
+    async fn fence_message_commit(
+        &self,
+        scope: MessageScope<'_>,
+        actor: &MessagePlacement,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, MessageError> {
+        let guard = if let Some(gate) = scope.commit_gate {
+            #[cfg(feature = "test-fixtures")]
+            self.wait_before_owned_gate().await;
+            Some(std::sync::Arc::clone(gate).lock_owned().await)
+        } else {
+            None
+        };
+        (scope.confirm_live)(actor)?;
+        Ok(guard)
     }
 
     async fn finish_message_submission<T>(
         &self,
         tx: LedgerWriteTx,
         result: Result<Result<T, MessageError>, MessageError>,
+        guard: Option<tokio::sync::OwnedMutexGuard<()>>,
         recipients: impl FnOnce(T) -> Vec<MessageEndpoint>,
     ) -> Result<T, MessageError> {
         let receipt = match result {
             Ok(Ok(receipt)) => receipt,
-            other => return finish(tx, other, true).await?,
+            other => {
+                if let Some(guard) = guard {
+                    self.complete_with_guard(tx, guard, other.is_ok())
+                        .await
+                        .map_err(|_| MessageError::CommitUnknown)?;
+                    return other?;
+                }
+                return finish(tx, other, true).await?;
+            }
         };
-        let completion = finish(tx, Ok(()), true).await;
+        let completion = if let Some(guard) = guard {
+            self.complete_with_guard(tx, guard, true)
+                .await
+                .map_err(|_| MessageError::CommitUnknown)
+        } else {
+            finish(tx, Ok(()), true).await
+        };
         #[cfg(feature = "test-fixtures")]
         let completion = if completion.is_ok()
             && self

@@ -1,7 +1,7 @@
 # Worker status follow-up probes
 
 Use the same worktree and detailed release build as in
-[the experiment record](../../worker-status-latency.md). One round takes
+[the experiment record](../../worker/worker-status-latency.md). One round takes
 the normal timed status, then calls the two service-manager reads with
 stdout consumed in memory, then requests a single `session.snapshot` from
 the same provider endpoint. Successful matching replies retain Boolean

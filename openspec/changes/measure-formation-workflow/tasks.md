@@ -4,7 +4,7 @@ Remove `skip_specs` from `.openspec.yaml` when adding the spec delta.
 
 Use the [localization latency design](../archive/2026-12-15-add-localized-messages/design.md)
 for the rendering boundaries.
-The [CLI presentation record](../../../docs/experiments/cli/cli-presentation-startup.md)
+The [CLI presentation record](../../../docs/experiments/cli/startup/cli-presentation-startup.md)
 supplies prior evidence. It does not measure the future live guidance path.
 
 - [ ] 1.1 Measure CLI help from process launch through output completion
@@ -87,7 +87,7 @@ Use the
 
 Use the
 [CLI design](../expose-formation-cli/design.md). The
-[CLI presentation record](../../../docs/experiments/cli/cli-presentation-startup.md)
+[CLI presentation record](../../../docs/experiments/cli/startup/cli-presentation-startup.md)
 provides startup evidence for help output.
 
 - [ ] 4.1 Use fixed Run fixtures to measure CLI startup and parsing,

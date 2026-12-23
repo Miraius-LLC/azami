@@ -27,7 +27,10 @@ pub use ledger::member_entry::{
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
     RecordedMemberCommand, StatusHistoryTarget, placement_event_id,
 };
-pub use ledger::rebind::{MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome};
+pub use ledger::rebind::{
+    MemberRebind, ObservedRebindSource, ObservedWindowRebind, RebindAuthority, RebindDelivery,
+    RebindOutcome,
+};
 pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;

@@ -139,6 +139,15 @@ told once with the reason.
 - **AND** an unoffered Message or a Message with a final non-submission outcome SHALL be eligible at the new placement
 - **AND** an unresolved Message attempt SHALL stay with its original conversation for reconciliation
 - **AND** the coordinator SHALL receive one continuation notice when the moving Member has an open Task or a waiting Message
+- **AND** an owned Codex destination SHALL also satisfy the closed-launch match below
+
+#### Scenario: An owned Codex launch is reopened in its verified window
+
+- **WHEN** the authenticated Worker verifies a new owned Codex launch and reports which previously verified launch ended at that Node, pane and recorded window
+- **THEN** the Server writer SHALL match the ended launch ID, previous placement and window for each eligible Member and check the current generation and revision under the Node gate
+- **AND** only seats of the named ended launch SHALL move, using the owned route's recovery rules
+- **AND** a Message proven unsent SHALL be eligible at the new placement, while an uncertain previous attempt remains in reconciliation
+- **AND** a different window, relay EOF, missing observation or failed process lookup SHALL NOT establish that the previous launch ended
 
 #### Scenario: The observed conversation cannot take the previous seat
 

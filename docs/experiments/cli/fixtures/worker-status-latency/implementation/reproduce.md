@@ -1,7 +1,7 @@
 # Reproduce the paired Worker status comparison
 
 Use the two release binaries described in the
-[record](../../../worker-status-latency.md#implementation-results).
+[record](../../../worker/worker-status-latency.md#implementation-results).
 Copy them into one working directory as `baseline` and `candidate`.
 With an installed and loaded Worker on macOS, check that the saved
 registration has an endpoint, adapter approval is disabled, and no

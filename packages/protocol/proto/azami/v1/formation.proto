@@ -697,6 +697,8 @@ message OwnedLaunchObservation {
   bool task_delivery_supported = 3;
   // This verified owner can receive ordinary Messages.
   bool message_delivery_supported = 4;
+  // A previously verified launch in this window that has been confirmed ended.
+  optional string ended_launch_id = 5;
 }
 
 enum OwnedLaunchProvider {

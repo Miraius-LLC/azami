@@ -20,8 +20,7 @@ the owned-session requirement to Codex on every OS. Qualify each advertised
 platform separately before claiming Member support there. Preserve the
 existing OS-user trust boundary and the Server's ownership of seating.
 Leave arbitrary TUI attachment, switching conversations in place, automatic
-restart, remote terminal control and a full provider UI out of the first
-implementation.
+provider restart, remote terminal control and a full provider UI out of scope.
 
 ## Decisions
 
@@ -55,8 +54,9 @@ the eligible seat. A provider or tool channel that fails startup leaves
 the pane ineligible. Validate incoming frames and route responses,
 approvals and updates only to the owned conversation and pending request.
 Do not implement resume, fork, conversation switching or parallel owner
-clients in the first release. To change conversations, exit, launch and
-seat again. [Codex App Server](https://learn.chatgpt.com/docs/app-server) ·
+clients in the first release. To change conversations, exit and launch
+again. A verified reopening in the same window can use observation rebind.
+[Codex App Server](https://learn.chatgpt.com/docs/app-server) ·
 [Antigravity ACP](https://antigravity.google/docs/cli/acp/) ·
 [ACP v1 session setup](https://agentclientprotocol.com/protocol/v1/session-setup)
 
@@ -114,7 +114,7 @@ socket carries lifetime signals. The dispatcher owns the verified tool
 socket after that ACK and carries the typed requests and replies on it.
 Neither socket carries a Server credential. Break either connection or
 lose the verified pane to withdraw the observation and close the dispatcher.
-A launcher process cannot register again after withdrawal.
+Reattach a surviving Codex launcher only through the continuity check below.
 
 On Windows, the foreground Worker uses a local named pipe restricted to
 the Windows logon SID. Both endpoints verify the peer PID, logon and
@@ -129,10 +129,9 @@ installed executable's identity after matching its contents to the
 child image authenticated by the host. The host stops the old child
 before starting its replacement. The relay admits a launch after the
 host opens the child's authenticated Worker generation. Losing that
-generation closes the relay connection and withdraws the launch. A
-child replacement without a verified transfer requires a new launch
-and explicit seating. A managed host that supplies no verified installed
-image leaves owned observations disabled.
+generation closes the relay connection and withdraws the attachment. A
+managed host that supplies no verified installed image leaves owned
+observations disabled.
 
 Generate a fresh nonreusable launch ID. Publish it with the provider kind
 in the existing opaque session identity. Keep the conversation ID in the
@@ -140,13 +139,57 @@ local owner for addressing. Publish the candidate only
 after the provider has returned the conversation and the Worker has
 verified the live owner, pane and tool channel. The picker continues to
 select the existing Node / pane / opaque session and Server revision.
-Shutdown, pipe EOF or lost continuity withdraws the observation and
-invalidates that launch. A Worker reconnection after lost owner continuity
-requires a fresh launch and explicit reseating. Neither an identical
-provider ID nor a late notification restores an expired launch. Apply the
-same rules to implicit discovery and explicit seat selection. No new
-Ledger schema or Server RPC is planned. Verify the existing target,
-generation and revision boundaries before expanding them.
+Owner or provider exit ends the launch. Worker EOF withdraws the attachment
+without ending the surviving foreground client. Reestablishing the same
+attachment identity requires live continuity evidence. A fresh launch has a
+fresh launch ID. It can acquire the previous Member placement only through
+existing authorized seating or the verified same-window observation rebind
+defined by [direct delivery](../deliver-directly/design.md). An identical
+provider ID or a late notification cannot restore an expired launch.
+No Ledger schema or Server RPC changes are planned.
+
+### Keep a live Codex owner through Worker replacement
+
+Keep the terminal interaction and provider stdio in the foreground owner.
+On Worker EOF, cancel that attachment's queued input that has written no
+bytes, stop its Member operations and keep the owner, provider, thread,
+draft, turn and approval state alive. Leave the MCP adapter's provider
+stdio open. Calls during the gap fail without replay. If bytes of a
+provider frame have already been written, preserve framing and settle only
+the original attempt. Do not restart that frame or automatically submit its
+body again.
+
+Use the existing protected owner and tool rendezvous for reattachment. The
+owner and MCP adapter reconnect for the same launch after the new Worker
+negotiates its generation. A planned handoff carries a short-lived,
+single-use record from the verified old Worker with the Node, pane, window,
+launch ID, original process instances and executable identities. Initially
+write these records only for planned restarts. Reuse existing protected
+recovery directory validation. The launch record owns its expiration and
+single consumption. The old Worker closes admission before handing off. The
+replacement checks live kernel peers, process start identity, provider and
+tool ancestry, terminal foreground and the original window, and consumes the
+record once in its new generation for those peers. The predecessor does
+not need to know the new Server generation. Before implementing reattachment,
+test in isolation which kernel process and executable evidence remains
+usable on macOS after replacing the installed binary. The owner and MCP
+adapter keep close-on-exec descriptors for their original Azami executable.
+In the isolated check, the kernel still reported the original vnode after
+replacing the path, and the descriptors disappeared on an exec within the
+same PID. The Worker verifies these descriptors against the old image and
+checks the provider and process ancestry separately. Owner-supplied paths, old
+launch IDs, saved records alone and a repeated provider thread ID do not
+qualify a launch. Expire unused records. Offer reattachment only when the
+local owner, adapter and replacement Worker support it. A launch started
+with an older foreground client cannot gain reattachment retroactively.
+
+The reattached owner publishes the same launch ID with a fresh Worker
+generation and observation revision. The seat and Codex thread stay the
+same. The old generation's preparation, authorization and input permit
+stay invalid. Retain any started input evidence only for the existing
+Receipt or read-only reconciliation of its original attempt. If the
+replacement cannot verify continuity, the live conversation can still
+serve local input. Member operations and automatic Delivery remain paused.
 
 ### Enable the owned path with positive Server evidence
 
@@ -200,8 +243,11 @@ For roles in the approved retirement scope, use the same Server
 predicate at picker and Member discovery, explicit
 seating, rebind, replacement and placement recovery. The retired seat
 may remain valid as an authorized recovery source for the coordinator or
-Operator. The destination needs new verified ownership and explicit
-placement. Refuse to issue legacy Member credentials for stock or
+Operator. The destination needs new verified ownership and authorized
+placement. Observed-window rebind can authorize a verified successor only
+for a seat whose exact previous owned launch was confirmed ended in that
+same recorded window. Other moves require explicit seating. Refuse to
+issue legacy Member credentials for stock or
 ineligible Codex and refuse use of ones already issued at every
 affected Member operation. Apply the check to Prepare and Execute as
 well as the direct legacy paths, to new Delivery offers, Bind and input
@@ -261,7 +307,15 @@ placement event. The tool channel has no operation that changes this
 selection. The Worker stops the relay when its connection generation
 changes.
 
-### Order revocation and Result commit on the Server
+The existing Member Message CLI uses a separate verified caller lookup. On
+Unix, use the same kernel peer, provider ancestry and foreground checks for
+an ordinary terminal or a Herdr window. Treat pane text and environment
+selectors as routing hints only. The Server resolves the current owned
+observation and placement before preparing the existing Message send or
+its outcome lookup, and rechecks authority at Execute. Keep the existing
+MCP surface and role checks.
+
+### Order revocation and Member write commit on the Server
 
 Use one ordered authorization gate per enrolled Node in the authoritative
 Server, shared by the qualified owned and Claude attachment routes.
@@ -269,6 +323,8 @@ The providers supply different evidence. They share the gate that orders
 withdrawal, observation replacement or disconnect and the final decision
 for the captured attachment. This implements the final-authorization
 boundary of the proposed `fence-claude-conversation-attachments` design.
+Owned CLI Message Execute uses the same writer-then-Node-gate order and
+checks generation and revision under the gate through Message COMMIT.
 Neither route needs a separate commit guard. Qualifying Claude's provider
 evidence is outside this change. The shared gate does not make an
 unqualified attachment eligible.
@@ -361,17 +417,11 @@ on the Ledger that admitted the attempt. Never transfer it onto a new
 Ledger during cutover. Fence recovery and reoffer against new admission
 to retired targets and preserve eligible Claude Code Delivery and Receipts.
 
-For a planned Worker handoff, reverify the same live owner and the same
-provider child and stdio conversation before admitting work on the new
-Worker generation. Keep the seat identity only if a protected handoff
-proves continuous ownership without a gap. Invalidate preparations from
-the old Worker generation and prepare again through the existing retry
-budget. Cache files, a repeated native ID or old launch metadata are
-insufficient evidence. If any authority-relevant continuity is lost,
-including an unverified owner channel EOF, withdraw the launch and require
-explicit reseating. That is manual recovery. A replacement requiring it
-fails the no-intervention release criterion. Verify continuity through
-a normal replacement and exercise the fail-closed case separately.
+Qualify a normal Worker replacement through the live-owner reattachment
+above, including service restart with a different installed executable.
+Verify separately that a replacement with missing continuity evidence
+confers no authority and never resubmits uncertain input. A replacement
+that requires user intervention fails the no-intervention release criterion.
 
 Do not release v0.0.3 until Windows Codex, macOS Codex and macOS
 Antigravity each pass the checks in [tasks](tasks.md), the stock Codex
