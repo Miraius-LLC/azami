@@ -16,7 +16,7 @@ Azami SHALL provide skills install, status, uninstall and show. Install SHALL in
 
 #### Scenario: Read without installation
 
-- **WHEN** a user runs skills show with member, coordinator or no role
+- **WHEN** a user runs skills read with member, coordinator or no role
 - **THEN** it prints the selected bundled body or both bodies with exit zero and no network or state mutation
 
 ### Requirement: Avoid implicit activation outside a Run
@@ -47,12 +47,12 @@ Installation SHALL use independent regular directories only in standard HOME/.ag
 #### Scenario: Unsupported layout
 
 - **WHEN** preflight finds shared or symlinked roots, linked skill entries/files, custom discovery overrides, legacy duplicates, repository shadowing or uninspectable relevant paths
-- **THEN** it stops before changes, names the paths and reason, and suggests separate standard folders or skills show
+- **THEN** it stops before changes, names the paths and reason, and suggests separate standard folders or skills read
 
 #### Scenario: Shared skill root
 
 - **WHEN** selected providers' roots resolve to the same directory
-- **THEN** install refuses before any mutation and names the conflicting paths, explains the shared layout in plain language, and suggests separate standard folders or skills show
+- **THEN** install refuses before any mutation and names the conflicting paths, explains the shared layout in plain language, and suggests separate standard folders or skills read
 
 #### Scenario: Same name belongs to another installation
 
@@ -120,11 +120,11 @@ Install SHALL move a completed stock backup to a private operation directory bef
 
 ### Requirement: Support reading and repeated use
 
-Bodies SHALL work when explicitly read through skills show without provider invocation. Acceptance SHALL distinguish delivery-only, display-only and installed modes, verify a second distinct Task and post-compaction use, and document explicit reinvocation or rereading when context is lost. Passing installed tests SHALL NOT replace delivery-only evidence.
+Bodies SHALL work when explicitly read through skills read without provider invocation. Acceptance SHALL distinguish delivery-only, display-only and installed modes, verify a second distinct Task and post-compaction use, and document explicit reinvocation or rereading when context is lost. Passing installed tests SHALL NOT replace delivery-only evidence.
 
 #### Scenario: Continue after compaction
 
 - **WHEN** conversation compaction precedes another Task in an acceptance set
-- **THEN** the installed-mode harness explicitly reinvokes the role, or the display-mode agent rereads skills show
+- **THEN** the installed-mode harness explicitly reinvokes the role, or the display-mode agent rereads skills read
 - **AND** the agent verifies current identities and scope rather than reusing the previous Task's values
 - **AND** delivery-only evidence uses only new delivery guidance without either skill entry point

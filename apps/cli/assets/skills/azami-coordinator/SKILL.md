@@ -67,4 +67,4 @@ azami task close '[TASK ID]' --team '[TEAM ID]'
 
 Specify the Task. Cancel requires `--reason`.
 
-Use installed help for authorized member add/delete/move. Use exact IDs, `--team`, and requested language. For missing work, check Tasks, seats, and Team status. Find cancellations with `task list --all`. Change services only with authorization. Reload using `azami skills show coordinator`.
+Use installed help for authorized member add/delete/move. Use exact IDs, `--team`, and requested language. For missing work, check Tasks, seats, and Team status. Find cancellations with `task list --all`. Change services only with authorization. Reload using `azami skills read coordinator`.

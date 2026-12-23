@@ -7256,7 +7256,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         .unwrap();
                 assert!(text.contains("Worker") && text.contains("run:fixture"));
                 assert!(!text.contains("fixture-team"));
-                assert!(text.contains("azami skills show coordinator"));
+                assert!(text.contains("azami skills read coordinator"));
                 assert!(!text.contains("azami message read"));
                 let short = render_native_delivery_text(
                     &coordinator_guide_offer(),
@@ -7267,7 +7267,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 )
                 .unwrap();
                 assert!(short.ends_with("[azami-delivery:v3 5a17c0de]"));
-                assert!(short.contains("azami skills show coordinator"));
+                assert!(short.contains("azami skills read coordinator"));
             }
         }
 

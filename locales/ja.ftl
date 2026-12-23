@@ -517,25 +517,25 @@ cli-task-wait-last-rejected = 指定した唯一の Task を読み取れませ�
 cli-task-wait-result = 結果
 cli-command-skills = エージェント用のスキルを管理します。
 cli-command-skills-install = 両方の役割の skill を導入・更新します。
-cli-command-skills-status = skill の所有状態と版を確認します。
+cli-command-skills-show = skill の所有状態と版を確認します。
 cli-command-skills-uninstall = 変更されていない所有 skill を削除します。
-cli-command-skills-show = 同梱の役割別ガイドをオフラインで読みます。
+cli-command-skills-read = 同梱の役割別ガイドをオフラインで読みます。
 cli-option-agent = codex または claude を選びます。両方の役割を含みます。
 
 cli-skills-agent-required = 対応するエージェントが見つかりません。--agent codex または --agent claude を指定してください。
 cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
-cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills show を使ってください。配置は変更していません。
-cli-skills-codex-home = CODEX_HOME が既存のディレクトリを指していません。使う Codex のディレクトリを指定するか、既定の場所を使うなら変数を解除してください。その後、azami skills status で確認してください。
-cli-skills-codex-disabled = Codex の設定で { $skill } が無効です。導入する場合は { $path } を確認してください。本文は azami skills show で読めます。
+cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills read を使ってください。配置は変更していません。
+cli-skills-codex-home = CODEX_HOME が既存のディレクトリを指していません。使う Codex のディレクトリを指定するか、既定の場所を使うなら変数を解除してください。その後、azami skills show で確認してください。
+cli-skills-codex-disabled = Codex の設定で { $skill } が無効です。導入する場合は { $path } を確認してください。本文は azami skills read で読めます。
 cli-skills-codex-disabled-status = Codex の設定 { $path } で無効です。Codex に導入する場合は該当する設定を確認してください。
 cli-skills-codex-disabled-skipped = Codex の { $skill } は { $path } で無効に設定されているため、導入を飛ばします。
 cli-skills-codex-config-ignored = { $path } の不正な Codex スキル設定を読み飛ばしました。skills.config の項目を確認してください。
-cli-skills-linked = skills の親がシンボリックリンクです: { $path }。リンク先は変更していません。独立した標準フォルダーか azami skills show を使ってください。
+cli-skills-linked = skills の親がシンボリックリンクです: { $path }。リンク先は変更していません。独立した標準フォルダーか azami skills read を使ってください。
 cli-skills-recovery = 中断した操作または変更されたファイルを保持しました: { $path }。azami skills install を再実行してください。再び拒否された場合は、示されたファイルを保存して退避してから再実行してください。
-cli-skills-duplicate = 同じ名前の skill が重複しています: { $path }。変更していません。標準フォルダーを分けるか azami skills show を使ってください。
+cli-skills-duplicate = 同じ名前の skill が重複しています: { $path }。変更していません。標準フォルダーを分けるか azami skills read を使ってください。
 cli-skills-conflict = 手元の変更・外部ファイル・リンクを保持しました: { $path }。更新する場合は先に保存して退避してください。
 cli-skills-busy = 別の skills 操作が実行中です: { $path }。
-cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills status で確認し、skills install を再実行してください。
+cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills show で確認し、skills install を再実行してください。
 cli-skills-choose-role = コーディネーター（チームの調整役）は coordinator、メンバーは member を選んでください。
 cli-skills-scope = 標準の個人フォルダーと現在の workspace を確認しました。将来の workspace は対象外です。
 cli-skills-next = 更新: azami skills install。会話の本文を切り替えるには新しい session で役割を明示して呼び出してください。
@@ -549,7 +549,7 @@ cli-skills-state-incomplete = 前回の操作が未完了
 
 cli-skills-retained = 保持したファイル（スキルとして読み込まれません。手動で削除する前に確認してください）:
 
-cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
+cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills read で読んでください。
 
 cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で自分の席を確認してください。打ち直すときは記録で元の Team ID を確かめ、同じ Team を指定してください。
 cli-error-member-pane-unseated = このペインに有効な Member の席がありません。Member として操作するには、席のあるペインを開いてください。
@@ -703,8 +703,8 @@ cli-root-short =
     版: -v, --version
 
     エージェントの方へ
-      コーディネーター（チームの調整役）: azami skills show coordinator
-      メンバー: azami skills show member
+      コーディネーター（チームの調整役）: azami skills read coordinator
+      メンバー: azami skills read member
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
@@ -743,15 +743,15 @@ cli-root-long =
           有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
 
     エージェントの方へ
-      コーディネーター（チームの調整役）: azami skills show coordinator
-      メンバー: azami skills show member
+      コーディネーター（チームの調整役）: azami skills read coordinator
+      メンバー: azami skills read member
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
 cli-agent-footer =
     エージェントの方へ
-      コーディネーター（チームの調整役）: azami skills show coordinator
-      メンバー: azami skills show member
+      コーディネーター（チームの調整役）: azami skills read coordinator
+      メンバー: azami skills read member
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
@@ -784,7 +784,7 @@ cli-details-task =
       azami task read TASK --team TEAM
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
-cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
+cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami worker install を再実行してください。登録とプロセスはそのままです。
 
@@ -1083,10 +1083,10 @@ herdr-picker-create-denied = Worker または窓の権限が無効です。azami
 herdr-picker-create-connection = サーバーに接続できず作成できません。azami worker status を確認し、R を押してください。
 herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
 herdr-picker-created = チームを作成しました
-herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills show coordinator を読むよう頼んでください。
+herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills read coordinator を読むよう頼んでください。
 worker-picker-coordinator-guide =
     登録済み Worker がチーム { $run } を作成しました。あなたはコーディネーターです。
-    まず `azami skills show coordinator` を読んでください。
+    まず `azami skills read coordinator` を読んでください。
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
 herdr-picker-unknown-help = ↵ 元の結果を確認  q 閉じる
@@ -1372,7 +1372,7 @@ formation-notice-waiting = 会話の開始待ち
 formation-notice-unknown = 状態不明
 formation-notice-window = 窓「{ $window }」
 formation-notice-window-unavailable = 窓名不明
-formation-notice-guide = 司令塔の案内: azami skills show coordinator
+formation-notice-guide = 司令塔の案内: azami skills read coordinator
 formation-notice-assign = 仕事を頼む: azami task create --team { $team } --member { $member } --summary "変更をレビューする" --acceptance "指摘を Result にまとめる"
 formation-notice-member-joined-team = チーム「{ $team }」に入りました。
 formation-notice-member-joined = チームに入りました。

@@ -46,4 +46,4 @@ When canceled, stop planning the Task and reports; refresh task list. A notice c
 
 Follow the error and `next_commands`. Check recorded state before retrying. Preserve the Report's Command ID, body and Team. For uncertain Messages use the original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
 
-Use the requested language. Pin work with `--team`. For missing work, check task list, member show and team show, then ask your coordinator. Never switch authority or create replacement work. Change services only with authorization. Reload with `azami skills show member`.
+Use the requested language. Pin work with `--team`. For missing work, check task list, member show and team show, then ask your coordinator. Never switch authority or create replacement work. Change services only with authorization. Reload with `azami skills read member`.

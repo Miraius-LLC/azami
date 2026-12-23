@@ -517,25 +517,25 @@ cli-task-wait-last-rejected = The only requested Task failed. Select a readable 
 cli-task-wait-result = result
 cli-command-skills = Manage bundled agent skills.
 cli-command-skills-install = Install or update both role skills.
-cli-command-skills-status = Inspect skill ownership and revisions.
+cli-command-skills-show = Inspect skill ownership and revisions.
 cli-command-skills-uninstall = Remove unchanged owned skills.
-cli-command-skills-show = Read bundled role guidance offline.
+cli-command-skills-read = Read bundled role guidance offline.
 cli-option-agent = Select codex or claude; both role skills are included.
 
 cli-skills-agent-required = No supported agent detected; select --agent codex or --agent claude.
 cli-skills-home = HOME must be an absolute existing directory.
-cli-skills-layout = Unsupported skills layout at { $path }. Use separate standard folders or azami skills show. No layout was repaired.
-cli-skills-codex-home = CODEX_HOME does not resolve to an existing directory. Set it to the Codex directory you intend to use, or unset it to use the default. Then run azami skills status.
-cli-skills-codex-disabled = Codex configuration disables { $skill }. Review { $path } before installing, or read azami skills show.
+cli-skills-layout = Unsupported skills layout at { $path }. Use separate standard folders or azami skills read. No layout was repaired.
+cli-skills-codex-home = CODEX_HOME does not resolve to an existing directory. Set it to the Codex directory you intend to use, or unset it to use the default. Then run azami skills show.
+cli-skills-codex-disabled = Codex configuration disables { $skill }. Review { $path } before installing, or read azami skills read.
 cli-skills-codex-disabled-status = Disabled in Codex configuration at { $path }. Review the rule before installing for Codex.
 cli-skills-codex-disabled-skipped = Skipping { $skill } for Codex. It is disabled at { $path }.
 cli-skills-codex-config-ignored = Ignored invalid Codex skill settings in { $path }. Review the skills.config entries.
-cli-skills-linked = The skills parent is a symbolic link: { $path }. Its target was not changed. Use separate standard folders, or read azami skills show.
+cli-skills-linked = The skills parent is a symbolic link: { $path }. Its target was not changed. Use separate standard folders, or read azami skills read.
 cli-skills-recovery = Preserved interrupted or changed files at { $path }. Retry azami skills install. If still refused, save and move the indicated files aside before retrying.
-cli-skills-duplicate = Duplicate skill discovery at { $path }; nothing was changed. Use separate standard folders or azami skills show.
+cli-skills-duplicate = Duplicate skill discovery at { $path }; nothing was changed. Use separate standard folders or azami skills read.
 cli-skills-conflict = Preserved foreign, edited or linked skill files at { $path }. To update, save and move the local files aside first.
 cli-skills-busy = Another skills operation owns the lock at { $path }.
-cli-skills-io = Could not complete the operation at { $path }; earlier destinations may have completed. Inspect skills status and retry skills install.
+cli-skills-io = Could not complete the operation at { $path }; earlier destinations may have completed. Inspect skills show and retry skills install.
 cli-skills-choose-role = Choose coordinator for coordination or member for bounded recipient work.
 cli-skills-scope = Inspected standard personal folders and the current workspace, not future workspaces.
 cli-skills-next = Update: azami skills install. Use a fresh session and explicitly invoke the role skill; uninstall does not clear loaded conversation context.
@@ -549,7 +549,7 @@ cli-skills-state-incomplete = incomplete
 
 cli-skills-retained = Retained files (not loaded as skills; inspect before manual removal):
 
-cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show.
+cli-skills-cross-device = Skills at { $path } are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills read.
 
 cli-error-member-selection-no-match = No active seat matches. Use azami member show to check your seats. If retrying, confirm the original Team ID in the record and keep that Team on retry.
 cli-error-member-pane-unseated = This pane has no active Member seat. Open a seated pane to act as a Member.
@@ -703,8 +703,8 @@ cli-root-short =
     Version: -v, --version
 
     For agents
-      Coordinator: azami skills show coordinator
-      Member: azami skills show member
+      Coordinator: azami skills read coordinator
+      Member: azami skills read member
       Seat unknown: azami member show
       Already loaded the relevant skill? You do not need to read it again.
 
@@ -743,15 +743,15 @@ cli-root-long =
           use azami config explain for effective public settings and sources. Never print tokens.
 
     For agents
-      Coordinator: azami skills show coordinator
-      Member: azami skills show member
+      Coordinator: azami skills read coordinator
+      Member: azami skills read member
       Seat unknown: azami member show
       Already loaded the relevant skill? You do not need to read it again.
 
 cli-agent-footer =
     For agents
-      Coordinator: azami skills show coordinator
-      Member: azami skills show member
+      Coordinator: azami skills read coordinator
+      Member: azami skills read member
       Seat unknown: azami member show
       Already loaded the relevant skill? You do not need to read it again.
 
@@ -784,7 +784,7 @@ cli-details-task =
       azami task read TASK --team TEAM
 cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
 cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
-cli-details-skills = Targets and authority: show accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
+cli-details-skills = Targets and authority: read accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
 cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami worker install. The registration and process were left as found.
 
@@ -1083,10 +1083,10 @@ herdr-picker-create-denied = Team creation refused. The Worker or launching wind
 herdr-picker-create-connection = Could not connect to the server. Check azami worker status, then press R.
 herdr-picker-create-refused = The server refused this draft. Check the Formation and window choices, then review again.
 herdr-picker-created = Team created
-herdr-picker-prompt-unconfirmed = If the guide does not arrive, ask this agent to read azami skills show coordinator.
+herdr-picker-prompt-unconfirmed = If the guide does not arrive, ask this agent to read azami skills read coordinator.
 worker-picker-coordinator-guide =
     An enrolled Worker created Team { $run }. You are the coordinator.
-    First, read `azami skills show coordinator`.
+    First, read `azami skills read coordinator`.
 herdr-picker-unknown = Team creation is unconfirmed
 herdr-picker-unknown-next = Check this Team ID before creating another Team.
 herdr-picker-unknown-help = ↵ check original result  q close
@@ -1372,7 +1372,7 @@ formation-notice-waiting = Waiting for the conversation to start
 formation-notice-unknown = Status unknown
 formation-notice-window = "{ $window }" window
 formation-notice-window-unavailable = Window name unavailable
-formation-notice-guide = Coordinator guide: azami skills show coordinator
+formation-notice-guide = Coordinator guide: azami skills read coordinator
 formation-notice-assign = Assign work: azami task create --team { $team } --member { $member } --summary "Review the changes" --acceptance "Summarize findings in a Result"
 formation-notice-member-joined-team = You joined Team { $team }.
 formation-notice-member-joined = You joined a team.

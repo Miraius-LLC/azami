@@ -690,7 +690,7 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
                 "フォーメーションを調整",
                 "--lang",
                 "人が入れる・整えるとき",
-                "azami skills show coordinator",
+                "azami skills read coordinator",
             ][..],
         ),
         (
@@ -704,7 +704,7 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
             &[
                 "Usage:",
                 "Coordinate coding agents",
-                "azami skills show coordinator",
+                "azami skills read coordinator",
             ][..],
         ),
         (

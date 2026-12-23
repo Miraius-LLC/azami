@@ -8,7 +8,7 @@ A newly seated agent receives a Task before it knows Azami's workflow. The deliv
 
 - Stage 1: add concise, localized Task delivery guidance for checking scope, no manual receipt operation, stdin result reports, progress, and blockers; preserve the original request and delivery envelope.
 - Stage 2: use the agent section at the end of top-level help and the Task guidance in detailed help.
-- Stage 3: integrate the local, display-only `azami skills show` action and canonical role assets owned by install-agent-skills. Advertise it only in binaries that implement it.
+- Stage 3: integrate the local, display-only `azami skills read` action and canonical role assets owned by install-agent-skills. Advertise it only in binaries that implement it.
 - Keep the delivered guidance concise and leave the guarded stdin example in the Member skill and getting-started guide. Use fresh-agent checks for changed guidance and representative Codex and Claude Code checks before release.
 
 ## Capabilities

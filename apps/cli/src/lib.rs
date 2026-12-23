@@ -267,12 +267,14 @@ pub enum TaskCommand {
 #[derive(Subcommand)]
 pub enum HooksCommand {
     /// Install delivery receipt hooks for Claude Code and Codex.
+    #[command(aliases = ["add", "update"])]
     Install {
         /// Limit installation to this agent.
         #[arg(long, value_enum)]
         agent: Option<skills::Agent>,
     },
     /// Remove Azami delivery receipt hooks for Claude Code and Codex.
+    #[command(alias = "remove")]
     Uninstall,
 }
 

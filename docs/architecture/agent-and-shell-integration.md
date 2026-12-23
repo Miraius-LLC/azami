@@ -468,7 +468,7 @@ falls back to English.
 
 Press R on the result screen to check Message delivery. A failed delivery
 leaves the Team and its seats in place. The coordinator can read
-`azami skills show coordinator` directly.
+`azami skills read coordinator` directly.
 
 ### Auto Title coexistence
 
@@ -496,9 +496,9 @@ for the receiving pane's steps.
 
 ## Bundled role skills
 
-`azami skills show member` or `azami skills show coordinator` prints the bundled
+`azami skills read member` or `azami skills read coordinator` prints the bundled
 English instructions offline. Omit the role to read both. The same source assets
-are installed by `azami skills install`; `azami skills status` compares installed
+are installed by `azami skills install`; `azami skills show` compares installed
 and bundled content revisions, even when their version strings match.
 
 Install detects Codex or Claude Code from an executable on PATH or its personal
@@ -516,7 +516,7 @@ coordinator runs `azami team create NAME --operator` with the Formation file and
 initial seats. Azami resolves its configured credential. If that credential is
 unavailable, give the Operator the complete command and ask them once to run it.
 Never look for, request, display or transfer credentials. Reinvoke the role or
-reread `skills show` after losing context or conversation compaction.
+reread `skills read` after losing context or conversation compaction.
 
 Run `azami skills install` again to update unchanged owned files. Keep local edits
 by leaving them installed without updating; to update, move the edited directory
@@ -530,7 +530,7 @@ default. Azami reads that file, including a symlink to a regular file, and
 installs in `~/.agents/skills`.
 If skill setup reports that `CODEX_HOME` cannot be used, point it to the
 existing Codex directory you want to use, or unset it to use the default.
-Check the resulting layout with `azami skills status`.
+Check the resulting layout with `azami skills show`.
 Automatic installation skips disabled Codex role skills, warns with the
 effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.
@@ -540,7 +540,7 @@ and current-workspace shadowing are rejected for the selected providers before
 installation. Checks cover their standard personal roots and the current
 directory's ancestors through the repository
 root, not every future workspace or cloud distribution. Use separate standard
-folders or `skills show`; check the menu once in the intended fresh provider session.
+folders or `skills read`; check the menu once in the intended fresh provider session.
 Mutations lock each selected root and recheck hashes. Finish manual editing before
 updating because editors do not participate in the lock. Updates and uninstall
 rename the whole installed directory into
@@ -549,7 +549,7 @@ outside provider discovery. The timestamp is UTC Unix milliseconds.
 Edits detected in the renamed directory keep it out of cleanup. Changed parents stop
 the operation. Skill locations on a different disk/filesystem from HOME backups
 are unsupported: rename fails without deleting files or falling back to copying.
-Keep both locations on the same filesystem, or read `azami skills show` instead.
+Keep both locations on the same filesystem, or read `azami skills read` instead.
 
 Replacement files and their ownership manifest are staged together under `new`
 in that same unique directory, then published with one rename. Interrupted staging

@@ -29,9 +29,9 @@ than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task
 | task close | T | — | Required explicit K | — | Task | Coordinator explicitly identifies the result it accepts; --command-id |
 | task cancel | T | — | Required explicit K | — | Task | O; never infer Task; --reason and --command-id |
 | pane list | — | — | — | Optional N | None | O; authorized panes across own verified contexts; no --team authority pseudo-filter |
-| skills show | — | — | — | — | Optional skill role (content, not identity) | Offline guidance |
+| skills read | — | — | — | — | Optional skill role (content, not identity) | Offline guidance |
 | skills install | — | — | — | — | None | Local --agent option |
-| skills status | — | — | — | — | None | Local version/ownership inspection |
+| skills show | — | — | — | — | None | Local version/ownership inspection |
 | skills uninstall | — | — | — | — | None | Local --agent option |
 
 Human preparation remains under existing server/worker/hooks/config objects,

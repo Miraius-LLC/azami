@@ -37,7 +37,7 @@ const OBJECTS: &[(&str, &[&str])] = &[
     ("pane", &["list"]),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     ("agent", &["run"]),
-    ("skills", &["show"]),
+    ("skills", &["read", "show"]),
 ];
 
 pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
@@ -145,6 +145,27 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                             .collect::<Vec<_>>()
                             .join(", ");
                         template.push_str(&format!("  {name:<12} {verbs}\n"));
+                    }
+                }
+            } else if matches!(name.as_str(), "hooks" | "skills") {
+                template.push_str(&format!("\n\n{commands}:\n"));
+                let mut children: Vec<_> = command
+                    .get_subcommands()
+                    .filter(|child| !child.is_hide_set())
+                    .collect();
+                children.sort_by_key(|child| (child.get_display_order(), child.get_name()));
+                for child in children {
+                    let aliases = child.get_all_aliases().collect::<Vec<_>>();
+                    let name = child.get_name();
+                    let title = if aliases.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name} ({})", aliases.join(", "))
+                    };
+                    if let Some(about) = child.get_about() {
+                        template.push_str(&format!("  {title:<24} {about}\n"));
+                    } else {
+                        template.push_str(&format!("  {title}\n"));
                     }
                 }
             } else {
@@ -362,6 +383,51 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_aliases_share_canonical_actions_and_help_rows() {
+        for language in [Language::English, Language::Japanese] {
+            let cli = command(language);
+            for object in ["hooks", "skills"] {
+                for (alias, canonical) in [
+                    ("add", "install"),
+                    ("update", "install"),
+                    ("remove", "uninstall"),
+                ] {
+                    let parsed = cli
+                        .clone()
+                        .try_get_matches_from(["azami", object, alias])
+                        .unwrap();
+                    assert_eq!(
+                        parsed.subcommand_matches(object).unwrap().subcommand_name(),
+                        Some(canonical)
+                    );
+                }
+                assert!(
+                    cli.clone()
+                        .try_get_matches_from(["azami", object, "delete"])
+                        .is_err()
+                );
+                let help = topic(language, Some(object));
+                for row in ["install (add, update)", "uninstall (remove)"] {
+                    assert_eq!(
+                        help.lines()
+                            .filter(|line| line.trim_start().starts_with(row))
+                            .count(),
+                        1,
+                        "{help}"
+                    );
+                }
+            }
+            for args in [
+                ["azami", "skills", "status", "--json"],
+                ["azami", "skills", "show", "member"],
+                ["azami", "hooks", "show", "--json"],
+            ] {
+                assert!(cli.clone().try_get_matches_from(args).is_err());
+            }
+        }
+    }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]

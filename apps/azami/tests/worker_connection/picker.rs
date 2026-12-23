@@ -625,10 +625,10 @@ pub(super) async fn exercise(
         "{body}"
     );
     assert!(
-        body.contains("azami skills show coordinator") && body.contains("azami task create"),
+        body.contains("azami skills read coordinator") && body.contains("azami task create"),
         "{body}"
     );
-    let skill = from_coordinator(&["skills", "show", "coordinator"])
+    let skill = from_coordinator(&["skills", "read", "coordinator"])
         .await
         .unwrap();
     assert!(skill.status.success(), "{skill:?}");

@@ -382,7 +382,7 @@ impl Step {
         self.next_command = Some(match (&error, self.component, operation) {
             (Failure::SetupPluginFailed { next, .. }, _, _) => next.clone(),
             (Failure::PluginWorkerConfigMismatch { next, .. }, _, _) => next.clone(),
-            (_, Component::Skills(_), Operation::Detect) => "azami skills status".into(),
+            (_, Component::Skills(_), Operation::Detect) => "azami skills show".into(),
             (_, Component::WorkerService, Operation::Detect) => error
                 .report()
                 .next_commands
