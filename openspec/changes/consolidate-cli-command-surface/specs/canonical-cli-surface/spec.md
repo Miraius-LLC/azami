@@ -31,14 +31,21 @@ existing explicit target and immutable-ID requirements.
 
 - **WHEN** a caller uses a plural object, an `ls` alias, a plural help topic, the retired Team seating verb or explicit acting-Member flag, `worker join --code`, or `message list --sent`
 - **THEN** the parser rejects it before requesting credentials, reading a body, or sending an RPC
-- **AND** `worker join SERVER` uses approval-code enrollment and `message list` lists the acting Member's sent Messages
+- **AND** `node add SERVER` uses approval-code enrollment and `message list` lists the acting Member's sent Messages
 - **AND** sent-list `--undelivered` retains its existing meaning
 
-#### Scenario: Select a Worker deployment file
+#### Scenario: Select a deployment file
 
 - **WHEN** a Worker action outside the Operator work has no use for a supplied deployment file
 - **THEN** its parser rejects `--config`
 - **AND** the actions that load or install a Worker deployment still accept `--config` and use the selected file
+
+#### Scenario: Distinguish an enrolled Node from its Worker process
+
+- **WHEN** a caller enrolls, inspects, removes, or selects a Node
+- **THEN** the CLI, help, diagnostics, and next commands use Node terminology
+- **AND** the pane inventory's `--node` selector uses the existing immutable identifier and authorized scope
+- **AND** Worker process and service operations use Worker terminology and preserve the Node's identity
 
 ### Requirement: Discover seating targets through Pane list
 

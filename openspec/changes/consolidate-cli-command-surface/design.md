@@ -41,8 +41,8 @@ review settles them.
 | Select a source Team while creating a Team | `team create NAME --team SOURCE`. The source differs from the positional name. |
 | Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator`, `message write TEAM`, `message write @all-coordinators`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
 | Read sent Messages | `message list [--undelivered]`. |
-| Discover panes and seating targets | `pane list`; keep existing machine and authority selectors. |
-| Register or replace a Worker | `worker join SERVER` or `worker join SERVER --replace`. |
+| Discover panes and seating targets | `pane list`; use the Node selector and preserve the existing scope. |
+| Register a Node or replace its credential | `node add SERVER` or `node add SERVER --replace`. |
 
 Delete both target inputs when one is a hidden copy of the other. Strip
 the retired Team seating subcommand and explicit acting-Member flag plumbing while
@@ -51,9 +51,8 @@ selected, verified Member that still lives in application data remains
 an authority value, not a parser field. Remove plural object names,
 plural help topics, and every `ls` alias, including the inherited Pane
 list alias. Keep independent output and recovery options. Move
-`--config` to the Worker actions that consume a deployment file
-(`start`, `join`, `install`). The syntax of the separately owned
-revocation command stays with the Operator change.
+`--config` to the actions that consume a deployment file. Keep that
+file selection available after moving registration to `node add`.
 
 Use a single positional Message selector. The proposed explicit
 exact-Member spelling is `member id=MEMBER-ID`. It maps to the existing
@@ -90,10 +89,10 @@ to disambiguate intents. Their final spelling also needs review.
 | `server trust-export ORIGIN` | `server show trust ORIGIN` | Inspect a public CA and its exact HTTPS origin. Preserve the same machine-readable trust artifact and the explicit origin. |
 | `server migrate` | `server migrate` (exception below) | Applies pending Ledger schema versions under the existing migration rules. |
 | `server admin` | `server admin` | Keep the protected local administration group. Entering the group performs no action. |
-| `server admin approve` | `server admin add worker` | Approving a live request authorizes a Worker registration. Keep preview, verification phrase, and confirmation. |
+| `server admin approve` | `server admin add node` | Approving a live request authorizes a Node registration. Keep preview, verification phrase, and confirmation at the Server-local boundary. |
 | `server admin client-status ORIGIN ID` | Remove with Client credentials | This reconciles a retired Client credential. The Client retirement owns the status query and its removal. |
 | `server admin revoke-client ID` | Remove with Client credentials | The object is retired by the same enrollment change. |
-| `server admin revoke-worker NODE` | `server admin delete worker NODE` | Remove that Node's active registration. Keep the revocation and audit record. |
+| `server admin revoke-worker NODE` | `server admin delete node NODE-ID` | Remove that Node's active registration at the Server. Keep the revocation and audit record. |
 | `server admin cancel ATTEMPT` | `server admin cancel ATTEMPT` | Ends one pending or approved attempt without completing enrollment. |
 | `server admin reset` | `server admin delete enrollments` | Revoke the restored set of registrations and end pending approvals in backup recovery mode. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
 | `server admin announce` (planned) | `server admin write message` | Record a Message for the reviewed coordinator audience. Keep audience confirmation and read-only lookup by Command ID under `server admin read message COMMAND`. |
@@ -103,26 +102,43 @@ All Server administration proposals use the same protected local
 authority. In particular, the administrator's coordinator move and
 ordinary Member moves do not share an authorization entry point.
 
-#### Worker and local enrollment
+#### Worker processes and service
 
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `worker start` | `worker start` (approved exception) | Run the enrolled Worker in the foreground using its existing credential. |
 | No Worker CLI stop | `worker stop` is an allowed spelling | It would stop the process and retain the service registration. The naming decision does not add this command to this change. |
 | `worker install` | `worker add` (approved) | Register the login service or bring it up to the selected executable version. Repeating the command restarts an existing Worker only when the executable has changed. Keep executable and working-directory selections and platform availability. |
-| `worker status` | `worker show` | Inspect the local service or process and its reported readiness. The presence of a process alone does not confirm connectivity. |
 | `worker restart` | `worker restart` (approved exception) | Explicitly cycle the existing managed process while retaining the service and Node. Separately, repeating `worker add` applies an executable change. |
 | `worker uninstall` | `worker delete service` | Remove the login service while retaining enrollment and logs. |
-| `worker join SERVER` (including code and replace forms) | `node add SERVER` and `node add SERVER --replace` | Add enrollment to the selected deployment. The replacement mode rotates the credential of the same Node. Proposed sole registration entry in coordination with the enrolled-Node change. |
-| `worker recover SERVER` | `worker write origin SERVER` | Record the origin locally after verifying the existing saved Worker credential. This keeps the Node identity. |
-| `worker forget SERVER` | `worker delete credential SERVER` | Remove the local protected credential for that origin. This keeps the distinction from remote Node revocation. |
-| `worker trust-import FILE` | `worker add trust FILE` | Store the CA and exact origin from the verified artifact displayed by `server show trust`. |
-| `worker revoke SERVER NODE` | Remove; use `server admin delete worker NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
+
+#### Node identity and enrollment
+
+Node is the public term for a host in a deployment. Worker names the
+process and its login service. Node IDs and credentials belong to the
+enrollment. A Worker can restart using the same Node identity.
+
+| Current | Proposed | Reason |
+| --- | --- | --- |
+| `worker join SERVER` (including code and replace forms) | `node add SERVER` (approved); `node add SERVER --replace` | Use one registration entry. The replacement mode rotates the credential of the same Node. |
+| `worker status` | `node show` | Inspect local enrollment and available Worker service and connection status. Report process presence and confirmed connectivity separately. |
+| `worker recover SERVER` | `node write origin SERVER` | Record the origin locally after verifying the existing saved Node credential. This keeps the Node identity. |
+| `worker forget SERVER` | `node delete credential SERVER` | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
+| `worker trust-import FILE` | `node add trust FILE` | Store the CA and exact origin for enrollment from the verified artifact displayed by `server show trust`. |
+| `worker revoke SERVER NODE` | Remove; use `server admin delete node NODE-ID` at the Server | Public revocation is retired by the enrolled-Node change. |
+| `pane list --machine MACHINE-ID` and the same filter on the retired target listing | `pane list --node NODE-ID` | Select the same immutable identity with the common Node name. Preserve the filter input format and the existing authority and scope. |
 | `login SERVER`, including the combined Worker form | Remove; use `node add SERVER` for enrollment | Daily use relies on the enrolled Node. Do not add a second Client login flow. |
-| `approve` (remote) | Remove; use `server admin add worker` at the Server | Approval resides at the protected local socket. |
+| `approve` (remote) | Remove; use `server admin add node` at the Server | Approval resides at the protected local socket. |
 | `operator forget`, `operator revoke-self` | Remove with Client credentials | Their local and remote Client stores or routes are retired by the enrolled-Node change. |
-| `setup --server SERVER` (planned) | `node add SERVER` | Share the one approved enrollment flow. Move the enrollment entry and its guidance together if this spelling is accepted. |
+| `setup --server SERVER` (planned) | `node add SERVER` (approved) | Share the one approved enrollment flow. Move its guidance and deferred setup handoff with it. |
 | `setup` (local preparation) | `setup` (approved exception) | Prepare skills, hooks and service together. Show the single enrollment command when needed and preserve deferred setup after approval. |
+
+Use `Node` in English and `Node` in Japanese help and guidance when
+referring to the enrolled machine, its ID, status, credential, or
+removal. Use `Worker` for process startup, shutdown, restarts, service
+management, and process logs. Apply these terms to parser diagnostics,
+localized text, completion, documentation, skills, and generated next
+commands together. Keep the existing wire and Ledger identities.
 
 #### Seats, delivery outcomes, and related commands
 
@@ -165,7 +181,8 @@ The earlier Worker and Team spellings in this design describe the
 separate alias-removal proposal. Apply the naming table only after
 review, and reconcile overlaps with enrollment and service changes at
 the same time. The review does not select an implementation order.
-The enrollment command's name is a separate decision from `worker add`.
+`node add` enrolls a Node. `worker add` registers or refreshes the
+Worker login service.
 
 ### Move discovery without widening scope
 
