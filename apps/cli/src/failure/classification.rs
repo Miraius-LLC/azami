@@ -468,7 +468,7 @@ impl Failure {
                 })
             }
             Self::MemberPreparationTimedOut { .. } => {
-                ("client_deadline_exceeded", false, "azami member show", 7)
+                ("client_deadline_exceeded", true, "azami member show", 7)
             }
             Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
                 error.code(),

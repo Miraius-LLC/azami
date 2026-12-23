@@ -19,3 +19,10 @@ without changing the existing `retry_safe` classification.
 - **THEN** the CLI returns `client_outcome_unknown` with exit code 9 and `retry_safe: false`
 - **AND** it provides `retry_same_command` with the original Command ID and input options
 - **AND** it instructs the caller to supply the original stdin when required
+
+#### Scenario: Seat verification fails after Prepare
+
+- **WHEN** a prepared Member write fails the local seat recheck before sending Execute
+- **THEN** the CLI reports the original typed verification failure and its recovery guidance
+- **AND** a temporary observation failure or verification timeout is retry-safe
+- **AND** the CLI sends neither Execute nor an outcome lookup

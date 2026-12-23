@@ -2740,6 +2740,63 @@ async fn postgres_message_write_recovers_pre_dispatch_gate_and_uncertain_submit(
     }
 }
 
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn writes_keep_the_local_observation_error_before_execute() {
+    let binary = Path::new(CURRENT);
+    let close = ["task", "close", "task:matrix-task", "--team", TEAM];
+    let message = ["message", "write", "member", "reviewer", "--team", TEAM];
+    for (pane, args, body) in [
+        (PANE, message.as_slice(), Some(MESSAGE_BODY)),
+        (REVIEW_PANE, WRITE, Some(REPORT)),
+        (PANE, close.as_slice(), None),
+        (PANE, MEMBER_DELETE, None),
+    ] {
+        let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let local = tempfile::tempdir_in("/tmp").unwrap();
+        fixture.socket = local.path().join("cli-herdr");
+        let local_herdr = start_fake_herdr(&fixture.socket);
+        let trace = fixture.trace.as_ref().unwrap();
+        let before = history(&storage).await;
+        trace.take();
+        let (arrived, resume) = trace.pause_request(PREPARE_ENTRY);
+        let (status, failure) = {
+            let operation = fixture.invoke_from(binary, pane, args, body, false);
+            let mut operation = std::pin::pin!(operation);
+            let watchdog = tokio::time::Instant::now() + Duration::from_secs(5);
+            tokio::select! {
+                early = &mut operation => panic!("{args:?} ended before Prepare: {early:?}"),
+                reached = tokio::time::timeout_at(watchdog, arrived) => reached.unwrap().unwrap(),
+            }
+            local_herdr.abort();
+            let _ = local_herdr.await;
+            resume.send(()).unwrap();
+            tokio::time::timeout_at(watchdog, operation).await.unwrap()
+        };
+        assert_eq!(trace.take(), [PREPARE_ENTRY], "{args:?}");
+        assert_eq!(status.code(), Some(8), "{args:?}: {failure}");
+        assert_eq!(failure["code"], "client_unavailable", "{args:?}: {failure}");
+        assert_eq!(failure["retry_safe"], true, "{args:?}: {failure}");
+        let next = failure["next_commands"][0].as_str().unwrap();
+        if args == WRITE {
+            assert_eq!(
+                next,
+                "azami task write 'task:matrix-task' --team='run:entry-compat' -k result -c 'matrix-report'"
+            );
+        } else {
+            assert_eq!(next, "azami node show", "{args:?}: {failure}");
+        }
+        assert_eq!(failure["diagnostic"]["observation_stage"], "local_herdr");
+        assert_eq!(history(&storage).await.len(), before.len());
+        stop(&mut worker).await;
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
+}
+
 async fn check_message_send(database: Option<&str>) {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;

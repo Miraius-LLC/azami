@@ -415,7 +415,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             failure,
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
                 None
-            )))
+            ))) | Failure::MemberPreparationTimedOut { .. }
         );
         assert_eq!(localized.retry_safe, retry_safe);
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
@@ -463,7 +463,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             .terminal_report(language)
             .to_string(),
             format!(
-                "client_deadline_exceeded: {message}\nretry_safe: false\nnext: azami member show\nnext: azami worker --help"
+                "client_deadline_exceeded: {message}\nretry_safe: true\nnext: azami member show\nnext: azami worker --help"
             ),
         );
     }
