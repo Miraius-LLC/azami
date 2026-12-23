@@ -313,6 +313,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami-server",
         "workers::tests::capacity::twelve_task_capacity_burst_trial",
     ),
+    (
+        "azami-storage",
+        "ledger::delivery_scan_tests::shared_window_task_creation_read_trial",
+    ),
     // These native terminal cases require external PTY fixtures.
     (
         "azami-worker",

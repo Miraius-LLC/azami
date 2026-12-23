@@ -3,8 +3,9 @@ date = "2026-12-21"
 topic = "worker"
 trial_kind = "memory"
 title = "Measure the managed single-process Worker"
-status = "Adopted"
-reason = "Linux median Worker PSS fell from 33.19 to 13.60 MiB. Bounded hook retry preserved all 240 submitted hooks across the completed Linux and macOS retry cohorts."
+status = "Declined"
+reason = "Reverted in 57301d8f to restore the managed parent and delivery child."
+revisit_when = "A same-PID replacement preserves validated Receipt intake on success and on candidate failure."
 +++
 
 # Single-process Worker under service startup
@@ -98,6 +99,12 @@ The initial trial held stage-one deployment behind live replacement
 because new hooks could arrive while the socket was absent. The
 [restart intake follow-up](#restart-intake-decision) supersedes that
 decision for stage one.
+
+## Reversal
+
+The single-process implementation in `7575e6b8` was reverted by
+`57301d8f` to restore the managed parent and delivery child. The measurements in
+this record describe the withdrawn implementation.
 
 ## Revisit conditions
 

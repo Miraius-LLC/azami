@@ -4967,7 +4967,10 @@ async fn postgres_recovery_cancellation_waits_for_the_node_gate() {
 
 #[tokio::test]
 async fn reconnect_reoffers_the_capacity_head_before_checking_the_next_task() {
-    deferred_capacity_burst("sqlite://:memory:", false, 2, RecoveryCompletion::Reconnect).await;
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(fixture.url(), false, 2, RecoveryCompletion::Reconnect).await;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -77,14 +77,24 @@ async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
         }
     }
     let mut skipped = HashSet::new();
-    let (page, restores) =
-        counted(storage.deferred_delivery_candidates(&binding.node_id, 0, &mut skipped)).await;
+    let (page, restores) = counted(storage.deferred_delivery_candidates(
+        &binding.node_id,
+        "generation",
+        0,
+        &mut skipped,
+    ))
+    .await;
     let (cursor, page) = page.unwrap();
     assert_eq!(restores, 1);
     assert!(page.is_empty());
     assert!(cursor > 0);
-    let (page, restores) =
-        counted(storage.deferred_delivery_candidates(&binding.node_id, cursor, &mut skipped)).await;
+    let (page, restores) = counted(storage.deferred_delivery_candidates(
+        &binding.node_id,
+        "generation",
+        cursor,
+        &mut skipped,
+    ))
+    .await;
     let (_, page) = page.unwrap();
     assert_eq!(restores, 1);
     assert_eq!(page.len(), 1);
@@ -314,7 +324,8 @@ async fn shared_window_task_creation_read_trial() {
     use super::member_discovery_tests::counted_rows;
 
     for peer_deferred in [false, true] {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(fixture.url()).await.unwrap();
         storage
             .migrate(crate::MigrationMode::Explicit)
             .await
@@ -394,12 +405,14 @@ async fn shared_window_task_creation_read_trial() {
                 transition: issue("task:issuer-trial"),
             },
         };
+        let started = std::time::Instant::now();
         let (result, reads, rows) = counted_rows(storage.append_task_fenced_delivery(
             &entry,
             &binding,
             |_, _| Ok(("generation".into(), true)),
         ))
         .await;
+        let elapsed_ns = started.elapsed().as_nanos();
         let result = result.unwrap();
         assert!(
             result
@@ -408,7 +421,7 @@ async fn shared_window_task_creation_read_trial() {
                 .is_some()
         );
         println!(
-            "shared_window_reads peer_deferral={peer_deferred} history_reads={reads} history_rows={rows}"
+            "shared_window_reads peer_deferral={peer_deferred} history_reads={reads} history_rows={rows} elapsed_ns={elapsed_ns}"
         );
     }
 }
