@@ -76,17 +76,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         }
         _ => format!("cli-command-{name}"),
     };
-    let required_group: Option<(&str, &[&str])> = match (parent, name.as_str()) {
-        _ => None,
-    };
-    if let Some((group, arguments)) = required_group {
-        command = command.group(
-            clap::ArgGroup::new(group)
-                .args(arguments.iter().copied())
-                .required(true)
-                .multiple(true),
-        );
-    }
     if let Ok(about) = catalog.render(&key, &[]) {
         command = command.about(about);
     }

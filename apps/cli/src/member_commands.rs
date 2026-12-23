@@ -68,17 +68,6 @@ pub struct MoveSeat {
     pub reconcile: bool,
 }
 
-fn entries<T: PartialEq>(positional: Vec<T>, named: Vec<T>) -> Result<Vec<T>, Failure> {
-    if !positional.is_empty() && !named.is_empty() && positional != named {
-        return Err(Failure::InvalidArguments);
-    }
-    Ok(if positional.is_empty() {
-        named
-    } else {
-        positional
-    })
-}
-
 impl MembershipContext {
     fn command(
         self,

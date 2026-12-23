@@ -101,8 +101,8 @@ SHALL remain available under their existing authorization.
 
 The CLI and shared Formation entry SHALL remove Operator coordinator
 rebind, including preview and Command ID lookup. The Server SHALL keep
-verified same-seat reconnect through `member move MEMBER` under its existing continuity proof and
-authorization checks. The Ledger SHALL preserve recorded placement and
+verified same-seat reconnect through `member move MEMBER` under its
+existing continuity proof and authorization checks. The Ledger SHALL preserve recorded placement and
 delivery evidence.
 
 #### Scenario: Reconnect an explicitly selected Member in the same window
@@ -119,8 +119,8 @@ delivery evidence.
 
 ### Requirement: Move a coordinator to the current enrolled window
 
-`member move MEMBER --team TEAM` SHALL verify the caller as the
-current destination, require evidence that the original session has ended,
+`member move MEMBER --team TEAM` SHALL verify the caller's current window
+as the destination, require evidence that the original session has ended,
 and recheck the credential, observations, and original placement at the
 Ledger writer. The move SHALL preserve the Member, Role, work, and delivery
 fences. The original `--command-id` SHALL permit read-only lookup for the same caller.
