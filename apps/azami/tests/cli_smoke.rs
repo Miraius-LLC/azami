@@ -2789,14 +2789,18 @@ fn worker_receipt_socket_rejects_an_overlong_runtime_before_enrollment() {
     assert!(!runtime.exists());
 }
 
-struct ServerConfigFixture(std::path::PathBuf);
+struct ServerConfigFixture(std::path::PathBuf, #[cfg(windows)] tempfile::TempDir);
 
 impl ServerConfigFixture {
     fn new(name: &str) -> Self {
         let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("server-config-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        Self(root)
+        Self(
+            root,
+            #[cfg(windows)]
+            azami_config::test_fixtures::windows_profile().unwrap(),
+        )
     }
 
     fn write(&self, relative: &str, source: &str) {
@@ -2830,15 +2834,12 @@ impl ServerConfigFixture {
             command.env("SystemRoot", system_root);
         }
         #[cfg(windows)]
-        let service_root = self.0.join("local");
+        let service_root = self.1.path().to_owned();
         #[cfg(not(windows))]
         let service_root = self.0.join("home");
         isolated_service::isolate_service(&mut command, &service_root);
         #[cfg(windows)]
-        {
-            azami_config::test_fixtures::set_windows_profile_owner(&service_root).unwrap();
-            command.env("LOCALAPPDATA", &service_root);
-        }
+        command.env("LOCALAPPDATA", &service_root);
         #[cfg(unix)]
         command.env("PATH", "/usr/bin:/bin");
         command
