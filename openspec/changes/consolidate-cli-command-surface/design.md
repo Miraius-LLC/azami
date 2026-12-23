@@ -132,7 +132,7 @@ ordinary Member moves do not share an authorization entry point.
 | `member rebind MEMBER` (preview) | `pane list --for MEMBER` | Enumerate the authorized replacement targets for that Member. Preserve Team selection and the current preview's authorization and evidence. |
 | `member rebind` (reconciliation) | `member read COMMAND` | Read the recorded move outcome using its original Team, Member and target as required. Keep explicit reconciliation and its scope. |
 | `member reconnect` | `member move --here` | Move the same Member's binding to the verified current pane and session. Keep the same-window and stale-source checks and immutable Team selection. Use `member read COMMAND` for lookup. |
-| `member restart MEMBER --fresh` | `member add --fresh --replace MEMBER` | Seat a new Member in the same Role through the existing confirmed fresh-conversation flow. A Member move preserves identity. Use `member read COMMAND` for the original outcome. |
+| `member restart MEMBER --fresh` | `member move MEMBER --fresh` (approved) | Move the seat to a fresh conversation in the same Role. The explicit fresh mode retains the existing confirmation and seats a new Member. Use `member read COMMAND` for the original outcome. |
 | `agent run PROVIDER` | `agent start PROVIDER` (exception below) | Launch the foreground agent process, with the existing attach and resume inputs. Use the same process verb as Server and Worker. |
 | `config explain` | `config show` | Inspect effective settings and their sources, with current redaction. |
 | `config plugin enable ID`, `config plugin disable ID` | `config plugin write ID --enabled=true\|false` | Record the explicit desired state and retain the registration. Preserve the existing enable/repair behavior. |
