@@ -192,3 +192,58 @@ on the same Mac. The benchmark overlay was removed afterward.
 - [Repeat native loading samples](macos-native-root-startup-load-repeat.tsv) · SHA-256 `44eefa54eb7467552c5307c167083edffccae78ccbd599ce26bf8e4081cc1b4d`
 - [Repeat HTTPS samples](macos-native-root-startup-https-repeat.tsv) · SHA-256 `2bb033b94ffd8da2b4bbf0da805d6a44001c2b6edd2e513207ef0597286bc5f2`
 - Benchmark release CLI SHA-256 `bf37bae7358752167dab5cae5bec6bcf513a8318e43894014e1c457cbcbcf315`
+
+## Native loading on Windows and Linux
+
+### Preregistration
+
+Use the same standalone release probe and time only
+`rustls_native_certs::load_native_certs()`, the call used by
+`packages/client/src/tls.rs:45` at
+`3aa37614872ed7838786bb0c8c4e12499dd3e096`. Run 20 fresh
+processes serially on each host, with `SSL_CERT_FILE` and
+`SSL_CERT_DIR` unset. Use Rust 1.100.1 and `rustls-native-certs 0.8.5`.
+Measure the median and nearest-rank p95, count certificates and load
+errors, and record the load immediately before and after. No warm-up,
+network connection, or trust-store changes.
+
+### Conditions
+
+- Linux x86-64 KVM guest, 32 logical CPUs, AMD Ryzen 9 9955HX,
+  Linux 7.3.6. The shared check runner admitted the build and trial
+  immediately. The 1-, 5-, and 15-minute load averages were
+  0.19, 0.28, and 1.77 both before and after.
+- Windows x86-64 QEMU guest, 8 logical CPUs, Windows build 26200,
+  MSVC target. The probe used a non-elevated interactive session.
+  System CPU busy was 1% before and 6% after. Processor queue length
+  was zero at both readings.
+- Both cohorts ran one process at a time with the same probe source
+  as the macOS native-load cohort above. Process startup and adding
+  certificates to the Rustls root store are outside the timer.
+
+### Results
+
+| Platform | Samples | Median (ms) | p95 (ms) | Min–max (ms) | Certificates per process | Load errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows | 20 | 3.078 | 3.885 | 2.908–4.495 | 28 | 0 |
+| Linux | 20 | 1.177 | 2.169 | 1.080–2.267 | 113 | 0 |
+
+All 40 processes exited 0. These are single-host baselines with
+different OS trust stores and CPU conditions. No paired A/A or
+alternative verifier comparison was run on either host.
+
+- Windows release probe SHA-256 `9262ebd615beba3c9ed4e3e7905a93bf242a85f712a75316c9fc1db4aaa689dc`
+- Linux release probe SHA-256 `a30095f6c0834eadf91c01771ea2053a60c60cc1dbe150c5439b3b28924e55a9`
+- [Windows native loading samples](native-root-startup-windows-load.tsv) · SHA-256 `4114ed1a6228bf82e891bc8e6f3b52481dec2c3addf0628728248d5ae0839e92`
+- [Linux native loading samples](native-root-startup-linux-load.tsv) · SHA-256 `aa1187e1f2e1c8acac13c1031c56063846eac3696198c52795ee8aface60137a`
+
+### Decision
+
+Keep these measurements as baselines. They do not change the macOS
+comparison or the adoption criteria above.
+
+### Revisit conditions
+
+If an alternative verifier is proposed for either platform, repeat
+this 20-process probe with the same OS trust store and add a paired
+end-to-end HTTPS comparison with correctness checks.
