@@ -1,0 +1,64 @@
+command	runtime cohort and case	coverage	improvement candidate
+agent run	NA	Foreground provider session. No fixed exit boundary or provider launch.	—
+approve	NA	Remote interactive approval. PTY approval exchange unmeasured.	—
+config explain	live config-explain	Success	—
+config plugin disable	local plugin-disable	Refusal: bundled integration unavailable in isolated home	—
+config plugin enable	local plugin-enable	Refusal: bundled integration unavailable in isolated home	—
+config plugin remove	local plugin-remove	Refusal: bundled integration unavailable in isolated home	—
+help	live root-help	Success	—
+hooks install	local hooks-install	Fresh isolated Codex hooks	—
+hooks uninstall	local hooks-uninstall	Isolated installed hooks	—
+login	NA	Interactive enrollment and credential publication. Isolated OS keychain unmeasured.	—
+member add	Formation member-add	Success on SQLite and PostgreSQL	—
+member delete	Formation member-delete	Success on SQLite and PostgreSQL	—
+member list	live member-list	Success	—
+member move	Formation member-move	Success on SQLite and PostgreSQL	—
+member rebind	Formation supplement member-rebind-preview	Preview only. Confirmed rebind unmeasured.	—
+member reconnect	NA	Requires an isolated restarted Claude conversation.	—
+member restart	NA	Requires an isolated restartable Claude conversation.	—
+member show	live member-show	Success	—
+message list	live message-list	Sent history	—
+message read	live message-read	Received history	—
+message write	Formation message-write	Member destination on SQLite and PostgreSQL	—
+operator forget	local operator-forget	Refusal in scratch origin with no enrolled Operator	—
+operator revoke-self	TLS operator-revoke-self	Success on SQLite and PostgreSQL	—
+pane list	live pane-list	Success	—
+server admin approve	NA	Interactive bootstrap approval. PTY approval exchange unmeasured.	—
+server admin cancel	TLS admin-cancel	Success on SQLite and PostgreSQL	—
+server admin client-status	TLS admin-client-status	Revoked Client on SQLite and PostgreSQL	—
+server admin reset	NA	Backup recovery mode fixture unmeasured.	—
+server admin revoke-client	TLS admin-revoke-client	Success on SQLite and PostgreSQL	—
+server admin revoke-worker	TLS admin-revoke-worker	Success on SQLite and PostgreSQL	—
+server check-config	Formation server-check-config	Loopback deployment files on SQLite and PostgreSQL	—
+server check-ready	Formation server-check-ready	Loopback health endpoint on SQLite and PostgreSQL	—
+server migrate	local server-migrate-fresh-sqlite; TLS server-migrate-fresh-postgres	Fresh Ledger migrations	—
+server start	Services server-start-to-ready	Start through loopback Ready on SQLite and PostgreSQL. Fixture then stops the child.	—
+server trust-export	local server-trust-export	Synthetic CA and loopback origin	—
+setup	local setup-noninteractive	Isolated setup --yes --agent codex, no enrolled Worker	—
+skills install	local skills-install	Fresh isolated Codex skills	—
+skills show	live skills-show	Offline Member skill	—
+skills status	live skills-status	Local inspection	—
+skills uninstall	local skills-uninstall	Isolated installed Codex skills	—
+task cancel	Formation task-cancel	Success on SQLite and PostgreSQL	—
+task close	Formation task-close	Success on SQLite and PostgreSQL	—
+task create	Formation task-create	Success on SQLite and PostgreSQL	—
+task list	live task-list	Success	—
+task read	live task-read	Existing reported Task	—
+task wait	live task-wait-existing; live task-wait-timeout	Existing Result and deliberate timeout	500 ms or more in at least one measured case
+task write	Formation task-write-progress; Formation task-write-result	Both Report kinds on SQLite and PostgreSQL	—
+team abandon-input	NA	Aged admitted input with unresolved outcome fixture unmeasured.	—
+team close	Formation team-close	Success on SQLite and PostgreSQL, no recipient subscription	500 ms or more in at least one measured case
+team create	Formation team-create	Success on SQLite and PostgreSQL	—
+team list	live team-list; TLS team-list-operator-tls	Live Member refusal and successful isolated Operator read	—
+team rename	Formation supplement team-rename	Success on SQLite and PostgreSQL	—
+team show	live team-show	Success	—
+worker forget	local worker-forget	No saved Worker for synthetic origin	—
+worker install	NA	Requires an isolated service manager.	—
+worker join	NA	Interactive enrollment and credential publication. Isolated OS keychain unmeasured.	—
+worker recover	Formation worker-recover	Success on SQLite and PostgreSQL	—
+worker restart	NA	Requires an isolated service manager.	—
+worker revoke	Formation supplement worker-revoke	Success on SQLite and PostgreSQL	—
+worker start	Services worker-start-to-node	Start through the enrolled Node marker on SQLite and PostgreSQL. Fixture then stops the child.	—
+worker status	live worker-status	Existing managed Worker	500 ms or more in at least one measured case
+worker trust-import	local worker-trust-import	Imported synthetic CA	—
+worker uninstall	NA	Requires an isolated service manager.	—
