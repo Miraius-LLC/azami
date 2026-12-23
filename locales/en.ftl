@@ -22,7 +22,6 @@ cli-command-trust-import = Import the CA certificate and server address from a t
 cli-option-trust-import-file = Trust export file received from the Server administrator.
 cli-command-recover = Verify the saved Worker credential and restore its Server origin.
 cli-option-recover-origin = Original server address for the saved Worker credential. Include the scheme, host, and any nondefault port, with no path.
-cli-command-migrate = Apply pending ledger migrations using the server's database settings.
 cli-command-server-admin = Administer this Server through its private local socket.
 cli-command-server-admin-approve = Review and approve a registration from a verified device.
 cli-command-server-admin-client-status = Read the enrolled Client's current status.
@@ -121,16 +120,11 @@ cli-task-list-history = Use --all to include closed and canceled Tasks.
 cli-inbox-allowed-paths = Allowed paths:
 cli-inbox-acceptance = Acceptance criteria:
 cli-command-status = Inspect the current state of a Team.
-cli-command-abandon-input = Record an unknown Delivery input outcome after its input reservation and grace period expire.
-cli-option-delivery = Select the Delivery by its ID or eight-character reference.
-cli-option-reason = Record why the input outcome remains unknown.
-cli-option-abandon-input-command-id = Use a caller-chosen command ID.
-cli-delivery-input-abandoned = Recorded an unknown input outcome for Delivery { $id } (command { $command }).
 cli-next-delivery-input-retry-in = Wait about { $seconds } s, then run the same command again.
 cli-next-delivery-input-retry-now = You can run the same command again now.
-cli-next-delivery-input-abandon-now = If the outcome is still unknown, you can run the abandon-input command below now.
-cli-next-delivery-input-abandon-in = If the outcome is still unknown, wait about { $seconds } s before running the abandon-input command below.
-cli-error-input-blocks-mutation = A Delivery still has an unknown input outcome. Check Team status first. If the outcome is still unknown, record that before retrying this operation.
+cli-next-delivery-input-abandon-now = The Server can record the unknown outcome on its next maintenance pass.
+cli-next-delivery-input-abandon-in = The Server can record the unknown outcome after about { $seconds } s.
+cli-error-input-blocks-mutation = A Delivery still has an unknown input outcome. Check Team status first. The Server records an unknown outcome after the input reservation and grace period expire.
 cli-receipt-stage = { $stage ->
     [sent] sent
     [received] received
@@ -192,7 +186,7 @@ cli-delivery-pending = Delivery { $delivery } for Task { $assignment } is pendin
 cli-delivery-pending-guidance =
     If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).
     Check Receipts for this Delivery. Do not resend based on silence.
-    If the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input reservation and grace period expire.
+    If the outcome is still unresolved, the Server records it after the input reservation and grace period expire.
     Before starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and the agent conversation open there. Check the Worker log to learn why input could not be sent.
@@ -258,7 +252,7 @@ cli-error-ledger-connect-busy = The Ledger is busy or locked. Wait for competing
 cli-error-ledger-connect-file-inaccessible = The SQLite Ledger file could not be opened. Check the file path in database_url and the permissions of the file and its parent directory. { -cli-ledger-deployment-source }
 cli-error-ledger-connect-permission-denied = Access to the Ledger was denied. Check the database role privileges or the SQLite file permissions. { -cli-ledger-deployment-source }
 cli-error-ledger-connect-unknown = The Ledger connection failed. Check database_url and the database service before retrying. { -cli-ledger-deployment-source }
-cli-error-ledger-migration-required = The Ledger requires an explicit migration. Back it up, then run the migration with the same server settings. { -cli-server-repeat-environment }
+cli-error-ledger-migration-required = The Ledger requires a migration. Back it up, then start the Server with the same settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = The startup time budget was insufficient to complete the Ledger migration. Check database availability and wait for any operations holding Ledger locks to finish, then repeat the original command with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-migration-budget-insufficient = The migration plan's upper time bound exceeded the remaining startup time. Retry startup with the same server settings. { -cli-server-repeat-environment }
 cli-error-ledger-generation-incompatible = This Azami Ledger is newer than this Server can open. Use a Server build that supports its migration history.
@@ -355,7 +349,7 @@ cli-error-run-not-found = The Team does not exist. Verify the Team ID and server
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
 cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
-cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input reservation and grace period expire, the Team coordinator can record it with azami team abandon-input.
+cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input reservation and grace period expire, the Server records it as unknown.
 cli-error-delivery-input-lease-active = The Delivery input reservation and grace period are still in effect. The window may no longer be visible even if an earlier Worker can still use its input permit. A Server that has just observed the saved reservation waits the full period from that first check.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
 cli-error-delivery-invalid-transition = The current Delivery state does not allow this operation.
@@ -657,7 +651,6 @@ cli-command-team-close = Close an explicit Team that satisfies its closure condi
 
 cli-command-team-list = List active same-owner Teams across machines.
 
-cli-command-team-abandon-input = Record an unknown Delivery input outcome after its input reservation and grace period expire.
 
 cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
@@ -775,7 +768,7 @@ cli-option-machine = Filter by immutable machine ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename, close, and abandon-input require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
+cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename and close require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
 cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task =
     Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
@@ -1061,7 +1054,7 @@ herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
     This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
-    If the outcome remains unknown after the input reservation and grace period expire, the Team coordinator can follow azami team abandon-input --help.
+    If the outcome remains unknown after the input reservation and grace period expire, the Server records it as unknown.
 cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.

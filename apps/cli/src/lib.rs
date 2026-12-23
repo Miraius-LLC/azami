@@ -318,8 +318,6 @@ pub enum ServerCommand {
         #[command(subcommand)]
         subject: Option<ServerShowSubject>,
     },
-    /// Apply pending ledger migrations using the server's database settings.
-    Migrate,
     /// Administer the selected server through its private local socket.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Admin {
@@ -1707,7 +1705,6 @@ mod noun_command_tests {
                 "0.0.0.0",
             ],
             vec!["server", "show", "trust", "https://example.test"],
-            vec!["server", "migrate", "--config", "with spaces.toml"],
             vec!["worker", "start", "--config", "with spaces.toml"],
             vec!["worker", "join", "--", "https://example.test"],
             vec!["hooks", "install"],
@@ -1738,7 +1735,7 @@ mod noun_command_tests {
             vec!["install", "hooks"],
             vec!["uninstall", "hooks"],
             vec!["server", "show", "--listen", "127.0.0.1:7420"],
-            vec!["server", "migrate", "--bind-address", "0.0.0.0"],
+            vec!["server", "migrate"],
             vec!["server", "start", "--", "--json"],
         ] {
             let error = Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()))
@@ -1808,7 +1805,6 @@ mod noun_command_tests {
         let default = instruction("CMD ");
         for cmd in [
             default,
-            vec!["migrate".into()],
             vec!["show".into()],
             vec!["start".into(), "--listen".into(), "0.0.0.0:8320".into()],
         ] {

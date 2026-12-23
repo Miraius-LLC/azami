@@ -174,52 +174,10 @@ fn parses_panes_before_a_run_and_rejects_seating_options() {
 }
 
 #[test]
-fn abandon_input_requires_its_own_reasoned_intent() {
-    let args = [
-        "azami team",
-        "abandon-input",
-        "--command-id",
-        "abandon-1",
-        "--team",
-        "run-1",
-        "--delivery",
-        "delivery-1",
-    ];
-    assert_eq!(
-        FormationCli::try_parse_from(args).unwrap_err().kind(),
-        ErrorKind::MissingRequiredArgument
-    );
-    assert!(
-        FormationCli::try_parse_from(args.into_iter().chain(["--reason", "worker offline"]))
-            .is_ok()
-    );
-    assert!(FormationCli::try_parse_from(args.into_iter().chain(["--reason", "  "])).is_err());
-    assert!(
-        FormationCli::try_parse_from([
-            "azami team",
-            "close",
-            "--team",
-            "run-1",
-            "--reason",
-            "worker offline",
-        ])
-        .is_err()
-    );
-}
-
-#[test]
-fn uncertain_input_abandonment_suggests_read_only_status() {
-    let status = "azami team show 'run-1'";
-    let failure = Failure::RunWrite {
-        error: ClientError::OutcomeUnknown,
-        subcommand: "abandon-input",
-        command_id: Some("abandon-input-1".into()),
-        inspect_command: Some(status.into()),
-    };
-    let report = failure.report();
-    assert_eq!(report.code, "client_outcome_unknown");
-    assert!(!report.retry_safe);
-    assert_eq!(report.next_commands, [status]);
+fn manual_input_settlement_is_not_a_team_verb() {
+    let error =
+        FormationCli::try_parse_from(["azami team", "abandon-input", "run:fixture"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
 }
 
 #[test]

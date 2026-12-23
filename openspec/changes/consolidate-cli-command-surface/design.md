@@ -114,9 +114,9 @@ fails or exceeds its startup budget.
 | --- | --- | --- |
 | `worker start` | `worker start` (approved exception) | Run the enrolled Worker in the foreground using its existing credential. |
 | No Worker CLI stop | `worker stop` (approved 2026-12-23) | Stop the process while retaining enrollment and service registration. |
-| `worker install` | `worker add` (approved) | Register the login service or bring it up to the selected executable version. Repeating the command restarts an existing Worker only when the executable has changed. Keep executable and working-directory selections and platform availability. |
-| `worker restart` | `worker restart` (approved exception) | Explicitly cycle the existing managed process while retaining the service and Node. Separately, repeating `worker add` applies an executable change. |
-| `worker uninstall` | `worker delete service` | Remove the login service while retaining enrollment and logs. |
+| `worker install` | Fold into `node add SERVER` | Node enrollment also brings the login service to the selected executable version. |
+| `worker restart` | `worker restart` (approved exception) | Explicitly cycle the existing managed process while retaining the service and Node. |
+| `worker uninstall` | Retire with Node enrollment changes | The Worker command group manages running processes through start, stop, and restart. |
 
 #### Node identity and enrollment
 
@@ -221,7 +221,7 @@ The earlier Worker and Team spellings in this design describe the
 separate alias-removal proposal. Apply the naming table only after
 review, and reconcile overlaps with enrollment and service changes at
 the same time. The review does not select an implementation order.
-`node add` verifies an existing enrollment or enrolls a Node. `worker add` registers or refreshes the
+`node add` verifies an existing enrollment or enrolls a Node and registers or refreshes the
 Worker login service.
 
 ### Settle expired input on the Server

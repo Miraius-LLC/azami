@@ -271,7 +271,6 @@ pub enum Failure {
         inspect_command: String,
         closing: bool,
         member_has_open_tasks: bool,
-        abandon_command: Option<String>,
         abandon_after_unix_ms: Option<i64>,
     },
     TaskReportsRead {
@@ -646,14 +645,9 @@ impl Failure {
                 command.push_str(" --operator");
             }
             Self::TaskInputUnresolved {
-                inspect_command,
-                abandon_command,
-                ..
+                inspect_command, ..
             } => {
                 inspect_command.push_str(" --operator");
-                if let Some(command) = abandon_command {
-                    command.push_str(" --operator");
-                }
             }
             Self::RunEnd {
                 inspect_command,
@@ -784,13 +778,7 @@ impl Failure {
         };
         let mut message = self.message(code, language);
         if let Some(seconds) = retry_after_seconds {
-            let blocked = matches!(
-                self,
-                Self::TaskInputUnresolved {
-                    abandon_command: Some(_),
-                    ..
-                }
-            );
+            let blocked = matches!(self, Self::TaskInputUnresolved { closing: false, .. });
             let key = match (blocked, seconds) {
                 (true, 0) => "cli-next-delivery-input-abandon-now",
                 (true, _) => "cli-next-delivery-input-abandon-in",
@@ -872,10 +860,6 @@ impl Failure {
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
-                Self::TaskInputUnresolved {
-                    abandon_command: Some(command),
-                    ..
-                } => vec![next_command, command],
                 Self::TaskWaitTimeout {
                     open: Some((_, list)),
                     ..
@@ -1048,10 +1032,9 @@ impl Failure {
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()
             }
-            Self::TaskInputUnresolved {
-                abandon_command: Some(_),
-                ..
-            } => "cli-error-input-blocks-mutation".to_owned(),
+            Self::TaskInputUnresolved { closing: false, .. } => {
+                "cli-error-input-blocks-mutation".to_owned()
+            }
             Self::TaskInputUnresolved { closing: true, .. } => {
                 "cli-error-task-close-input-unresolved".to_owned()
             }
@@ -1525,7 +1508,6 @@ fn formation_write_help(subcommand: &str) -> &'static str {
         "member-restart" => "azami member restart --help",
         "start" => "azami team create --help",
         "rename" => "azami team rename --help",
-        "abandon-input" => "azami team abandon-input --help",
         "assign" => "azami task create --help",
         "report" => "azami task write --help",
         "close" => "azami task close --help",

@@ -22,7 +22,6 @@ cli-command-trust-import = 信頼できる書き出しファイルから CA 証�
 cli-option-trust-import-file = サーバー管理者から受け取った信頼情報のファイル。
 cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーのアドレスを復元します。
 cli-option-recover-origin = Worker の資格情報を保存した元のサーバーのアドレス。方式、ホスト名、既定以外のポートまで指定し、パスは付けないでください。
-cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
 cli-command-server-admin = このサーバーを専用のローカルソケットから管理します。
 cli-command-server-admin-approve = 確認した端末からの登録内容を確認し、承認します。
 cli-command-server-admin-client-status = 登録済みのクライアントの現在の状態を読み取ります。
@@ -121,16 +120,11 @@ cli-task-list-history = 終了済み・取り消し済みの Task も表示す�
 cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Team の現在の状態を表示します。
-cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力の予約期限と猶予期間の満了後に実行できます。
-cli-option-delivery = Delivery の ID または 8 桁の短い参照を指定します。
-cli-option-reason = 入力の結果が不明なままである理由を記録します。
-cli-option-abandon-input-command-id = コマンド ID を指定します。
-cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
 cli-next-delivery-input-retry-in = あと約 { $seconds } 秒待って、同じコマンドを再実行してください。
 cli-next-delivery-input-retry-now = 同じコマンドを再実行できます。
-cli-next-delivery-input-abandon-now = 入力結果がまだ不明なら、下の abandon-input コマンドを実行できます。
-cli-next-delivery-input-abandon-in = 入力結果がまだ不明なら、あと約 { $seconds } 秒待ってから下の abandon-input コマンドを実行してください。
-cli-error-input-blocks-mutation = Delivery の入力結果が未確定です。まず Team の状態で Receipt を確認してください。まだ不明なら、その結果を記録してから元の操作をやり直してください。
+cli-next-delivery-input-abandon-now = Server は次の定期処理で結果を不明として記録できます。
+cli-next-delivery-input-abandon-in = Server はあと約 { $seconds } 秒で結果を不明として記録できるようになります。
+cli-error-input-blocks-mutation = Delivery の入力結果が未確定です。まず Team の状態で Receipt を確認してください。入力の予約期限と猶予期間が終わると Server が結果を不明として記録します。
 cli-receipt-stage = { $stage ->
     [sent] 送信
     [received] 受領
@@ -192,7 +186,7 @@ cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ c
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
     この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
-    結果が未解決なら、入力の予約期限と猶予期間の満了後に Team のコーディネーターが azami team abandon-input で理由を記録できます。
+    結果が未解決なら、入力の予約期限と猶予期間の満了後に Server が結果を不明として記録します。
     手動で作業を始める前に、対象のペインですでに作業が始まっていないか確認してください。作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で届け先のペインと、そこで開いているエージェントの会話を確認してください。入力を送れなかった理由は Worker のログで確認できます。
@@ -258,7 +252,7 @@ cli-error-ledger-connect-busy = 台帳が使用中またはロックされてい
 cli-error-ledger-connect-file-inaccessible = SQLite の台帳ファイルを開けません。database_url のファイルパスと、ファイルおよび親ディレクトリの権限を確認してください。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-permission-denied = 台帳へのアクセスが拒否されました。データベースのロール権限、または SQLite ファイルの権限を確認してください。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-unknown = 台帳への接続に失敗しました。再試行の前に database_url とデータベースサービスを確認してください。 { -cli-ledger-deployment-source }
-cli-error-ledger-migration-required = 台帳に明示的なマイグレーションが必要です。台帳のバックアップを取り、同じサーバー設定でマイグレーションを実行してください。 { -cli-server-repeat-environment }
+cli-error-ledger-migration-required = 台帳にマイグレーションが必要です。台帳のバックアップを取り、同じ設定で Server を起動してください。 { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = 起動時の制限時間内に台帳のマイグレーションを終えられませんでした。データベースの稼働を確認し、台帳をロックしている操作があれば終了を待って、同じサーバー設定で元のコマンドを再実行してください。 { -cli-server-repeat-environment }
 cli-error-ledger-migration-budget-insufficient = 台帳のマイグレーション計画の所要時間の上限が、起動の残り時間を超えました。同じサーバー設定で起動をやり直してください。 { -cli-server-repeat-environment }
 cli-error-ledger-generation-incompatible = この Azami の台帳は、このサーバーで開ける版より新しいものです。台帳のマイグレーション履歴に対応するサーバーを使ってください。
@@ -355,7 +349,7 @@ cli-error-run-not-found = Team が見つかりません。Team ID とサーバ�
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
 cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
-cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Team のコーディネーターが azami team abandon-input で結果を記録できます。
+cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Server が結果を不明として記録します。
 cli-error-delivery-input-lease-active = Delivery の入力予約と猶予期間が続いています。窓が見えなくなっても、先に許可を得た Worker がまだ入力できる場合があります。Server が保存済みの予約を初めて確かめた場合は、その時点から予約と猶予の全期間を待ちます。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
@@ -657,7 +651,6 @@ cli-command-team-close = 対象を明示し、終了条件を満たした Team �
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
-cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入力の予約期限と猶予期間の満了後に記録します。
 
 cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
@@ -775,7 +768,7 @@ cli-option-machine = 不変の機械 ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename、close、abandon-input には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
+cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename と close には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
 cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
@@ -1061,7 +1054,7 @@ herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
-    入力の予約期限と猶予期間が終わっても結果が不明なら、Team のコーディネーターは azami team abandon-input --help の手順で記録できます。
+    入力の予約期限と猶予期間が終わっても結果が不明なら、Server が結果を不明として記録します。
 cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。

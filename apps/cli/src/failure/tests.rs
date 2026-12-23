@@ -1022,7 +1022,6 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
             inspect_command: "azami team show run:fixture".into(),
             closing: true,
             member_has_open_tasks: false,
-            abandon_command: None,
             abandon_after_unix_ms: None,
         };
         let baseline = Failure::TaskInputUnresolved {
@@ -1030,7 +1029,6 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
             inspect_command: "azami team show run:fixture".into(),
             closing: false,
             member_has_open_tasks: false,
-            abandon_command: None,
             abandon_after_unix_ms: None,
         };
         let report = failure.terminal_report(language);
@@ -1044,7 +1042,7 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
         assert!(report.message.contains(wait), "{}", report.message);
         assert!(report.message.contains(retry), "{}", report.message);
         assert!(
-            report.message.contains("azami team abandon-input --help"),
+            !report.message.contains("azami team abandon-input"),
             "{}",
             report.message
         );

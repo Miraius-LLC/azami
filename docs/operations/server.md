@@ -94,7 +94,7 @@ under the migration lock on a new connection or the next invocation.
 Follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately)
 to return to the previous Ledger and its original build.
 
-When startup or explicit migration reports
+When startup reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
@@ -110,13 +110,13 @@ release that wrote it. Select a separate empty destination for v0.0.3. For `ledg
 recover from a verified backup if the history has changed. SQLite performs
 normal journal recovery when opening a database.
 
-If a release requires an explicit migration, review its upgrade instructions
-and back up the ledger first. Use the same deployment configuration for
-migration and startup:
+Review the release upgrade instructions and back up the Ledger before replacing
+the Server. Startup applies supported migrations using that deployment's
+configuration before reporting readiness:
 
 ```sh
-azami server migrate --config server.toml
 azami server start --config server.toml
+azami server show --config server.toml
 ```
 
 ### Coordinator guide migrations in earlier development builds
@@ -309,7 +309,7 @@ omits input text, credentials, and pane contents.
 
 ## Configuration files
 
-Server startup and migration read `/etc/azami/config.toml`, then
+Server startup and inspection read `/etc/azami/config.toml`, then
 `azami/config.toml` under an absolute `XDG_CONFIG_HOME` or
 `$HOME/.config`. These files contribute listener settings from the
 version 1 `[server]` table. Existing unversioned server-only files
@@ -333,7 +333,7 @@ container's `PORT` still changes only the API listener port.
 
 Deployments using the v0.0.1 working-directory lookup should move
 `.azami/config.toml` to a protected location outside the repository and
-pass its path to both startup and migration. Verify readiness with the
+pass its path to startup. Verify readiness with the
 same file. See [repository policy](../configuration.md#repository-policy)
 for workflow and verification settings.
 
@@ -620,17 +620,16 @@ entry for `server` in a protected Compose override outside the checkout.
 When using an override, add its `-f` option after the base file in
 `compose_server`. Repeat the lookup before continuing.
 
-When the image is available locally and the previous server is stopped,
-follow any [explicit migration instructions](#startup-migrations) for
-that release. The migration command uses the same mounts, environment,
-and image as startup. It runs only when required by the release.
+Before stopping the previous Server, validate the deployment configuration with
+the replacement image:
 
 ```sh
-compose_server run --rm --no-deps --pull never server migrate
+compose_server run --rm --no-deps --pull never server show config
 ```
 
-Once any required migration succeeds, start the server and follow its
-log. Compose also probes readiness inside the container.
+After stopping the previous Server and verifying its backup, start the
+replacement. Startup applies supported Ledger migrations before readiness.
+Compose probes readiness inside the container.
 
 ```sh
 compose_server up -d --no-build --pull never server

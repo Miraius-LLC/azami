@@ -269,7 +269,7 @@ impl Failure {
                 false,
                 migration_command
                     .as_deref()
-                    .unwrap_or("azami server migrate --help"),
+                    .unwrap_or("azami server start --help"),
                 1,
             ),
             Self::ServerMigrationTimedOut { retry_command }

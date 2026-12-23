@@ -17,7 +17,6 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-worker-restored", &[]),
     ("cli-worker-stopping", &[]),
     ("cli-worker-keep-open", &[]),
-    ("cli-command-migrate", &[]),
     ("cli-command-help", &[]),
     ("cli-command-reports", &[]),
     ("cli-option-page-token", &[]),

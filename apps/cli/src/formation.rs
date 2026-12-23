@@ -8,17 +8,17 @@ use std::{
 };
 
 use azami_client::{
-    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation, CaCertificates,
-    CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
-    CreateAssignmentResponse, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
-    DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
-    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail,
-    EndRunRequest, InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
-    ObservationFreshness, PickerSeat, ReadInboxRequest, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
-    StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
-    TaskCreateDeliveryStatus, WorkerCreateSource, start_run_id,
+    ApplySeatingPlanRequest, AssignmentCancellation, CaCertificates, CancelAssignmentRequest,
+    Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest, CreateAssignmentResponse,
+    Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
+    DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
+    DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, EndRunRequest, InboxEntryKind,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
+    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat,
+    SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
+    SubmitReportResponse, TaskCompletionError, TaskCreateDeliveryStatus, WorkerCreateSource,
+    start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -1778,22 +1778,11 @@ impl CloseArgs {
     }
 }
 
-fn abandon_input_command(team: &str, delivery: &str, command: &str, reason: &str) -> String {
-    format!(
-        "azami team abandon-input --team={} --delivery={} --command-id={} --reason={}",
-        quote_shell_word(team),
-        quote_shell_word(delivery),
-        quote_shell_word(command),
-        quote_shell_word(reason)
-    )
-}
-
 pub fn task_completion_failure(
     error: TaskCompletionError,
     subcommand: &'static str,
     command_id: &str,
     inspect_command: String,
-    team: &str,
 ) -> Failure {
     match error {
         TaskCompletionError::UnresolvedInput {
@@ -1802,19 +1791,10 @@ pub fn task_completion_failure(
             member_has_open_tasks,
         } => {
             let closing = subcommand == "close";
-            let abandon_command = (!closing).then(|| {
-                abandon_input_command(
-                    team,
-                    &delivery_id,
-                    &new_command_id("abandon-input"),
-                    "Input outcome remains unknown after checking Team status",
-                )
-            });
             Failure::TaskInputUnresolved {
                 delivery_id,
                 inspect_command,
                 closing,
-                abandon_command,
                 abandon_after_unix_ms,
                 member_has_open_tasks,
             }
@@ -1923,7 +1903,7 @@ impl CancelArgs {
         let request = self.prepare_request();
         let id = request.command_id.clone();
         let result = client.cancel_task(request).await.map_err(|error| {
-            let failure = task_completion_failure(error, "cancel", &id, inspect.clone(), &self.run);
+            let failure = task_completion_failure(error, "cancel", &id, inspect.clone());
             if self.operator {
                 failure.for_operator()
             } else {
@@ -3186,40 +3166,6 @@ pub enum RunSubcommand {
         #[arg(long)]
         command_id: Option<String>,
     },
-    /// Record an unknown Delivery input outcome after its lease and grace period expire.
-    #[command(hide = true)]
-    AbandonInput {
-        /// Supply the immutable Team ID.
-        #[arg(
-            long = "team",
-            value_name = "TEAM-ID",
-            default_value = "",
-            hide_default_value = true
-        )]
-        run: String,
-        /// Supply the immutable Team ID as a positional argument.
-        #[arg(value_name = "TEAM-ID")]
-        team_positional: Option<String>,
-        #[arg(skip)]
-        as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
-        /// Select the Delivery by its ID or eight-character reference.
-        #[arg(long)]
-        delivery: String,
-        /// Record why the input outcome remains unknown.
-        #[arg(long, value_parser = nonblank_reason)]
-        reason: String,
-        /// Use a caller-chosen command ID.
-        #[arg(
-            long = "command-id",
-            id = "abandon_input_command_id",
-            value_name = "COMMAND_ID",
-            required = true
-        )]
-        command_id: Option<String>,
-    },
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
@@ -3341,14 +3287,6 @@ pub fn write_member_panes(
 impl RunSubcommand {
     /// Convert explicit authority mode into internal execution context.
     pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
-        if let Self::AbandonInput {
-            run,
-            team_positional,
-            ..
-        } = self
-        {
-            normalize_target(run, team_positional.take(), true)?;
-        }
         match self {
             Self::End { run: None, .. }
             | Self::Rename { run: None, .. }
@@ -3384,11 +3322,6 @@ impl RunSubcommand {
                 operator,
                 as_member,
                 ..
-            }
-            | Self::AbandonInput {
-                operator,
-                as_member,
-                ..
             } => {
                 *as_member = (!*operator).then(String::new);
             }
@@ -3408,12 +3341,6 @@ impl RunSubcommand {
                 run: run.clone().unwrap_or_default(),
                 as_member: member.clone(),
             }),
-            Self::AbandonInput { run, as_member, .. } => {
-                as_member.as_ref().map(|member| MemberArgs {
-                    run: run.clone(),
-                    as_member: member.clone(),
-                })
-            }
             Self::List(_) => None,
         }
     }
@@ -3426,9 +3353,6 @@ impl RunSubcommand {
             | Self::End { run, as_member, .. }
             | Self::Rename { run, as_member, .. } => {
                 *run = Some(actor.run.clone());
-                *as_member = Some(actor.as_member.clone());
-            }
-            Self::AbandonInput { as_member, .. } => {
                 *as_member = Some(actor.as_member.clone());
             }
             Self::List(_) => {}
@@ -3582,7 +3506,6 @@ impl RunSubcommand {
                 operator,
                 ..
             } => (run, *operator),
-            Self::AbandonInput { run, operator, .. } => (run, *operator),
             _ => return None,
         };
         (!target.starts_with("run:")).then_some((target, operator))
@@ -3717,57 +3640,6 @@ impl RunSubcommand {
                     id,
                     "cli-run-seated",
                 )
-            }
-            Self::AbandonInput {
-                run,
-                delivery,
-                reason,
-                command_id,
-                operator,
-                ..
-            } => {
-                let id = command_id.ok_or(Failure::InvalidArguments)?;
-                let inspect = status_command(&run);
-                let retry = abandon_input_command(&run, &delivery, &id, &reason);
-                let result = client
-                    .abandon_delivery_input(AbandonDeliveryInputRequest {
-                        command_id: id.clone(),
-                        run_id: run,
-                        delivery_id: delivery,
-                        reason,
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|error| {
-                        let failure = Failure::RunWrite {
-                            error,
-                            subcommand: "abandon-input",
-                            command_id: Some(id.clone()),
-                            inspect_command: Some(
-                                if error.delivery_input_abandon_after_unix_ms().is_some()
-                                    || error.code() == "delivery_input_lease_active"
-                                {
-                                    retry
-                                } else {
-                                    inspect
-                                },
-                            ),
-                        };
-                        if operator {
-                            failure.for_operator()
-                        } else {
-                            failure
-                        }
-                    })?;
-                return write_recorded_command_result(
-                    output,
-                    ("delivery_id", "cli-delivery-input-abandoned"),
-                    &result.delivery_id,
-                    &id,
-                    json,
-                    language,
-                )
-                .map(|()| None);
             }
             Self::End {
                 run, command_id, ..
@@ -4139,13 +4011,8 @@ async fn seat_run(
         .map_err(|error| match error {
             TaskCompletionError::Client(error) => failure(error, &run),
             error => {
-                let failure = task_completion_failure(
-                    error,
-                    subcommand,
-                    command_id,
-                    status_command(&run),
-                    &run,
-                );
+                let failure =
+                    task_completion_failure(error, subcommand, command_id, status_command(&run));
                 if operator {
                     failure.for_operator()
                 } else {
@@ -5367,24 +5234,6 @@ mod tests {
     }
 }
 
-/// Resolve the two spellings before credentials or any operation are requested.
-fn normalize_target(
-    positional: &mut String,
-    named: Option<String>,
-    required: bool,
-) -> Result<(), Failure> {
-    if let Some(named) = named {
-        if !positional.is_empty() && *positional != named {
-            return Err(Failure::InvalidArguments);
-        }
-        *positional = named;
-    }
-    if required && positional.trim().is_empty() {
-        return Err(Failure::InvalidArguments);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod team_status_rendering {
     use super::*;
@@ -5715,11 +5564,6 @@ mod team_status_rendering {
                 expected["result"]["latest_pending_delivery"]["guidance"].as_str()
             {
                 let guidance = guidance
-                    .replace("azami run abandon-input", "azami team abandon-input")
-                    .replace(
-                        "the Operator can record the reason",
-                        "the Team coordinator can record the reason",
-                    )
                     .replace("input lease", "input reservation")
                     .replace("azami inbox", "azami task list")
                     .replace("azami report", "azami task write");

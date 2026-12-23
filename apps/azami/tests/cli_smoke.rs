@@ -557,9 +557,9 @@ fn executable_and_server_help_are_available() {
         ),
         (
             &["server", "--help"][..],
-            &["start", "show", "--config", "migrate"][..],
+            &["start", "show", "--config"][..],
         ),
-        (&["server", "migrate", "--help"][..], &["--config"][..]),
+        (&["server", "start", "--help"][..], &["--config"][..]),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .args(args)
@@ -694,9 +694,9 @@ fn executable_localizes_root_and_nested_help_using_display_precedence() {
             ][..],
         ),
         (
-            &["--lang=ja", "server", "migrate", "--help"][..],
+            &["--lang=ja", "server", "start", "--help"][..],
             "en",
-            &["使い方:", "未適用の台帳マイグレーション", "--config"][..],
+            &["使い方:", "中央サーバーを起動", "--config"][..],
         ),
         (
             &["--lang", "en", "--help"][..],
@@ -963,32 +963,28 @@ fn executable_localizes_nested_assignment_close_help() {
 }
 
 #[test]
-fn executable_localizes_delivery_input_abandonment_help() {
-    for (language, expected, deadline) in [
-        (
-            "en",
-            "Record an unknown Delivery input outcome",
-            "input reservation and grace period expire",
-        ),
-        (
-            "ja",
-            "結果が不明な Delivery の入力",
-            "入力の予約期限と猶予期間の満了後",
-        ),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-            .args(["--lang", language, "team", "abandon-input", "--help"])
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let help = String::from_utf8(output.stdout).unwrap();
-        for item in [expected, deadline, "--team", "--delivery", "--reason"] {
-            assert!(help.contains(item), "{help}");
-        }
-        for item in ["--pane", "--session", "--lease"] {
-            assert!(!help.contains(item), "{help}");
-        }
-    }
+fn the_manual_input_settlement_command_is_rejected() {
+    let fixture = ServerConfigFixture::new("retired-input-settlement");
+    let output = fixture
+        .azami()
+        .args([
+            "--json",
+            "team",
+            "abandon-input",
+            "run:fixture",
+            "--delivery",
+            "delivery:fixture",
+            "--reason",
+            "unknown",
+            "--command-id",
+            "fixture",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failure["code"], "invalid_arguments");
 }
 
 #[test]
@@ -1224,7 +1220,7 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
 
     let output = fixture
         .azami()
-        .args(["server", "migrate"])
+        .args(["server", "start"])
         .output()
         .expect("start azami");
     assert_eq!(output.status.code(), Some(1));
@@ -1236,19 +1232,29 @@ fn invalid_display_file_preserves_help_version_and_operational_failures() {
     );
 }
 
+fn available_health_port() -> String {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string()
+}
+
 fn assert_ledger_connection_failure(url: &str, cause: &str, retry_safe: bool) {
     let fixture = ServerConfigFixture::new(cause);
     let config = "fixture's server.toml";
     fixture.write(config, "");
     let output = fixture
         .azami()
-        .args(["--json", "server", "migrate"])
+        .args(["--json", "server", "start"])
+        .env("AZAMI_HEALTH_PORT", available_health_port())
         .env("AZAMI_CONFIG", config)
         .env("AZAMI_DATABASE_URL", url)
         .output()
         .unwrap();
     let next = if retry_safe {
-        r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server migrate --config 'fixture'\''s server.toml'"#
+        r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server start --config 'fixture'\''s server.toml'"#
     } else {
         "azami server --help"
     };
@@ -1304,13 +1310,15 @@ fn sqlite_unknown_ledger_migration_reports_typed_refusal_without_writing() {
     fixture.write("private-value.db", "unrecognized content");
     let output = fixture
         .azami()
-        .args(["--json", "server", "migrate"])
+        .args(["--json", "server", "start"])
+        .env("AZAMI_HEALTH_PORT", available_health_port())
         .env("AZAMI_DATABASE_URL", "sqlite://private-value.db?mode=rwc")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let stderr = std::str::from_utf8(&output.stderr).unwrap();
-    let diagnostic: serde_json::Value = serde_json::from_str(stderr).unwrap();
+    let diagnostic: serde_json::Value =
+        serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
     assert_eq!(diagnostic["code"], "ledger_unrecognized");
     assert_eq!(diagnostic["retry_safe"], false);
     assert_eq!(
@@ -1341,7 +1349,8 @@ fn ledger_connection_guidance_names_deployment_sources_in_english_and_japanese()
             .azami()
             .env_remove("AZAMI_DATABASE_URL")
             .args(args)
-            .args(["server", "migrate", "--config", "deployment.toml"])
+            .args(["server", "start", "--config", "deployment.toml"])
+            .env("AZAMI_HEALTH_PORT", available_health_port())
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
@@ -1926,60 +1935,25 @@ fn readiness_with_invalid_port_is_a_configuration_failure() {
 }
 
 #[test]
-fn reference_container_rejects_sqlite_on_startup_and_migration() {
-    // Occupy the health port so startup exits even if it stops rejecting SQLite.
+fn reference_container_rejects_sqlite_on_startup() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let health_port = listener.local_addr().unwrap().port().to_string();
-    let azami = || {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
-        command
-            .env_remove("PORT")
-            .env("AZAMI_HEALTH_PORT", &health_port)
-            .env("AZAMI_DATABASE_URL", "sqlite://:memory:");
-        command
-    };
-
-    for args in [
-        &["server", "start", "--bind-address", "127.0.0.1"][..],
-        &["server", "migrate"][..],
-    ] {
-        let output = azami()
-            .args(args)
-            .env("AZAMI_REQUIRE_POSTGRES", "1")
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1), "{args:?}");
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            stdout.contains("Configure a PostgreSQL database URL"),
-            "{stdout}"
-        );
-    }
-
-    let output = azami()
-        .args(["server", "migrate"])
-        .env_remove("AZAMI_REQUIRE_POSTGRES")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
-
-#[test]
-fn json_success_is_reported_after_server_logs() {
-    let fixture = ServerConfigFixture::new("json-migration");
+    let fixture = ServerConfigFixture::new("postgres-required");
     let output = fixture
         .azami()
-        .args(["--lang", "ja", "--json", "server", "migrate"])
+        .args(["server", "start", "--bind-address", "127.0.0.1"])
+        .env(
+            "AZAMI_HEALTH_PORT",
+            listener.local_addr().unwrap().port().to_string(),
+        )
+        .env("AZAMI_DATABASE_URL", "sqlite://:memory:")
+        .env("AZAMI_REQUIRE_POSTGRES", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
-        stdout.contains("Ledger migrations are complete"),
-        "{stdout}"
+        String::from_utf8_lossy(&output.stdout).contains("Configure a PostgreSQL database URL"),
+        "{output:?}"
     );
-    assert_eq!(stdout.lines().last(), Some(r#"{"result":null}"#));
 }
 
 #[cfg(target_os = "linux")]
@@ -1992,7 +1966,7 @@ fn json_success_write_failure_reports_an_english_diagnostic() {
         .expect("open the Linux out-of-space device");
     let output = fixture
         .azami()
-        .args(["--lang", "ja", "--json", "server", "migrate"])
+        .args(["--lang", "ja", "--json", "server", "show", "config"])
         .stdout(sink)
         .output()
         .expect("start azami");
@@ -2010,17 +1984,20 @@ fn json_success_write_failure_reports_an_english_diagnostic() {
 }
 
 #[test]
-fn migration_and_readiness_cannot_be_requested_together() {
-    let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["--lang", "en", "server", "show", "migrate"])
-        .env("PORT", "0")
-        .output()
-        .expect("azami should start");
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty());
-    assert_failure(&output.stderr, "invalid_arguments", false, "azami --help");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("azami server show --help"), "{stderr}");
+fn retired_migration_rejects_before_reading_server_settings() {
+    let fixture = ServerConfigFixture::new("retired-migration");
+    for args in [&["migrate"][..], &["show", "migrate"][..]] {
+        let output = fixture
+            .azami()
+            .args(["--json", "server", "--config", "missing.toml"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(failure["code"], "invalid_arguments");
+    }
 }
 
 #[test]
@@ -2158,7 +2135,7 @@ fn server_config_preflight_checks_staged_files_without_starting_the_server() {
 }
 
 #[test]
-fn server_migration_loads_only_explicit_deployment_files() {
+fn server_config_check_loads_only_explicit_deployment_files() {
     let fixture = ServerConfigFixture::new("explicit");
     for relative in [".azami/config.toml", ".azami.toml"] {
         fixture.write(relative, "private-value = [");
@@ -2167,14 +2144,14 @@ fn server_migration_loads_only_explicit_deployment_files() {
 
     let output = fixture
         .azami()
-        .args(["server", "migrate"])
+        .args(["server", "show", "config"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
 
     let output = fixture
         .azami()
-        .args(["server", "migrate"])
+        .args(["server", "show", "config"])
         .env("AZAMI_CONFIG", ".azami/config.toml")
         .output()
         .unwrap();
@@ -2189,7 +2166,7 @@ fn server_migration_loads_only_explicit_deployment_files() {
 
     let output = fixture
         .azami()
-        .args(["server", "migrate", "--config", "deployment.toml"])
+        .args(["server", "show", "config", "--config", "deployment.toml"])
         .env("AZAMI_CONFIG", ".azami/config.toml")
         .output()
         .unwrap();
@@ -2197,7 +2174,7 @@ fn server_migration_loads_only_explicit_deployment_files() {
 
     let output = fixture
         .azami()
-        .args(["server", "migrate", "--config", "missing.toml"])
+        .args(["server", "show", "config", "--config", "missing.toml"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
@@ -3715,10 +3692,6 @@ mod worker_connection {
                 .kill_on_drop(true);
             process
         };
-        let migrated = server_command("migrate").output().await.unwrap();
-        assert!(migrated.status.success(), "{migrated:?}");
-        assert!(database.is_file(), "{database:?}");
-
         let start = |listen: String, health_port: String| async move {
             let mut child = server_command("start")
                 .env("AZAMI_LISTEN", &listen)
@@ -5616,26 +5589,6 @@ mod worker_connection {
                 "unused-name",
                 "--command-id",
                 "uncommitted-rename",
-            ],
-            &[
-                "team",
-                "rename",
-                "fixture-team",
-                "--name",
-                "unused-name",
-                "--command-id",
-                "uncommitted-rename",
-            ],
-            &[
-                "team",
-                "abandon-input",
-                "fixture-team",
-                "--delivery",
-                "delivery:unused",
-                "--reason",
-                "fixture",
-                "--command-id",
-                "abandon-name",
             ],
         ] {
             let rejected = invoke(args).await.unwrap();
@@ -10313,7 +10266,7 @@ mod worker_connection {
             "5 minutes by default",
             "Check Receipts for this Delivery",
             "Do not resend based on silence",
-            "azami team abandon-input",
+            "the Server records it",
             "input reservation and grace period",
             "check whether it has already started in the target pane",
             "azami task list",
@@ -10326,7 +10279,7 @@ mod worker_connection {
             "既定は5分",
             "この Delivery の Receipt",
             "再送しない",
-            "azami team abandon-input",
+            "Server が結果を不明として記録",
             "入力の予約期限と猶予期間",
             "対象のペインですでに作業が始まっていないか確認",
             "azami task list",
@@ -10393,13 +10346,7 @@ mod worker_connection {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
-            for expected in [
-                delivery,
-                wait,
-                retry,
-                "azami team abandon-input --help",
-                "azami team show",
-            ] {
+            for expected in [delivery, wait, retry, "azami team show"] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
             }
             assert!(
@@ -10440,22 +10387,17 @@ mod worker_connection {
                     .is_some_and(|seconds| seconds <= 7)
             );
             let commands = report["next_commands"].as_array().unwrap();
-            assert_eq!(commands.len(), 2, "{report}");
+            assert_eq!(commands.len(), 1, "{report}");
             assert!(commands[0].as_str().unwrap().starts_with("azami team show"));
-            let abandon = commands[1].as_str().unwrap();
-            assert!(abandon.starts_with("azami team abandon-input"), "{report}");
-            assert!(
-                abandon.contains(delivery) && abandon.contains(run),
+            assert_eq!(
+                commands[0].as_str().unwrap().ends_with(" --operator"),
+                operator,
                 "{report}"
             );
-            assert_eq!(abandon.ends_with(" --operator"), operator, "{report}");
         }
         for (output, wait) in [
-            (
-                cancel_en.unwrap(),
-                "before running the abandon-input command",
-            ),
-            (delete_ja.unwrap(), "下の abandon-input コマンドを実行"),
+            (cancel_en.unwrap(), "Server records an unknown outcome"),
+            (delete_ja.unwrap(), "Server が結果を不明として記録"),
         ] {
             assert_eq!(output.status.code(), Some(5), "{output:?}");
             let diagnostic = String::from_utf8(output.stderr).unwrap();
@@ -10465,130 +10407,55 @@ mod worker_connection {
             );
         }
 
-        let abandon = [
-            "team",
-            "abandon-input",
-            "--team",
-            run,
-            "--delivery",
-            reference,
-            "--reason",
-            "The Worker could not confirm the input",
-            "--command-id",
-            "abandon-fixture",
-        ];
-        let operator_abandon: Vec<_> = abandon.iter().copied().chain(["--operator"]).collect();
-        let (early, early_en, early_ja) = tokio::join!(
-            invoke("lead-pane", &operator_abandon, None),
-            invoke_with_format("lead-pane", &["--lang", "en"], &abandon, None),
-            invoke_with_format("lead-pane", &["--lang", "ja"], &abandon, None),
-        );
-        let early = early.unwrap();
-        assert_eq!(early.status.code(), Some(5), "{early:?}");
-        assert!(early.stdout.is_empty(), "{early:?}");
-        let diagnostic = String::from_utf8(early.stderr).unwrap();
-        let report: serde_json::Value = serde_json::from_str(&diagnostic).unwrap();
-        assert_eq!(report["code"], "delivery_input_lease_active");
-        assert_eq!(report["retry_safe"], true);
-        let commands = report["next_commands"].as_array().unwrap();
-        assert_eq!(commands.len(), 1, "{report}");
-        let retry = commands[0].as_str().unwrap();
-        assert!(
-            retry.starts_with("azami team abandon-input --team='run:member-cli'"),
-            "{report}"
-        );
-        assert!(
-            retry.contains(reference) && retry.contains("--command-id='abandon-fixture'"),
-            "{report}"
-        );
-        assert!(
-            retry.contains("--reason='The Worker could not confirm the input'")
-                && retry.ends_with(" --operator"),
-            "{report}"
-        );
-        assert!(
-            report["retry_after_seconds"]
-                .as_u64()
-                .is_some_and(|seconds| (1..=7).contains(&seconds))
-        );
-        assert!(report["message"].as_str().unwrap().contains("first check"));
-        let deadline = report["abandon_after_unix_ms"].as_u64().unwrap();
-        for (output, prefix, suffix) in [
-            (
-                early_en,
-                "Wait about ",
-                " s, then run the same command again.",
-            ),
-            (
-                early_ja,
-                "あと約 ",
-                " 秒待って、同じコマンドを再実行してください。",
-            ),
-        ] {
-            let output = output.unwrap();
-            assert_eq!(output.status.code(), Some(5), "{output:?}");
-            let terminal = String::from_utf8(output.stderr).unwrap();
-            assert!(
-                terminal.contains("next: azami team abandon-input --team='run:member-cli'"),
-                "{terminal}"
-            );
-            let seconds = terminal
-                .lines()
-                .filter_map(|line| line.split_once(prefix).map(|(_, rest)| rest))
-                .find_map(|line| line.strip_suffix(suffix))
-                .unwrap_or_else(|| panic!("{terminal}"))
-                .parse::<u64>()
-                .unwrap();
-            assert!((1..=7).contains(&seconds), "{terminal}");
-        }
-
-        let now = std::time::SystemTime::now();
-        let available = std::time::UNIX_EPOCH + Duration::from_millis(deadline);
-        let remaining = available.duration_since(now).unwrap_or_default();
-        assert!(remaining <= Duration::from_millis(6_001), "{diagnostic}");
-        tokio::time::sleep(remaining).await;
-
         let before = source_history().await;
-        let mut wrong_team = abandon;
-        wrong_team[3] = "run:another-team";
-        let (wrong_member, wrong_team) = tokio::join!(
-            invoke_seated("review-pane", &abandon),
-            invoke_seated("lead-pane", &wrong_team),
-        );
-        let wrong_member = wrong_member.unwrap();
-        let wrong_team = wrong_team.unwrap();
-        assert_eq!(wrong_member.status.code(), Some(6), "{wrong_member:?}");
-        assert!(!wrong_team.status.success(), "{wrong_team:?}");
-        assert_eq!(source_history().await, before);
-
-        let abandoned = invoke_seated("lead-pane", &abandon).await.unwrap();
-        assert!(abandoned.status.success(), "{abandoned:?}");
-        let outcome = String::from_utf8_lossy(&abandoned.stdout);
-        assert!(
-            outcome.contains(r#""delivery_id":"delivery:assign-input-fixture""#),
-            "{outcome}"
-        );
-        let mut full_reference = abandon;
-        full_reference[5] = delivery;
-        let replay = invoke_seated("lead-pane", &full_reference).await.unwrap();
-        assert!(replay.status.success(), "{replay:?}");
-        assert_eq!(replay.stdout, abandoned.stdout);
-        let mut another_command = abandon;
-        another_command[9] = "abandon-already-resolved";
-        let resolved = invoke_seated("lead-pane", &another_command).await.unwrap();
-        assert_eq!(resolved.status.code(), Some(5), "{resolved:?}");
+        let deadline = serde_json::from_slice::<serde_json::Value>(
+            &invoke("lead-pane", &cancel_args, None)
+                .await
+                .unwrap()
+                .stderr,
+        )
+        .unwrap()["abandon_after_unix_ms"]
+            .as_u64()
+            .unwrap();
+        let until_expiry = (std::time::UNIX_EPOCH + Duration::from_millis(deadline))
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default();
+        assert!(until_expiry <= Duration::from_millis(6_001));
+        tokio::time::sleep(until_expiry).await;
+        let (_, candidates) = source_ledger.scan_delivery_input_expiries(0).await.unwrap();
+        let expiry = candidates
+            .iter()
+            .find(|candidate| candidate.delivery().0 == delivery)
+            .unwrap();
+        // The Server tests exercise the maintenance tick's in-memory lease check.
+        let _ = source_ledger
+            .expire_delivery_input(expiry, |_, _, _| Ok(()))
+            .await
+            .unwrap();
+        let _ = source_ledger
+            .expire_delivery_input(expiry, |_, _, _| Ok(()))
+            .await
+            .unwrap();
         let after = source_history().await;
-        let [event] = &after[before.len()..] else {
-            panic!("expected exactly one event after abandoning and replaying");
+        let settled = after[before.len()..]
+            .iter()
+            .filter(|record| {
+                matches!(&record.entry.event.transition,
+                azami_formation::RunTransition::AbandonDeliveryInput { delivery: settled, .. }
+                    if settled.0 == delivery)
+            })
+            .collect::<Vec<_>>();
+        let [event] = settled.as_slice() else {
+            panic!("expected one automatic input settlement");
         };
-        assert_eq!(event.entry.command_id.as_deref(), Some("abandon-fixture"));
-        assert_eq!(event.entry.actor.member.as_ref().unwrap().0, "leader");
+        assert!(event.entry.command_id.is_none());
+        assert!(event.entry.actor.member.is_none());
         let status = operator_status().await;
         for field in [
             r#""abandoned_deliveries":1"#,
             r#""latest_pending_delivery":null"#,
-            r#""reason_code":"coordinator_reported_unknown_outcome""#,
-            r#""detail":"The Worker could not confirm the input""#,
+            r#""reason_code":"unspecified""#,
+            r#""detail":"Could not confirm input in the original conversation.""#,
         ] {
             assert!(status.contains(field), "{status}");
         }
@@ -10597,10 +10464,7 @@ mod worker_connection {
         let inbox = String::from_utf8(inbox.stdout).unwrap();
         assert!(inbox.contains(r#""delivery_abandonment":{"#), "{inbox}");
         assert!(!inbox.contains(r#""guidance""#), "{inbox}");
-        assert!(
-            inbox.contains(r#""reason_code":"coordinator_reported_unknown_outcome""#),
-            "{inbox}"
-        );
+        assert!(inbox.contains(r#""reason_code":"unspecified""#), "{inbox}");
         let inbox_ja = invoke_with_format("lead-pane", &["--lang", "ja"], &coordinator_inbox, None)
             .await
             .unwrap();
@@ -10608,7 +10472,7 @@ mod worker_connection {
         let inbox_ja = String::from_utf8(inbox_ja.stdout).unwrap();
         assert!(inbox_ja.contains("放棄"), "{inbox_ja}");
         assert!(
-            inbox_ja.contains("The Worker could not confirm the input"),
+            inbox_ja.contains("Could not confirm input in the original conversation."),
             "{inbox_ja}"
         );
         let assignee_status = invoke("review-pane", &["team", "show", run], None)
@@ -10621,7 +10485,7 @@ mod worker_connection {
             "{assignee_status}"
         );
         assert!(
-            !assignee_status.contains("The Worker could not confirm the input"),
+            !assignee_status.contains("Could not confirm input in the original conversation."),
             "{assignee_status}"
         );
 
@@ -13708,14 +13572,6 @@ async fn irreversible_team_names_dispatch_inspection_only() {
     for args in [
         &["close", "reused"][..],
         &["rename", "reused", "--name", "proposed"],
-        &[
-            "abandon-input",
-            "reused",
-            "--delivery",
-            "delivery:1",
-            "--reason",
-            "test",
-        ],
     ] {
         let mut command = fixture.azami();
         command.args(["--json", "team"]).args(args).args([
@@ -13744,7 +13600,7 @@ async fn irreversible_team_names_dispatch_inspection_only() {
             "/azami.v1.HandshakeService/Handshake",
             "/azami.v1.FormationService/ReadRunStatus"
         ]
-        .repeat(3)
+        .repeat(2)
     );
     peer.abort();
 }

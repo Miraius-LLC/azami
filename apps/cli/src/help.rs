@@ -89,9 +89,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
     };
     let required_group: Option<(&str, &[&str])> = match (parent, name.as_str()) {
         (Some("member"), "move") => Some(("required_member_batch", &["entries", "moves"])),
-        (Some("team"), "abandon-input") => {
-            Some(("required_team_target", &["team_positional", "run"]))
-        }
         _ => None,
     };
     if let Some((group, arguments)) = required_group {
@@ -360,7 +357,6 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
                 text.push('\n');
             }
         }
-        text.push_str("azami team abandon-input --help\n");
         return text;
     }
     if let Some(child) = topic.and_then(|name| root.find_subcommand_mut(name)) {

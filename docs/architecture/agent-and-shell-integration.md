@@ -256,11 +256,9 @@ for that Delivery. A socket write leaves the handoff outcome unknown
 until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
-the current coordinator can record the reason with `azami team abandon-input` from their verified seat.
-Use the original Team and Delivery IDs, and a reason that describes the
-missing evidence. If a Result is already recorded, the coordinator can
-then close that same Task. Abandonment preserves the Result and records
-the unknown input outcome without creating a Receipt.
+the Server records the unknown outcome on its maintenance pass and notifies
+the original sender. This preserves any Result and leaves the Task open.
+Check Team status to see whether the input was settled before closing the Task.
 
 For a hook that ran, look for `hook_receipt_intake_failed` in the Worker
 diagnostics. The stage distinguishes reading the report, verifying the

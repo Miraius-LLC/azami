@@ -712,23 +712,6 @@ async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
     .map_err(io::Error::other)
 }
 
-/// Apply pending ledger migrations without starting either listener.
-pub async fn migrate(mut config: Config) -> io::Result<()> {
-    config.reject_configuration_issues()?;
-    let remote = !config.require_postgres
-        && config.database_url.is_none()
-        && config
-            .api_addresses()
-            .await?
-            .iter()
-            .any(|address| !address.ip().is_loopback());
-    let database_url = database_url(&mut config, remote)?;
-    Storage::open_ledger(database_url.expose_secret(), MigrationMode::Explicit)
-        .await
-        .map(|_| ())
-        .map_err(io::Error::other)
-}
-
 /// Validate the startup configuration without binding or opening the Ledger.
 pub async fn check_config(mut config: Config) -> io::Result<()> {
     let (addresses, _) = startup_configuration(&mut config).await?;
