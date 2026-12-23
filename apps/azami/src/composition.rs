@@ -42,7 +42,7 @@ pub(super) fn hook_target() -> Option<String> {
 }
 
 #[cfg(all(unix, feature = "bundled-herdr"))]
-fn active_terminal_endpoint() -> Option<std::path::PathBuf> {
+pub(super) fn active_terminal_endpoint() -> Option<std::path::PathBuf> {
     use azami_worker::hook_receipts::{active_provider_socket, socket_path};
 
     active_provider_socket(&socket_path().ok()?).ok().flatten()

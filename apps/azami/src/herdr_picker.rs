@@ -1303,7 +1303,7 @@ impl PaneLoad {
         let Ok(settings) = configuration.resolve() else {
             return Some("herdr-picker-create-connect");
         };
-        let Ok(host) = picker_host(&settings) else {
+        let Ok(host) = picker_host() else {
             return Some("herdr-picker-create-connect");
         };
         let snapshot = match origin
@@ -1461,24 +1461,13 @@ impl PaneLoad {
     }
 }
 
-fn picker_host(
-    settings: &azami_config::ResolvedSettings<'_>,
-) -> Result<azami_plugin_herdr::HerdrWorkerHost, &'static str> {
+fn picker_host() -> Result<azami_plugin_herdr::HerdrWorkerHost, &'static str> {
     use azami_plugin_herdr::HerdrWorkerProvider;
-    use azami_worker::hook_receipts::{active_provider_socket, socket_path};
 
     let failed = "herdr-picker-create-connect";
-    let active = socket_path()
-        .and_then(|path| active_provider_socket(&path))
-        .map_err(|_| failed)?;
-    let socket = active.as_deref().or_else(|| {
-        settings
-            .worker_provider_socket
-            .as_ref()
-            .map(|socket| socket.value.as_path())
-    });
-    HerdrWorkerProvider::default()
-        .host(socket)
+    let socket = super::composition::active_terminal_endpoint().ok_or(failed)?;
+    HerdrWorkerProvider::new(socket)
+        .host(None)
         .map(crate::configure_herdr_host)
         .map_err(|_| failed)
 }
@@ -1489,14 +1478,8 @@ async fn recheck_local_seats<'a>(
     selected: impl Iterator<Item = &'a Binding>,
     changed: &'static str,
 ) -> Result<(), &'static str> {
-    let source = source.ok_or("herdr-picker-create-window")?;
-    let configuration = crate::MemberConfiguration::for_pane(azami_plugin::TargetId(source.into()))
-        .map_err(|_| "herdr-picker-create-connect")?;
-    let host = picker_host(
-        &configuration
-            .resolve()
-            .map_err(|_| "herdr-picker-create-connect")?,
-    )?;
+    source.ok_or("herdr-picker-create-window")?;
+    let host = picker_host()?;
     let seats = selected
         .filter(|binding| binding.node == node)
         .map(Binding::selected)

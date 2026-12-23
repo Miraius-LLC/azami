@@ -62,6 +62,7 @@ fn resize(terminal: &File, width: u16, height: u16) {
 struct Popup {
     child: Child,
     terminal: File,
+    _receipt: Option<azami_worker::hook_receipts::Listener>,
 }
 
 impl Popup {
@@ -112,6 +113,16 @@ impl Popup {
             None,
         )
         .unwrap();
+        let runtime = opening.parent().unwrap();
+        let receipt_socket =
+            azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();
+        let receipt = (!azami_worker::hook_receipts::worker_running(&receipt_socket).unwrap())
+            .then(|| {
+                let listener =
+                    azami_worker::hook_receipts::Listener::bind(&receipt_socket).unwrap();
+                listener.publish_provider_socket(socket).unwrap();
+                listener
+            });
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
@@ -152,6 +163,7 @@ impl Popup {
         Self {
             child,
             terminal: master.into(),
+            _receipt: receipt,
         }
     }
 
@@ -1166,6 +1178,7 @@ pub(super) async fn exercise_read_guards(
     })
     .await
     .expect("disconnect closes the Picker without a key press");
+    drop(wrong);
 
     let runtime = foreign.parent().unwrap();
     let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();
