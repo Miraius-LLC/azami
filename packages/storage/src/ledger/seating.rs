@@ -63,6 +63,8 @@ pub type SeatingCommitCheck<'a> = std::pin::Pin<
 
 /// Initial binding validation and an optional final check for owned targets.
 pub struct SeatingAdmission<'a> {
+    /// The prepared source to revalidate inside the same writer.
+    pub member: Option<super::MemberWriteAdmission<'a>>,
     pub binding_is_current: Box<dyn FnMut(&SeatBinding) -> bool + Send + 'a>,
     pub confirm_commit: Option<SeatingCommitCheck<'a>>,
 }
@@ -71,6 +73,7 @@ impl<'a> SeatingAdmission<'a> {
     /// Use the ordinary binding check for a seating command with no owned targets.
     pub fn new(check: impl FnMut(&SeatBinding) -> bool + Send + 'a) -> Self {
         Self {
+            member: None,
             binding_is_current: Box::new(check),
             confirm_commit: None,
         }

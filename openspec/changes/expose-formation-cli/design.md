@@ -177,3 +177,14 @@ shown in the terminal and JSON. See the
 - Use the [Formation CLI measurement plan](../measure-formation-workflow/tasks.md#4-measure-formation-cli-operations)
   to isolate startup, shared client calls, and Ledger operations from
   human selection and asynchronous Delivery.
+
+### Seated Member changes
+
+A seated coordinator prepares Member add, move, and delete on the shared
+Formation connection. Prepare returns the verified Team and the picker
+snapshot. The CLI resolves labels against that snapshot and submits the plan
+with its revision on the same connection. Execute checks the original
+placement and current observation under the Ledger writer, then applies the
+existing seating, destination admission, and delivery checks. An explicit
+Command ID can still look up the recorded result before resolving labels.
+Operator picker operations keep their existing authority.

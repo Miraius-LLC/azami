@@ -85,7 +85,10 @@ impl WorkerTransport {
         // can also prove a process-owned launch inside a terminal host.
         scope.cli_owned = request.owned_actor.as_option().is_none()
             && (request.pane_id.starts_with("tty:")
-                || matches!(scope.route, Route::MessageWrite | Route::MessageRead))
+                || matches!(
+                    scope.route,
+                    Route::MessageWrite | Route::MessageRead | Route::MemberSeating
+                ))
             && ExternalSession::classify(&request.session_id).is_owned_codex()
             && !request.owned_generation.is_empty()
             && !request.operator_message;
@@ -279,6 +282,7 @@ impl WorkerTransport {
                 .await
                 .map_err(message_error)?;
         }
+        let seating = std::sync::Mutex::new(HashMap::new());
         let replay = scope
             .reconcile_only
             .then(|| scope.command_id.clone())
@@ -335,14 +339,37 @@ impl WorkerTransport {
             if let Err(error) = resolve_entry_targets(&mut scope, &mut placements) {
                 return Ok(Err(error));
             }
-            Ok(self.prepare_observed_scope(
+            let view = if scope.route == Route::MemberSeating {
+                let [placement] = placements.as_slice() else {
+                    return Ok(Err(EntryError::InvalidScope.rpc_error()));
+                };
+                let Some(seating) = seating
+                    .lock()
+                    .expect("picker seating")
+                    .remove(&placement.seat.run)
+                else {
+                    return Ok(Err(EntryError::InvalidScope.rpc_error()));
+                };
+                Some(azami_protocol::azami::v1::ReadPickerViewResponse {
+                    seating: Some(seating).into(),
+                    panes: self.connections.picker_observations(),
+                    ..Default::default()
+                })
+            } else {
+                None
+            };
+            let response = self.prepare_observed_scope(
                 scope,
                 placements,
                 origin,
                 digest,
                 &binding,
                 observation,
-            ))
+            );
+            Ok(response.map(|mut response| {
+                response.body.seating_view = view.into();
+                response
+            }))
         };
         let reconcile = async |scope: RequestedEntry, command: &str| {
             let recipient = scope
@@ -403,7 +430,8 @@ impl WorkerTransport {
                 .await
         };
         let route = scope.route;
-        let result = match replay {
+        let scope_payload_digest = scope.payload_digest;
+        let mut result = match replay {
             Some(command) => reconcile(scope, &command).await,
             None => {
                 let distinguish_unseated = matches!(
@@ -444,6 +472,11 @@ impl WorkerTransport {
                                     &binding,
                                     short_targets,
                                 );
+                                if authorized && scope.route == Route::MemberSeating {
+                                    seating.lock().expect("picker seating")
+                                        .entry(run.id().clone())
+                                        .or_insert_with(|| crate::run_commands::picker_seating(run));
+                                }
                                 if authorized && rebind_target_unseated(&scope, run) {
                                     unseated_rebind_target.store(true, Ordering::Relaxed);
                                 }
@@ -479,6 +512,60 @@ impl WorkerTransport {
             }
         }
         .map_err(preparation_storage_error)?;
+        if let (Ok(response), Some(intent)) = (&mut result, request.seating_lookup) {
+            if Intent::MemberSeating(&intent).payload_digest() != scope_payload_digest {
+                return Err(EntryError::Rejected.rpc_error());
+            }
+            let token = response
+                .headers
+                .get(FORMATION_PREPARATION_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| EntryError::Rejected.rpc_error())?;
+            let pending = self
+                .formation_preparations
+                .lock()
+                .expect("Formation preparation mutex")
+                .inspect(token, Instant::now())
+                .ok_or_else(|| EntryError::Rejected.rpc_error())?;
+            let [placement] = pending.placements.as_slice() else {
+                return Err(EntryError::InvalidScope.rpc_error());
+            };
+            let mut actor = prepared_principal(&pending, placement);
+            if let RunPrincipal::Member {
+                placement_event, ..
+            } = &mut actor
+            {
+                *placement_event = Some(placement.event_id.clone());
+            }
+            let intent = crate::run_commands::canonical_member_seating_intent(
+                &intent,
+                &placement.seat.run,
+                &placement.seat.member,
+            )?;
+            let command = pending
+                .request
+                .command_id
+                .as_deref()
+                .ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
+            if let Some(committed) = crate::run_commands::read_committed_seating(
+                &self.lifecycle,
+                &actor,
+                &placement.seat.run,
+                command,
+                &intent,
+                || self.confirm_entry_live(&pending),
+            )
+            .await?
+            {
+                response.body.seating_view =
+                    Some(azami_protocol::azami::v1::ReadPickerViewResponse {
+                        seating: Some(committed).into(),
+                        committed_seating_run_id: Some(placement.seat.run.0.clone()),
+                        ..Default::default()
+                    })
+                    .into();
+            }
+        }
         if let Err(error) = &result
             && let Some(
                 reason @ ("member_pane_unseated"

@@ -176,6 +176,7 @@ struct MessagePreparation<'a> {
 struct EntryPreparation<'a> {
     pane: Option<TargetId>,
     message: Option<MessagePreparation<'a>>,
+    seating_lookup: Option<Vec<u8>>,
 }
 
 #[cfg(feature = "bundled-herdr")]
@@ -198,6 +199,7 @@ pub(super) async fn close_from_picker(
         EntryPreparation {
             pane: Some(origin.pane.clone()),
             message: None,
+            ..Default::default()
         },
     )
     .await?
@@ -236,7 +238,11 @@ async fn prepare_entry(
 ) -> Result<Option<PreparedFormationEntry>, Failure> {
     use azami_client::formation_entry::Targets;
 
-    let EntryPreparation { pane, message } = entry;
+    let EntryPreparation {
+        pane,
+        message,
+        seating_lookup,
+    } = entry;
     let configuration = match pane {
         Some(pane) => MemberConfiguration::for_pane(pane)?,
         None => MemberConfiguration::capture().await?,
@@ -279,6 +285,7 @@ async fn prepare_entry(
                 command_id: command_id.unwrap_or_default().to_owned(),
                 payload_digest: intent.payload_digest().to_vec(),
                 reconcile_only,
+                seating_lookup,
                 message_write: message
                     .as_ref()
                     .map(|message| message.request.clone())
@@ -968,6 +975,35 @@ pub(super) async fn dispatch_team_mutation(
     };
     if action.unconfirmed_target().is_some() {
         return Ok(false);
+    }
+    if let Some(seating) = action.member_seating(&selector)? {
+        let prepared = prepare_entry(
+            &selector,
+            Intent::MemberSeating(&seating.intent),
+            Some(&seating.command_id),
+            false,
+            binding,
+            deadline().await?,
+            EntryPreparation {
+                seating_lookup: seating.lookup.then(|| seating.intent.clone()),
+                ..Default::default()
+            },
+        )
+        .await?
+        .ok_or_else(incompatible)?;
+        let selected = actor(&prepared)?;
+        if !selector.as_member.is_empty() && selector.as_member != selected.as_member {
+            return Err(Failure::MemberSelection(
+                azami_cli::member_selection::SelectionError::NoMatch,
+            ));
+        }
+        let mut output = Vec::new();
+        seating
+            .execute(selected.clone(), prepared, &mut output, json, language)
+            .await
+            .map_err(|error| error.for_member(&selected))?;
+        publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)?;
+        return Ok(true);
     }
     let (intent, id, request) = match action {
         RunSubcommand::Rename {
