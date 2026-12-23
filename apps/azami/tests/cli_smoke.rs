@@ -8256,6 +8256,100 @@ mod worker_connection {
         };
         if addition == Addition::ReconcileCreate {
             verify_create_reconciliation().await;
+            let ledger = azami_storage::Storage::connect(&fixture.database_url)
+                .await
+                .unwrap();
+            let team = azami_formation::RunId(run.into());
+            let history = async || ledger.read_run_events(&team).await.unwrap();
+            let mut offers = worker.subscribe_deliveries().await.unwrap();
+            let create = |summary, acceptance| {
+                [
+                    "task",
+                    "create",
+                    "reviewer",
+                    "--summary",
+                    summary,
+                    "--acceptance",
+                    acceptance,
+                    "--command-id",
+                    "reused-task",
+                ]
+            };
+            let original = create("Read the original fixture", "Return the original result");
+            let changed = create("Read a different fixture", "Return a different result");
+            let created = invoke("lead-pane", &original, None).await.unwrap();
+            assert!(created.status.success(), "{created:?}");
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    let offer = offers.receive().await.unwrap().unwrap();
+                    if offer.delivery_id == "delivery:reused-task" {
+                        assert_eq!(offer.assignment_id, "task:reused-task");
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("the original Task reaches the recipient's subscription");
+
+            for closed in [false, true] {
+                if closed {
+                    let report = invoke(
+                        "review-pane",
+                        &[
+                            "task",
+                            "write",
+                            "task:reused-task",
+                            "--team",
+                            run,
+                            "--kind",
+                            "result",
+                        ],
+                        Some("The original result"),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(report.status.success(), "{report:?}");
+                    let close = invoke(
+                        "lead-pane",
+                        &["task", "close", "task:reused-task", "--team", run],
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                    assert!(close.status.success(), "{close:?}");
+                }
+                let before = history().await;
+                let conflict = invoke("lead-pane", &changed, None).await.unwrap();
+                assert_eq!(
+                    conflict.status.code(),
+                    Some(5),
+                    "closed={closed}: {conflict:?}"
+                );
+                assert!(conflict.stdout.is_empty(), "{conflict:?}");
+                let error: serde_json::Value = serde_json::from_slice(&conflict.stderr).unwrap();
+                assert_eq!(error["code"], "ledger_command_conflict", "{error}");
+                assert_eq!(error["retry_safe"], false, "{error}");
+                assert!(error["next_commands"][0].is_string(), "{error}");
+                assert_eq!(history().await, before, "closed={closed}");
+                let unexpected_offer = timeout(Duration::from_millis(100), async {
+                    loop {
+                        let offer = offers.receive().await.unwrap().unwrap();
+                        if offer.delivery_id == "delivery:reused-task" {
+                            break offer;
+                        }
+                    }
+                })
+                .await;
+                assert!(
+                    unexpected_offer.is_err(),
+                    "closed={closed}: {unexpected_offer:?}"
+                );
+                eprintln!("closed={closed}, conflict={error}, ledger unchanged, no Task offer");
+                let retry = invoke("lead-pane", &original, None).await.unwrap();
+                assert!(retry.status.success(), "closed={closed}: {retry:?}");
+                let result: serde_json::Value = serde_json::from_slice(&retry.stdout).unwrap();
+                assert_eq!(result["result"]["task_id"], "task:reused-task");
+            }
             heartbeat.finish().await;
             server.abort();
             assert!(server.await.unwrap_err().is_cancelled());
