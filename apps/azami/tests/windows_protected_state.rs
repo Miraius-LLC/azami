@@ -305,6 +305,17 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
     let path = directory.join(filename.file_name().unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), pem);
 
+    // A login task must find the saved origin again after sign-in. A working
+    // credential for an origin supplied only by this shell cannot substitute.
+    let mut install = command(root, &origin);
+    install
+        .args(["worker", "install", "--executable"])
+        .arg(root.join("missing-azami.exe"));
+    let (exit, report) = diagnostic(install).await;
+    assert_eq!(exit, Some(12), "{report}");
+    assert_eq!(report["code"], "client_authentication_failed");
+    assert!(!directory.with_file_name("service").exists());
+
     let start = || {
         let mut cmd = command(root, &origin);
         cmd.args(["worker", "start"]);

@@ -120,8 +120,8 @@ protected-state implementation return `local_protected_state_unsupported`
 
 Run the [PostgreSQL 19 checks](#continuous-integration) on Linux or macOS.
 Native seat IPC, PTY, POSIX permissions, and service management keep their
-supported-platform fixtures. Release distribution and managed Worker
-operation remain supported on Linux and macOS.
+supported-platform fixtures. Windows Worker login startup also requires an
+interactive sign-out and sign-in acceptance check.
 
 ## Identify a development build
 

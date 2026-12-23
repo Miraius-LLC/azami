@@ -68,8 +68,9 @@ display alone cannot confirm the current conversation. Follow the
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 
-On Windows 11 x64, an enrolled foreground Worker supports
+On Windows 11 x64, an enrolled Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
+The Worker can [start automatically at sign-in](docs/getting-started.md#start-the-worker-at-sign-in-on-windows).
 A coordinator on Linux or macOS seats the Windows Member. The Member
 lists assigned Tasks and submits Results from the conversation.
 Ask Codex to use the `task_list` and `task_result` MCP tools in that conversation.

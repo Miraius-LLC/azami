@@ -13,7 +13,11 @@ mod protected_file;
 mod resolve;
 mod schema;
 mod verification;
+#[cfg(windows)]
+mod windows_worker_service;
 mod worker_deployment;
+#[cfg(windows)]
+pub use windows_worker_service::WindowsWorkerServiceState;
 
 use std::{
     error::Error,
