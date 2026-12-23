@@ -1,0 +1,16 @@
+## 1. Correct actionable diagnostics
+
+- [ ] 1.1 Before editing production code, demonstrate the HTTP enrollment, different-origin join, and malformed revocation Node ID diagnostics through their normal entry points. Keep the tests isolated from the live deployment and credentials.
+- [ ] 1.2 Correct the English and Japanese text and next commands. Remove the unused pairing-only prompts, failure variants and keys after checking product and Fluent references. Retain the tests for refusal before reading piped secrets or contacting a Server.
+
+## 2. Consolidate the parser and current call sites
+
+- [ ] 2.1 Write a table-driven clap test in every applicable platform build that rejects each removed flag and alias, including the composed aliases, plural help topics, `target list`, `team seat`, `--as-member`, Worker code mode, and ignored Worker config options. Pair each changed intent with a current accepted command. Preserve default selection, Member batch behavior, and the distinct acting Team and Operator flag behavior.
+- [ ] 2.2 Move the eligible unseated discovery route to Pane list, with test cases for verified own launch, stale or unrelated panes, and seated inventory. Move Message sending to one positional grammar with tests for an ID colliding with a Role, an exact ID that is absent, an explicit announcement versus a Team with the same name, sent listing by default, and read-only reconciliation.
+- [ ] 2.3 Replace live examples and generated next commands in English and Japanese, bundled skills, Herdr integrations, and documentation. Verify rendered help and completion against the parser. Update the authoritative command table and reconcile superseded OpenSpec source requirements in the same implementation commit.
+
+## 3. Remove old-peer paths and verify the matching build
+
+- [ ] 3.1 Trace the Unix shared wait construction and renewal from matching-peer Prepare replies. Prove that no valid path opens a standalone reader, including missing, unimplemented, or incompatible replies. Verify the non-Unix independent reader keeps its same-version behavior before deleting the Unix fallback.
+- [ ] 3.2 Remove old-peer Handshake and old-text inference on unsupported shared entry routes. Check typed refusal, zero Handshake or standalone dispatch, and unchanged successful matching-peer entry. Retain the tests for reader recovery, scope, deadlines, and continuation.
+- [ ] 3.3 Run relevant focused tests and OpenSpec validation. Run `mise run check` once at default parallelism and record the exit and counts. Verify the committed parser, help, completion, documentation, and skills agree.
