@@ -238,6 +238,26 @@ async fn prepare_entry(
         message,
         seating_lookup,
     } = entry;
+    let fresh_write = !reconcile_only
+        && matches!(
+            intent,
+            Intent::TaskCreate { .. }
+                | Intent::TaskWrite { .. }
+                | Intent::TaskClose { .. }
+                | Intent::TaskCancel { .. }
+                | Intent::MessageWrite(_)
+                | Intent::TeamRename { .. }
+                | Intent::TeamClose
+                | Intent::MemberRebind { .. }
+                | Intent::MemberSeating(_)
+                | Intent::MemberRestart { .. }
+        );
+    let verification_failure = |failure| match failure {
+        Failure::MemberPreparationTimedOut { .. } if fresh_write => Failure::MemberConnection(
+            ClientError::MemberBinding(MemberBindingFailure::VerificationTimedOut),
+        ),
+        failure => failure,
+    };
     let configuration = match pane {
         Some(pane) => MemberConfiguration::for_pane(pane)?,
         None => MemberConfiguration::capture().await?,
@@ -248,9 +268,10 @@ async fn prepare_entry(
         configured_member_binding(&configuration, &settings, binding),
     )
     .await
-    .map_err(|_| Failure::MemberPreparationTimedOut {
+    .unwrap_or(Err(Failure::MemberPreparationTimedOut {
         deadline: deadline.into_std(),
-    })??;
+    }))
+    .map_err(verification_failure)?;
     let client = enrolled_worker_client(
         &selected.origin,
         settings.non_replayable_unary_deadline_ms().get(),
@@ -342,6 +363,7 @@ async fn prepare_entry(
             verify_selected_binding(Some(&selected), &current)
         };
         if let Err(error) = recheck.await {
+            let error = verification_failure(error);
             return Err(match intent {
                 Intent::TeamRename { .. } | Intent::TeamClose => {
                     error.for_member(&self::actor(proof)?)

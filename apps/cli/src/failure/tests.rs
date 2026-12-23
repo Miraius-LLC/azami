@@ -372,6 +372,15 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "交換の応答を期限内に確認できませんでした",
         ),
         (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::VerificationTimedOut)),
+            "member_verification_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami member show",
+            "Verifying the Member seat timed out",
+            "Member の席の確認が期限を超えました",
+        ),
+        (
             Failure::MemberPreparationTimedOut {
                 deadline: std::time::Instant::now(),
             },
@@ -415,7 +424,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             failure,
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
                 None
-            ))) | Failure::MemberPreparationTimedOut { .. }
+            ))) | Failure::MemberConnection(ClientError::MemberBinding(
+                Stage::VerificationTimedOut
+            ))
         );
         assert_eq!(localized.retry_safe, retry_safe);
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
@@ -440,7 +451,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
                 "exit_code": exit,
                 "retry_safe": retry_safe,
                 "message": diagnostic.message,
-                "next_commands": if retry_safe { vec![next] } else { vec![next, "azami worker --help"] },
+                "next_commands": if retry_safe && next == "azami node show" { vec![next] } else { vec![next, "azami worker --help"] },
                 "diagnostic": { "reason": reason },
             })
         );
@@ -463,7 +474,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             .terminal_report(language)
             .to_string(),
             format!(
-                "client_deadline_exceeded: {message}\nretry_safe: true\nnext: azami member show\nnext: azami worker --help"
+                "client_deadline_exceeded: {message}\nretry_safe: false\nnext: azami member show\nnext: azami worker --help"
             ),
         );
     }

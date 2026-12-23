@@ -9073,7 +9073,7 @@ mod worker_connection {
         let stderr = std::str::from_utf8(&output.stderr).unwrap();
         for field in [
             r#""code":"client_deadline_exceeded""#,
-            r#""retry_safe":true"#,
+            r#""retry_safe":false"#,
             r#""next_commands":["azami member show","azami worker --help"]"#,
             r#""diagnostic":{"reason":"member_verification_timed_out"}"#,
             r#""exit_code":7"#,
