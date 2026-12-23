@@ -97,7 +97,7 @@ to disambiguate intents. Their final spelling also needs review.
 | `server admin cancel ATTEMPT` | `server node cancel ATTEMPT` (approved) | End one pending or approved attempt without completing enrollment. |
 | `server admin reset` | `server node delete --all` (approved) | Revoke restored registrations and close pending approvals in backup recovery mode only. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
 | `server admin announce` (planned) | `server admin write message` | Record a Message for the reviewed coordinator audience. Keep audience confirmation and read-only lookup by Command ID under `server admin read message COMMAND`. |
-| `server admin recover-coordinator` (planned) | `server member move TEAM-ID` (proposed) | Move the existing coordinator Member to the verified same-window replacement through the private Server socket. Keep the immutable Team selector, old-session proof, explicit confirmation, and Command ID lookup under `server member read COMMAND`. |
+| `server admin recover-coordinator` (planned) | `server member move TEAM MEMBER --node NODE --pane PANE` (approved) | Recover the selected coordinator Member through the private Server socket. Verify the old placement and the exact current destination, which may be on a different enrolled Node. Keep explicit confirmation and reconciliation by the original Command ID. |
 
 All Server administration proposals use the same protected local
 authority. In particular, the administrator's coordinator move and
