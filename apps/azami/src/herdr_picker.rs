@@ -9,7 +9,7 @@ mod tests;
 use std::{
     cell::OnceCell,
     collections::HashSet,
-    env, fs,
+    fs,
     future::Future,
     io::{self, IsTerminal as _, Read as _},
     path::{Path, PathBuf},
