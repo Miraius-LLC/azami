@@ -469,6 +469,7 @@ enum ReconnectOrder {
     ChangedSession,
     Publishing,
     CanceledReplay,
+    CanceledOrderCheck,
 }
 
 #[tokio::test]
@@ -514,6 +515,21 @@ async fn sqlite_reconnect_reoffers_a_canceled_task_creation_replay() {
 async fn postgres_reconnect_reoffers_a_canceled_task_creation_replay() {
     let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
     reconnect_order(fixture.url(), ReconnectOrder::CanceledReplay).await;
+}
+
+#[tokio::test]
+async fn sqlite_canceling_a_task_order_check_preserves_the_generation() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::CanceledOrderCheck).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_canceling_a_task_order_check_preserves_the_generation() {
+    let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::CanceledOrderCheck).await;
 }
 
 async fn reconnect_order(url: &str, case: ReconnectOrder) {
@@ -656,7 +672,10 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
         ("team-z", "first", &binding),
         ("team-a", "second", second_binding),
     ];
-    if case == ReconnectOrder::Publishing {
+    if matches!(
+        case,
+        ReconnectOrder::Publishing | ReconnectOrder::CanceledOrderCheck
+    ) {
         tasks.push(("team-other", "unrelated", &other_binding));
     }
     for &(team, command, seat) in &tasks {
@@ -756,6 +775,84 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
             let offer = receive(&mut replacement).await;
             assert_eq!(offer.delivery_id, "delivery:second");
             assert_eq!(offer.expected_session_id, second_binding.session_id);
+            return;
+        }
+        ReconnectOrder::CanceledOrderCheck => {
+            use std::future::poll_fn;
+            use std::task::Poll;
+
+            let run = RunId("team-a".into());
+            let second = DeliveryId("delivery:second".into());
+            let mut replay = Box::pin(crate::run_commands::create_task_with_authority(
+                &transport.lifecycle,
+                &transport.connections,
+                RunPrincipal::Member {
+                    placement_event: None,
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                CreateAssignmentRequest {
+                    run_id: run.0.clone(),
+                    command_id: "second".into(),
+                    member_id: member.0.clone(),
+                    summary: "second".into(),
+                    acceptance_criteria: vec!["Deliver once".into()],
+                    ..Default::default()
+                },
+                None,
+                None,
+            ));
+            // B can claim a slot, but A prevents its writer from replacing the fence.
+            tokio::time::timeout_at(
+                deadline,
+                poll_fn(|cx| match replay.as_mut().poll(cx) {
+                    Poll::Pending
+                        if transport.connections.task_order_probe()(
+                            "replacement",
+                            &second,
+                            &binding,
+                            false,
+                        ) =>
+                    {
+                        Poll::Ready(())
+                    }
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(result) => {
+                        panic!("Task replay settled before the order check: {result:?}")
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+            let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert_eq!(projection.fenced_delivery_generation(&second), Some("old"));
+
+            drop(replay);
+            transport
+                .connections
+                .renew(node, "replacement")
+                .expect("canceling an order check must keep the current subscription");
+
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..tasks.len() {
+                let offer = receive(&mut replacement).await;
+                let id = offer.delivery_id.strip_prefix("delivery:").unwrap();
+                if id == "second" {
+                    assert!(seen.contains("first"), "the earlier Task must arrive first");
+                }
+                assert!(seen.insert(id.to_owned()), "duplicate offer for {id}");
+                record_handoff(id).await;
+            }
+            assert_eq!(
+                seen,
+                tasks
+                    .iter()
+                    .map(|(_, command, _)| (*command).to_owned())
+                    .collect()
+            );
+            transport.connections.renew(node, "replacement").unwrap();
             return;
         }
         ReconnectOrder::CanceledReplay => {
