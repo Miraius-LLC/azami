@@ -1034,7 +1034,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         })
         .await;
         assert_eq!(
-            count_user_input(&fixture.profile.join("sessions"), IDLE_MESSAGE),
+            user_input_turns(&fixture.profile.join("sessions"), IDLE_MESSAGE).len(),
             1
         );
     }
@@ -1078,43 +1078,51 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             (count == 1).then_some(())
         })
         .await;
-        assert_eq!(
-            count_user_input(&fixture.profile.join("sessions"), BUSY_MESSAGE),
-            1
-        );
+        let sessions = fixture.profile.join("sessions");
+        let original = user_input_turns(&sessions, BUSY_PROMPT);
+        assert_eq!(original.len(), 1);
+        assert!(original[0].1.is_some(), "the original turn must have an ID");
+        assert_eq!(user_input_turns(&sessions, BUSY_MESSAGE), original);
     }
 
-    fn count_user_input(directory: &Path, needle: &str) -> usize {
-        fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    return count_user_input(&path, needle);
+    fn user_input_turns(directory: &Path, needle: &str) -> Vec<(PathBuf, Option<String>)> {
+        let mut turns = Vec::new();
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                turns.extend(user_input_turns(&path, needle));
+                continue;
+            }
+            let mut turn = None;
+            for line in fs::read_to_string(&path).unwrap().lines() {
+                let entry: Value = serde_json::from_str(line).unwrap();
+                let payload = &entry["payload"];
+                if entry["type"] == "event_msg" && payload["type"] == "task_started" {
+                    turn = payload["turn_id"].as_str().map(str::to_owned);
                 }
-                fs::read_to_string(path)
-                    .unwrap()
-                    .lines()
-                    .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                    .filter(|entry| {
-                        entry["type"] == "response_item"
-                            && entry["payload"]["role"] == "user"
-                            && entry["payload"]["content"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|part| {
-                                    part["text"]
-                                        .as_str()
-                                        .is_some_and(|text| text.contains(needle))
-                                })
-                    })
-                    .count()
-            })
-            .sum()
+                if entry["type"] == "response_item"
+                    && payload["role"] == "user"
+                    && payload["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|part| {
+                            part["text"]
+                                .as_str()
+                                .is_some_and(|text| text.contains(needle))
+                        })
+                {
+                    turns.push((path.clone(), turn.clone()));
+                }
+            }
+        }
+        turns
     }
 
-    assert_eq!(count_user_input(&fixture.profile.join("sessions"), TASK), 1);
+    assert_eq!(
+        user_input_turns(&fixture.profile.join("sessions"), TASK).len(),
+        1
+    );
 }
 
 async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: &str) {
