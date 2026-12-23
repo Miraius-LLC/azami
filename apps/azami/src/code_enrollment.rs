@@ -177,13 +177,21 @@ pub(crate) async fn register_node(
             origin,
             scopes,
         };
-        if let Err(error) = require_terminal(json)
-            && (replace
-                || store.pending_enrollment(origin)?.is_some()
-                || local.active(CredentialScope::Worker)?.is_none())
-        {
-            return Err(error);
+        let needs_enrollment = replace
+            || local.active(CredentialScope::Worker)?.is_none()
+            || store.pending_enrollment(origin)?.is_some();
+        if needs_enrollment {
+            require_terminal(json)?;
         }
+        // An incompatible Server must not create local enrollment state.
+        #[cfg(windows)]
+        let checked_client = if needs_enrollment {
+            let client = registry_client(server, paths.budget)?;
+            client.check_capabilities().await?;
+            Some(client)
+        } else {
+            None
+        };
         let worker_lock =
             crate::worker_registration::lock_enrollment(paths.worker()?).map_err(|failure| {
                 if matches!(failure, Failure::WorkerEnrollmentBusy) {
@@ -200,11 +208,20 @@ pub(crate) async fn register_node(
             return Ok(worker_lock);
         }
         require_terminal(json)?;
+        #[cfg(windows)]
+        let client = match checked_client {
+            Some(client) => client,
+            None => {
+                // Registration state can change before the Worker lock is acquired.
+                let client = registry_client(server, paths.budget)?;
+                client.check_capabilities().await?;
+                client
+            }
+        };
         let slot = store.lock_pending_enrollment(origin)?;
         let saved = load_pending(&slot)?;
+        #[cfg(not(windows))]
         let client = registry_client(server, paths.budget)?;
-        #[cfg(windows)]
-        client.check_capabilities().await?;
         let mut pending = match saved {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => {
                 if !pending.may_have_completed() {
