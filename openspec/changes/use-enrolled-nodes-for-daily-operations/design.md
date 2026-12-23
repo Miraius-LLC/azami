@@ -120,7 +120,7 @@ Retain the existing continuation/reconnect operation with exact
 placement and identity proof. Keep Member announcements with their
 existing authorized recipients.
 
-### Protected local announcements and coordinator recovery
+### Coordinator announcements and protected recovery
 
 Retire the deployment-wide Operator announcement at the CLI and Server.
 Keep the seated coordinator's existing `message write --all` with the
@@ -128,38 +128,30 @@ same recipient rules and Message delivery. Remove public Operator rebind
 and its lookup. Keep verified same-seat reconnect and its placement and
 delivery fences.
 
-Use the existing protected `server admin` socket for both exceptional
-operations. Apply its peer UID, deployment, origin, and running instance
-checks and give each request only the authority for its operation.
+Use the existing protected `server admin` socket for coordinator recovery.
+Apply its peer UID, deployment, origin, and running instance checks.
 
-- `server admin announce` reviews the explicit all-coordinators audience
-  and skips Teams without a coordinator seat. This works when the sender
-  has no Team seat. Bind confirmation to the reviewed recipients, their
-  placements, the body, and a Command ID. If the audience changes before
-  commit, require a fresh review. Reuse the ordinary Message transaction
-  and native delivery. The original Command ID permits read-only lookup.
-- `server admin recover-coordinator` reviews one immutable Team ID, the
-  previous coordinator placement, and an exact current replacement. The
-  administrator can explicitly select another enrolled Node and pane even
-  when the old machine is offline. Bind confirmation to both placements,
-  require a current destination, and reject an old binding that is still
-  current. Record this explicit recovery in a gated Event version so an
-  older reader cannot accept a placement on a different Node. The new
-  version is eligible for activation at reader registration. Retain the
-  Member, Role, work and delivery fences. The replacement can read earlier
-  Messages and Tasks, including deliveries whose input outcome is still
-  unknown. Changes in placement or
-  insufficient evidence require a fresh review. The original Command ID
-  permits read-only lookup.
+`server admin recover-coordinator` reviews one immutable Team ID, the
+previous coordinator placement, and an exact current replacement. The
+administrator can explicitly select another enrolled Node and pane even
+when the old machine is offline. Bind confirmation to both placements,
+require a current destination, and reject an old binding that is still
+current. Record this explicit recovery in a gated Event version so an
+older reader cannot accept a placement on a different Node. The new
+version is eligible for activation at reader registration. Retain the
+Member, Role, work and delivery fences. The replacement can read earlier
+Messages and Tasks, including deliveries whose input outcome is still
+unknown. Changes in placement or insufficient evidence require a fresh
+review. The original Command ID permits read-only lookup.
 
 ### Delivery order
 
 First make Worker-only enrollment and Node reads work with an isolated
 new checkout, preserving the existing behavior of authorized seats.
-Qualify the native Windows Node-only path and both protected admin
-entries before shipping. Release the
-Server, Worker, and CLI at the same version. Update ADR 0003 and the
-release instructions to reflect the same-version requirement. Remove old CLI commands,
+Qualify the native Windows Node-only path and protected coordinator recovery
+before shipping. Release the Server, Worker, and CLI at the same version.
+Update ADR 0003 and the release instructions to reflect the same-version
+requirement. Remove old CLI commands,
 options, aliases, hidden commands, credential readers, protocol routes,
 and dispatch branches reserved for earlier builds. Check the current CLI
 surface and RPC registration for those removals and confirm that calls

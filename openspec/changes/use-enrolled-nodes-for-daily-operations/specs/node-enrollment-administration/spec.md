@@ -55,16 +55,7 @@ Operator announcement and its lookup. A seated coordinator SHALL retain
 `message write --all` with its existing authorization, audience, and
 Delivery rules.
 
-The protected Server administration entry point SHALL offer
-`server admin announce`. It SHALL bind a confirmed, explicit
-all-coordinators audience to the reviewed placements, Message body and
-Command ID. Lookup of the recorded Command ID SHALL be read-only.
-
-#### Scenario: Announce during a deployment without a sender seat
-
-- **WHEN** the Server administrator confirms an announcement for the reviewed coordinator seats
-- **THEN** Azami records and delivers the Message through the existing Message path and reports unseated Teams as skipped
-- **AND** a changed audience requires a fresh review before recording a Message
+Recorded Operator Messages SHALL remain readable.
 
 #### Scenario: The coordinator sends to other coordinators
 
@@ -92,7 +83,7 @@ delivery evidence.
 #### Scenario: The original coordinator seat cannot be proved
 
 - **WHEN** a caller loses the original seat and continuity cannot be established
-- **THEN** the CLI explains the failed continuity check and directs the caller to the protected Server administrator when the same-target recovery criteria can be met
+- **THEN** the CLI explains the failed continuity check and directs the caller to the protected Server administrator when a current replacement window is available
 - **AND** the reconnect attempt transfers no placement or delivery authority
 
 ### Requirement: Recover a coordinator through the protected local entry

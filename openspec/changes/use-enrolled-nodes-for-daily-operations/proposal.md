@@ -20,9 +20,9 @@ credential can also approve or revoke a Worker remotely.
   Setup displays that command. Remove `login --with-worker` and
   `worker join`.
 - Keep approval, revocation, and reset on the protected Server
-  administration entry point. Put deployment-wide announcements and
-  coordinator recovery on that same local entry point. Preserve seated
-  `--all` and remove the public Operator announcement and rebind.
+  administration entry point. Use that entry point for coordinator recovery.
+  Preserve the seated coordinator’s `--all` and retire the public Operator
+  announcement and rebind.
 - **BREAKING** Ship Server, Worker, and CLI together. Remove the Operator
   credential selection, retired CLI forms, and public administration RPCs
   and HTTP routes. Keep reads of authorized retained Team records, Member
