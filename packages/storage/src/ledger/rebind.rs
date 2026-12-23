@@ -141,12 +141,24 @@ pub enum RebindAuthority<'a> {
     LocalRecovery {
         origin: &'a str,
         bootstrap: &'a [u8; 32],
+        relocate: bool,
     },
 }
 
 impl RebindAuthority<'_> {
     pub fn requires_same_pane(&self) -> bool {
-        matches!(self, Self::Owner(_) | Self::LocalRecovery { .. })
+        matches!(
+            self,
+            Self::Owner(_)
+                | Self::LocalRecovery {
+                    relocate: false,
+                    ..
+                }
+        )
+    }
+
+    pub fn relocates_coordinator(&self) -> bool {
+        matches!(self, Self::LocalRecovery { relocate: true, .. })
     }
 
     fn permits(&self, run: &Run, rows: HistoryEvents<'_>, target: &MemberId) -> bool {
@@ -169,6 +181,11 @@ impl RebindAuthority<'_> {
     fn reference_authority(&self) -> String {
         match self {
             Self::Owner(owner) => format!("owner:{owner}"),
+            Self::LocalRecovery {
+                origin,
+                relocate: true,
+                ..
+            } => format!("server-admin-relocate:{origin}"),
             Self::LocalRecovery { origin, .. } => format!("server-admin:{origin}"),
             Self::Coordinator { placement, .. } => format!("coordinator:{}", placement.event_id),
         }
@@ -527,11 +544,12 @@ impl Storage {
                 &mut tx,
                 |conn| sqlx::query_scalar::<_, String>(
                     "SELECT member_id FROM azami_rebind_references
-                     WHERE command_id = $1 AND run_id = $2 AND authority = $3"
+                     WHERE command_id = $1 AND run_id = $2 AND authority IN ($3, $4)"
                 )
                 .bind(command)
                 .bind(&team.0)
                 .bind(format!("server-admin:{origin}"))
+                .bind(format!("server-admin-relocate:{origin}"))
                 .fetch_optional(conn),
                 LedgerError::Read
             )?
@@ -694,6 +712,7 @@ impl Storage {
                 return Err(LedgerError::RunActorRequired);
             }
             if delivery != RebindDelivery::Native
+                && !authority.relocates_coordinator()
                 && run.member_role(request.member)
                     == Some(&run.start_facts().definition.coordinator)
             {
@@ -705,6 +724,7 @@ impl Storage {
                 coordinator_placement,
                 destination: request.destination.clone(),
                 binding_revision: request.binding_revision.into(),
+                administrator_recovery: authority.relocates_coordinator(),
             };
             if let Some(range) = recorded_range(tx.connection(), request.command_id).await? {
                 if range.run_id != request.run.0 {
@@ -749,14 +769,15 @@ impl Storage {
                 .cloned()
                 .ok_or(LedgerError::SeatBindingChanged)?;
             if (authority.requires_same_pane() && old.pane_id != request.destination.pane_id)
-                || old.node_id != request.destination.node_id
+                || (!authority.relocates_coordinator()
+                    && old.node_id != request.destination.node_id)
                 || !crate::workers::active_enrolled_node(
                     tx.connection(),
                     match authority {
                         RebindAuthority::LocalRecovery { origin, .. } => Some(origin),
                         _ => None,
                     },
-                    &old.node_id,
+                    &request.destination.node_id,
                 )
                 .await?
             {
@@ -768,7 +789,7 @@ impl Storage {
                 occurred_at: request.occurred_at,
                 source_at: None,
                 actor: LedgerActor::default(),
-                node_id: Some(old.node_id.clone()),
+                node_id: Some(request.destination.node_id.clone()),
                 command_id: Some(request.command_id.into()),
                 causation_id: Some(request.previous_placement.into()),
                 event: RunEvent {
@@ -783,17 +804,29 @@ impl Storage {
                 &actor,
                 &mut run,
                 &rows,
-                (delivery, authority.requires_same_pane(), None),
+                (
+                    delivery,
+                    matches!(
+                        authority,
+                        RebindAuthority::Owner(_) | RebindAuthority::LocalRecovery { .. }
+                    ) && old.node_id == request.destination.node_id,
+                    None,
+                ),
             )
             .await?;
             let old_window = old.window_id.clone();
             let (guard, checked) = confirm(old).await?;
             let finalize = async {
                 let window = checked?;
-                if matches!(authority, RebindAuthority::LocalRecovery { .. })
-                    && old_window
-                        .as_ref()
-                        .is_some_and(|old| window.as_ref() != Some(old))
+                if matches!(
+                    authority,
+                    RebindAuthority::LocalRecovery {
+                        relocate: false,
+                        ..
+                    }
+                ) && old_window
+                    .as_ref()
+                    .is_some_and(|old| window.as_ref() != Some(old))
                 {
                     return Err(LedgerError::TargetSessionIneligible);
                 }
@@ -931,11 +964,9 @@ pub(super) async fn append_rebind(
     };
     run.apply(&entry.event)
         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-    let version = if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
-        CONTINUATION_REBIND_VERSION
-    } else {
-        SCHEMA_VERSION
-    };
+    let worker_actor = matches!(actor, SeatingActor::EnrolledWorker { .. })
+        .then_some("enrolled_worker_continuation");
+    let version = event_envelope_version(&entry.event.transition, worker_actor);
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
     if let Some(window) = observed_window {
@@ -1089,6 +1120,7 @@ pub(super) fn worker_rebind_event(
                     .into(),
                 destination: request.destination.clone(),
                 binding_revision: request.binding_revision.into(),
+                administrator_recovery: false,
             },
         },
     }

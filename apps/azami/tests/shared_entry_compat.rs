@@ -7373,7 +7373,10 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     let preview = || {
         request(
             &config,
-            Request::CoordinatorRecoveryPreview { team: TEAM.into() },
+            Request::CoordinatorRecoveryPreview {
+                team: TEAM.into(),
+                replacement: None,
+            },
         )
     };
     let confirm = |reference: String, id: &str| {
@@ -7384,6 +7387,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
                 member: "leader".into(),
                 reference,
                 command: id.into(),
+                relocate: false,
             },
         )
     };
@@ -7753,6 +7757,89 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         panic!("expected recovery lookup after restart")
     };
     assert_eq!(recorded.session, recovered.session);
+
+    // The old Worker stays disconnected. A different enrolled Node reports
+    // a new conversation in its own pane with the same pane ID.
+    register_worker(&fixture, &operator).await;
+    let (mut replacement_worker, _) = start_worker(&fixture, binary, &operator).await;
+    let node = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|row| row.pane.pane_id == PANE)
+        .unwrap()
+        .node_id;
+    let relocate_preview = || {
+        request(
+            &config,
+            Request::CoordinatorRecoveryPreview {
+                team: TEAM.into(),
+                replacement: Some((node.clone(), PANE.into())),
+            },
+        )
+    };
+    let Response::CoordinatorRecoveryReview(relocation) = relocate_preview().await.unwrap() else {
+        panic!("expected recovery without evidence from the old Node");
+    };
+    assert_ne!(relocation.node, node);
+    assert_eq!(relocation.replacement_node, node);
+    assert_eq!(relocation.replacement_pane, PANE);
+    assert!(matches!(
+        request(
+            &config,
+            Request::RevokeWorker {
+                node_id: relocation.node.clone()
+            }
+        )
+        .await
+        .unwrap(),
+        Response::Changed
+    ));
+    let before = history(&storage).await;
+    assert!(matches!(
+        confirm(relocation.reference.clone(), "wrong-recovery-mode")
+            .await
+            .unwrap(),
+        Response::CoordinatorRecoveryRefused(RecoveryRefusal::Changed)
+    ));
+    assert_eq!(history(&storage).await, before);
+    let command = "relocate-coordinator";
+    let relocation = Request::CoordinatorRecoveryConfirm {
+        team: TEAM.into(),
+        member: relocation.member,
+        reference: relocation.reference,
+        command: command.into(),
+        relocate: true,
+    };
+    assert!(matches!(
+        request(&config, relocation).await.unwrap(),
+        Response::CoordinatorRecoveryRecorded(_)
+    ));
+    assert!(matches!(
+        lookup(command).await.unwrap(),
+        Response::CoordinatorRecoveryRecorded(_)
+    ));
+    let rows = history(&storage).await;
+    assert!(rows.iter().any(|row| matches!(
+        &row.entry.event.transition,
+        RunTransition::MemberRebound { destination, administrator_recovery: true, .. }
+            if destination.node_id == node && destination.pane_id == PANE
+    )));
+    let task = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "read", "task:matrix-task", "--team", TEAM],
+        None,
+    )
+    .await;
+    assert!(task.to_string().contains("task:matrix-task"));
+    let inbox = successful_member(&fixture, binary, PANE, &read, None).await;
+    assert_eq!(inbox["result"]["messages"][0]["body"], MESSAGE_BODY);
+    assert_eq!(history(&storage).await, rows);
+    stop(&mut replacement_worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
 }

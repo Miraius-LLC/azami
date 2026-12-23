@@ -59,12 +59,14 @@ pub enum Request {
     Reset,
     CoordinatorRecoveryPreview {
         team: String,
+        replacement: Option<(String, String)>,
     },
     CoordinatorRecoveryConfirm {
         team: String,
         member: String,
         reference: String,
         command: String,
+        relocate: bool,
     },
     CoordinatorRecoveryLookup {
         team: String,
@@ -93,6 +95,8 @@ pub struct CoordinatorRecoveryReview {
     pub node: String,
     pub pane: String,
     pub before_session: String,
+    pub replacement_node: String,
+    pub replacement_pane: String,
     pub after_session: String,
     pub reference: String,
 }
@@ -524,11 +528,19 @@ async fn execute(
             );
         }
         Request::Reset => return change(storage.reset_enrollment_registry(&authority).await),
-        Request::CoordinatorRecoveryPreview { team } => {
+        Request::CoordinatorRecoveryPreview { team, replacement } => {
+            if replacement.as_ref().is_some_and(|(node, pane)| {
+                !recovery_identifier(node) || !recovery_identifier(pane)
+            }) {
+                return Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible);
+            }
+            let replacement = replacement
+                .as_ref()
+                .map(|(node, pane)| (node.as_str(), pane.as_str()));
             return match recovery_team(team) {
                 Some(team) => review_recovery(
                     workers
-                        .preview_local_coordinator_recovery(config, &team)
+                        .preview_local_coordinator_recovery(config, &team, replacement)
                         .await,
                 ),
                 None => Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible),
@@ -539,6 +551,7 @@ async fn execute(
             member,
             reference,
             command,
+            relocate,
         } => {
             if recovery_team(team).is_none()
                 || !recovery_identifier(member)
@@ -557,6 +570,7 @@ async fn execute(
                             command_id: command.clone(),
                             ..Default::default()
                         },
+                        *relocate,
                     )
                     .await,
             );
@@ -634,6 +648,8 @@ fn review_recovery(
         node: before.node_id,
         pane: before.pane_id,
         before_session: before.session_id,
+        replacement_node: after.node_id.clone(),
+        replacement_pane: after.target_id.clone(),
         after_session: after.short_session_id.clone(),
         reference: after.target.clone(),
     })

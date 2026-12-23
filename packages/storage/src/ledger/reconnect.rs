@@ -148,6 +148,7 @@ impl Storage {
                             .into(),
                         destination: request.destination.clone(),
                         binding_revision: request.revision.into(),
+                        administrator_recovery: false,
                     },
                 },
             };

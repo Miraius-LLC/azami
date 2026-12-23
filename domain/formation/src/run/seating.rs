@@ -310,13 +310,16 @@ impl Run {
         &mut self,
         member: &MemberId,
         destination: &SeatBinding,
+        administrator_recovery: bool,
     ) -> Result<(), TransitionError> {
         let old = self
             .seat_bindings
             .get(member)
             .ok_or(TransitionError::MemberNotSeated)?;
         if self.is_ended()
-            || old.node_id != destination.node_id
+            || (administrator_recovery
+                && self.occupant(&self.start_facts().definition.coordinator) != Some(member))
+            || (old.node_id != destination.node_id && !administrator_recovery)
             || old == destination
             || destination.pane_id.is_empty()
             || destination.session_id.is_empty()

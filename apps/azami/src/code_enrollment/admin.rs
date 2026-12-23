@@ -42,9 +42,20 @@ pub(crate) async fn run(
     let (request, credential_id) = match action {
         EnrollmentAdminCommand::RecoverCoordinator {
             team_id,
+            node,
+            pane,
             command_id,
         } => {
-            return recover_coordinator(&config, team_id, command_id, json, language, output).await;
+            return recover_coordinator(
+                &config,
+                team_id,
+                node.zip(pane),
+                command_id,
+                json,
+                language,
+                output,
+            )
+            .await;
         }
         EnrollmentAdminCommand::Approve => {
             return review_approval(
@@ -123,6 +134,7 @@ pub(crate) async fn run(
 async fn recover_coordinator(
     config: &Config,
     team: String,
+    replacement: Option<(String, String)>,
     lookup: Option<String>,
     json: bool,
     language: Language,
@@ -144,6 +156,13 @@ async fn recover_coordinator(
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let inspect = format!("{review_command} --command-id {}", quote_shell_word(&id));
+    if let Some((node, pane)) = &replacement {
+        review_command.push_str(&format!(
+            " --node {} --pane {}",
+            quote_shell_word(node),
+            quote_shell_word(pane)
+        ));
+    }
     let failure = |error| Failure::CoordinatorRecovery {
         next: if matches!(error, CoordinatorRecoveryFailure::Unknown) {
             inspect.clone()
@@ -153,6 +172,7 @@ async fn recover_coordinator(
         command_id: Some(id.clone()),
         error,
     };
+    let relocate = replacement.is_some();
     let response = if lookup.is_some() {
         selected
             .request(Request::CoordinatorRecoveryLookup {
@@ -162,7 +182,10 @@ async fn recover_coordinator(
             .await
     } else {
         let preview = selected
-            .request(Request::CoordinatorRecoveryPreview { team: team.clone() })
+            .request(Request::CoordinatorRecoveryPreview {
+                team: team.clone(),
+                replacement,
+            })
             .await
             .map_err(configuration)?;
         let Response::CoordinatorRecoveryReview(preview) = preview else {
@@ -176,12 +199,14 @@ async fn recover_coordinator(
         .map_err(Failure::OutputFailed)?;
         writeln!(
             output,
-            "{} / {} @ {} / {} ({:?} → {:?})",
+            "{} / {}: {} / {} ({:?}) → {} / {} ({:?})",
             preview.member.escape_debug(),
             preview.role.escape_debug(),
             preview.node.escape_debug(),
             preview.pane.escape_debug(),
             preview.before_session,
+            preview.replacement_node.escape_debug(),
+            preview.replacement_pane.escape_debug(),
             preview.after_session
         )
         .map_err(Failure::OutputFailed)?;
@@ -207,6 +232,7 @@ async fn recover_coordinator(
                 member: preview.member,
                 reference: preview.reference,
                 command: id.clone(),
+                relocate,
             })
             .await
     };

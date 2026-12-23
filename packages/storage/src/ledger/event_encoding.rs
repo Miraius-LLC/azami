@@ -10,6 +10,7 @@ pub(super) const SCHEMA_VERSION: i64 = 1;
 pub(super) const ENROLLED_CREATE_VERSION: i64 = 2;
 pub(super) const FENCED_OFFER_VERSION: i64 = 2;
 pub(super) const CONTINUATION_REBIND_VERSION: i64 = 2;
+pub(super) const ADMIN_RECOVERY_REBIND_VERSION: i64 = 3;
 pub(super) const UNADMITTED_REBIND_VERSION: i64 = 2;
 pub(super) const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 pub(super) const NATIVE_BIND_VERSION: i64 = 2;
@@ -133,6 +134,13 @@ pub(super) fn transition_fields(transition: &RunTransition) -> (&'static str, Op
 
 pub(super) fn event_envelope_version(transition: &RunTransition, actor_kind: Option<&str>) -> i64 {
     match (transition, actor_kind) {
+        (
+            RunTransition::MemberRebound {
+                administrator_recovery: true,
+                ..
+            },
+            _,
+        ) => ADMIN_RECOVERY_REBIND_VERSION,
         (RunTransition::MemberRebound { .. }, Some("enrolled_worker_continuation")) => {
             CONTINUATION_REBIND_VERSION
         }

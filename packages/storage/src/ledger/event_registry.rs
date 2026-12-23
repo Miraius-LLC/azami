@@ -180,6 +180,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 super::CONTINUATION_REBIND_VERSION,
             ),
             (
+                GatedEventKind::MemberRebound.name(),
+                super::ADMIN_RECOVERY_REBIND_VERSION,
+            ),
+            (
                 GatedEventKind::DeliveryReboundRegistered.name(),
                 super::UNADMITTED_REBIND_VERSION,
             ),

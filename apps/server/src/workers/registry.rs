@@ -1663,6 +1663,25 @@ impl WorkerConnections {
         .flatten()
     }
 
+    pub(super) fn check_recovery_target(
+        &self,
+        old: &SeatBinding,
+        replacement: &SeatBinding,
+        revision: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        if old == replacement || self.enrolled_directory_binding(old).is_some() {
+            return Err(LedgerError::TargetSessionIneligible);
+        }
+        self.with_active_projection(&replacement.node_id, |_, projection| {
+            projection
+                .current_seating_binding_revision(replacement)
+                .filter(|current| current.opaque_token() == revision)?;
+            Some(unique_seating_window(projection, &replacement.pane_id))
+        })
+        .flatten()
+        .ok_or(LedgerError::TargetSessionIneligible)
+    }
+
     pub(super) fn check_rebind(
         &self,
         old: &SeatBinding,

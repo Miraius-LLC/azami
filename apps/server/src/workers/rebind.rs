@@ -200,6 +200,16 @@ impl WorkerTransport {
         authority: &RebindAuthority<'_>,
         member: String,
     ) -> Result<MemberRebindPreview, LedgerError> {
+        self.preview_rebind_at(team, authority, member, None).await
+    }
+
+    async fn preview_rebind_at(
+        &self,
+        team: &RunId,
+        authority: &RebindAuthority<'_>,
+        member: String,
+        replacement: Option<(&str, &str)>,
+    ) -> Result<MemberRebindPreview, LedgerError> {
         let member = MemberId(member);
         let (run, event) = self
             .storage
@@ -217,7 +227,8 @@ impl WorkerTransport {
             .find(|seat| seat.member_id == member.0 && seat.pane_id == old.pane_id)
             .and_then(|seat| seat.window_id.as_deref())
             .or(old.window_id.as_deref());
-        let observations = self.connections.rebind_observations(&old.node_id);
+        let node = replacement.map_or(old.node_id.as_str(), |(node, _)| node);
+        let observations = self.connections.rebind_observations(node);
         let team_workspaces: HashSet<_> = observations
             .iter()
             .filter_map(|observation| observation.pane.as_option())
@@ -257,11 +268,15 @@ impl WorkerTransport {
                 server_epoch: epoch.clone(),
             };
             let binding = target.binding();
-            if (!same_pane || old.pane_id == binding.pane_id)
+            if replacement.is_none_or(|(_, pane)| pane == binding.pane_id)
+                && (!same_pane || old.pane_id == binding.pane_id)
                 && run.rebind_target_is_vacant(&member, &binding)
-                && let Ok(window) = self
-                    .connections
-                    .check_rebind(old, &binding, &target.revision)
+                && let Ok(window) = self.check_replacement(
+                    authority.relocates_coordinator(),
+                    old,
+                    &binding,
+                    &target.revision,
+                )
             {
                 let other_team_seats = seats
                     .iter()
@@ -331,12 +346,28 @@ impl WorkerTransport {
         })
     }
 
+    fn check_replacement(
+        &self,
+        relocate: bool,
+        old: &SeatBinding,
+        destination: &SeatBinding,
+        revision: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        if relocate {
+            return self
+                .connections
+                .check_recovery_target(old, destination, revision);
+        }
+        self.connections.check_rebind(old, destination, revision)
+    }
+
     pub(super) async fn execute_rebind(
         &self,
         request: RebindMember,
         authority: RebindAuthority<'_>,
     ) -> Result<MemberRebindResult, ConnectError> {
         let same_pane = authority.requires_same_pane();
+        let relocate = authority.relocates_coordinator();
         let team = RunId(request.team_id);
         let member = MemberId(request.member_id);
         let reference = ShortReference::parse(&request.target)
@@ -363,6 +394,9 @@ impl WorkerTransport {
         let destination = target.binding();
         let delivery = match ExternalSession::classify(&destination.session_id) {
             ExternalSession::Native => RebindDelivery::Native,
+            ExternalSession::Owned { .. } if authority.relocates_coordinator() => {
+                RebindDelivery::OwnedManual
+            }
             ExternalSession::Owned { .. } => {
                 self.connections
                     .refresh_owned_delivery_events(&self.storage)
@@ -409,8 +443,7 @@ impl WorkerTransport {
                         )
                     };
                     let checked = self
-                        .connections
-                        .check_rebind(&old, &destination, &target.revision)
+                        .check_replacement(relocate, &old, &destination, &target.revision)
                         .and_then(|window| {
                             if delivery == RebindDelivery::OwnedTask
                                 && !self.connections.owned_rebind_delivery_ready(&destination)
@@ -435,19 +468,22 @@ impl WorkerTransport {
         &self,
         admin: &crate::config::EnrollmentAdmin,
         team: &RunId,
+        replacement: Option<(&str, &str)>,
     ) -> Result<MemberRebindPreview, ConnectError> {
         let member = self
             .storage
             .local_recovery_coordinator(team)
             .await
             .map_err(rebind_error)?;
-        self.preview_rebind(
+        self.preview_rebind_at(
             team,
             &RebindAuthority::LocalRecovery {
                 origin: &admin.origin,
                 bootstrap: &admin.bootstrap,
+                relocate: replacement.is_some(),
             },
             member.0,
+            replacement,
         )
         .await
         .map_err(rebind_error)
@@ -458,12 +494,14 @@ impl WorkerTransport {
         &self,
         admin: &crate::config::EnrollmentAdmin,
         request: RebindMember,
+        relocate: bool,
     ) -> Result<MemberRebindResult, ConnectError> {
         self.execute_rebind(
             request,
             RebindAuthority::LocalRecovery {
                 origin: &admin.origin,
                 bootstrap: &admin.bootstrap,
+                relocate,
             },
         )
         .await

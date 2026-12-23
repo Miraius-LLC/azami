@@ -59,11 +59,11 @@ use writer_history::HistoryEvents;
 
 use command_delivery::task_delivery;
 use event_encoding::{
-    CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION, CROSS_PANE_NOTICE_VERSION,
-    DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION, FENCED_OFFER_VERSION, NATIVE_BIND_VERSION,
-    OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION, PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION,
-    UNADMITTED_REBIND_VERSION, event_envelope_version, transition_fields,
-    transition_schema_version,
+    ADMIN_RECOVERY_REBIND_VERSION, CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION,
+    CROSS_PANE_NOTICE_VERSION, DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION,
+    FENCED_OFFER_VERSION, NATIVE_BIND_VERSION, OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION,
+    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, UNADMITTED_REBIND_VERSION,
+    event_envelope_version, transition_fields, transition_schema_version,
 };
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
@@ -3245,6 +3245,15 @@ async fn append(
     if requires_lifecycle_actor(transition) != actor.is_some() {
         return Err(LedgerError::InvalidEvent);
     }
+    if let RunTransition::MemberRebound {
+        destination,
+        administrator_recovery: true,
+        ..
+    } = transition
+        && !matches!(actor, Some(SeatingActor::EnrolledWorker { node_id }) if node_id == &destination.node_id)
+    {
+        return Err(LedgerError::InvalidEvent);
+    }
     if let RunTransition::RecordOperatorMessage { operator_id } = transition
         && actor
             != Some(&SeatingActor::Operator {
@@ -5298,6 +5307,16 @@ impl EventRow {
         if event_envelope_version(&transition, self.actor_kind.as_deref()) != self.schema_version {
             return Err(LedgerError::InvalidEvent);
         }
+        if let RunTransition::MemberRebound {
+            destination,
+            administrator_recovery: true,
+            ..
+        } = &transition
+            && (self.actor_kind.as_deref() != Some("enrolled_worker_continuation")
+                || self.node_id.as_deref() != Some(destination.node_id.as_str()))
+        {
+            return Err(LedgerError::InvalidEvent);
+        }
         Ok(transition)
     }
 
@@ -5319,7 +5338,7 @@ impl EventRow {
             {
                 (self.decode_event_facts()?, None, None)
             }
-            CONTINUATION_REBIND_VERSION
+            CONTINUATION_REBIND_VERSION | ADMIN_RECOVERY_REBIND_VERSION
                 if self.event_type == GatedEventKind::MemberRebound.name() =>
             {
                 (self.decode_event_facts()?, None, None)

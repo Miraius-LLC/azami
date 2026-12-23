@@ -334,11 +334,17 @@ pub const COORDINATOR_RECOVERY_COMMAND: &str = "recover-coordinator";
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Subcommand)]
 pub enum EnrollmentAdminCommand {
-    /// Review and restore the coordinator in the same Node window.
+    /// Review and restore the coordinator in a registered window.
     #[command(name = COORDINATOR_RECOVERY_COMMAND)]
     RecoverCoordinator {
         /// Immutable Team ID.
         team_id: String,
+        /// Registered replacement Node ID.
+        #[arg(long, requires = "pane", conflicts_with = "command_id")]
+        node: Option<String>,
+        /// Exact replacement pane ID on that Node.
+        #[arg(long, requires = "node")]
+        pane: Option<String>,
         /// Look up an earlier recovery without changing the Team.
         #[arg(long)]
         command_id: Option<String>,

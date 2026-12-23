@@ -357,6 +357,7 @@ pub enum RunTransition {
         coordinator_placement: String,
         destination: SeatBinding,
         binding_revision: String,
+        administrator_recovery: bool,
     },
     SeatingHandover {
         task: TaskId,
@@ -985,8 +986,9 @@ impl Run {
             RunTransition::MemberRebound {
                 member,
                 destination,
+                administrator_recovery,
                 ..
-            } => self.rebind_member(member, destination),
+            } => self.rebind_member(member, destination, *administrator_recovery),
             RunTransition::SeatMember { member, role } => self.seat_member(member, role),
             RunTransition::RecordMessage { by } => {
                 if self.member_role(by).is_none() {

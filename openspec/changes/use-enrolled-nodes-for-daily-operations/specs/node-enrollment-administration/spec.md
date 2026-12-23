@@ -99,12 +99,17 @@ delivery evidence.
 
 `server admin recover-coordinator` SHALL require confirmation of the
 previous placement and replacement binding for one immutable Team ID.
-The writer SHALL verify a current replacement on the same Node and
-target and prove old-session staleness. Recovery SHALL preserve the
+The writer SHALL verify the reviewed revision of a current replacement
+on an active Node enrolled at the Server origin. Recovery SHALL preserve the
 original Member, Role, work, and delivery fences. The original Command
 ID SHALL permit read-only lookup.
 
+#### Scenario: The previous Node is offline
+
+- **WHEN** the Server administrator confirms the current replacement on an explicitly selected enrolled Node and pane
+- **THEN** the writer moves the coordinator to that window without evidence from the previous Node
+
 #### Scenario: A recovery request has stale or insufficient proof
 
-- **WHEN** the request comes from a remote peer, the target differs, either placement has changed, or staleness cannot be established
+- **WHEN** the request comes from a remote peer, the reviewed replacement has changed, the old session is still current, or the replacement is unavailable or occupied by another Team Member
 - **THEN** the Server grants no recovery authority and records no change in placement

@@ -165,9 +165,10 @@ The current coordinator can inspect the recorded result without writing.
 A Server administrator can restore the coordinator through the private
 administration socket on the Server host. Use the deployment configuration
 and the immutable Team ID. Review the previous placement and the replacement
-session on the same enrolled Node and target before confirming. If no
-replacement is available, wait for the Worker to verify the new session
-and then open a fresh review.
+session before confirming. If the original machine is unavailable, supply the
+registered replacement Node and its exact pane with `--node NODE-ID --pane PANE-ID`.
+Choose a window with a current Worker observation. Open a fresh review if
+the placement or observation changes.
 
 The restored coordinator keeps their Role, Tasks, Reports, and access to
 unexpired private Messages. If confirmation had an uncertain outcome, use

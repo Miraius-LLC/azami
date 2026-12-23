@@ -139,10 +139,16 @@ checks and give each request only the authority for its operation.
   commit, require a fresh review. Reuse the ordinary Message transaction
   and native delivery. The original Command ID permits read-only lookup.
 - `server admin recover-coordinator` reviews one immutable Team ID, the
-  previous coordinator placement, and an exact current replacement on
-  the same Node and target. Bind confirmation to the old and new revisions
-  and require proof that the old session is stale in the writer. Retain
-  the Member, Role, work and delivery fences. Changes in placement or
+  previous coordinator placement, and an exact current replacement. The
+  administrator can explicitly select another enrolled Node and pane even
+  when the old machine is offline. Bind confirmation to both placements,
+  require a current destination, and reject an old binding that is still
+  current. Record this explicit recovery in a gated Event version so an
+  older reader cannot accept a placement on a different Node. The new
+  version is eligible for activation at reader registration. Retain the
+  Member, Role, work and delivery fences. The replacement can read earlier
+  Messages and Tasks, including deliveries whose input outcome is still
+  unknown. Changes in placement or
   insufficient evidence require a fresh review. The original Command ID
   permits read-only lookup.
 

@@ -1255,6 +1255,7 @@ async fn committed_member_command(
             coordinator_placement,
             destination,
             binding_revision,
+            administrator_recovery: false,
         } if coordinator_placement == &placement.event_id
             && role == &projection.start_facts().definition.coordinator =>
         {
