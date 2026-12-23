@@ -778,58 +778,61 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
             return;
         }
         ReconnectOrder::CanceledOrderCheck => {
-            use std::future::poll_fn;
-            use std::task::Poll;
-
             let run = RunId("team-a".into());
             let second = DeliveryId("delivery:second".into());
-            let mut replay = Box::pin(crate::run_commands::create_task_with_authority(
-                &transport.lifecycle,
-                &transport.connections,
-                RunPrincipal::Member {
-                    placement_event: None,
-                    run: run.clone(),
-                    member: member.clone(),
-                    role: role.clone(),
-                    binding: binding.clone(),
-                },
-                CreateAssignmentRequest {
-                    run_id: run.0.clone(),
-                    command_id: "second".into(),
-                    member_id: member.0.clone(),
-                    summary: "second".into(),
-                    acceptance_criteria: vec!["Deliver once".into()],
-                    ..Default::default()
-                },
-                None,
-                None,
-            ));
-            // B can claim a slot, but A prevents its writer from replacing the fence.
-            tokio::time::timeout_at(
-                deadline,
-                poll_fn(|cx| match replay.as_mut().poll(cx) {
-                    Poll::Pending
-                        if transport.connections.task_order_probe()(
-                            "replacement",
-                            &second,
-                            &binding,
-                            false,
-                        ) =>
-                    {
-                        Poll::Ready(())
-                    }
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(result) => {
-                        panic!("Task replay settled before the order check: {result:?}")
-                    }
-                }),
-            )
-            .await
-            .unwrap();
+            let create = || {
+                crate::run_commands::create_task_with_authority(
+                    &transport.lifecycle,
+                    &transport.connections,
+                    RunPrincipal::Member {
+                        placement_event: None,
+                        run: run.clone(),
+                        member: member.clone(),
+                        role: role.clone(),
+                        binding: binding.clone(),
+                    },
+                    CreateAssignmentRequest {
+                        run_id: run.0.clone(),
+                        command_id: "second".into(),
+                        member_id: member.0.clone(),
+                        summary: "second".into(),
+                        acceptance_criteria: vec!["Deliver once".into()],
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                )
+            };
+
+            // A completed replay acknowledges the existing Task even if its new offer is blocked.
+            let response = tokio::time::timeout_at(deadline, create())
+                .await
+                .expect("the Task replay must finish")
+                .unwrap();
+            assert_eq!(response.body.assignment_id, "task:second");
             let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
             assert_eq!(projection.fenced_delivery_generation(&second), Some("old"));
 
+            let (blocked, order_checked) = tokio::sync::oneshot::channel();
+            let (_resume, wait_resume) = tokio::sync::oneshot::channel();
+            let mut replay = Box::pin(azami_storage::test_fixtures::with_task_replay_order_pause(
+                blocked,
+                wait_resume,
+                create(),
+            ));
+            tokio::time::timeout_at(deadline, async {
+                tokio::select! {
+                    biased;
+                    reached = order_checked => reached.expect("the earlier Task must block the replacement offer"),
+                    result = &mut replay => panic!("Task replay settled before the order check: {result:?}"),
+                }
+            })
+            .await
+            .expect("the Task replay must reach the order check");
             drop(replay);
+
+            let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert_eq!(projection.fenced_delivery_generation(&second), Some("old"));
             transport
                 .connections
                 .renew(node, "replacement")

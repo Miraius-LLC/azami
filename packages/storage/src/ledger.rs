@@ -5037,6 +5037,8 @@ async fn reoffer_unadmitted_delivery(
         )
         .await?
     {
+        #[cfg(feature = "test-fixtures")]
+        crate::test_fixtures::pause_blocked_task_replay().await;
         return Ok(false);
     }
     let node = destination.node_id.clone();
