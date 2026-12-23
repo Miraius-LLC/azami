@@ -5093,13 +5093,18 @@ async fn continuation_contract(storage: Storage) {
     );
     let committing = tokio::sync::Notify::new();
     let finish = tokio::sync::Notify::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let change = storage.commit_continuation(credential, &first, &plan, now, async || {
         committing.notify_one();
-        finish.notified().await;
+        tokio::time::timeout_at(deadline, finish.notified())
+            .await
+            .expect("timed out waiting to release the continuation commit");
         ((), Ok(Some(original_window.into())))
     });
     let competing = async {
-        committing.notified().await;
+        tokio::time::timeout_at(deadline, committing.notified())
+            .await
+            .expect("timed out waiting for the continuation commit to reach its gate");
         let old_command =
             storage.submit_message(lead.scope(), &outgoing.command_id, "Old placement");
         let old_input = storage.append_delivery_input_admission(

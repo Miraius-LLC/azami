@@ -1,0 +1,65 @@
+command	Dec 16 connections / requests / SQL	Now PG connections / RPCs / SQL	SQLite reference connections / RPCs / SQL	Measured external calls	Runtime coverage
+agent run	—	—	—	—	Foreground provider session. No fixed exit boundary or provider launch.
+approve	—	—	—	—	Remote interactive approval. PTY approval exchange unmeasured.
+config explain	—	Local 0 / 0 / 0	—	0 Herdr, 0 launchctl, 0 managed IPC, 0 Codex child	Success
+config plugin disable	—	—	—	—	Refusal: bundled integration unavailable in isolated home
+config plugin enable	—	—	—	—	Refusal: bundled integration unavailable in isolated home
+config plugin remove	—	—	—	—	Refusal: bundled integration unavailable in isolated home
+help	—	Local 0 / 0 / 0	—	0 Herdr, 0 launchctl, 0 managed IPC, 0 Codex child	Success
+hooks install	—	—	—	—	Fresh isolated Codex hooks
+hooks uninstall	—	—	—	—	Isolated installed hooks
+login	—	—	—	—	Interactive enrollment and credential publication. Isolated OS keychain unmeasured.
+member add	4 / 9 / 61	4 / 9 / 86	4 / 9 / —	10 Herdr, 2 relay probes	Success on SQLite and PostgreSQL
+member delete	4–5 / 9 / 54	4 / 9 / 66	4 / 9 / —	10 Herdr, 2 relay probes	Success on SQLite and PostgreSQL
+member list	3 / 7 / 34	1 / 2 / 9	1 / 2 / —	4 Herdr, 1 relay probes	Success
+member move	4 / 9 / 54	4 / 9 / 66	4 / 9 / —	10 Herdr, 2 relay probes	Success on SQLite and PostgreSQL
+member rebind	—	—	—	—	Preview only. Confirmed rebind unmeasured.
+member reconnect	—	—	—	—	Requires an isolated restarted Claude conversation.
+member restart	—	—	—	—	Requires an isolated restartable Claude conversation.
+member show	1 / 2 / 15	1 / 2 / 11	1 / 2 / —	4 Herdr, 1 relay probes	Success
+message list	—	1 / 2 / 13	1 / 2 / —	4 Herdr, 1 relay probes	Sent history
+message read	3 / 6 / 32	1 / 2 / 12	1 / 2 / —	4 Herdr, 1 relay probes	Received history, latest inbox item and exact Message ID
+message write	4 / 7 / 58–60	1 / 2 / 45	1 / 2 / —	4 Herdr, 1 relay probes	Member destination on SQLite and PostgreSQL
+operator forget	—	—	—	—	Refusal in scratch origin with no enrolled Operator
+operator revoke-self	—	—	—	—	Success on SQLite and PostgreSQL
+pane list	3 / 7 / 34	1 / 2 / 9	1 / 2 / —	4 Herdr, 1 relay probes	Success
+server admin approve	—	—	—	—	Interactive bootstrap approval. PTY approval exchange unmeasured.
+server admin cancel	—	—	—	—	Success on SQLite and PostgreSQL
+server admin client-status	—	—	—	—	Revoked Client on SQLite and PostgreSQL
+server admin reset	—	—	—	—	Backup recovery mode fixture unmeasured.
+server admin revoke-client	—	—	—	—	Success on SQLite and PostgreSQL
+server admin revoke-worker	—	—	—	—	Success on SQLite and PostgreSQL
+server check-config	—	—	—	—	Loopback deployment files on SQLite and PostgreSQL
+server check-ready	1 / 1 / 1	—	—	—	Loopback health endpoint on SQLite and PostgreSQL
+server migrate	—	—	—	—	Fresh Ledger migrations
+server start	—	—	—	—	Start through loopback Ready on SQLite and PostgreSQL. Fixture then stops the child.
+server trust-export	—	—	—	—	Synthetic CA and loopback origin
+setup	—	—	—	—	Isolated setup --yes --agent codex, no enrolled Worker
+skills install	—	—	—	—	Fresh isolated Codex skills
+skills show	—	Local 0 / 0 / 0	—	0 Herdr, 0 launchctl, 0 managed IPC, 0 Codex child	Offline Member skill
+skills status	—	Local 0 / 0 / 0	—	0 Herdr, 0 launchctl, 0 managed IPC, 0 Codex child	Local inspection
+skills uninstall	—	—	—	—	Isolated installed Codex skills
+task cancel	3 / 7 / 45	1 / 2 / 21	1 / 2 / —	4 Herdr, 1 relay probes	Success on SQLite and PostgreSQL
+task close	3 / 7 / 42	1 / 2 / 18	1 / 2 / —	4 Herdr, 1 relay probes	Success on SQLite and PostgreSQL
+task create	1 / 2 / 23	1 / 2 / 20	1 / 2 / —	4 Herdr, 1 relay probes	Success on SQLite and PostgreSQL
+task list	1 / 2 / 15	1 / 2 / 11	1 / 2 / —	4 Herdr, 1 relay probes	Success
+task read	1 / 2 / 20	1 / 2 / 18	1 / 2 / —	4 Herdr, 1 relay probes	Existing reported Task
+task wait	1 / 4 / 24	1 / 4 / 22	1 / 4 / —	8 Herdr, 2 relay probes	Existing Result and deliberate timeout
+task write	1 / 2 / 18	1 / 2 / 17	1 / 2 / —	4 Herdr, 2 relay probes	Both Report kinds on SQLite and PostgreSQL
+team abandon-input	—	—	—	—	Aged admitted input with unresolved outcome fixture unmeasured.
+team close	1 / 2 / 12	1 / 2 / 708	1 / 2 / —	4 Herdr, 1 relay probes	Success on SQLite and PostgreSQL, no recipient subscription
+team create	2 / 4 / 14	—	—	—	Success on SQLite and PostgreSQL
+team list	3 / 7 / 36–47	1 / 2 / 9	1 / 2 / —	4 Herdr, 1 relay probes	Live Member refusal and successful isolated Operator read
+team rename	3 / 7 / 43	1 / 2 / 17	1 / 2 / —	4 Herdr, 1 relay probes	Success on SQLite and PostgreSQL
+team show	1 / 2 / 13	1 / 2 / 11	1 / 2 / —	4 Herdr, 1 relay probes	Success
+worker forget	—	—	—	—	No saved Worker for synthetic origin
+worker install	—	—	—	—	Requires an isolated service manager.
+worker join	1 / 2 / 5	—	—	—	Interactive enrollment and credential publication. Isolated OS keychain unmeasured.
+worker recover	1 / 1 / 1	—	—	—	Success on SQLite and PostgreSQL
+worker restart	—	—	—	—	Requires an isolated service manager.
+worker revoke	1 / 1 / 4	—	—	—	Success on SQLite and PostgreSQL
+worker start	—	—	—	—	Start through the enrolled Node marker on SQLite and PostgreSQL. Fixture then stops the child.
+worker status	—	Local 0 / 0 / 0	—	39 Herdr, 2 launchctl, 1 managed IPC, 1 Codex child; 50 Herdr, 2 launchctl, 1 managed IPC, 1 Codex child; 44 Herdr, 2 launchctl, 1 managed IPC, 1 Codex child	Existing managed Worker
+worker trust-import	—	—	—	—	Imported synthetic CA
+worker uninstall	—	—	—	—	Requires an isolated service manager.
+version	0 / 0 / 0	Local 0 / 0 / 0	—	0 Herdr, 0 launchctl, 0 managed IPC, 0 Codex child	Local flag

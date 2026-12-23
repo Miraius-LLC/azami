@@ -79,22 +79,35 @@ within-run variability. A/A across independent deployments is unmeasured.
 
 ### Live Member seat
 
-| Command | First (ms) | Warm n | p50 / p95 (ms) | Warm range (ms) | Exit |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Root help | 5.833 | 20 | 6.569 / 7.681 | 5.673–7.908 | 0 |
-| Version | 5.252 | 20 | 5.634 / 6.862 | 5.031–7.473 | 0 |
-| Team show | 23.446 | 20 | 22.299 / 138.773 | 17.776–230.986 | 0 |
-| Team list, Member refusal | 45.819 | 20 | 23.953 / 136.004 | 18.487–231.134 | 6 |
-| Member show | 132.645 | 20 | 17.915 / 124.960 | 15.518–129.738 | 0 |
-| Member list | 16.428 | 20 | 19.472 / 129.706 | 16.735–129.758 | 0 |
-| Pane list | 16.168 | 20 | 15.777 / 123.240 | 15.120–124.184 | 0 |
-| Task list | 16.883 | 20 | 17.501 / 235.333 | 15.079–237.356 | 0 |
-| Task read | 22.922 | 20 | 22.838 / 126.462 | 19.995–240.139 | 0 |
-| **†** Task wait, existing Result | 150.918 | 20 | 143.726 / 560.403 | 30.867–592.070 | 0 |
-| **†** Task wait, deliberate 1 s timeout | 1,009.281 | 20 | 1,009.380 / 1,013.662 | 1,008.099–1,014.492 | 7 |
-| Message history | 20.903 | 20 | 18.468 / 133.357 | 16.159–134.246 | 0 |
-| Sent Message list | 122.773 | 20 | 17.503 / 128.758 | 15.512–129.365 | 0 |
-| **†** Worker status | 302.067 | 20 | 490.585 / 765.514 | 185.005–812.090 | 0 |
+The [December 16 census](all-commands-census.md#results) ran on
+loopback HTTP against an isolated PostgreSQL 19 Ledger starting with
+11,800 Events and three connected Worker streams. Its base cohort
+used 12 warm samples per command. These columns put the historical
+median, new API connections and requests beside today's measurements.
+Historical requests include RPCs and, where applicable, direct HTTP.
+The current live reads use HTTPS with a different Ledger, load and
+revision. Treat the latency comparison as descriptive. An em dash
+indicates no measured counterpart. Some rows explicitly identify a
+different successful authority or outcome.
+
+| Command | First (ms) | Warm n | p50 / p95 (ms) | Warm range (ms) | Exit | Dec 16 p50 ms / connections / RPCs | Current connections / RPCs |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Root help | 5.833 | 20 | 6.569 / 7.681 | 5.673–7.908 | 0 | — | — |
+| Version | 5.252 | 20 | 5.634 / 6.862 | 5.031–7.473 | 0 | 8.5 / 0 / 0 | 0 / 0, local |
+| Team show | 23.446 | 20 | 22.299 / 138.773 | 17.776–230.986 | 0 | 78.1 / 1 / 2 | 1 / 2 |
+| Team list, Member refusal | 45.819 | 20 | 23.953 / 136.004 | 18.487–231.134 | 6 | 121.6 / 3 / 7, success | 1 / 2 |
+| Member show | 132.645 | 20 | 17.915 / 124.960 | 15.518–129.738 | 0 | 92.4 / 1 / 2 | 1 / 2 |
+| Member list | 16.428 | 20 | 19.472 / 129.706 | 16.735–129.758 | 0 | 128.8 / 3 / 7 | 1 / 2 |
+| Pane list | 16.168 | 20 | 15.777 / 123.240 | 15.120–124.184 | 0 | 123.3 / 3 / 7 | 1 / 2 |
+| Task list | 16.883 | 20 | 17.501 / 235.333 | 15.079–237.356 | 0 | 67.0 / 1 / 2 | 1 / 2 |
+| Task read | 22.922 | 20 | 22.838 / 126.462 | 19.995–240.139 | 0 | 87.7 / 1 / 2 | 1 / 2 |
+| **†** Task wait, existing Result | 150.918 | 20 | 143.726 / 560.403 | 30.867–592.070 | 0 | 107.0 / 1 / 4 | 1 / 4 |
+| **†** Task wait, deliberate 1 s timeout | 1,009.281 | 20 | 1,009.380 / 1,013.662 | 1,008.099–1,014.492 | 7 | — | 1 / 4 completed, then canceled wait |
+| **†** Message read, latest inbox item | 180.073 | 20 | 134.198 / 503.505 | 22.466–611.507 | 0 | 89.9 / 3 / 6 | 1 / 2 |
+| Message read, one ID | 23.182 | 20 | 149.076 / 494.898 | 22.825–568.127 | 0 | 88.7 / 3 / 6 | 1 / 2 |
+| Message history | 20.903 | 20 | 18.468 / 133.357 | 16.159–134.246 | 0 | — | 1 / 2 |
+| Sent Message list | 122.773 | 20 | 17.503 / 128.758 | 15.512–129.365 | 0 | — | 1 / 2 |
+| **†** Worker status | 302.067 | 20 | 490.585 / 765.514 | 185.005–812.090 | 0 | — | 0 / 0 |
 
 **†** marks an improvement candidate with warm p50 or p95 of at least 500 ms.
 The flag applies to the measured case. An unmeasured route has no threshold verdict.
@@ -115,19 +128,37 @@ Each cell below is the warm median / p95 in ms, 20 observations per
 backend. First observations, min–max and all other cases are in the
 evidence summaries.
 
-| Operation | SQLite | PostgreSQL 19 |
-| --- | ---: | ---: |
-| Task create | 10.459 / 14.409 | 24.416 / 101.464 |
-| Task write, Progress | 9.258 / 16.294 | 23.777 / 120.754 |
-| Task write, Result | 10.150 / 16.991 | 25.114 / 98.273 |
-| Task close | 9.368 / 21.502 | 23.784 / 59.078 |
-| Task cancel | 9.688 / 24.287 | 25.546 / 66.126 |
-| Message write to Member | 10.595 / 25.867 | 34.981 / 80.318 |
-| Team create | 10.121 / 19.963 | 32.692 / 65.770 |
-| **†** Team close, no subscription | 5,014.677 / 5,021.233 | 5,043.686 / 5,109.525 |
-| Team close, subscribed window and receipt | 116.727 / 118.530 | 160.719 / 211.420 |
-| Server start to Ready | 18.650 / 18.931 | 39.016 / 42.267 |
-| Worker start to authenticated Node marker | 32.584 / 33.094 | 33.661 / 34.727 |
+| Operation | SQLite | PostgreSQL 19 | Dec 16 p50 ms / connections / RPCs | Current connections / RPCs |
+| --- | ---: | ---: | --- | --- |
+| **‡** Member add | 17.733 / 27.131 | 67.253 / 135.972 | 216.0 / 4 / 9 | 4 / 9, PG |
+| **‡** Member move | 15.746 / 22.953 | 58.064 / 229.679 | 199.9 / 4 / 9 | 4 / 9, PG |
+| **‡** Member delete | 15.850 / 22.469 | 56.435 / 132.837 | 194.4 / 4–5 / 9 | 4 / 9, PG |
+| Task create | 10.459 / 14.409 | 24.416 / 101.464 | 68.7 / 1 / 2 | 1 / 2, PG |
+| Task write, Progress | 9.258 / 16.294 | 23.777 / 120.754 | 67.0 / 1 / 2 | 1 / 2, PG |
+| Task write, Result | 10.150 / 16.991 | 25.114 / 98.273 | — | — |
+| Task close | 9.368 / 21.502 | 23.784 / 59.078 | 146.3 / 3 / 7 | 1 / 2, SQLite |
+| Task cancel | 9.688 / 24.287 | 25.546 / 66.126 | 142.1 / 3 / 7 | 1 / 2, SQLite |
+| Message write to Member | 10.595 / 25.867 | 34.981 / 80.318 | 123.6 / 4 / 7 | 1 / 2, SQLite |
+| Team create | 10.121 / 19.963 | 32.692 / 65.770 | 13.2 / 2 / 4 | — |
+| Team rename | 9.435 / 11.424 | 17.554 / 25.145 | 144.4 / 3 / 7 | 1 / 2, seated SQLite |
+| **†** Team close, no subscription | 5,014.677 / 5,021.233 | 5,043.686 / 5,109.525 | 11.8 / 1 / 2, historical Operator path | 1 / 2 |
+| Team close, subscribed window and receipt | 116.727 / 118.530 | 160.719 / 211.420 | — | 1 / 2 |
+| Server check-ready | 9.088 / 12.608 | 9.930 / 15.081 | 10.0 / 1 / 1 HTTP | — |
+| Worker recover | 15.196 / 21.825 | 20.626 / 29.424 | 16.6 / 1 / 1 HTTP | — |
+| Worker revoke | 9.217 / 11.070 | 15.516 / 19.256 | 11.2 / 1 / 1 HTTP | — |
+| Server start to Ready | 18.650 / 18.931 | 39.016 / 42.267 | — | — |
+| Worker start to authenticated Node marker | 32.584 / 33.094 | 33.661 / 34.727 | — | — |
+
+**‡** marks a seating follow-up. These commands kept the historical
+four-connection, nine-RPC shape. Their historical maxima were 758.7 ms
+for add, 1,618.3 ms for move and 1,944.9 ms for delete. Their current
+fresh-ledger p95 values are under 500 ms.
+
+| Other December 16 form | Dec 16 p50 ms / connections / RPCs | Current baseline coverage |
+| --- | --- | --- |
+| Message write, command status | 103.4 / 3 / 6 | Status lookup form unmeasured |
+| Worker pairing | 45.0 / 1 / 1 | Legacy pairing form outside the current inventory |
+| Worker join | 21.7 / 1 / 2 | Interactive enrollment unmeasured |
 
 The foreground startup rows time process launch through readiness.
 They use a 15 ms observer interval and exclude fixture shutdown.
@@ -435,7 +466,8 @@ commands and protocol timing unchanged.
 The threshold applies when either the warm median or p95 in the
 [original summary](../fixtures/command-latency-baseline/evidence/summary.tsv)
 is at least 500 ms. It flags 3 of 63 commands, or 5 case and backend
-rows. The [full coverage table](../fixtures/command-latency-baseline/coverage.tsv)
+rows. The supplementary Message read adds one more command and one
+case at that threshold. The [full coverage table](../fixtures/command-latency-baseline/coverage.tsv)
 marks the command families. The table retains diagnostic rows whose
 baseline p50 or p95 reached 100 ms. Only rows marked **†** meet the
 500 ms threshold. Commands without a measured runtime result remain
@@ -480,6 +512,7 @@ is elapsed time outside those probes. Figures are milliseconds.
 | **†** `team-close (PG)` | 5043.69 / 5109.52 | 5054.35 | 4.30 | 0.15 | 42.43 | 0.00 | 5003.68 | 3.78 |
 | `team-close-subscribed (SQLite)` | 116.73 / 118.53 | 119.07 | 6.11 | 0.16 | 3.48 | 0.00 | 104.22 | 5.09 |
 | `team-close-subscribed (PG)` | 160.72 / 211.42 | 142.63 | 4.11 | 0.14 | 20.18 | 0.00 | 114.38 | 3.83 |
+| **†** `message-read-inbox` (supplement) | 134.20 / 503.51 | 611.51 | 5.56 | 98.71 | 265.63 | 117.07 | 0.00 | 124.54 |
 
 - **Task wait with an existing Result.** The baseline p95 was 560.40 ms.
   The slowest paired diagnostic trace was 466.18 ms, including 424.65 ms
@@ -519,3 +552,197 @@ added that diagnostic without changing the budget. The initial build
 of the standalone runner failed to locate the hyphenated module
 filename. It produced no observation. All traced reads used the
 existing seat. Every measured write used a disposable Server.
+
+### December 16 fixture cross-check
+
+The historical inbox case runs `message read --team` with no
+`--history`; the single-item case passes an immutable Message ID.
+The current supplement repeated both forms on the live seat with the
+diagnostic build from the pinned CLI revision. Both forms returned the
+same already-received Message in all 21 invocations each. The runner
+retained elapsed time and allowlisted transport markers. The two forms
+each made one connection and two Formation entry RPCs in all samples.
+Inbox p95 crossed the threshold by 3.505 ms in this series only. Its
+p95 sample spent 338.71 ms in Herdr verification, 123.37 ms in connection
+setup and 25.33 ms in completed RPCs. The slowest inbox sample had a
+larger RPC interval. One exact-ID sample also exceeded 500 ms, while
+its p95 was 494.898 ms. The historical loopback and current live HTTPS
+series do not establish a comparable elapsed-time regression.
+
+The [earlier Formation hot-path record](../task/formation-hot-path-latency.md#report-written-to-wait-return-and-body-access)
+counted one fresh local observation, with two Herdr socket requests,
+for every additional successful poll. The current existing-Result wait has
+that same operation before the Execute that scans for a Result. The
+current trace counted four pairs because it also checks before and
+after Prepare, and again before the Execute that releases the report
+body. Each pair is exactly `events.subscribe` plus `session.snapshot`
+in the observed route. Reusing the lifecycle subscription would target
+the repeated first request. The [Claude startup optimization](../../herdr/pane-creation-notice-gap.md#claude-session-start-signals)
+shows a second candidate: replace the full snapshot with `pane.get`
+when the selected pane alone can supply equivalent authority evidence.
+The historical 4,937.405 → 73.454 ms reduction includes bypassing a quiet
+refresh interval. This trial has not measured a comparable speedup for
+the authorization path. Preserve continuity protection, target/session
+and foreground qualification, and window identity. Use the existing
+full observation or refusal if the narrow response cannot prove them.
+
+### Long-history seating recheck
+
+The focused PostgreSQL 19 supplement reused the historical typed seed,
+starting with 11,800 Events, three subscribed Worker peers and 24
+historical registrations per Node. It used the same selection arguments,
+ordered add → move → delete sequence, seven-second unary deadline and
+12 warm calls per command after one warm-up. The current harness enrolls
+the fixture Workers directly and omits the other commands that were
+interleaved in December 16. Its timings therefore describe this focused
+load. The historical census reported a maximum. With 12 warm samples,
+nearest-rank p95 is the maximum in the current run.
+
+| Command | Dec 16 p50 / max (ms) | Dec 16 connections / RPCs | Current long-history p50 / p95 (ms) | Current connections / RPCs |
+| --- | ---: | --- | ---: | --- |
+| **‡** Member add | 216.0 / 758.7 | 4 / 9 | 83.314 / 105.847 | 4 / 9 |
+| **‡** Member move | 199.9 / 1,618.3 | 4 / 9 | 77.157 / 249.705 | 4 / 9 |
+| **‡** Member delete | 194.4 / 1,944.9 | 4–5 / 9 | 66.576 / 127.043 | 4 / 9 |
+
+All 39 invocations succeeded with four connections and nine RPCs.
+The requested seating follow-up remains because this cost survives
+the earlier improvements on other command families. None of the
+current warm samples reached 500 ms. The measured limits therefore
+leave these rows under the current timing threshold. The historical
+SQL, full replay and writer-lock counts remain in the census. The
+current client overlay counts transport work and does not remeasure
+those Server counters.
+
+The first seed port failed to compile against the current writer API.
+After adapting it, the seed replay rejected the old fixed session ID
+because the current fixture uses a different binding. The final overlay
+uses the Member's actual verified initial seat. Both attempts stopped
+before any timed seating command. Two disposable PostgreSQL containers
+were removed after their runs.
+
+Evidence includes the [live Message samples](../fixtures/command-latency-baseline/evidence/census-current-message.tsv),
+[Message transport trace](../fixtures/command-latency-baseline/evidence/census-current-message.raw),
+[long-history seating samples](../fixtures/command-latency-baseline/evidence/census-current-member.tsv)
+and [seed and seating trace](../fixtures/command-latency-baseline/evidence/census-current-member.raw).
+
+### Reuse of evidence held by the Worker
+
+The Worker already holds an ordered view of pane, session and window
+observations in
+[`WorkerObservations`](../../../../apps/worker/src/observations.rs).
+It invalidates the view when continuity is lost. The existing
+[owned caller endpoint](../../../../apps/azami/src/owned_worker/unix.rs)
+also proves what useful reuse looks like: it gets the caller from
+kernel peer credentials, checks the live provider ancestry and
+foreground instance, and returns the Worker-held launch identity only
+while that launch remains registered. It currently performs a fresh
+foreground check. The stock Herdr CLI path used in the traces did
+not get its seat evidence from that endpoint.
+
+The first experiment should reuse an authorized Worker-held observation
+and its existing lifetime for the invocation. Measure four independent
+quantities: Server connections and RPCs, foreground SQL exchanges,
+CLI-to-Worker calls, and Herdr calls across both processes. Count
+provider calls on the Worker too, so moving the same work out of the
+CLI cannot look like eliminating it. Ordinary Prepare and Execute
+continue to enforce current Server-side placement and authority.
+Short-lived Member credentials, where still needed, require their
+current revision and issuer checks. Windows and hosted variants must
+keep their existing authorization and freshness contracts.
+
+The earlier [Herdr cadence trial](../../herdr/observation-snapshot-cadence.md#decision)
+observed persistent status-only changes within the five-second quiet
+cadence plus the bounded read. The
+[session update trial](../../herdr/pane-creation-notice-gap.md#results)
+found session changes without lifecycle notifications. A cached Worker
+view is therefore insufficient on its own to prove that the current
+caller still owns the same pane and conversation. A safe reuse path
+needs positive current evidence, invalidation for session and foreground
+replacement, and refusal or a fresh qualified read on uncertainty.
+The [Server unchanged-Snapshot optimization](../../server/worker-observation-admission.md#decision)
+can omit a seat query because it receives fresh evidence before
+making that decision. Apply that principle to Worker evidence
+consumption. An unchanged stored value is not a freshness check.
+
+### PostgreSQL-first round-trip count
+
+Use PostgreSQL 19 as the primary count and elapsed-time fixture.
+Keep SQLite as a transport cross-check. The current counts below are
+from 23 successful CLI forms against a disposable PostgreSQL 19
+Ledger, one invocation per form. These use the short Member fixture.
+The earlier long-history seating run provides an independent check
+of the 4/9 transport shape on 11,800 starting Events. The counts are
+descriptive. The old census runs had different histories and workload.
+
+Connection and RPC counts cover the CLI-to-Server path. SQL means
+tagged foreground SQLx statements plus one inferred BEGIN for each
+observed transaction completion without a logged BEGIN. It excludes
+untagged background work and does not count PostgreSQL protocol
+frames. Local Herdr calls count requests initiated by the CLI.
+Owned-relay probes are separate attempts, including probes that
+return without a usable owned launch.
+
+The separate [PostgreSQL command census](../postgres-command-round-trips.md)
+reports wire-level and driver exchanges on its own fixture. Keep
+those counts with that experiment's attribution boundaries.
+
+| Form | Dec 16 connections / RPCs / SQL | Current PG connections / RPCs / SQL | Current external calls |
+| --- | --- | --- | --- |
+| Team show | 1 / 2 / 13 | 1 / 2 / 11 | 2 Herdr subscriptions + 2 snapshots, 1 relay probe |
+| Team list | 3 / 7 / 36–47 | 1 / 2 / 9 | 2 + 2 Herdr, 1 relay probe |
+| Member list | 3 / 7 / 34 | 1 / 2 / 9 | 2 + 2 Herdr, 1 relay probe |
+| Task read | 1 / 2 / 20 | 1 / 2 / 18 | 2 + 2 Herdr, 1 relay probe |
+| Task wait, existing Result | 1 / 4 / 24 | 1 / 4 / 22 | 4 + 4 Herdr, 2 relay probes |
+| Message read, latest inbox item or one ID | 3 / 6 / 32 each | 1 / 2 / 12 each | 2 + 2 Herdr, 1 relay probe |
+| Message write to Member | 4 / 7 / 58–60 | 1 / 2 / 45 | 2 + 2 Herdr, 1 relay probe |
+| Member add | 4 / 9 / 61 | 4 / 9 / 86 | 5 + 5 Herdr, 2 relay probes |
+| Member move | 4 / 9 / 54 | 4 / 9 / 66 | 5 + 5 Herdr, 2 relay probes |
+| Member delete | 4–5 / 9 / 54 | 4 / 9 / 66 | 5 + 5 Herdr, 2 relay probes |
+| Team close, pre-R27 isolated shape | 1 / 2 / 12, historical Operator path | 1 / 2 / 708 | 2 + 2 Herdr, 1 relay probe |
+| Worker status, installed service | — | 0 / 0 / 0 | 39–50 Herdr requests, 2 launchctl calls, 1 managed IPC, 1 Codex help child |
+
+The [coverage matrix](../fixtures/command-latency-baseline/evidence/round-trip-coverage.tsv)
+includes all 63 enumerated commands and the version flag. It has current
+counts for 25 commands plus version. Forms in the same command family
+can have different costs. See the
+[full PostgreSQL rows](../fixtures/command-latency-baseline/evidence/round-trips-postgres.tsv),
+[SQLite reference](../fixtures/command-latency-baseline/evidence/round-trips-sqlite.tsv)
+and [local trace](../fixtures/command-latency-baseline/evidence/round-trips-local.tsv).
+SQLite emitted no tagged SQL measurement through this collector, so its
+SQL count remains unavailable. The remaining commands have coverage
+notes and blank current counts. In particular, existing timing samples
+for enrollment, lifecycle and setup do not establish their request counts.
+
+The first targets under the Worker reuse policy are:
+
+- **Worker status.** It already asks the managed Worker for status once.
+  In these three live calls the CLI opened a separate provider observation
+  and sent 39, 50 and 44 Herdr requests. Inspect whether that managed
+  reply can include the running Worker's already-known provider and
+  capability status, tied to the configured adapter and child generation.
+  Keep normal service-manager checks when they are needed to distinguish
+  an installed stopped job, an unavailable Worker and an active Worker.
+  Count the Worker's provider calls as well as the CLI's.
+- **Member read, wait and Message paths.** One qualified observation
+  stream from the Worker could remove duplicate CLI discovery and Herdr
+  subscriptions. Retain evidence at Prepare, Execute and body release as
+  applicable. For the observed Herdr mode, a positive same-pane freshness
+  mechanism has to cover changes that produce no lifecycle notification.
+  Keep the scoped fresh read as fallback and measure how many calls remain.
+- **Seating mutations.** The old seven-RPC Member path was eliminated for
+  lists and Task completion, while seating still uses the separate
+  discovery, credential preparation and exchange, Picker view and seating
+  plan RPCs. Reuse the Worker's verified local binding and provider
+  observation first. Then measure which Server calls can share a connection
+  or exchange without bypassing the current seat, Role or placement
+  checks. The current 66–86 SQL exchanges are a follow-up for per-RPC
+  attribution. Their difference from the old census alone does not isolate
+  the SQL overhead.
+- **Team close before R27.** The old baseline spends up to five seconds
+  polling the receipt state without a receiver. The tagged trace counted
+  608 SQL statements and 100 inferred BEGINs. Check the count on the
+  R27 revision before attributing this cost to the current command.
+  The policy for a receiving subscribed window remains in force.
+
+No optimization changes were included in these measurements. The
+disposable PostgreSQL container was removed after both fixture runs.

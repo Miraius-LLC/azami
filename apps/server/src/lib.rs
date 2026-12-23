@@ -1371,6 +1371,7 @@ mod tests {
         let active = Arc::new(RwLock::new(()));
         let entered = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
+        let entry_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let procedure = wire::WORKER_SERVICE_EXECUTE_FORMATION_ENTRY_SPEC.procedure;
         let heartbeat = wire::WORKER_SERVICE_WORKER_HEARTBEAT_SPEC.procedure;
         let observe = wire::WORKER_SERVICE_REPORT_OBSERVATIONS_SPEC.procedure;
@@ -1385,7 +1386,9 @@ mod tests {
                     let phase = view.clone();
                     move || async move {
                         entered.notify_one();
-                        release.notified().await;
+                        tokio::time::timeout_at(entry_deadline, release.notified())
+                            .await
+                            .expect("timed out waiting to release the admitted request");
                         assert!(*phase.borrow() == ServerPhase::Quiescing);
                         StatusCode::OK
                     }
@@ -1410,7 +1413,9 @@ mod tests {
             .build()
             .unwrap();
         let old = tokio::spawn(client.post(format!("{base}{procedure}")).send());
-        entered.notified().await;
+        tokio::time::timeout_at(entry_deadline, entered.notified())
+            .await
+            .expect("timed out waiting for the admitted request to reach its handler");
         let deadline = Instant::now() + REQUEST_DRAIN;
         let quiesced = quiesce_api(
             &phase,
