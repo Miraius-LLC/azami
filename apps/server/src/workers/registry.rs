@@ -1299,6 +1299,31 @@ impl WorkerConnections {
         .flatten()
     }
 
+    pub(super) fn owned_window_rebind(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<(String, String, String, String)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
+                return None;
+            };
+            let launch = pane.observation.owned_codex()?;
+            if launch.session() != binding.session_id {
+                return None;
+            }
+            let ended = launch
+                .provider
+                .session_id(launch.ended_launch_id.as_deref()?);
+            Some((
+                generation.to_owned(),
+                pane.revision.opaque_token(),
+                unique_seating_window(projection, &binding.pane_id)?,
+                ended,
+            ))
+        })
+        .flatten()
+    }
+
     pub(super) fn with_active_projection<T>(
         &self,
         node_id: &str,
@@ -2091,6 +2116,14 @@ fn projectable_pane(
             || session.foreground_launch.is_some()
             || session.continuity_only
             || session.window_rebind_verified
+            || launch.ended_launch_id.as_deref().is_some_and(|ended| {
+                ended == launch.launch_id
+                    || ExternalSession::classify(&provider.session_id(ended))
+                        != (ExternalSession::Owned {
+                            provider,
+                            launch_id: ended,
+                        })
+            })
         {
             return Err(invalid());
         }
@@ -2099,6 +2132,7 @@ fn projectable_pane(
             provider,
             task_delivery_supported: launch.task_delivery_supported,
             message_delivery_supported: launch.message_delivery_supported,
+            ended_launch_id: launch.ended_launch_id,
         });
     } else {
         if !ExternalSession::classify(&session.session_id).is_native() {
@@ -3639,6 +3673,7 @@ mod tests {
                     provider: OwnedProvider::Codex,
                     task_delivery_supported: false,
                     message_delivery_supported: false,
+                    ended_launch_id: None,
                 }),
             );
             assert!(pane.observation.session.is_none());

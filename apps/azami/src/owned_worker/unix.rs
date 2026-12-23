@@ -1,7 +1,7 @@
 //! Verify a Unix owned launch against local processes and terminal facts.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     io::ErrorKind,
     num::NonZeroU64,
     os::unix::fs::MetadataExt as _,
@@ -30,6 +30,7 @@ pub(super) type Foreground = Arc<
 >;
 const CHECK_BUDGET: Duration = Duration::from_millis(500);
 const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
+const PREVIOUS_OWNER_LIMIT: usize = 128;
 
 pub(super) struct Launches {
     executable: (u64, u64),
@@ -40,6 +41,15 @@ pub(super) struct Launches {
     // with the same process, even if it still knows the old launch ID.
     used: Mutex<HashMap<u32, NonZeroU64>>,
     callers: Mutex<HashMap<TargetId, (OwnedLaunch, OwnedLaunchVerifier)>>,
+    previous: Mutex<VecDeque<WindowOwner>>,
+}
+
+struct WindowOwner {
+    pane: TargetId,
+    window: String,
+    launch: [u8; 16],
+    owner: Process,
+    provider: Process,
 }
 
 impl Launches {
@@ -56,6 +66,7 @@ impl Launches {
             panes: watch::Sender::default(),
             used: Mutex::default(),
             callers: Mutex::default(),
+            previous: Mutex::default(),
         })
     }
 
@@ -93,16 +104,29 @@ impl Launches {
     fn publish(
         &self,
         pane: &TargetId,
-        launch: OwnedLaunch,
-        owner: Process,
-        uid: u32,
+        mut launch: OwnedLaunch,
+        peers: Peers,
+        window: Option<String>,
     ) -> Result<Registration<'_>, HostUnavailable> {
+        let Peers { owner, uid, .. } = peers;
         let mut used = self.used.lock().expect("owned launch registration");
         used.retain(|&pid, generation| {
             process_stamp(pid, uid).is_some_and(|(current, _)| current == *generation)
         });
-        if used.contains_key(&owner.pid) {
+        if used.contains_key(&owner.pid) || self.panes.borrow().contains_key(&pane.0) {
             return Err(HostUnavailable);
+        }
+        if let Some(window) = window {
+            launch.ended_launch_id = self.remember_owner(
+                WindowOwner {
+                    pane: pane.clone(),
+                    window,
+                    launch: launch.id,
+                    owner,
+                    provider: peers.provider,
+                },
+                uid,
+            );
         }
         let inserted = self.panes.send_if_modified(|panes| {
             if panes.contains_key(&pane.0) {
@@ -121,6 +145,26 @@ impl Launches {
             launch,
             live: watch::channel(true).0,
         })
+    }
+
+    fn remember_owner(&self, current: WindowOwner, uid: u32) -> Option<[u8; 16]> {
+        let mut previous = self.previous.lock().expect("owned window history");
+        let ended = previous
+            .iter()
+            .position(|old| old.pane == current.pane)
+            .and_then(|index| previous.remove(index))
+            .filter(|old| {
+                old.window == current.window
+                    && old.launch != current.launch
+                    && old.owner.ended(uid)
+                    && old.provider.ended(uid)
+            })
+            .map(|old| old.launch);
+        if previous.len() == PREVIOUS_OWNER_LIMIT {
+            previous.pop_front();
+        }
+        previous.push_back(current);
+        ended
     }
 }
 
@@ -168,6 +212,16 @@ impl Process {
             return None;
         }
         Self::read(peer.pid()?.try_into().ok()?, uid)
+    }
+
+    fn ended(self, uid: u32) -> bool {
+        if let Some((birth, _)) = process_stamp(self.pid, uid) {
+            return birth != self.birth;
+        }
+        i32::try_from(self.pid).is_ok_and(|pid| {
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+                == Err(nix::errno::Errno::ESRCH)
+        })
     }
 
     fn session(self) -> Option<Pid> {
@@ -307,13 +361,18 @@ impl OwnedLaunchVerifier {
             && self.peers.current()
     }
 
-    pub(super) async fn window_matches(&self, window: &str) -> bool {
+    async fn window_id(&self) -> Option<String> {
         if self.pane.0.starts_with("tty:") {
-            return self.pane.0 == window;
+            return Some(self.pane.0.clone());
         }
         timeout(CHECK_BUDGET, self.windows.window_id_at(&self.pane))
             .await
-            .is_ok_and(|current| current.is_ok_and(|id| id.as_deref() == Some(window)))
+            .ok()?
+            .ok()?
+    }
+
+    pub(super) async fn window_matches(&self, window: &str) -> bool {
+        self.window_id().await.as_deref() == Some(window)
     }
 }
 
@@ -354,7 +413,8 @@ impl Launches {
             peers,
             instance,
         };
-        if !peers.current()
+        let window = verifier.window_id().await;
+        if !verifier.verify().await
             || [&owner, &tool].into_iter().any(|socket| {
                 !socket
                     .try_read(&mut [0])
@@ -363,11 +423,11 @@ impl Launches {
         {
             return Err(HostUnavailable);
         }
-        let registration = self.publish(pane, launch.clone(), peers.owner, peers.uid)?;
-        self.callers
-            .lock()
-            .expect("owned terminal callers")
-            .insert(pane.clone(), (launch, verifier.clone()));
+        let registration = self.publish(pane, launch, peers, window)?;
+        self.callers.lock().expect("owned terminal callers").insert(
+            pane.clone(),
+            (registration.launch.clone(), verifier.clone()),
+        );
         timeout(CHECK_BUDGET, async {
             owner.write_all(&[1]).await?;
             tool.write_all(&[1]).await
@@ -556,6 +616,7 @@ mod tests {
                             connection_generation: "generation".into(),
                             task_delivery_supported: false,
                             message_delivery_supported: false,
+                            ended_launch_id: None,
                         },
                         (provider_pid, image),
                         worker,

@@ -760,6 +760,7 @@ async fn attach(
                         .borrow()
                         .as_ref()
                         .is_some_and(|worker| worker.supports_owned_message_delivery()),
+                ended_launch_id: None,
             };
             #[cfg(unix)]
             let automatic = launch.task_delivery_supported;
