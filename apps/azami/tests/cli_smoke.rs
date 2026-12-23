@@ -6757,7 +6757,17 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    async fn member_report_contract(
+    fn member_report_contract(
+        fixture: ServerFixture,
+        addition: Addition,
+        previous_cli: Option<&std::path::Path>,
+    ) -> std::pin::Pin<Box<impl Future<Output = ()> + '_>> {
+        // Keep the large fixture off the test thread's stack during unwinding.
+        Box::pin(run_member_report_contract(fixture, addition, previous_cli))
+    }
+
+    #[cfg(unix)]
+    async fn run_member_report_contract(
         fixture: ServerFixture,
         addition: Addition,
         previous_cli: Option<&std::path::Path>,
@@ -9027,8 +9037,11 @@ mod worker_connection {
                 original_offer.delivery_id,
                 "delivery:assign-reoffer-fixture"
             );
-            drop(offers);
+            // Dropping the stream retires its Worker generation. Join the
+            // heartbeat first so an in-flight renewal can still complete.
             heartbeat.finish().await;
+            worker.heartbeat().await.unwrap();
+            drop(offers);
 
             let replacement = worker_client
                 .connect_input_worker(report(), true)
@@ -9074,6 +9087,10 @@ mod worker_connection {
                 format!("azami team show '{run}'")
             );
             assert_eq!(source_history().await, before_retry);
+            replacement
+                .heartbeat()
+                .await
+                .expect("a rejected reoffer must keep the replacement generation");
 
             reject_delivery_reoffer(&source_ledger, false)
                 .await
