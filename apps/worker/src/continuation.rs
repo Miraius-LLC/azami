@@ -25,9 +25,9 @@ use tokio::{
 };
 
 use crate::{
-    claude::ClaudeHost,
+    claude::{ClaudeHost, LocalClaudeStart},
     diagnostics::{Priority, emit, inherit_sink},
-    hook_receipts::{HookClear, HookUseReport, acknowledge_use},
+    hook_receipts::{HOOK_RECEIPT_BUDGET, HookClear, HookUseReport, acknowledge_use},
 };
 
 type HintKey = (String, String, String);
@@ -37,6 +37,23 @@ type HintKey = (String, String, String);
 pub struct SessionStartHints(Arc<std::sync::Mutex<std::collections::BTreeSet<HintKey>>>);
 
 impl SessionStartHints {
+    /// Run a local startup observation without holding the managed control link.
+    pub fn schedule_local(
+        &self,
+        generation: String,
+        provider: Arc<ClaudeHost>,
+        observation: LocalClaudeStart,
+    ) {
+        self.schedule(
+            generation,
+            format!("{}:{}", observation.pid, observation.start),
+            observation.session.clone(),
+            move |_, _| async move {
+                provider.refresh_local_terminal(observation).await;
+            },
+        );
+    }
+
     /// Run at most one observation for a generation, target and session at a time.
     pub fn schedule<F: Future<Output = ()> + Send + 'static>(
         &self,
@@ -165,14 +182,38 @@ impl ContinuationIngress {
     ///
     /// The acknowledgement confirms only that the kernel caller was captured.
     /// A changed or expired process or connection must send a fresh prompt.
-    pub fn receive<F: Future<Output = ()> + Send + 'static>(
+    pub fn receive<
+        F: Future<Output = ()> + Send + 'static,
+        L: Future<Output = ()> + Send + 'static,
+    >(
         &self,
         report: HookUseReport,
-        peer: UnixStream,
+        mut peer: UnixStream,
         provider: Arc<ClaudeHost>,
         generation: String,
+        observe_local: impl FnOnce(LocalClaudeStart) -> L + Send + 'static,
         submit: impl FnOnce(VerifiedContinuationUse, Instant) -> F + Send + 'static,
     ) {
+        if report.observation_only() && report.target().is_none() {
+            if let Some(pid) = report.peer_pid(&peer) {
+                let deadline = Instant::now() + HOOK_RECEIPT_BUDGET;
+                self.hints.schedule(
+                    generation,
+                    pid.to_string(),
+                    report.session_id().to_owned(),
+                    move |_, session| async move {
+                        let observation =
+                            timeout_at(deadline, LocalClaudeStart::capture(session, pid)).await;
+                        acknowledge_use(&mut peer).await;
+                        drop(peer);
+                        if let Ok(Some(observation)) = observation {
+                            observe_local(observation).await;
+                        }
+                    },
+                );
+            }
+            return;
+        }
         self.receive_with(report, peer, provider, generation, submit);
     }
 

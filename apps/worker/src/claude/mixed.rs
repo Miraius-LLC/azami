@@ -84,50 +84,49 @@ struct PluginView {
 async fn track_plugin(
     mut subscription: Option<ObservationSubscription>,
     mut panes: Panes,
-    sender: mpsc::Sender<Result<PluginView, ContinuityLost>>,
+    sender: mpsc::Sender<PluginView>,
     terminal: Arc<dyn WorkerHost>,
 ) {
-    while subscription.is_none() {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        if let Ok(mut source) = terminal.observe().await {
+    loop {
+        let view = if let Some(source) = &mut subscription {
+            let change = source.updates.next().await;
+            if change
+                .and_then(|change| apply(&mut panes, change, &*source.updates))
+                .is_ok()
+            {
+                // A move may remove the old target first. Merge only the whole refresh.
+                if source.updates.refresh_has_pending_changes() {
+                    continue;
+                }
+                PluginView {
+                    panes: panes.clone(),
+                    layout_changed: source.updates.window_layout_changed(),
+                }
+            } else {
+                // Loss withdraws the plugin evidence without declaring its windows closed.
+                subscription = None;
+                panes.clear();
+                PluginView {
+                    panes: Panes::new(),
+                    layout_changed: false,
+                }
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let Ok(mut source) = terminal.observe().await else {
+                continue;
+            };
             panes = initial(&mut source);
-            let view = PluginView {
+            subscription = Some(source);
+            PluginView {
                 panes: panes.clone(),
                 layout_changed: true,
-            };
-            if sender.send(Ok(view)).await.is_err() {
-                return;
             }
-            subscription = Some(source);
-        }
-    }
-    let Some(mut source) = subscription else {
-        return;
-    };
-    let lost = loop {
-        let change = match source.updates.next().await {
-            Ok(change) => change,
-            Err(reason) => break reason,
         };
-        if let Err(reason) = apply(&mut panes, change, &*source.updates) {
-            break reason;
-        }
-        // Merge a plugin refresh only after every delta in its view
-        // has arrived. A move may remove the old target first.
-        if source.updates.refresh_has_pending_changes() {
-            continue;
-        }
-        let view = PluginView {
-            panes: panes.clone(),
-            layout_changed: source.updates.window_layout_changed(),
-        };
-        if sender.send(Ok(view)).await.is_err() {
+        if sender.send(view).await.is_err() {
             return;
         }
-    };
-    // A new subscription supplies the next baseline. A later layout must
-    // not turn the plugin's period of absence into a disappearance.
-    let _ = sender.send(Err(lost)).await;
+    }
 }
 
 #[derive(Clone, Default)]
@@ -339,8 +338,6 @@ impl Windows {
                         verified_conversation: Some(owner.session_id.clone()),
                     })
                 });
-            let counterpart_verified = fresh_alias.is_some();
-
             let choice = match choices.canonical.entry(target.clone()) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
@@ -496,7 +493,7 @@ impl Windows {
                         .retain(|known, terminal| terminal != target || *known == process);
                     choices.native_pins.insert(process, target.clone());
                 }
-                if !counterpart_verified && let Some(other) = counterpart {
+                if let Some(other) = counterpart {
                     current.remove(&other.observation.target);
                     choices.hidden.insert(other.observation.target.clone());
                 }
@@ -612,7 +609,7 @@ struct Updates {
     plain: PlainClaude,
     native: Box<dyn ObservationUpdates>,
     native_panes: Panes,
-    plugin: mpsc::Receiver<Result<PluginView, ContinuityLost>>,
+    plugin: mpsc::Receiver<PluginView>,
     plugin_panes: Panes,
     task: tokio::task::JoinHandle<()>,
     current: Panes,
@@ -661,7 +658,7 @@ impl ObservationUpdates for Updates {
                         false
                     }
                     view = self.plugin.recv() => {
-                        let view = view.ok_or(ContinuityLost::Disconnected)??;
+                        let view = view.ok_or(ContinuityLost::Disconnected)?;
                         self.plugin_panes = view.panes;
                         view.layout_changed
                     }
@@ -802,14 +799,13 @@ mod tests {
                 );
                 assert!(partial[&target].observation.session.is_none());
             }
-            let route_count = if expected == "tty:plain" { 2 } else { 1 };
             let first =
                 replacement.merge(&native, first_plugin, replacement.pins.as_deref(), evidence);
-            assert_eq!(first.len(), route_count);
+            assert_eq!(first.len(), 1);
             assert_eq!(first[&target].observation, before[&target].observation);
             let current =
                 replacement.merge(&native, &plugin, replacement.pins.as_deref(), evidence);
-            assert_eq!(current.len(), route_count);
+            assert_eq!(current.len(), 1);
             assert_eq!(current[&target].observation, before[&target].observation);
             if expected == "pane" {
                 let mut ambiguous = plugin.clone();
@@ -1039,11 +1035,12 @@ mod tests {
             observed_terminal,
         );
         let running = windows.merge(&native, &plugin, windows.pins.as_deref(), observed_terminal);
-        assert_eq!(running.len(), 3);
+        assert_eq!(running.len(), 2);
         assert_eq!(running[&plain], initial[&plain]);
         let adapter = TargetId("pane".into());
-        assert_eq!(running[&adapter], plugin[&adapter]);
-        assert!(!windows.hidden(&adapter));
+        assert!(windows.hidden(&adapter));
+        let other = TargetId("other".into());
+        assert_eq!(running[&other], plugin[&other]);
         assert_eq!(
             windows.merge(
                 &native,
