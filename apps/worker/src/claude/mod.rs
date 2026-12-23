@@ -8,6 +8,7 @@ mod terminal;
 mod window_pins;
 
 use std::{
+    num::NonZeroU64,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -24,6 +25,14 @@ use crate::continuation::{ClaudeHookCaller, ContinuationHost, ForegroundClaudePr
 pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
 };
+
+/// A foreground process captured while its local SessionStart hook was connected.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct LocalClaudeStart {
+    pub(crate) pid: u32,
+    pub(crate) start: NonZeroU64,
+    pub(crate) session: String,
+}
 
 /// Private directory used by ordinary-terminal Codex launches.
 pub fn native_codex_directory(root: PathBuf) -> std::io::Result<PathBuf> {
@@ -187,9 +196,9 @@ impl ClaudeHost {
             .map(|identity| identity.binding))
     }
 
-    /// Refresh observed configuration paths from a local lifecycle hook.
-    pub async fn refresh_local_terminal(&self, session: String, peer: u32) {
-        self.plain.refresh(session, peer).await;
+    /// Learn the configuration of a still-matching local startup observation.
+    pub async fn refresh_local_terminal(&self, observation: LocalClaudeStart) {
+        self.plain.refresh(observation).await;
     }
 
     fn native_target(&self, target: &TargetId) -> Option<TargetId> {

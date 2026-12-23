@@ -1451,8 +1451,6 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn check_claude_pin_delivery(fixture: ClaudePinFixture) {
-        use std::io::{Read as _, Write as _};
-
         use azami_plugin::{
             HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
             ObservationSubscription, PaneObservation, SessionObservation,
@@ -1462,7 +1460,9 @@ mod tests {
                 ObservationUpdates,
             },
         };
+        use buffa::Message as _;
         use sha2::{Digest as _, Sha256};
+        use std::io::{Read as _, Write as _};
 
         use crate::claude::ClaudeHost;
 
@@ -1644,20 +1644,22 @@ mod tests {
                 .clone()
         };
         let broken = target("broken");
-        let offer = |target: &TargetId, reference: &str| {
+        let offer = |target: &TargetId, binding: &str, reference: &str| {
             let mut offer = Delivery {
                 delivery_id: format!("offer-{reference}"),
                 action: azami_client::DeliveryAction::DirectHandOff.into(),
                 pane_id: target.0.clone(),
                 window_id: Some(target.0.clone()),
-                expected_session_id: target.0.clone(),
+                expected_session_id: binding.into(),
+                direct_offer_reference: Some(format!("offer-reference-{reference}")),
                 short_reference: reference.into(),
                 ..Default::default()
             };
-            offer.message.get_or_insert_default().body = "Offer body".into();
+            let message = offer.message.get_or_insert_default();
+            message.message_id = format!("message:{reference}");
+            message.body = "Offer body".into();
             offer
         };
-        let issued = offer(&broken, "1234abcd");
         let saved_alias = reused_alias || matches!(fixture, ClaudePinFixture::SavedAlias { .. });
         let original = host(if saved_alias { &[REUSED_TARGET] } else { &[] }, None);
         let published = original.observe().await.unwrap().initial;
@@ -1752,6 +1754,20 @@ mod tests {
             .collect();
         projected.sort_unstable();
         assert_eq!(projected, expected);
+        let current_binding = |target: &TargetId| {
+            published
+                .panes
+                .iter()
+                .find(|pane| pane.target == *target)
+                .unwrap()
+                .session
+                .as_ref()
+                .unwrap()
+                .id
+                .0
+                .as_str()
+        };
+        let issued = offer(&broken, current_binding(&broken), "1234abcd");
 
         let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
             .iter()
@@ -1789,30 +1805,45 @@ mod tests {
                 .await
             }
         };
-        let mut deliveries = DirectDeliveries::default();
+        let (_heartbeat, heartbeat) = tokio::sync::watch::channel(false);
+        let mut deliveries = DirectDeliveries::with_heartbeat(
+            Arc::new(DirectWindows::default()),
+            heartbeat,
+            Some(worker.clone()),
+        );
         deliveries.push(issued.clone(), &send);
         deliveries.push(issued, &send);
-        let mut healthy_offer = offer(&healthy, "abcd1234");
+        let mut healthy_offer = offer(&healthy, current_binding(&healthy), "abcd1234");
         if reused_alias {
             healthy_offer.window_id = Some(REUSED_WINDOW.into());
             healthy_offer.message.get_or_insert_default().body = "Offer for reused pane".into();
         }
         deliveries.push(healthy_offer, &send);
         for (&target, reference) in blocked.iter().zip(["aa11aa11", "bb22bb22", "cc33cc33"]) {
-            let mut denied = offer(&TargetId(target.into()), reference);
+            let mut denied = offer(&TargetId(target.into()), target, reference);
             denied.message.get_or_insert_default().body = "Ambiguous offer body".into();
             deliveries.push(denied, &send);
         }
-        for _ in 0..attempts {
-            tokio::time::timeout(Duration::from_secs(5), deliveries.advance(&send))
-                .await
-                .unwrap()
-                .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while deliveries.has_work() {
+                deliveries.advance(&send).await.unwrap();
+            }
+        })
+        .await
+        .expect("terminal attempts and their outcome reports");
+        let reports = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("one outcome per offer")
+            .unwrap();
+        assert_eq!(reports.len(), attempts);
+        for bytes in reports {
+            let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+            let expected = match report.delivery_id.as_str() {
+                "offer-1234abcd" | "offer-abcd1234" => DirectDeliveryOutcome::HandedOff,
+                _ => DirectDeliveryOutcome::NotHandedOff,
+            };
+            assert_eq!(report.outcome.as_known(), Some(expected), "{report:?}");
         }
-        if blocked.is_empty() {
-            assert!(deliveries.events.is_empty());
-        }
-        assert_eq!(server.await.unwrap().len(), attempts);
         if saved_alias {
             assert_eq!(std::fs::read(pin).unwrap(), saved);
         } else if matches!(fixture, ClaudePinFixture::UnavailableDirectory) {

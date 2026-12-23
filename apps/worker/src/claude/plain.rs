@@ -19,7 +19,7 @@ use azami_plugin::{
 };
 use tokio::sync::Notify;
 
-use super::terminal::TerminalWindow;
+use super::{LocalClaudeStart, terminal::TerminalWindow};
 use azami_plugin::claude_process::{
     ProcessConversation, RegisteredConversation, claude_process_config,
     claude_process_config_in_home, connect_claude_peer, parent_process, process_ids, process_stamp,
@@ -196,9 +196,12 @@ impl PlainClaude {
         }
     }
 
-    pub(super) async fn refresh(&self, session: String, peer: u32) {
-        if let Ok(Some((config, _))) =
-            tokio::task::spawn_blocking(move || caller_route(peer, &session)).await
+    pub(super) async fn refresh(&self, observation: LocalClaudeStart) {
+        if let Ok(Some(config)) = tokio::task::spawn_blocking(move || {
+            let uid = worker_effective_uid()?;
+            session_start_config(&observation, uid)
+        })
+        .await
         {
             self.configs
                 .lock()
@@ -429,6 +432,45 @@ impl PlainClaude {
     }
 }
 
+impl LocalClaudeStart {
+    pub(crate) async fn capture(session: String, mut pid: u32) -> Option<Self> {
+        tokio::task::spawn_blocking(move || {
+            let uid = worker_effective_uid()?;
+            for _ in 0..8 {
+                let (start, parent) = process_stamp(pid, uid)?;
+                let candidate = Self {
+                    pid,
+                    start,
+                    session: session.clone(),
+                };
+                if session_start_config(&candidate, uid).is_some() {
+                    return Some(candidate);
+                }
+                pid = parent;
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
+fn session_start_config(observation: &LocalClaudeStart, uid: u32) -> Option<PathBuf> {
+    let LocalClaudeStart {
+        pid,
+        start,
+        session,
+    } = observation;
+    if process_stamp(*pid, uid)?.0 != *start {
+        return None;
+    }
+    TerminalWindow::foreground(*pid, uid)?;
+    let config = claude_process_config(*pid)?;
+    let registered = RegisteredConversation::read(&config, *pid, *start, None, uid).ok()?;
+    (registered.conversation.session_id == *session).then_some(config)
+}
+
 fn observed_panes(
     routes: &HashMap<TargetId, Route>,
     owned: &HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
@@ -561,6 +603,47 @@ impl ObservationUpdates for Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn startup_hook_learns_a_configuration_after_observation_subscribes() {
+        let host = PlainClaude::default();
+        let mut subscription = host.observe().await.unwrap();
+        assert!(subscription.initial.panes.is_empty());
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let config = directory.path();
+        std::fs::create_dir(config.join("sessions")).unwrap();
+        let socket = config.join("session.sock");
+        let mut terminal = crate::test_terminal::TerminalPeer::spawn_with_config(
+            "accept",
+            Some(&socket),
+            Some(config),
+        );
+        let pid = terminal.ready()[0];
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        std::fs::write(
+            config.join(format!("sessions/{pid}.json")),
+            serde_json::json!({"pid": pid, "sessionId": session, "messagingSocketPath": socket})
+                .to_string(),
+        )
+        .unwrap();
+
+        assert!(host.routes().await.unwrap().is_empty());
+        assert!(
+            LocalClaudeStart::capture("0f919a62-c170-4906-ae84-95dd553181cc".into(), pid)
+                .await
+                .is_none()
+        );
+        let observation = LocalClaudeStart::capture(session.into(), pid)
+            .await
+            .unwrap();
+        host.refresh(observation).await;
+        let change = tokio::time::timeout(Duration::from_secs(2), subscription.updates.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(change, ObservationChange::PaneUpdated(pane)
+            if pane.session.as_ref().is_some_and(|observed| observed.id.0.ends_with(session))));
+    }
 
     #[tokio::test]
     async fn removed_learned_config_directories_stop_accumulating() {
