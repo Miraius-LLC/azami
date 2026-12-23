@@ -4120,11 +4120,14 @@ mod worker_connection {
             task::JoinHandle,
         };
 
-        struct Intervention {
-            arrived: oneshot::Sender<()>,
-            forward: oneshot::Receiver<()>,
-            responded: oneshot::Sender<String>,
-            return_response: oneshot::Receiver<()>,
+        enum Intervention {
+            Drop(oneshot::Sender<String>),
+            Hold {
+                arrived: oneshot::Sender<()>,
+                forward: oneshot::Receiver<()>,
+                responded: oneshot::Sender<String>,
+                return_response: oneshot::Receiver<()>,
+            },
         }
 
         pub(super) struct HeldRequest {
@@ -4167,6 +4170,12 @@ mod worker_connection {
                 }
             }
 
+            pub(super) fn drop_next(&self, route: String) -> oneshot::Receiver<String> {
+                let (send, receive) = oneshot::channel();
+                self.arm(route, Intervention::Drop(send));
+                receive
+            }
+
             pub(super) fn hold_next(&self, route: String) -> HeldRequest {
                 let (arrived, arrived_signal) = oneshot::channel();
                 let (forward_signal, forward) = oneshot::channel();
@@ -4174,7 +4183,7 @@ mod worker_connection {
                 let (return_signal, return_response) = oneshot::channel();
                 self.arm(
                     route,
-                    Intervention {
+                    Intervention::Hold {
                         arrived,
                         forward,
                         responded,
@@ -4250,7 +4259,8 @@ mod worker_connection {
             }
             request.extend_from_slice(b"Connection: close\r\n\r\n");
             let response = match intervention {
-                Some(Intervention {
+                Some(Intervention::Drop(responded)) => Some((responded, None)),
+                Some(Intervention::Hold {
                     arrived,
                     forward,
                     responded,
@@ -4258,7 +4268,7 @@ mod worker_connection {
                 }) => {
                     let _ = arrived.send(());
                     forward.await.map_err(io::Error::other)?;
-                    Some((responded, return_response))
+                    Some((responded, Some(return_response)))
                 }
                 None => None,
             };
@@ -4269,6 +4279,9 @@ mod worker_connection {
                 let mut status = String::new();
                 server.read_line(&mut status).await?;
                 let _ = responded.send(status.clone());
+                let Some(return_response) = return_response else {
+                    return front.get_mut().shutdown().await;
+                };
                 return_response.await.map_err(io::Error::other)?;
                 front.get_mut().write_all(status.as_bytes()).await?;
             }
