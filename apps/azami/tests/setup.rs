@@ -70,7 +70,8 @@ fn config_show_reports_hook_status_and_source_without_changes() {
     assert_eq!(
         config["settings"]["hooks.claude.user_settings"]["source"]["path"],
         Path::new("~")
-            .join(".claude/settings.json")
+            .join(".claude")
+            .join("settings.json")
             .to_string_lossy()
             .as_ref()
     );
