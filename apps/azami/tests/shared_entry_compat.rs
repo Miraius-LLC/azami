@@ -11603,6 +11603,13 @@ async fn stock_claude_round_trip(mode: &str) {
             .find(|(target, _)| target.starts_with("tty:"))
             .unwrap();
         assert!(windows.contains_key("reviewer"));
+        let initial = operator.read_picker_view(Default::default()).await.unwrap();
+        let plain_revision = initial
+            .panes
+            .iter()
+            .find(|row| &row.pane.pane_id == plain.0)
+            .and_then(|row| row.binding_revision.as_ref())
+            .expect("the native terminal is current before the plugin disconnects");
         for (checkpoint, marker) in [
             ("plugin-stopped", "fixture-plugin-stopped"),
             ("plugin-restarted", "fixture-plugin-restarted"),
@@ -11630,7 +11637,11 @@ async fn stock_claude_round_trip(mode: &str) {
                 .collect();
             assert_eq!(matching.len(), 1, "{checkpoint}");
             assert_eq!(&matching[0].pane.window_id, plain.1);
-            assert!(matching[0].binding_revision.is_some());
+            assert_eq!(
+                matching[0].binding_revision.as_ref(),
+                Some(plain_revision),
+                "{checkpoint}"
+            );
             let (exit, response) = fixture
                 .invoke_from(
                     binary,
