@@ -123,7 +123,7 @@ impl Storage {
                 .seat_binding(member)
                 .ok_or(LedgerError::SeatBindingChanged)?;
             if run.is_ended()
-                || member_entry::placement_event_id(&rows, &member) != Some(previous.as_str())
+                || member_entry::placement_event_id(&rows, member) != Some(previous.as_str())
                 || old.node_id != request.destination.node_id
                 || old.pane_id != request.destination.pane_id
                 || request.sources.get(&old.session_id) != Some(&SourceState::Ended)
