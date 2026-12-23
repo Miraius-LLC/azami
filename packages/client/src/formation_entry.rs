@@ -84,7 +84,7 @@ pub struct PreparedReportReader {
 }
 
 impl Client {
-    /// Request a preparation. `None` requires confirmed shared-entry capability absence.
+    /// Request a preparation from a matching Formation peer.
     ///
     /// # Errors
     /// Returns transport, configuration, authentication or compatibility errors.
@@ -154,61 +154,7 @@ impl Client {
             })?;
         let reply = match reply {
             Ok(reply) => reply,
-            Err(error)
-                if error.code == ErrorCode::Unimplemented
-                    && matches!(
-                        route,
-                        Some(
-                            Route::TaskRead
-                                | Route::TaskList
-                                | Route::TeamShow
-                                | Route::TeamList
-                                | Route::MemberShow
-                                | Route::MemberList
-                                | Route::TaskCreate
-                                | Route::TaskWrite
-                                | Route::TaskClose
-                                | Route::TaskCancel
-                                | Route::TeamRename
-                                | Route::TeamClose
-                                | Route::TaskWait
-                                | Route::TaskWaitOpen
-                        )
-                    ) =>
-            {
-                return Err(ClientError::ProtocolIncompatible);
-            }
             Err(error) if error.code == ErrorCode::Unimplemented => {
-                let legacy = HandshakeServiceClient::new(transport, config);
-                let (_, peer) = retry_unavailable(deadline, async |deadline| {
-                    self.negotiate(
-                        &legacy,
-                        &bearer,
-                        deadline,
-                        Some(MEMBER_CREDENTIAL_CAPABILITY),
-                        None,
-                        &[],
-                    )
-                    .await
-                })
-                .await?;
-                if !peer
-                    .peer
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == FORMATION_ENTRY_CAPABILITY)
-                {
-                    return Ok(None);
-                }
-                return Err(ClientError::ProtocolIncompatible);
-            }
-            // An earlier shared peer used this refusal for the unknown wait route.
-            // Keep the typed failure without changing the requested wait mode.
-            Err(error)
-                if matches!(route, Some(Route::TaskWaitOpen | Route::MessageSent))
-                    && error.code == ErrorCode::InvalidArgument
-                    && error.message.as_deref() == Some("Invalid Formation command scope") =>
-            {
                 return Err(ClientError::ProtocolIncompatible);
             }
             Err(error) if error.message.as_deref() == Some("formation_outcome_unknown") => {
@@ -965,7 +911,46 @@ mod tests {
     use azami_protocol::azami::v1::SubmitReportRequest;
 
     #[tokio::test]
-    async fn old_server_scope_refusal_is_incompatible_for_sent_list() {
+    async fn unimplemented_shared_prepare_does_not_try_another_rpc() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = Arc::clone(&paths);
+        let router = Router::new().fallback(move |uri: http::Uri| {
+            let observed = Arc::clone(&observed);
+            async move {
+                observed.lock().unwrap().push(uri.path().to_owned());
+                (
+                    StatusCode::NOT_IMPLEMENTED,
+                    [("content-type", "application/json")],
+                    r#"{"code":"unimplemented"}"#,
+                )
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client =
+            Client::new(&origin, 2_000, Credential::Worker("fixture-worker".into())).unwrap();
+        let prepare = "/azami.v1.WorkerService/PrepareFormationEntry";
+        for route in [Route::TaskWait, Route::TaskWaitOpen, Route::MessageSent] {
+            let result = client
+                .clone()
+                .prepare_formation_entry(PrepareFormationEntryRequest {
+                    route: i32::from(route as u8).into(),
+                    ..Default::default()
+                })
+                .await;
+            assert_eq!(
+                std::mem::take(&mut *paths.lock().unwrap()),
+                [prepare],
+                "{route:?}"
+            );
+            assert!(matches!(result, Err(ClientError::ProtocolIncompatible)));
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_prepare_scope_is_classified_by_its_rpc_status() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let router = Router::new().route(
@@ -988,7 +973,9 @@ mod tests {
             })
             .await
             .err();
-        assert_eq!(error, Some(ClientError::ProtocolIncompatible));
+        assert!(
+            matches!(error, Some(ClientError::RunRejected(ref rejection)) if rejection.code == "invalid_arguments")
+        );
         server.abort();
     }
 

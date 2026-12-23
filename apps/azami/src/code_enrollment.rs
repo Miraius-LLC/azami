@@ -275,15 +275,7 @@ pub(crate) async fn register(
             if cfg!(windows) {
                 "azami worker start".to_owned()
             } else {
-                origin_hint.map_or_else(
-                    || "azami worker join --help".into(),
-                    |origin| {
-                        format!(
-                            "azami worker join {} --replace",
-                            azami_cli::quote_shell_word(&origin)
-                        )
-                    },
-                )
+                "azami worker status".to_owned()
             }
         } else {
             next
@@ -531,7 +523,7 @@ pub(super) fn check_setup_registration(
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
-        Error::Local(LocalError::Origin) => "azami config explain",
+        Error::Local(LocalError::Origin) => "azami config show",
         Error::Local(LocalError::WorkerOrigin) => "azami worker status",
         _ => "azami setup",
     };

@@ -899,7 +899,7 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                     .unwrap_err();
                 assert_eq!(mismatch.kind(), io::ErrorKind::WouldBlock);
                 let mut explanation = Vec::new();
-                azami_cli::explain_config(true, None, &mut explanation).unwrap();
+                azami_cli::explain_config(true, None, None, &mut explanation).unwrap();
                 let report: serde_json::Value = serde_json::from_slice(&explanation).unwrap();
                 assert_eq!(
                     report["result"]["settings"]["server_url"]["value"],

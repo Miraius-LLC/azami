@@ -492,7 +492,7 @@ command = "azami.open"
         assert!(rendered.contains("azami login SERVER"));
         assert!(rendered.contains("prefix+f, ctrl+alt+f"));
         assert!(rendered.contains(&label(&catalog, "herdr-picker-shortcut-set")));
-        assert!(rendered.contains("azami config explain"));
+        assert!(rendered.contains("azami config show"));
         assert!(!rendered.contains("herdr plugin action invoke"));
     }
     assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
@@ -555,7 +555,7 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
                 diagnostic: "private fixture".into(),
             },
             false,
-            "azami config explain",
+            "azami config show",
         ),
     ] {
         let message = operator_setup_message(failure, settings_readable);

@@ -202,7 +202,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
 
     let bundle = success(
         azami(&home)
-            .args(["server", "trust-export", &server.origin, "--config"])
+            .args(["server", "show", "trust", &server.origin, "--config"])
             .arg(&server.config)
             .output()
             .await
@@ -311,7 +311,7 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
     let server = Server::start(&scratch.path().join("server"), &FixtureCa::new(), false).await;
     let bundle = success(
         azami(&approver)
-            .args(["server", "trust-export", &server.origin, "--config"])
+            .args(["server", "show", "trust", &server.origin, "--config"])
             .arg(&server.config)
             .output()
             .await

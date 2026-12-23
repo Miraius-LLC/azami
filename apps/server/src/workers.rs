@@ -2,6 +2,8 @@
 
 mod continuation;
 mod direct_delivery;
+mod input_expiry;
+pub(crate) use input_expiry::InputExpirySweep;
 mod formation_entry;
 mod managed_restart;
 mod rebind;
@@ -812,7 +814,7 @@ impl HandshakeService for WorkerTransport {
             if heartbeat.is_zero() || heartbeat >= self.connections.lease_timeout {
                 return Ok(rejection(
                     Code::InvalidWorkerHeartbeatInterval,
-                    "azami config explain",
+                    "azami config show",
                 ));
             }
             let mut capabilities = offered.capabilities;

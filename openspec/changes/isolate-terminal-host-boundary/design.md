@@ -631,7 +631,7 @@ The rest of the Task, Message, wait, retry and evidence instructions
 belong in core. Keep both the explicit-invocation front matter and the
 provider policy that prevents implicit invocation. A rollout audit
 checks the skill body and its metadata together, including what
-`azami skills show` emits. Generic instructions must remain truthful
+`azami skills read` emits. Generic instructions must remain truthful
 while any CLI-only seating feature is still unavailable.
 Refresh unchanged installed core bundles through the existing explicit
 skill update. Keep edited copies under the existing conflict policy
@@ -657,7 +657,7 @@ relative to its verified package root; it cannot choose an agent
 installation path or write into one. Apply the installer only to
 validated paths and names through the existing core ownership checks.
 
-The core `skills show/install/status/uninstall` selection and
+The core `skills read/install/status/uninstall` selection and
 `apps/cli/assets/skill-revisions.txt` cover the core bundles only.
 The generic installer receives the plugin's name and bytes as
 operation data. Its code contains neither the plugin skill name nor
@@ -830,9 +830,9 @@ creation.
 | Same verified unseated lead descendant | `azami team create first-review --formation formation.toml --seat "lead=lead@${LEAD_TARGET}" --seat "reviewer=reviewer@${REVIEWER_TARGET}"` creates the Team, seats its own launch as coordinator and seats the vacant reviewer through the enrolled creation transaction. |
 | Verified lead descendant | `azami member show --team first-review` and verify the coordinator placement. |
 | Verified reviewer descendant | `azami member show --team first-review` and verify the Member placement. |
-| Verified lead descendant | `azami --json task create --team first-review --member reviewer --summary "Return the sum of 2 and 2" --acceptance "The Result gives the sum"` and retain the Task ID. |
+| Verified lead descendant | `azami --json task create --team first-review reviewer --summary "Return the sum of 2 and 2" --acceptance "The Result gives the sum"` and retain the Task ID. |
 | Verified reviewer descendant | `azami --json task list --team first-review` and verify assignment of that Task. |
-| Verified reviewer descendant | `printf '%s\n' 'The sum is 4.' \| azami task write --team first-review --task "$TASK_ID" --kind result` reads the Result from standard input. |
+| Verified reviewer descendant | `printf '%s\n' 'The sum is 4.' \| azami task write --team first-review "$TASK_ID" --kind result` reads the Result from standard input. |
 | Verified lead descendant | `azami task read "$TASK_ID" --team first-review` and verify the Result body. |
 | Verified lead descendant | `azami task close "$TASK_ID" --team first-review` and verify the Task is closed. |
 

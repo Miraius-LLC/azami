@@ -44,9 +44,9 @@ use std::{
 use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    OperatorCommand, OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand,
-    explain_config, operator_client, quote_shell_word, write_json, write_member_status,
-    write_run_status,
+    OperatorCommand, OperatorRead, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand,
+    WorkerCommand, explain_config, operator_client, quote_shell_word, write_json,
+    write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
@@ -157,7 +157,7 @@ fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
     let codex_launch = matches!(
         &invocation.command,
         Ok(Some(Command::Agent {
-            action: azami_cli::AgentCommand::Run {
+            action: azami_cli::AgentCommand::Create {
                 runtime: azami_cli::ManagedAgentRuntime::Codex,
                 ..
             },
@@ -315,12 +315,11 @@ async fn run_invocation(
         Ok(Some(
             Command::Member(_)
                 | Command::Server {
-                    action: ServerCommand::CheckConfig { .. }
-                        | ServerCommand::CheckReady
-                        | ServerCommand::TrustExport { .. },
+                    action: ServerCommand::Show { .. },
                     ..
                 }
                 | Command::Config { .. }
+                | Command::Plugin { .. }
                 | Command::Login { .. }
                 | Command::Approve { .. }
                 | Command::Operator { .. }
@@ -368,7 +367,7 @@ async fn run_invocation(
         || matches!(
             &invocation.command,
             Ok(Some(Command::Agent {
-                action: azami_cli::AgentCommand::Run {
+                action: azami_cli::AgentCommand::Create {
                     runtime: azami_cli::ManagedAgentRuntime::Codex,
                     ..
                 }
@@ -497,7 +496,7 @@ fn resolve_member_selection_from_seats(
                 {
                     Failure::ExplicitTeamSeatUnavailable {
                         inspect: format!(
-                            "azami team show --operator --team {}",
+                            "azami team show --operator {}",
                             azami_cli::quote_shell_word(&actor.run)
                         ),
                     }
@@ -833,19 +832,8 @@ async fn run_with_context(
                 }
                 error => error,
             })?;
-            if preparation.is_none() && args.tasks.is_empty() {
-                return Err(Failure::OpenTaskWaitUnsupported);
-            }
-            if preparation.is_none()
-                && args
-                    .tasks
-                    .iter()
-                    .any(|task| azami_formation::ShortReference::parse(task).is_some())
-            {
-                return Err(Failure::task_full_id_required(&args.actor.run));
-            }
             match preparation {
-                Some((actor, ReportWaitStart::Match(report))) => {
+                (actor, ReportWaitStart::Match(report)) => {
                     args.actor = actor;
                     let pending = open_wait_checkpoint::update(checkpoint, &report);
                     open_wait_checkpoint::check_stdout(&pending).map_err(Failure::OutputFailed)?;
@@ -854,7 +842,7 @@ async fn run_with_context(
                     return open_wait_checkpoint::finish(output, pending, language)
                         .map_err(Failure::OutputFailed);
                 }
-                Some((actor, ReportWaitStart::Reader(reader, open))) => {
+                (actor, ReportWaitStart::Reader(reader, open)) => {
                     args.actor = actor;
                     if args
                         .tasks
@@ -864,23 +852,23 @@ async fn run_with_context(
                         args.tasks = reader.target_ids().to_vec();
                     }
                     (
-                        Some(TaskWaitReader {
+                        TaskWaitReader {
                             reader: TaskWaitChannel::Prepared(reader),
                             binding: binding.clone().expect("verified binding"),
-                        }),
+                        },
                         open,
                     )
                 }
-                None => (None, None),
             }
         };
         #[cfg(not(unix))]
-        let (reader, open) = {
+        let open = {
             let _ = args;
-            (None, None)
+            None
         };
         Some(TaskWaitPreparation {
             deadline,
+            #[cfg(unix)]
             reader,
             open,
             checkpoint,
@@ -898,7 +886,7 @@ async fn run_with_context(
         _ => None,
     };
     let mut selected = if let Some(actor) = actor {
-        let resolution = if wait.as_ref().is_some_and(|wait| wait.reader.is_some()) {
+        let resolution = if cfg!(unix) && wait.is_some() {
             Ok(())
         } else if let Some(wait) = &wait {
             let deadline = wait_preparation_deadline(wait.deadline)?;
@@ -1364,7 +1352,10 @@ async fn run_command(
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server {
             config,
-            action: ServerCommand::TrustExport { server },
+            action:
+                ServerCommand::Show {
+                    subject: Some(ServerShowSubject::Trust { server }),
+                },
         } => worker_trust::export(config.as_deref(), &server, &mut *output),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Server {
@@ -1380,9 +1371,12 @@ async fn run_command(
                     listen,
                     bind_address,
                 }
-                | ServerCommand::CheckConfig {
-                    listen,
-                    bind_address,
+                | ServerCommand::Show {
+                    subject:
+                        Some(ServerShowSubject::Config {
+                            listen,
+                            bind_address,
+                        }),
                 } => (listen.clone(), *bind_address),
                 _ => (None, None),
             };
@@ -1395,25 +1389,33 @@ async fn run_command(
                 .init();
             let load = if matches!(
                 action,
-                ServerCommand::Start { .. } | ServerCommand::CheckConfig { .. }
+                ServerCommand::Start { .. }
+                    | ServerCommand::Show {
+                        subject: Some(ServerShowSubject::Config { .. })
+                    }
             ) {
                 azami_server::Config::load_for_startup
             } else {
                 azami_server::Config::load
             };
             let config = load(config.as_deref(), listen.clone(), bind_address)
-                .map_err(|error| log_server_failure(error, None, None, None))?;
+                .map_err(|error| log_server_failure(error, None, None))?;
             let config_path = config.deployment_file();
             let configuration_command = server_retry_command(
-                "azami server check-config",
+                "azami server show config",
                 config_path,
                 listen.as_deref(),
                 bind_address,
             );
-            if matches!(action, ServerCommand::CheckConfig { .. }) {
-                azami_server::check_config(config).await.map_err(|error| {
-                    log_server_failure(error, None, None, configuration_command)
-                })?;
+            if matches!(
+                action,
+                ServerCommand::Show {
+                    subject: Some(ServerShowSubject::Config { .. })
+                }
+            ) {
+                azami_server::check_config(config)
+                    .await
+                    .map_err(|error| log_server_failure(error, None, configuration_command))?;
                 return if json {
                     write_json(
                         output,
@@ -1443,16 +1445,7 @@ async fn run_command(
                 listen.as_deref(),
                 bind_address,
             );
-            let migration_command =
-                server_retry_command(&format!("{command} migrate"), config_path, None, None);
-            if let ServerCommand::Migrate = action {
-                azami_server::migrate(config).await.map_err(|error| {
-                    log_server_failure(error, migration_command, None, configuration_command)
-                })?;
-                tracing::info!("Ledger migrations are complete");
-                return Ok(());
-            }
-            if matches!(action, ServerCommand::CheckReady) {
+            if matches!(action, ServerCommand::Show { subject: None }) {
                 return match azami_server::check_ready(&config).await {
                     Ok(ReadinessStatus::Ready) if json => write_json(
                         &mut *output,
@@ -1492,20 +1485,21 @@ async fn run_command(
                         check_command,
                     };
                 }
-                log_server_failure(
-                    error,
-                    retry_command,
-                    migration_command,
-                    configuration_command,
-                )
+                log_server_failure(error, retry_command, configuration_command)
             })
         }
         Command::Config {
-            action: ConfigCommand::Explain,
-        } => explain_config(json, language_option, &mut *output),
-        Command::Config {
-            action: ConfigCommand::Plugin { action },
-        } => setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await,
+            action: ConfigCommand::Show,
+        } => {
+            #[cfg(unix)]
+            let socket = azami_worker::hook_receipts::socket_path().ok();
+            #[cfg(not(unix))]
+            let socket: Option<PathBuf> = None;
+            explain_config(json, language_option, socket.as_deref(), &mut *output)
+        }
+        Command::Plugin { action } => {
+            setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await
+        }
         Command::Login {
             server,
             with_worker,
@@ -1711,7 +1705,7 @@ async fn run_command(
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Agent {
             action:
-                azami_cli::AgentCommand::Run {
+                azami_cli::AgentCommand::Create {
                     runtime: azami_cli::ManagedAgentRuntime::Claude,
                     team,
                     member: _,
@@ -1730,7 +1724,7 @@ async fn run_command(
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         Command::Agent {
             action:
-                azami_cli::AgentCommand::Run {
+                azami_cli::AgentCommand::Create {
                     runtime: azami_cli::ManagedAgentRuntime::Codex,
                     team,
                     member,
@@ -1900,6 +1894,15 @@ async fn run_scoped_read(
         return Err(no_read_seat(OperatorRead::TeamShow));
     }
     select_team_seats(&mut seats, team)?;
+    if team.is_none() && inbox.is_none() && seats.len() > 1 {
+        let mut candidates: Vec<_> = seats.iter().map(|seat| seat.run_id.clone()).collect();
+        candidates.sort();
+        candidates.dedup();
+        return Err(Failure::PositionalTeamAmbiguous {
+            candidates: format_candidates(&candidates),
+            help: "azami team show --help",
+        });
+    }
     seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
     if seats.is_empty() {
         return Err(Failure::MemberSelection(
@@ -2060,6 +2063,14 @@ async fn write_member_contexts(
         }
         #[cfg(not(unix))]
         select_team_seats(&mut seats, team)?;
+        if team.is_none() && target != Some("self") && seats.len() > 1 {
+            let mut candidates: Vec<_> = seats.iter().map(|seat| seat.run_id.clone()).collect();
+            candidates.sort();
+            candidates.dedup();
+            return Err(Failure::ReadSeatAmbiguous {
+                candidates: format_candidates(&candidates),
+            });
+        }
         seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
         if seats.is_empty() {
             if team.is_none() && target == Some("self") {
@@ -4320,7 +4331,7 @@ fn worker_config_failure(_: impl std::error::Error) -> Failure {
 }
 
 fn readiness_retry_command(config: Option<&Path>) -> String {
-    server_retry_command("azami server check-ready", config, None, None)
+    server_retry_command("azami server show", config, None, None)
         .unwrap_or_else(|| "azami server --help".to_owned())
 }
 
@@ -4372,7 +4383,6 @@ fn log_readiness_failure(error: &ReadinessError, retry_command: String) -> Failu
 fn log_server_failure(
     error: io::Error,
     retry_command: Option<String>,
-    migration_command: Option<String>,
     configuration_command: Option<String>,
 ) -> Failure {
     let cause = error.get_ref();
@@ -4390,10 +4400,10 @@ fn log_server_failure(
         Failure::ServerConfiguration {
             diagnostic: error.to_string(),
             check_command: configuration_command
-                .unwrap_or_else(|| "azami server check-config --help".to_owned()),
+                .unwrap_or_else(|| "azami server show config --help".to_owned()),
         }
     } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
-        classify_storage_failure(error, retry_command, migration_command)
+        classify_storage_failure(error, retry_command)
     } else {
         match cause.and_then(|cause| cause.downcast_ref::<ListenerConfigError>()) {
             Some(listener) => Failure::ServerListener {
@@ -4415,11 +4425,7 @@ fn log_server_failure(
     failure
 }
 
-fn classify_storage_failure(
-    error: &StorageError,
-    retry_command: Option<String>,
-    migration_command: Option<String>,
-) -> Failure {
+fn classify_storage_failure(error: &StorageError, retry_command: Option<String>) -> Failure {
     use azami_server::ConnectionFailure;
     use azami_storage::MigrationFailure;
 
@@ -4429,7 +4435,9 @@ fn classify_storage_failure(
         StorageError::Migrate(_, migration) => {
             let recovery_action = match migration.remediation() {
                 MigrationRemediation::RunMigration => {
-                    return Failure::ServerMigrationRequired { migration_command };
+                    return Failure::ServerMigrationRequired {
+                        migration_command: retry_command,
+                    };
                 }
                 MigrationRemediation::RetryStartup
                     if *migration == MigrationFailure::StartupBudgetInsufficient =>
@@ -4474,7 +4482,7 @@ mod config_environment_tests {
             ListenerConfigError::PortConflict,
         ] {
             let code = error.code();
-            let failure = log_server_failure(io::Error::from(error), None, None, None);
+            let failure = log_server_failure(io::Error::from(error), None, None);
             let report = failure.report();
             assert_eq!(report.log_code(), code);
             assert_eq!(report.code, "server_failed");
@@ -4489,13 +4497,12 @@ mod config_environment_tests {
         use azami_storage::{Backend, MigrationFailure};
 
         let retry = "azami server start --config 'deployment.toml'";
-        let migrate = "azami server --config 'deployment.toml' migrate";
         for (kind, action, retry_safe, next) in [
             (
                 MigrationFailure::RequiresMigration,
                 "run_migration",
                 false,
-                migrate,
+                retry,
             ),
             (
                 MigrationFailure::UnrecognizedLedger,
@@ -4555,15 +4562,14 @@ mod config_environment_tests {
             let failure = classify_storage_failure(
                 &StorageError::Migrate(Backend::Sqlite, kind),
                 Some(retry.into()),
-                Some(migrate.into()),
             );
             let english = failure.report();
             let japanese = failure.terminal_report(Language::Japanese);
             assert_ne!(english.message, japanese.message, "{}", kind.code());
             let cause = match kind {
                 MigrationFailure::RequiresMigration => {
-                    assert!(english.message.contains("requires an explicit migration"));
-                    assert!(japanese.message.contains("明示的なマイグレーションが必要"));
+                    assert!(english.message.contains("requires a migration"));
+                    assert!(japanese.message.contains("マイグレーションが必要"));
                     None
                 }
                 MigrationFailure::StartupTimeout => {
@@ -4616,7 +4622,7 @@ mod config_environment_tests {
         for (kind, next) in [
             (
                 MigrationFailure::RequiresMigration,
-                "azami server migrate --help",
+                "azami server start --help",
             ),
             (MigrationFailure::StartupTimeout, "azami server --help"),
             (
@@ -4624,20 +4630,16 @@ mod config_environment_tests {
                 "azami server --help",
             ),
         ] {
-            let failure = classify_storage_failure(
-                &StorageError::Migrate(Backend::Postgres, kind),
-                None,
-                None,
-            );
+            let failure =
+                classify_storage_failure(&StorageError::Migrate(Backend::Postgres, kind), None);
             let report = failure.report();
             assert!(!report.retry_safe);
             assert_eq!(report.next_commands, [next]);
         }
-        let retry = "azami server --config 'deployment.toml' migrate";
+        let retry = "azami server start --config 'deployment.toml'";
         let failure = classify_storage_failure(
             &StorageError::Migrate(Backend::Postgres, MigrationFailure::StartupTimeout),
             Some(retry.into()),
-            None,
         );
         let report = failure.report();
         assert!(report.retry_safe);
@@ -4827,7 +4829,8 @@ mod formation_tests {
 /// Wait using renewed Member credentials while retaining the initial binding.
 struct TaskWaitPreparation {
     deadline: tokio::time::Instant,
-    reader: Option<TaskWaitReader>,
+    #[cfg(unix)]
+    reader: TaskWaitReader,
     open: Option<bool>,
     checkpoint: Option<io::Result<open_wait_checkpoint::Checkpoint>>,
 }
@@ -4843,7 +4846,8 @@ async fn run_task_wait(
 ) -> Result<(), Failure> {
     let TaskWaitPreparation {
         deadline,
-        reader: initial_reader,
+        #[cfg(unix)]
+            reader: initial_reader,
         open,
         checkpoint,
     } = preparation;
@@ -4854,25 +4858,22 @@ async fn run_task_wait(
         Err(error) => return Err(azami_cli::task_wait::TaskWaitState::new(args)?.failure(error)),
     };
     #[cfg(unix)]
-    let placement = initial_reader
-        .as_ref()
-        .and_then(|reader| match &reader.reader {
-            TaskWaitChannel::Prepared(reader) => Some(reader.placement_event_id().to_owned()),
-            TaskWaitChannel::Legacy(_) => None,
-        });
-    #[cfg(unix)]
-    let batch_size = if placement.is_some() {
-        azami_client::formation_entry::WAIT_BATCH_SIZE
-    } else {
-        1
+    let placement = {
+        let TaskWaitChannel::Prepared(reader) = &initial_reader.reader;
+        reader.placement_event_id().to_owned()
     };
+    #[cfg(unix)]
+    let batch_size = azami_client::formation_entry::WAIT_BATCH_SIZE;
     #[cfg(not(unix))]
     let batch_size = 1;
     use azami_client::formation_entry::{
         execute_formation_entry_request::Command as ReadCommand,
         execute_formation_entry_response::Result as ReadResult,
     };
-    let mut reader = initial_reader;
+    #[cfg(unix)]
+    let mut reader = Some(initial_reader);
+    #[cfg(not(unix))]
+    let mut reader = None;
     let mut read = async |request: ReadCommand,
                           args: &azami_cli::task_wait::TaskWaitArgs,
                           command: String| {
@@ -4882,46 +4883,35 @@ async fn run_task_wait(
             &command,
             async || {
                 #[cfg(unix)]
-                if let Some(expected) = placement.as_deref() {
+                {
                     let (_, azami_client::formation_entry::ReportWaitStart::Reader(reader, _)) =
                         formation_entry::wait_reader(
                             args,
                             &mut binding,
-                            Some(expected),
+                            Some(&placement),
                             deadline,
                             &mut None,
                         )
                         .await?
-                        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?
                     else {
                         return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
                     };
-                    return Ok(TaskWaitReader {
+                    Ok(TaskWaitReader {
                         reader: TaskWaitChannel::Prepared(reader),
                         binding: binding.clone().expect("verified binding"),
-                    });
+                    })
                 }
-                #[cfg(unix)]
-                let client = {
-                    configured_member_connection(
-                        &args.actor,
-                        &configuration,
-                        &configuration.resolve()?,
-                        &mut binding,
-                    )
-                    .await?
-                };
                 #[cfg(not(unix))]
-                let client = configured_member_client(&args.actor, &mut binding).await?;
-                let reader = client
-                    .into_report_reader()
-                    .await
-                    .map_err(Failure::MemberConnection)?;
-                Ok(TaskWaitReader {
-                    reader: TaskWaitChannel::Legacy(Box::new(reader)),
-                    #[cfg(unix)]
-                    binding: binding.clone().expect("verified binding"),
-                })
+                {
+                    let client = configured_member_client(&args.actor, &mut binding).await?;
+                    let reader = client
+                        .into_report_reader()
+                        .await
+                        .map_err(Failure::MemberConnection)?;
+                    Ok(TaskWaitReader {
+                        reader: TaskWaitChannel::Independent(Box::new(reader)),
+                    })
+                }
             },
             async |reader: &TaskWaitReader| {
                 #[cfg(unix)]
@@ -4934,9 +4924,7 @@ async fn run_task_wait(
                 let response = reader.reader.execute(request.clone(), deadline).await;
                 response.map_err(|error| {
                     #[cfg(unix)]
-                    if matches!(reader.reader, TaskWaitChannel::Prepared(_))
-                        && error == ClientError::MemberCredentialRejected
-                    {
+                    if error == ClientError::MemberCredentialRejected {
                         return Failure::MemberConnection(error);
                     }
                     Failure::TaskWaitReportsRead {
@@ -5132,7 +5120,8 @@ struct TaskWaitReader {
 }
 
 enum TaskWaitChannel {
-    Legacy(Box<azami_client::ReportReader>),
+    #[cfg(not(unix))]
+    Independent(Box<azami_client::ReportReader>),
     #[cfg(unix)]
     Prepared(Box<azami_client::formation_entry::PreparedReportReader>),
 }
@@ -5144,6 +5133,7 @@ impl TaskWaitChannel {
         deadline: tokio::time::Instant,
     ) -> Result<azami_client::formation_entry::execute_formation_entry_response::Result, ClientError>
     {
+        #[cfg(not(unix))]
         use azami_client::formation_entry::{
             execute_formation_entry_request::Command,
             execute_formation_entry_response::Result as Reply,
@@ -5153,12 +5143,13 @@ impl TaskWaitChannel {
         match self {
             #[cfg(unix)]
             Self::Prepared(reader) => reader.read_wait(command, deadline).await,
-            Self::Legacy(reader) => match command {
+            #[cfg(not(unix))]
+            Self::Independent(reader) => match command {
                 Command::ReadTask(request) => reader
                     .read(*request)
                     .await
                     .map(|page| Reply::TaskReports(Box::new(page))),
-                Command::ReadWaitBatch(request) => Self::legacy_batch(reader, *request)
+                Command::ReadWaitBatch(request) => Self::independent_batch(reader, *request)
                     .await
                     .map(|batch| Reply::WaitBatch(Box::new(batch))),
                 _ => Err(ClientError::ProtocolIncompatible),
@@ -5166,7 +5157,8 @@ impl TaskWaitChannel {
         }
     }
 
-    async fn legacy_batch(
+    #[cfg(not(unix))]
+    async fn independent_batch(
         reader: &azami_client::ReportReader,
         request: azami_client::formation_entry::ReadWaitReportBatch,
     ) -> Result<azami_client::formation_entry::WaitReportBatch, ClientError> {
@@ -5458,7 +5450,6 @@ mod task_wait_deadline_tests {
         };
 
         let mut state = TaskWaitState::new(TaskWaitArgs {
-            task_option: Vec::new(),
             actor: azami_cli::MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),
@@ -5529,7 +5520,6 @@ mod task_wait_deadline_tests {
 
         for count in [1, 8, 9, 17] {
             let mut state = TaskWaitState::new(TaskWaitArgs {
-                task_option: Vec::new(),
                 actor: azami_cli::MemberArgs {
                     run: "run:test".into(),
                     as_member: "lead".into(),
@@ -5638,7 +5628,6 @@ mod task_wait_deadline_tests {
         use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
 
         let mut state = TaskWaitState::new(TaskWaitArgs {
-            task_option: Vec::new(),
             actor: azami_cli::MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),
@@ -5730,7 +5719,6 @@ mod task_wait_deadline_tests {
         use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
 
         let mut state = TaskWaitState::new(TaskWaitArgs {
-            task_option: Vec::new(),
             actor: azami_cli::MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),

@@ -38,7 +38,7 @@ fn missing_formation_server_origin_uses_the_display_language() {
     assert_eq!(english.code, "invalid_configuration");
     assert_eq!(english.exit_code, 78);
     assert!(!english.retry_safe);
-    assert_eq!(english.next_commands, ["azami config explain"]);
+    assert_eq!(english.next_commands, ["azami config show"]);
     assert_eq!(japanese.code, english.code);
     assert_eq!(japanese.exit_code, english.exit_code);
     assert_eq!(japanese.retry_safe, english.retry_safe);
@@ -132,21 +132,14 @@ struct FormationCli {
 
 #[test]
 fn parses_run_end_and_derives_its_help() {
-    let invocation =
-        FormationCli::try_parse_from(["azami team", "close", "--team", "run-1"]).unwrap();
+    let invocation = FormationCli::try_parse_from(["azami team", "close", "run-1"]).unwrap();
     assert!(matches!(
         invocation.command,
         RunSubcommand::End { run, command_id: None, .. } if run.as_deref() == Some("run-1")
     ));
-    let retry = FormationCli::try_parse_from([
-        "azami team",
-        "close",
-        "--team",
-        "run-1",
-        "--command-id",
-        "end-1",
-    ])
-    .unwrap();
+    let retry =
+        FormationCli::try_parse_from(["azami team", "close", "run-1", "--command-id", "end-1"])
+            .unwrap();
     assert!(matches!(
         retry.command,
         RunSubcommand::End { run, command_id: Some(command_id), .. }
@@ -154,7 +147,7 @@ fn parses_run_end_and_derives_its_help() {
     ));
     let help = FormationCli::try_parse_from(["azami team", "close", "--help"]).unwrap_err();
     assert_eq!(help.kind(), ErrorKind::DisplayHelp);
-    assert!(help.to_string().contains("--team"));
+    assert!(help.to_string().contains("TEAM-ID"));
     FormationCli::command().debug_assert();
 }
 
@@ -181,52 +174,10 @@ fn parses_panes_before_a_run_and_rejects_seating_options() {
 }
 
 #[test]
-fn abandon_input_requires_its_own_reasoned_intent() {
-    let args = [
-        "azami team",
-        "abandon-input",
-        "--command-id",
-        "abandon-1",
-        "--team",
-        "run-1",
-        "--delivery",
-        "delivery-1",
-    ];
-    assert_eq!(
-        FormationCli::try_parse_from(args).unwrap_err().kind(),
-        ErrorKind::MissingRequiredArgument
-    );
-    assert!(
-        FormationCli::try_parse_from(args.into_iter().chain(["--reason", "worker offline"]))
-            .is_ok()
-    );
-    assert!(FormationCli::try_parse_from(args.into_iter().chain(["--reason", "  "])).is_err());
-    assert!(
-        FormationCli::try_parse_from([
-            "azami team",
-            "close",
-            "--team",
-            "run-1",
-            "--reason",
-            "worker offline",
-        ])
-        .is_err()
-    );
-}
-
-#[test]
-fn uncertain_input_abandonment_suggests_read_only_status() {
-    let status = "azami team show --team='run-1'";
-    let failure = Failure::RunWrite {
-        error: ClientError::OutcomeUnknown,
-        subcommand: "abandon-input",
-        command_id: Some("abandon-input-1".into()),
-        inspect_command: Some(status.into()),
-    };
-    let report = failure.report();
-    assert_eq!(report.code, "client_outcome_unknown");
-    assert!(!report.retry_safe);
-    assert_eq!(report.next_commands, [status]);
+fn manual_input_settlement_is_not_a_team_verb() {
+    let error =
+        FormationCli::try_parse_from(["azami team", "abandon-input", "run:fixture"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
 }
 
 #[test]
@@ -277,7 +228,7 @@ fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
 
 #[test]
 fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
-    let status = "azami team show --team='run-1'";
+    let status = "azami team show 'run-1'";
     for command in ["assign", "report", "close"] {
         for (error, exit_code) in [
             (ClientError::OutcomeUnknown, 9),
@@ -304,8 +255,8 @@ fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
 
 #[test]
 fn uncertain_team_close_guides_the_operator_to_team_show() {
-    let command = "azami team close --team='run-1' --command-id='end-1'";
-    let status = "azami team show --team='run-1'";
+    let command = "azami team close 'run-1' --command-id='end-1'";
+    let status = "azami team show 'run-1'";
     let failure = Failure::RunEnd {
         unconfirmed_correction_roles: Vec::new(),
         command_id: "end-1".into(),
@@ -335,7 +286,7 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
 
 #[test]
 fn safe_run_end_retries_preserve_the_original_command_id() {
-    let command = "azami team close --team='run-1' --command-id='end-1'";
+    let command = "azami team close 'run-1' --command-id='end-1'";
     for (error, exit_code) in [
         (ClientError::DeadlineExceeded, 7),
         (ClientError::Unavailable, 8),
@@ -344,7 +295,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
             unconfirmed_correction_roles: Vec::new(),
             command_id: "end-1".into(),
             error: Box::new(error),
-            inspect_command: "azami team show --team='run-1'".into(),
+            inspect_command: "azami team show 'run-1'".into(),
             retry_command: command.into(),
         };
         let report = failure.report();
@@ -357,7 +308,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
 #[test]
 fn operator_connection_failure_suggests_configuration_without_retrying() {
     let failure = Failure::OperatorConnection(ClientError::AuthenticationFailed);
-    assert_eq!(failure.report().next_commands, ["azami config explain"]);
+    assert_eq!(failure.report().next_commands, ["azami config show"]);
     assert!(!failure.report().retry_safe);
 }
 

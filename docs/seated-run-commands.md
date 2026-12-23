@@ -10,7 +10,7 @@ Other Members can see their own work and the panes they are allowed to inspect.
 ```sh
 azami member show
 azami pane list
-azami team show --team 'run:example'
+azami team show 'run:example'
 azami team create follow-up --team 'run:example' --formation formation.toml \
   --seat 'lead=member-lead@lead-pane' --command-id create-follow-on-1
 ```
@@ -25,7 +25,7 @@ seating plan.
 
 ## Add colleagues to vacant Roles
 
-Use `azami team show --team 'run:example'` to find vacant Roles, including Roles
+Use `azami team show 'run:example'` to find vacant Roles, including Roles
 added after the Team started. Open the intended Herdr panes and agents, then
 inspect `azami pane list`. Follow its readiness
 guidance; labels alone are not verified session identities. Pane labels are
@@ -88,9 +88,9 @@ can arrive and start work unexpectedly.
   your Tasks. After a switch, the seat shown can still reflect
   the previous conversation. `member show` cannot independently verify which
   conversation Claude Code has selected.
-- **For Team-wide Delivery and Receipts**, run `azami team show --team TEAM`
+- **For Team-wide Delivery and Receipts**, run `azami team show TEAM`
   from the coordinator's seat. The owning Operator can use
-  `azami team show --team TEAM --operator`. Input may have arrived even if
+  `azami team show TEAM --operator`. Input may have arrived even if
   there is no Receipt. Check the original Task's state with the coordinator.
   While acceptance is uncertain, avoid resending input or repeating work.
 
@@ -195,7 +195,7 @@ the new local session and run the preview again.
 ## Close and recover
 
 ```sh
-azami team close --team 'run:example' --command-id close-team-1
+azami team close 'run:example' --command-id close-team-1
 ```
 
 The target is required even with one seat. All Tasks must be terminal and input

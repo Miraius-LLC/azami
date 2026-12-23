@@ -30,7 +30,7 @@ If the server uses a private CA, the administrator exports its
 server host. Replace the example with the verified HTTPS origin:
 
 ```sh
-azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
+azami server show trust https://server.example:8443 --config server.toml > azami-trust.json
 ```
 
 Transfer `azami-trust.json` through a trusted channel. Import it as each
@@ -52,7 +52,7 @@ azami worker trust-import azami-trust.json
    `azami server admin approve --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
-3. If you registered an Operator, run `azami --json config explain` and
+3. If you registered an Operator, run `azami --json config show` and
    confirm `result.settings.server_url.value` is the verified HTTPS origin
    and `result.credential_source` is `keyring` or `protected_file`.
    Then verify a read with `azami --json team list --operator </dev/null`.
@@ -185,8 +185,8 @@ export AZAMI_SERVER_URL="$(cat origin)"
 In the requesting terminal, register the Operator.
 
 ```sh
-azami server check-ready --config server.toml &&
-  azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
+azami server show --config server.toml &&
+  azami server show trust "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
   azami worker trust-import trust.json &&
   azami login "$AZAMI_SERVER_URL"
 ```
@@ -198,7 +198,7 @@ confirm. After the requester finishes, check that the effective origin and
 credential source match this trial before making an authenticated read:
 
 ```sh
-azami --json config explain | jq -e --arg origin "$AZAMI_SERVER_URL/" '
+azami --json config show | jq -e --arg origin "$AZAMI_SERVER_URL/" '
   .result as $r | $r.settings.server_url.value == $origin and
   ($r.credential_source == "keyring" or $r.credential_source == "protected_file")
 ' &&

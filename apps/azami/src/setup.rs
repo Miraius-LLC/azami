@@ -382,7 +382,7 @@ impl Step {
         self.next_command = Some(match (&error, self.component, operation) {
             (Failure::SetupPluginFailed { next, .. }, _, _) => next.clone(),
             (Failure::PluginWorkerConfigMismatch { next, .. }, _, _) => next.clone(),
-            (_, Component::Skills(_), Operation::Detect) => "azami skills status".into(),
+            (_, Component::Skills(_), Operation::Detect) => "azami skills show".into(),
             (_, Component::WorkerService, Operation::Detect) => error
                 .report()
                 .next_commands
@@ -561,7 +561,6 @@ async fn apply_plugin(
         Applied::Managed => {
             step.registration = Some(match action {
                 Action::Enable => Outcome::Ready,
-                Action::Disable => Outcome::Disabled,
                 Action::Remove => Outcome::Removed,
             });
         }
@@ -622,16 +621,18 @@ async fn apply_plugin(
     step.outcome = if action.enables() {
         step.guide = Some(guide);
         Outcome::Ready
-    } else if matches!(action, Action::Remove) {
-        Outcome::Removed
     } else {
-        Outcome::Disabled
+        Outcome::Removed
     };
     Ok(())
 }
 
 fn plugin_command(action: Action, id: &str) -> String {
-    format!("azami config plugin {} {id}", action.name())
+    let verb = match action {
+        Action::Enable => "install",
+        Action::Remove => "uninstall",
+    };
+    format!("azami plugin {verb} {id}")
 }
 
 pub(super) async fn manage_plugin(
@@ -642,9 +643,8 @@ pub(super) async fn manage_plugin(
     mut output: impl Write,
 ) -> Result<(), Failure> {
     let (action, id) = match command {
-        PluginCommand::Enable { id } => (Action::Enable, id),
-        PluginCommand::Disable { id } => (Action::Disable, id),
-        PluginCommand::Remove { id } => (Action::Remove, id),
+        PluginCommand::Install { id } => (Action::Enable, id),
+        PluginCommand::Uninstall { id } => (Action::Remove, id),
     };
     let plugin = plugins
         .iter()

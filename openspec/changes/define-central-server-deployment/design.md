@@ -59,7 +59,7 @@ status. Liveness stays independent of the database. Readiness requires
 completed initialization, a live database connection, and a server that
 is accepting work. The health port defaults to `7421` and is configurable
 with `health_port` in TOML or `AZAMI_HEALTH_PORT`. Compose runs
-`azami server check-ready` inside the container. The command resolves
+`azami server show` inside the container. The command resolves
 the same health port as the server.
 
 Retain the pool that completed startup migrations. Once the server is

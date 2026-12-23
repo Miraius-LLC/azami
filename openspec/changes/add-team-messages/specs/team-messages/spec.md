@@ -28,7 +28,7 @@ in the sender's authorized scope and verify both endpoints at commit.
 
 #### Scenario: Discover Message recipients in an explicitly selected Team
 
-- **WHEN** a verified Member runs `member list --team TEAM` for their own active Team
+- **WHEN** a verified Member runs `member list TEAM` for their own active Team
 - **THEN** JSON and terminal output identify the current seated Member IDs usable as Message recipients
 - **AND** the list omits the sender when self-address is unavailable
 - **AND** it discloses no Role, Node, pane, Task, or details about other Teams

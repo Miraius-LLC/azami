@@ -537,7 +537,7 @@ impl HerdrFixture {
             "--lang",
             "en",
             "agent",
-            "run",
+            "create",
             "codex",
         ];
         command.extend_from_slice(args);
@@ -629,7 +629,7 @@ fn fixture_terminal_entry() {
         rustix::process::ioctl_tiocsctty(io::stdin()).unwrap();
         let error = Command::new(binary)
             .env_remove("AZAMI_TEST_PTY_BINARY")
-            .args(["--lang", "en", "agent", "run", "codex"])
+            .args(["--lang", "en", "agent", "create", "codex"])
             .exec();
         panic!("Could not exec the isolated Azami launcher: {error}");
     }
@@ -731,7 +731,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             fs::read_to_string(root.path().join("server.log")).unwrap()
         );
         fixture
-            .cli(&["server", "check-ready", "--config", settings], None)
+            .cli(&["server", "show", "--config", settings], None)
             .await
             .status
             .success()
@@ -947,7 +947,6 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                 "create",
                 "--team",
                 TEAM,
-                "--member",
                 "reviewer",
                 "--summary",
                 SUMMARY,
@@ -1011,9 +1010,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .step(
                 reviewer,
                 "REPORT",
-                &[
-                    "task", "write", "--team", TEAM, "--task", TASK, "--kind", "result",
-                ],
+                &["task", "write", "--team", TEAM, TASK, "--kind", "result"],
                 Some("The sum is 4."),
             )
             .await;

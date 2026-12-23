@@ -8,17 +8,17 @@ use std::{
 };
 
 use azami_client::{
-    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation, CaCertificates,
-    CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
-    CreateAssignmentResponse, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
-    DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
-    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail,
-    EndRunRequest, InboxEntryKind, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
-    ObservationFreshness, PickerSeat, ReadInboxRequest, ReadPickerViewRequest,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
-    ReceiptStage, ReportKind, SeatAdd, SeatReseat, SeatTarget, SeatVacate, SeatingChange,
-    StartRunRequest, SubmitReportRequest, SubmitReportResponse, TaskCompletionError,
-    TaskCreateDeliveryStatus, WorkerCreateSource, start_run_id,
+    ApplySeatingPlanRequest, AssignmentCancellation, CaCertificates, CancelAssignmentRequest,
+    Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest, CreateAssignmentResponse,
+    Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
+    DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
+    DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, EndRunRequest, InboxEntryKind,
+    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
+    ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
+    ReadRunStatusResponse, ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat,
+    SeatTarget, SeatVacate, SeatingChange, StartRunRequest, SubmitReportRequest,
+    SubmitReportResponse, TaskCompletionError, TaskCreateDeliveryStatus, WorkerCreateSource,
+    start_run_id,
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
@@ -189,7 +189,7 @@ pub fn team_close_notice_failure(
         unconfirmed_correction_roles: failure.unconfirmed_correction_roles,
         inspect_command: status_command(run),
         retry_command: format!(
-            "azami team close --team={} --command-id={}",
+            "azami team close {} --command-id={}",
             quote_shell_word(run),
             quote_shell_word(command_id)
         ),
@@ -385,7 +385,8 @@ fn write_named_team_result(
 }
 
 fn status_command(run: &str) -> String {
-    format!("azami team show --team={}", quote_shell_word(run))
+    let separator = if run.starts_with('-') { "-- " } else { "" };
+    format!("azami team show {separator}{}", quote_shell_word(run))
 }
 
 /// Read and render the current state of one authorized Run.
@@ -1314,16 +1315,13 @@ impl MemberArgs {
 #[derive(Args)]
 // clap leaves a generated group empty when it contains flattened arguments.
 // Keep the flattened actor fields represented in the argument group.
-#[group(args = ["run", "member", "member_option", "summary", "touching", "acceptance", "command_id"], id = "create_args")]
+#[group(args = ["run", "member", "summary", "touching", "acceptance", "command_id"], id = "create_args")]
 pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Member who will receive the Task.
-    #[arg(value_name = "MEMBER", default_value = "", hide_default_value = true)]
+    #[arg(value_name = "MEMBER")]
     member: String,
-    /// Select the same target using a named option.
-    #[arg(long = "member", value_name = "MEMBER")]
-    member_option: Option<String>,
     /// Describe the work the receiving Member should do.
     #[arg(long)]
     summary: String,
@@ -1359,10 +1357,6 @@ impl CreateTaskArgs {
             ..Default::default()
         }
     }
-    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
-        normalize_target(&mut self.member, self.member_option.take(), true)
-    }
-
     pub(crate) fn validate_command_id(&self) -> Result<(), Failure> {
         if self
             .command_id
@@ -1377,7 +1371,7 @@ impl CreateTaskArgs {
     /// Render the original Task input with its immutable Team and Command IDs.
     pub fn retry_command(request: &CreateAssignmentRequest) -> String {
         let mut command = format!(
-            "azami task create --member={} --team={} --command-id={} --summary={}",
+            "azami task create {} --team={} --command-id={} --summary={}",
             quote_shell_word(&request.member_id),
             quote_shell_word(&request.run_id),
             quote_shell_word(&request.command_id),
@@ -1517,9 +1511,6 @@ pub struct ReportArgs {
     /// Select the Task by full ID or eight hex digits.
     #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     pub task: String,
-    /// Select the same target using a named option.
-    #[arg(long = "task", value_name = "TASK")]
-    task_option: Option<String>,
     /// Select progress or result. The report text is read from standard input.
     #[arg(short = 'k', long)]
     kind: ReportType,
@@ -1600,10 +1591,6 @@ impl ReportArgs {
             error,
             retry_command: report_retry_command(&self.actor.run, &self.task, kind, id),
         }
-    }
-
-    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
-        normalize_target(&mut self.task, self.task_option.take(), false)
     }
 
     pub async fn execute(
@@ -1737,11 +1724,8 @@ pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Task by its ID.
-    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
+    #[arg(value_name = "TASK")]
     task: String,
-    /// Select the same target using a named option.
-    #[arg(long = "task", value_name = "TASK")]
-    task_option: Option<String>,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
     #[arg(
         long = "command-id",
@@ -1752,10 +1736,6 @@ pub struct CloseArgs {
 }
 
 impl CloseArgs {
-    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
-        normalize_target(&mut self.task, self.task_option.take(), true)
-    }
-
     pub fn prepare_request(&self) -> CloseAssignmentRequest {
         CloseAssignmentRequest {
             command_id: self
@@ -1798,22 +1778,11 @@ impl CloseArgs {
     }
 }
 
-fn abandon_input_command(team: &str, delivery: &str, command: &str, reason: &str) -> String {
-    format!(
-        "azami team abandon-input --team={} --delivery={} --command-id={} --reason={}",
-        quote_shell_word(team),
-        quote_shell_word(delivery),
-        quote_shell_word(command),
-        quote_shell_word(reason)
-    )
-}
-
 pub fn task_completion_failure(
     error: TaskCompletionError,
     subcommand: &'static str,
     command_id: &str,
     inspect_command: String,
-    team: &str,
 ) -> Failure {
     match error {
         TaskCompletionError::UnresolvedInput {
@@ -1822,19 +1791,10 @@ pub fn task_completion_failure(
             member_has_open_tasks,
         } => {
             let closing = subcommand == "close";
-            let abandon_command = (!closing).then(|| {
-                abandon_input_command(
-                    team,
-                    &delivery_id,
-                    &new_command_id("abandon-input"),
-                    "Input outcome remains unknown after checking Team status",
-                )
-            });
             Failure::TaskInputUnresolved {
                 delivery_id,
                 inspect_command,
                 closing,
-                abandon_command,
                 abandon_after_unix_ms,
                 member_has_open_tasks,
             }
@@ -1852,11 +1812,8 @@ pub fn task_completion_failure(
 #[derive(Args)]
 pub struct CancelArgs {
     /// Select the Task by its ID.
-    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
+    #[arg(value_name = "TASK")]
     task: String,
-    /// Select the same target using a named option.
-    #[arg(long = "task", value_name = "TASK")]
-    task_option: Option<String>,
     /// Select the active Team by name or immutable ID.
     #[arg(
         long = "team",
@@ -1883,9 +1840,8 @@ pub struct CancelArgs {
 }
 
 impl CancelArgs {
-    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
+    pub(crate) fn normalize_authority(&mut self) {
         self.as_member = (!self.operator).then(String::new);
-        normalize_target(&mut self.task, self.task_option.take(), true)
     }
 
     pub fn set_member_actor(&mut self, actor: &MemberArgs) {
@@ -1941,16 +1897,13 @@ impl CancelArgs {
         let inspect = self
             .member_actor()
             .map_or_else(|| status_command(&self.run), |actor| actor.status_command());
-        let operator_inspect = self.operator.then(|| {
-            format!(
-                "azami team show --operator --team={}",
-                quote_shell_word(&self.run)
-            )
-        });
+        let operator_inspect = self
+            .operator
+            .then(|| format!("azami team show --operator {}", quote_shell_word(&self.run)));
         let request = self.prepare_request();
         let id = request.command_id.clone();
         let result = client.cancel_task(request).await.map_err(|error| {
-            let failure = task_completion_failure(error, "cancel", &id, inspect.clone(), &self.run);
+            let failure = task_completion_failure(error, "cancel", &id, inspect.clone());
             if self.operator {
                 failure.for_operator()
             } else {
@@ -2025,9 +1978,6 @@ pub struct TaskReportsArgs {
     /// Select the Task by its ID.
     #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     pub task: String,
-    /// Select the same target using a named option.
-    #[arg(long = "task", value_name = "TASK")]
-    task_option: Option<String>,
     /// Read Report history in Ledger order.
     #[arg(long)]
     history: bool,
@@ -2051,10 +2001,6 @@ impl TaskReportsArgs {
             ..Default::default()
         }
     }
-    pub(crate) fn normalize_target(&mut self) -> Result<(), Failure> {
-        normalize_target(&mut self.task, self.task_option.take(), false)
-    }
-
     pub fn first_page_command(request: &ListAssignmentReportsRequest) -> String {
         let mut command = "azami task read".to_owned();
         if !request.assignment_id.is_empty() {
@@ -2690,13 +2636,12 @@ impl MemberAddRecovery<'_> {
             command.push_str(" --operator");
         }
         for item in self.additions {
-            let flag = if item.creates_role {
-                "--new-role"
-            } else {
-                "--add"
-            };
             let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
-            command.push_str(&format!(" {flag}={pair}"));
+            if item.creates_role {
+                command.push_str(&format!(" --new-role={pair}"));
+            } else {
+                command.push_str(&format!(" {pair}"));
+            }
         }
         command
     }
@@ -3134,17 +3079,13 @@ impl ReseatSelection {
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
     /// List active Teams owned by the authorized Operator across machines.
-    #[command(alias = "ls")]
     List(crate::team_directory::ListArgs),
     /// Inspect the current state of a Team.
     #[command(name = "show")]
     Status {
         /// Select the active Team by name or immutable ID.
-        #[arg(long = "team", value_name = "NAME-OR-ID")]
-        run: Option<String>,
-        /// Select the Team using its positional spelling.
         #[arg(value_name = "NAME-OR-ID")]
-        team_positional: Option<String>,
+        run: Option<String>,
         /// Select a Member context verified by the local Worker.
         #[arg(skip)]
         as_member: Option<String>,
@@ -3180,11 +3121,8 @@ pub enum RunSubcommand {
     /// Rename a Team by its immutable ID.
     Rename {
         /// Supply the immutable Team ID.
-        #[arg(long = "team", value_name = "TEAM-ID")]
-        run: Option<String>,
-        /// Supply the immutable Team ID.
         #[arg(value_name = "TEAM-ID")]
-        team_positional: Option<String>,
+        run: Option<String>,
         #[arg(skip)]
         as_member: Option<String>,
         #[arg(long)]
@@ -3228,49 +3166,12 @@ pub enum RunSubcommand {
         #[arg(long)]
         command_id: Option<String>,
     },
-    /// Record an unknown Delivery input outcome after its lease and grace period expire.
-    #[command(hide = true)]
-    AbandonInput {
-        /// Supply the immutable Team ID.
-        #[arg(
-            long = "team",
-            value_name = "TEAM-ID",
-            default_value = "",
-            hide_default_value = true
-        )]
-        run: String,
-        /// Supply the immutable Team ID as a positional argument.
-        #[arg(value_name = "TEAM-ID")]
-        team_positional: Option<String>,
-        #[arg(skip)]
-        as_member: Option<String>,
-        /// Use Operator authority explicitly instead of the verified local seat.
-        #[arg(long)]
-        operator: bool,
-        /// Select the Delivery by its ID or eight-character reference.
-        #[arg(long)]
-        delivery: String,
-        /// Record why the input outcome remains unknown.
-        #[arg(long, value_parser = nonblank_reason)]
-        reason: String,
-        /// Use a caller-chosen command ID.
-        #[arg(
-            long = "command-id",
-            id = "abandon_input_command_id",
-            value_name = "COMMAND_ID",
-            required = true
-        )]
-        command_id: Option<String>,
-    },
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
         /// Supply the immutable Team ID.
-        #[arg(long = "team", value_name = "TEAM-ID")]
-        run: Option<String>,
-        /// Supply the immutable Team ID as a positional argument.
         #[arg(value_name = "TEAM-ID")]
-        team_positional: Option<String>,
+        run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
         as_member: Option<String>,
@@ -3387,33 +3288,6 @@ impl RunSubcommand {
     /// Convert explicit authority mode into internal execution context.
     pub(crate) fn normalize_authority(&mut self) -> Result<(), Failure> {
         match self {
-            Self::Status {
-                run,
-                team_positional,
-                ..
-            }
-            | Self::End {
-                run,
-                team_positional,
-                ..
-            }
-            | Self::Rename {
-                run,
-                team_positional,
-                ..
-            } => {
-                let mut value = run.take().unwrap_or_default();
-                normalize_target(&mut value, team_positional.take(), false)?;
-                *run = (!value.is_empty()).then_some(value);
-            }
-            Self::AbandonInput {
-                run,
-                team_positional,
-                ..
-            } => normalize_target(run, team_positional.take(), true)?,
-            _ => {}
-        }
-        match self {
             Self::End { run: None, .. }
             | Self::Rename { run: None, .. }
             | Self::Status {
@@ -3448,11 +3322,6 @@ impl RunSubcommand {
                 operator,
                 as_member,
                 ..
-            }
-            | Self::AbandonInput {
-                operator,
-                as_member,
-                ..
             } => {
                 *as_member = (!*operator).then(String::new);
             }
@@ -3472,12 +3341,6 @@ impl RunSubcommand {
                 run: run.clone().unwrap_or_default(),
                 as_member: member.clone(),
             }),
-            Self::AbandonInput { run, as_member, .. } => {
-                as_member.as_ref().map(|member| MemberArgs {
-                    run: run.clone(),
-                    as_member: member.clone(),
-                })
-            }
             Self::List(_) => None,
         }
     }
@@ -3490,9 +3353,6 @@ impl RunSubcommand {
             | Self::End { run, as_member, .. }
             | Self::Rename { run, as_member, .. } => {
                 *run = Some(actor.run.clone());
-                *as_member = Some(actor.as_member.clone());
-            }
-            Self::AbandonInput { as_member, .. } => {
                 *as_member = Some(actor.as_member.clone());
             }
             Self::List(_) => {}
@@ -3646,7 +3506,6 @@ impl RunSubcommand {
                 operator,
                 ..
             } => (run, *operator),
-            Self::AbandonInput { run, operator, .. } => (run, *operator),
             _ => return None,
         };
         (!target.starts_with("run:")).then_some((target, operator))
@@ -3699,7 +3558,7 @@ impl RunSubcommand {
                 let recorded = RecordedWrite {
                     summary_key: "cli-run-started",
                     inspect: format!(
-                        "azami team show --operator --team={}",
+                        "azami team show --operator {}",
                         quote_shell_word(&result.run_id)
                     ),
                     recorded_id: result.run_id,
@@ -3781,57 +3640,6 @@ impl RunSubcommand {
                     id,
                     "cli-run-seated",
                 )
-            }
-            Self::AbandonInput {
-                run,
-                delivery,
-                reason,
-                command_id,
-                operator,
-                ..
-            } => {
-                let id = command_id.ok_or(Failure::InvalidArguments)?;
-                let inspect = status_command(&run);
-                let retry = abandon_input_command(&run, &delivery, &id, &reason);
-                let result = client
-                    .abandon_delivery_input(AbandonDeliveryInputRequest {
-                        command_id: id.clone(),
-                        run_id: run,
-                        delivery_id: delivery,
-                        reason,
-                        ..Default::default()
-                    })
-                    .await
-                    .map_err(|error| {
-                        let failure = Failure::RunWrite {
-                            error,
-                            subcommand: "abandon-input",
-                            command_id: Some(id.clone()),
-                            inspect_command: Some(
-                                if error.delivery_input_abandon_after_unix_ms().is_some()
-                                    || error.code() == "delivery_input_lease_active"
-                                {
-                                    retry
-                                } else {
-                                    inspect
-                                },
-                            ),
-                        };
-                        if operator {
-                            failure.for_operator()
-                        } else {
-                            failure
-                        }
-                    })?;
-                return write_recorded_command_result(
-                    output,
-                    ("delivery_id", "cli-delivery-input-abandoned"),
-                    &result.delivery_id,
-                    &id,
-                    json,
-                    language,
-                )
-                .map(|()| None);
             }
             Self::End {
                 run, command_id, ..
@@ -4203,13 +4011,8 @@ async fn seat_run(
         .map_err(|error| match error {
             TaskCompletionError::Client(error) => failure(error, &run),
             error => {
-                let failure = task_completion_failure(
-                    error,
-                    subcommand,
-                    command_id,
-                    status_command(&run),
-                    &run,
-                );
+                let failure =
+                    task_completion_failure(error, subcommand, command_id, status_command(&run));
                 if operator {
                     failure.for_operator()
                 } else {
@@ -4458,7 +4261,7 @@ mod tests {
                 Ok(())
             }
         }
-        let inspect = "azami team show --team='run:fixture'";
+        let inspect = "azami team show 'run:fixture'";
         for json in [false, true] {
             let error = write_task_create_result(
                 BrokenOutput,
@@ -4488,7 +4291,7 @@ mod tests {
     fn task_create_separates_recorded_work_from_delivery_evidence() {
         use super::*;
 
-        let next = "azami team show --team='run:fixture'";
+        let next = "azami team show 'run:fixture'";
         for (delivery_status, deferral_reason, expected, english, japanese) in [
             (
                 TaskCreateDeliveryStatus::Queued,
@@ -4787,7 +4590,7 @@ mod tests {
     fn status_guidance_quotes_the_whole_run_id() {
         assert_eq!(
             status_command("-run's\nname"),
-            "azami team show --team='-run'\\''s\nname'",
+            "azami team show -- '-run'\\''s\nname'",
         );
     }
 
@@ -4955,13 +4758,9 @@ mod tests {
             (
                 "start",
                 start_id.as_str(),
-                "azami team show --team='run:start-fixture'",
+                "azami team show 'run:start-fixture'",
             ),
-            (
-                "seat",
-                "existing'run",
-                "azami team show --team='existing'\\''run'",
-            ),
+            ("seat", "existing'run", "azami team show 'existing'\\''run'"),
         ] {
             for error in [
                 ClientError::OutcomeUnknown,
@@ -5435,24 +5234,6 @@ mod tests {
     }
 }
 
-/// Resolve the two spellings before credentials or any operation are requested.
-fn normalize_target(
-    positional: &mut String,
-    named: Option<String>,
-    required: bool,
-) -> Result<(), Failure> {
-    if let Some(named) = named {
-        if !positional.is_empty() && *positional != named {
-            return Err(Failure::InvalidArguments);
-        }
-        *positional = named;
-    }
-    if required && positional.trim().is_empty() {
-        return Err(Failure::InvalidArguments);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod team_status_rendering {
     use super::*;
@@ -5783,11 +5564,6 @@ mod team_status_rendering {
                 expected["result"]["latest_pending_delivery"]["guidance"].as_str()
             {
                 let guidance = guidance
-                    .replace("azami run abandon-input", "azami team abandon-input")
-                    .replace(
-                        "the Operator can record the reason",
-                        "the Team coordinator can record the reason",
-                    )
                     .replace("input lease", "input reservation")
                     .replace("azami inbox", "azami task list")
                     .replace("azami report", "azami task write");
