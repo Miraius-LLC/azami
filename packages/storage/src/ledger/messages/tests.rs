@@ -4317,10 +4317,41 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             }),
         },
     );
-    storage
-        .append_worker_delivery_evidence_for_offer(&late, Some("old-generation"), || Ok(()))
-        .await
-        .unwrap();
+    let mut wrong = late.clone();
+    let RunTransition::RecordDeliveryReceipt {
+        hook_evidence: Some(wrong_hook),
+        ..
+    } = &mut wrong.event.transition
+    else {
+        unreachable!("fixture requires a native hook Receipt");
+    };
+    wrong_hook.session_id.clone_from(&destination.session_id);
+    assert!(matches!(
+        storage
+            .append_worker_delivery_evidence_checked(
+                &wrong,
+                Some("old-generation"),
+                None,
+                true,
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::InvalidReceiptEvidence
+        ))
+    ));
+    for _ in 0..2 {
+        storage
+            .append_worker_delivery_evidence_checked(
+                &late,
+                Some("old-generation"),
+                None,
+                true,
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+    }
     let current = Run::replay(
         &storage
             .read_run_events(&team)
