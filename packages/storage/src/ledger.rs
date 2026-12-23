@@ -6927,7 +6927,7 @@ async fn sqlite_worker_delivery_fence_and_credentials() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("worker-fence.db");
     let url = format!("sqlite://{}?mode=rwc", path.display());
-    worker_delivery_fence_contract(&url).await;
+    Box::pin(worker_delivery_fence_contract(&url)).await;
 }
 
 #[cfg(test)]
@@ -6949,7 +6949,7 @@ async fn postgres_worker_delivery_fence_and_credentials() {
     fixture_url
         .query_pairs_mut()
         .append_pair("options", "-csearch_path=azami_worker_fence_contract");
-    worker_delivery_fence_contract(fixture_url.as_str()).await;
+    Box::pin(worker_delivery_fence_contract(fixture_url.as_str())).await;
     sqlx::query("DROP SCHEMA azami_worker_fence_contract CASCADE")
         .execute(pool)
         .await
