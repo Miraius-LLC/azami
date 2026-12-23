@@ -5358,7 +5358,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     for state in [
         SourceState::Alive,
         SourceState::Unknown,
-        SourceState::DifferentHerdr,
+        SourceState::DifferentTerminal,
     ] {
         let sources = BTreeMap::from([(source.clone(), state)]);
         assert_eq!(

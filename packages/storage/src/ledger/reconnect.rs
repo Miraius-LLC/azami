@@ -8,7 +8,7 @@ use crate::MemberRebind;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SourceState {
     Ended,
-    DifferentHerdr,
+    DifferentTerminal,
     Unknown,
     Alive,
 }
