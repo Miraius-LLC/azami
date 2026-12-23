@@ -2833,6 +2833,8 @@ impl ServerConfigFixture {
         let service_root = self.0.join("local");
         #[cfg(not(windows))]
         let service_root = self.0.join("home");
+        #[cfg(windows)]
+        command.env("LOCALAPPDATA", &service_root);
         isolated_service::isolate_service(&mut command, &service_root);
         #[cfg(unix)]
         command.env("PATH", "/usr/bin:/bin");

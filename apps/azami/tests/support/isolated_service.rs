@@ -5,6 +5,4 @@ pub(crate) fn isolate_service(command: &mut Command, root: &Path) {
     fs::create_dir_all(root).unwrap();
     fs::write(root.join(".azami-service-fixture"), "").unwrap();
     command.env("AZAMI_TEST_SERVICE_HOME", root);
-    #[cfg(windows)]
-    command.env("LOCALAPPDATA", root);
 }
