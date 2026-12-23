@@ -444,7 +444,7 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
 fn registration_authority_refusal_guides_the_requester_back_to_registration() {
     use azami_client::code_enrollment::Refusal;
 
-    let command = registration_command(ORIGIN, true);
+    let command = azami_cli::node_registration_command(ORIGIN, true);
     let failure = Error::Registry(CodeEnrollmentError::Refused {
         reason: Refusal::AuthorityRejected,
         retry_after_ms: None,
