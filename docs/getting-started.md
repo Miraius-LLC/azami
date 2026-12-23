@@ -63,12 +63,12 @@ matching Azami build and enroll that account with the Server. If the Server
 uses a private CA, first [import its trusted export](#register-with-a-live-approval-code).
 
 ```powershell
-azami worker join https://server.example:8443 --code
+azami setup --server https://server.example:8443
 azami worker install
 azami worker status
 ```
 
-An Operator approves the enrollment request as described above. If a
+The Server administrator approves the enrollment request as described above. If a
 foreground `azami worker start` is running, stop it with Ctrl+C before
 installing the login task. Install uses the current account and starts the
 Worker at each interactive sign-in. Keep the installed executable at its
