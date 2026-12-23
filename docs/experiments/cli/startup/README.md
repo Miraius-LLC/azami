@@ -26,6 +26,8 @@ Server connections, and RPCs for the measured command forms.
 
 ## Earlier records
 
+- [Seated reads through the managed Worker](managed-caller-read-latency.md#decision) records the declined Worker relay and environment-ID approaches, the timed request breakdown, and the live socket fix that preserved the caller checks.
+
 | Operation | p50 / p95 (ms) | RPCs | Adopted change |
 | --- | ---: | ---: | --- |
 | Help, English | 5.129 / 10.218 | 0 | Before Tokio startup: 6.284 / 10.664 → 5.129 / 10.218 ms. [Runtime startup](cli-runtime-startup.md#stage-1-results) |
