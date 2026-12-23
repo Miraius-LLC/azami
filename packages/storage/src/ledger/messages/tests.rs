@@ -421,6 +421,7 @@ impl Seat {
             binding: &self.binding,
             credential: (ORIGIN, &self.digest),
             confirm_live: &|_| Ok(()),
+            commit_gate: None,
         }
     }
 
@@ -6966,6 +6967,7 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         binding: &message_binding,
         credential: (ORIGIN, &assignee.digest),
         confirm_live: &|_| Ok(()),
+        commit_gate: None,
     };
     let private_body = "Keep the author's private Message in history";
     let prepared = storage

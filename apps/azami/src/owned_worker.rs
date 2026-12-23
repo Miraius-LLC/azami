@@ -31,6 +31,7 @@ use tokio::{
 
 const FRAME_LIMIT: u16 = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const REATTACH_VERSION: u8 = 2;
 // A submitted attempt can still return correlated turn evidence after its permit expires.
 const OWNED_SUBMISSION_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -526,6 +527,8 @@ enum Hello {
         task_delivery_supported: bool,
         #[serde(default)]
         message_delivery_supported: bool,
+        #[serde(default)]
+        resume: bool,
     },
     Tool {
         key: Key,
@@ -549,12 +552,29 @@ pub(super) fn start_dispatch(
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: Arc<OwnedTaskRelay>,
-) -> Option<JoinSet<()>> {
+) -> Option<crate::managed_worker::OwnedDispatch> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
     let (enable_observations, foreground, windows) = terminal;
     let launches = Arc::new(LaunchHost::new(executable, foreground, windows).ok()?);
     enable_observations(launches.subscribe()).ok()?;
-    Some(dispatch(listener, launches, worker, generation, deliveries))
+    let origin = worker.origin().to_string();
+    let tasks = dispatch(listener, launches.clone(), worker, generation, deliveries);
+    Some(crate::managed_worker::OwnedDispatch {
+        _tasks: tasks,
+        prepare_restart: Box::new(move |active| {
+            let previous = active.borrow().clone();
+            if let Some(previous) = previous {
+                launches.prepare_restart(
+                    previous.node_id(),
+                    &origin,
+                    previous.generation(),
+                    || {
+                        active.send_replace(None);
+                    },
+                );
+            }
+        }),
+    })
 }
 
 #[cfg(windows)]
@@ -688,7 +708,15 @@ async fn attach(
                     current.generation() == epoch && current.supports_owned_message_delivery()
                 });
                 // The first flag is unchanged for older owners.
-                if task_delivery || messages {
+                if cfg!(unix) {
+                    stream
+                        .write_all(&[
+                            u8::from(task_delivery),
+                            u8::from(messages),
+                            REATTACH_VERSION,
+                        ])
+                        .await?;
+                } else if task_delivery || messages {
                     stream.write_u8(u8::from(task_delivery)).await?;
                     if messages {
                         stream.write_u8(1).await?;
@@ -709,12 +737,17 @@ async fn attach(
             member,
             task_delivery_supported,
             message_delivery_supported,
+            resume,
         } => {
             if pane.is_empty() || pane.len() > 256 || provider_pid == 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             if owned_epoch(&generation).as_deref() != Some(epoch.as_str()) {
                 return Err(io::ErrorKind::NotConnected.into());
+            }
+            #[cfg(windows)]
+            if resume {
+                return Err(io::ErrorKind::Unsupported.into());
             }
             let (send, receive) = oneshot::channel();
             {
@@ -760,10 +793,21 @@ async fn attach(
                         .borrow()
                         .as_ref()
                         .is_some_and(|worker| worker.supports_owned_message_delivery()),
+                ended_launch_id: None,
             };
             #[cfg(unix)]
             let automatic = launch.task_delivery_supported;
             let message_delivery = launch.message_delivery_supported;
+            #[cfg(unix)]
+            let (streams, restart_origin, restart_node) = (
+                (stream, tool),
+                worker.origin().to_string(),
+                generation
+                    .borrow()
+                    .as_ref()
+                    .map(|current| current.node_id().to_owned())
+                    .ok_or(io::ErrorKind::NotConnected)?,
+            );
             let revoke = async {
                 let _ = generation
                     .wait_for(|connected| {
@@ -777,7 +821,13 @@ async fn attach(
                 &pane,
                 launch,
                 (provider_pid, provider_image),
+                #[cfg(unix)]
+                streams,
+                #[cfg(unix)]
+                resume.then_some((restart_node.as_str(), restart_origin.as_str())),
+                #[cfg(windows)]
                 stream,
+                #[cfg(windows)]
                 tool,
                 {
                     let pane = pane.clone();

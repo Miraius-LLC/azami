@@ -18,6 +18,18 @@ fn same_window_agent(old: &str, new: &str) -> bool {
     old.as_ref().is_some_and(|agent| !agent.is_empty()) && old == agent(new)
 }
 
+/// Evidence for a native session change or a specific ended owned launch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ObservedRebindSource<'a> {
+    Native {
+        verified: bool,
+    },
+    Owned {
+        ended_session: &'a str,
+        delivery: RebindDelivery,
+    },
+}
+
 const REBIND_REFERENCE_MS: i64 = 5 * 60 * 1000;
 
 #[derive(sqlx::FromRow)]
@@ -264,7 +276,7 @@ impl Storage {
     pub async fn rebind_observed_window<G: Send + 'static>(
         &self,
         destination: &SeatBinding,
-        (window, revision, verified): (Option<&str>, &str, bool),
+        (window, revision, source): (Option<&str>, &str, ObservedRebindSource<'_>),
         (origin, credential): (&str, &[u8; 32]),
         confirm: impl Future<Output = Option<G>> + Send,
     ) -> Result<ObservedWindowRebind, LedgerError> {
@@ -282,6 +294,21 @@ impl Storage {
             let now = database_time_ms(&mut tx).await?;
             let mut outcome = ObservedWindowRebind::default();
             for seat in seats {
+                let (matches_launch, delivery) = match source {
+                    ObservedRebindSource::Native { verified } => (
+                        verified && same_window_agent(&seat.session_id, &destination.session_id),
+                        RebindDelivery::Native,
+                    ),
+                    ObservedRebindSource::Owned {
+                        ended_session,
+                        delivery,
+                    } => {
+                        if seat.session_id != ended_session || window != seat.window_id.as_deref() {
+                            continue;
+                        }
+                        (true, delivery)
+                    }
+                };
                 let team = RunId(seat.team_id.clone());
                 let member = MemberId(seat.member_id.clone());
                 let rows = read_run_events_through(tx.connection(), &team, i64::MAX).await?;
@@ -294,8 +321,7 @@ impl Storage {
                 {
                     continue;
                 }
-                if !verified
-                    || !same_window_agent(&seat.session_id, &destination.session_id)
+                if !matches_launch
                     || window.is_none()
                     || window != seat.window_id.as_deref()
                     || !run.rebind_target_is_vacant(&member, destination)
@@ -344,7 +370,7 @@ impl Storage {
                     },
                     &mut run,
                     &rows,
-                    (RebindDelivery::Native, true, window),
+                    (delivery, true, window),
                 )
                 .await?;
                 messages::direct::record_moved_message_notices(

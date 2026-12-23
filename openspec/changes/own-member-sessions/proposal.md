@@ -16,7 +16,11 @@ Result.
   on every supported Codex platform and Antigravity CLI ACP v1 stdio.
 - Present input, responses, permission decisions, interruption and exit in
   that pane. Use existing Worker observations and revisions for the picker.
-- Give the owned conversation only Task listing and Result submission.
+- Keep the owned MCP tools limited to Task listing and Result submission.
+  Allow the existing Member Message CLI from a verified owned Codex caller
+  in Herdr as well as an ordinary terminal.
+- Keep the live Codex conversation through Worker replacement and
+  use observed-window rebind when Codex is reopened in its verified window.
   Retire Member access and automatic Delivery for independently launched
   Codex TUIs on all platforms. Preserve eligible Claude Code routes.
 - Qualify Windows Codex, macOS Codex, and macOS Antigravity before v0.0.3.
