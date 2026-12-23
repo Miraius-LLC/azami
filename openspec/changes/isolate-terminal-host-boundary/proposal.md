@@ -18,9 +18,8 @@ The staged work can land incrementally before release qualification.
   skills, documentation, initial setup and Rust interfaces. Keep Herdr
   names and pane conventions inside the plugin and one executable
   composition boundary.
-- Replace `azami pane list` with `azami target list`. Keep both commands
-  and their JSON formats during the bundled migration, then remove
-  the old command and JSON for the final v0.0.3 release.
+- Keep `azami target list` with target-oriented JSON and remove
+  `azami pane list` and its JSON from the release build.
 - Use the Herdr-free CLI workflow to assign responsibility. Seating,
   Task and Message commands, waiting, Results and `azami agent run codex`
   belong to Azami. A Member workflow without Herdr needs verified
@@ -48,9 +47,8 @@ The staged work can land incrementally before release qualification.
   native and Worker modules. Preserve current seat and Delivery
   guarantees during extraction. Qualify any additional terminal-free
   authority path separately before enabling it.
-- Require a product build and CLI smoke test with the Herdr adapter excluded. The
-  refactor keeps current RPCs, saved identities and Ledger records
-  compatible.
+- Require a product build and CLI smoke test with the Herdr adapter
+  excluded. Qualify matching binaries on a fresh v0.0.3 Ledger.
 
 ## Capabilities
 
@@ -70,7 +68,8 @@ The staged work can land incrementally before release qualification.
 
 ## Impact
 
-The affected code is in the bundled Herdr adapter, the public Rust plugin
-contract, the executable and the Worker. The plan uses existing crates and stages user-visible changes separately
-from extraction. Preserve recorded identities and the supported wire
-and Ledger contracts.
+The affected code is in the bundled adapter, public plugin contract,
+executable, Worker, client, Server, protocol and Ledger. Use existing
+crates and switch each affected producer and consumer together. The
+fresh-Ledger release needs no bridge for retired host-specific
+representations. Preserve authority, ordering and evidence checks.

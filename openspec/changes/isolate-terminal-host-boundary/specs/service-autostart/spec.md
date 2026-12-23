@@ -74,9 +74,9 @@ SHALL identify the necessary existing operation or configuration source.
 - **THEN** status continues to report pending
 - **AND** a missing or stale report also leaves the change pending
 
-#### Scenario: A plugin endpoint setting is migrated
+#### Scenario: Select an endpoint for the optional adapter
 
-- **WHEN** migration resolves a saved plan, explicit setting or launch-time override
-- **THEN** the Worker uses the same effective endpoint after that migration
+- **WHEN** the adapter resolves a saved plan, explicit setting or launch-time override
+- **THEN** the service planner and Worker use the endpoint selected by that adapter
 - **AND** an override retains its launch scope
 - **AND** if the effective endpoint cannot be verified, setup preserves the current running service and identifies the configuration to repair

@@ -46,16 +46,9 @@ the caller and placement.
 
 ### Requirement: Migrate the target inventory command for v0.0.3
 
-Azami SHALL expose verified execution targets through `azami target list`.
-Bundled migration builds SHALL also support `azami pane list` and its
-existing JSON format. The final v0.0.3 release SHALL remove the legacy
-command and JSON format. The new command SHALL preserve existing
-authority and target eligibility checks.
-
-#### Scenario: Use both inventory commands in a migration build
-
-- **WHEN** a caller invokes either inventory command in a bundled migration build
-- **THEN** each command returns the results visible to that caller in its own documented format
+Azami SHALL expose verified execution targets through `azami target list`
+and preserve the caller's authorized visibility and target eligibility
+checks. The final release SHALL remove `azami pane list` and its JSON.
 
 #### Scenario: Use the target inventory in the final v0.0.3 release
 
@@ -95,6 +88,17 @@ register and wire optional adapters.
 - **WHEN** a user confirms a proposed seat through the adapter
 - **THEN** the adapter submits that selection through the scoped public contract
 - **AND** core verifies the actor, target and placement through the existing seating authority path
+
+#### Scenario: A session start hook runs without a terminal adapter
+
+- **WHEN** a supported hook reports a session start in a build without the adapter
+- **THEN** Azami forwards the native session report without a host target hint
+- **AND** an optional hint from a bundled adapter provides no authority by itself
+
+#### Scenario: A replacement terminal has a different incarnation
+
+- **WHEN** the reconnect path verifies a different terminal incarnation
+- **THEN** Azami refuses reconnect with a host-neutral reason and preserves the existing seat
 
 ### Requirement: Keep independently verified targets during adapter withdrawal
 

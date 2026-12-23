@@ -207,11 +207,14 @@ without waiting for A2 or changing what existing installations do.
 
 ## 4. Move bundled integration behavior behind public contracts
 
-- [x] **4.1 Move picker presentation while preserving command authority.**
+- [ ] **4.1 Finish moving picker presentation while preserving command authority.**
   Move popup rendering, interaction and terminal context into
   `plugins/herdr`. Supply only the reviewed inventory, preview,
   apply and Command ID lookup operations through a scoped host handle.
-  Keep the bundled picker opening with the existing manifest.
+  The renderer and event loop have moved. Finish the controller,
+  shortcuts, configuration and popup strings. Update the manifest
+  for private dispatch in composition and remove the host-specific
+  clap entry.
   - **Files** `apps/azami/src/herdr_picker.rs`,
     `apps/azami/src/herdr_picker/`, `apps/cli/src/formation_picker/`,
     `packages/plugin/src/lib.rs`, `plugins/herdr/src/lib.rs`,
@@ -234,8 +237,8 @@ without waiting for A2 or changing what existing installations do.
   Move endpoint resolution and probing to the adapter contract.
   Reuse the existing Worker restart and status flow to replace the
   approved definition and manifest, then verify the running child's
-  effective configuration. Continue to support the existing
-  installation and invocation overrides.
+  effective configuration. Keep invocation overrides scoped to the
+  launch and document the plugin-owned settings for the release.
   - **Files** `apps/azami/src/worker_service.rs`,
     `apps/azami/src/worker_service/systemd.rs`,
     `apps/azami/src/worker_service/tests.rs`,
@@ -295,12 +298,13 @@ without waiting for A2 or changing what existing installations do.
 
 ## 5. Cut over public surfaces and qualify the release boundary
 
-- [ ] **5.1 Migrate public surfaces with a bundled compatibility window.**
-  Complete neutral selectors, diagnostics and settings. Ship
-  `azami target list` with neutral JSON and retain `azami pane list`
-  with its existing JSON in bundled composition through the migration
-  builds. Move the
-  Herdr walkthrough and role instructions to plugin-owned guidance.
+- [ ] **5.1 Cut over public surfaces on a fresh Ledger.**
+  Ship `azami target list` with neutral JSON. Remove `azami pane list`
+  and its JSON, use neutral target and terminal identity on the Rust
+  and wire contracts, and update generated bindings. Move current
+  Herdr guidance to the plugin and remove the unused Delivery setting.
+  Preserve inventory visibility, target eligibility, Command ID
+  lookup, reconnect refusal and Receipt scoping.
   - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
     `apps/cli/src/failure.rs`, `apps/azami/src/main.rs`,
     `locales/en.ftl`, `locales/ja.ftl`, `apps/cli/assets/skills/`,
@@ -308,17 +312,17 @@ without waiting for A2 or changing what existing installations do.
     `docs/conventions/cli.md`, `docs/worker-service.md`,
     `docs/worker-service-linux.md`, `plugins/herdr/` docs.
   - **Needs** 3.4, 4.1 and 4.4.
-  - **Verify** Compare old and new CLI/JSON visibility, target revision
-    checks, typed diagnostics, endpoint migration and original Command
-    ID lookup. Verify new and existing installations follow their
-    matching guides; regenerate and verify the core skill inventory.
+  - **Verify** Test target selection and rejection, reconnect and
+    receipt proofs on SQLite and PostgreSQL with matching builds.
+    Verify the new CLI/JSON and diagnostics and regenerate the core
+    skill inventory.
   - **Shared edits** 3.3 and 4.4 establish the earlier command surface.
-    Sequence the executable/composition edits with 5.2. 5.3 owns
-    removal of the compatibility entry.
+    Sequence the executable/composition edits with 5.2.
 
 - [ ] **5.2 Make the bundled adapter optional in the product build.**
   Put the concrete dependency and registration in one composition
-  boundary. Keep the default bundled release and its assets, including
+  boundary, including the optional hook target hint and the Windows
+  and Unix launch wiring. Keep the default bundled release and its assets, including
   the integration-owned skill. Produce a core CLI build without the
   adapter and its assets.
   - **Files** `apps/azami/Cargo.toml`, `apps/azami/src/main.rs` and
@@ -330,14 +334,13 @@ without waiting for A2 or changing what existing installations do.
     setup and skill. Build the product with
     `cargo build --locked -p azami --no-default-features`. Confirm the
     resolved graph and packaged assets exclude Herdr and run the
-    qualified CLI workflow from the built entry point.
+    qualified CLI workflow and session-start hook from the built entry
+    point. The hook hint wiring can land before the remaining UI moves.
   - **Shared edits** 4.1 and 4.3 introduce registrations consumed here.
-    5.1 changes compatibility wiring. 5.3 enables the permanent gate.
+    5.3 enables the permanent gate.
 
-- [ ] **5.3 Remove transition surfaces and enforce release acceptance.**
-  Retire `azami pane list`, its JSON and any temporary adapter bridge
-  after the migration builds and before accepting the final v0.0.3
-  release candidate. Make the single composition exception,
+- [ ] **5.3 Enforce release acceptance.**
+  Make the single composition exception,
   plugin-free product build and bundled regression checks part of
   the existing workspace checks. Keep stock Codex retirement subject
   to automatic Delivery qualification.
@@ -347,7 +350,7 @@ without waiting for A2 or changing what existing installations do.
     `docs/operations/upgrade-v0-0-3.md`.
   - **Needs** 5.1, 5.2 and qualification under the automatic Delivery
     change before completing the stock retirement and release gates.
-  - **Verify** New and migrated installations on both bundled and
+  - **Verify** Fresh installations on both bundled and
     plugin-excluded builds, the full standalone CLI round trip,
     rejection of branded core vocabulary outside composition, and
     retained bundled Delivery/Receipt behavior. Run workspace and
