@@ -174,10 +174,13 @@ commands together. Keep the existing wire and Ledger identities.
 #### Approved exceptions
 
 For hooks, skills, and configured plugins, `install` and `update` resolve
-to `add`, and `uninstall` resolves to `delete`. These aliases use the
-canonical actions' arguments, authorization, and behavior. Help prose,
-examples, and generated next commands use `add` and `delete`. Node
-enrollment accepts the hidden `update` alias for `node add` only.
+to `add`, and `uninstall` resolves to `delete`. Declare them as clap
+aliases on the canonical subcommands. Each action has one implementation
+with identical arguments, authorization, and behavior under every spelling.
+List the aliases on the canonical command's help row, such as
+`add (install, update)` and `delete (uninstall)`. Help prose, examples,
+and generated next commands use `add` and `delete`. Node enrollment
+accepts the hidden `update` alias for `node add` only.
 
 - Server and Worker may use `start`, `stop`, and `restart` for process
   lifecycle operations. The existing `start` commands launch foreground
