@@ -814,7 +814,7 @@ impl HandshakeService for WorkerTransport {
             if heartbeat.is_zero() || heartbeat >= self.connections.lease_timeout {
                 return Ok(rejection(
                     Code::InvalidWorkerHeartbeatInterval,
-                    "azami config explain",
+                    "azami config show",
                 ));
             }
             let mut capabilities = offered.capabilities;

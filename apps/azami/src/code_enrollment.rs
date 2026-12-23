@@ -523,7 +523,7 @@ pub(super) fn check_setup_registration(
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
-        Error::Local(LocalError::Origin) => "azami config explain",
+        Error::Local(LocalError::Origin) => "azami config show",
         Error::Local(LocalError::WorkerOrigin) => "azami worker status",
         _ => "azami setup",
     };

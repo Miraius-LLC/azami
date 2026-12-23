@@ -115,7 +115,7 @@ A following `--touching` or `--help` is never consumed as acceptance text.
 
 A Member seat does not supply Operator credentials. If an Operator command finds
 no local credential, ask the Operator to perform it from their configured terminal;
-`azami config explain` helps inspect local setup. Do not paste credentials into an
+`azami config show` helps inspect local setup. Do not paste credentials into an
 agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
@@ -192,7 +192,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
-| `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
+| `invalid_configuration` | 78 | No | Use `azami config show` and correct the source named in the diagnostic. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
@@ -229,12 +229,12 @@ and Member reports.
 | `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
 | `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
-| `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
-| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami worker join --help`. |
+| `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config show` to inspect the resolved origin and settings. |
+| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config show`. For Member connection enrollment guidance, see `azami worker join --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
-| `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config explain`. |
-| `team_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Team. |
-| `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config explain`. |
+| `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config show`. |
+| `team_actor_required` | 6 | No | Check the configured server with `azami config show` and use an actor authorized for the Team. |
+| `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config show`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server check-ready` and verify that the Ledger supports the required event. |
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami team show --team` command to inspect the requested Team before deciding what to do next. |
 | `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Team coordinator can record it with `azami team abandon-input`. |
@@ -433,13 +433,13 @@ existing CLI failure contract still applies to Azami commands.
 
 The [shared configuration requirements](../../openspec/changes/add-shared-config/specs/shared-config/spec.md)
 define setting sources, precedence, and diagnostics.
-`azami config explain` reports each effective public value and its source
+`azami config show` reports each effective public value and its source
 for the local invocation. Use `--json` for stable keys and source
 identifiers under `result`. The default display language source identifies
 `os_locale` or `english_fallback`. If a configuration source is invalid
 or unreadable, the command reports `invalid_configuration` on standard
 error and exits with status 78. Correct the source in the diagnostic and
-rerun `azami config explain`.
+rerun `azami config show`.
 See [explicit server deployment files](../../openspec/changes/add-shared-config/design.md#select-the-server-deployment-file-explicitly)
 for deployment files and listener overrides.
 

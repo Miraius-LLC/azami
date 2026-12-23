@@ -9,7 +9,7 @@ worker-task-delivery =
     合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。
 
 cli-command-config = 共有設定を確認します。
-cli-command-explain = 有効な公開設定とその出どころを表示します。
+cli-command-config-show = 有効な公開設定とその出どころを表示します。
     対象はローカルの CLI 設定とリポジトリポリシーです。Worker や Member のプロバイダーソケットを調べるには、AZAMI_WORKER_PROVIDER_SOCKET と Worker のデプロイ設定ファイルを確認してください。ソケットの探索順は設定ガイドを参照してください。
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
@@ -740,7 +740,7 @@ cli-root-long =
       Workerのlog: azami worker statusがOSに合う参照コマンドを表示。
           macOS: ~/Library/Application Support/azami/org.azami.worker。Linux: ユーザーjournal。
       環境変数: docs/configuration.mdとshared-configのkey registry。
-          有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
+          有効な公開設定と出所はazami config showで確認。tokenは表示しない。
 
     エージェントの方へ
       コーディネーター（チームの調整役）: azami skills read coordinator
@@ -1043,7 +1043,7 @@ herdr-picker-secret = チーム名か Formation に含まれる資格情報を�
 herdr-picker-empty-teams = この一覧に稼働中のチームはありません。
 herdr-picker-teams-unavailable = チーム一覧を取得できません。
 herdr-picker-settings-readonly = 実効設定 · 読み取り専用
-herdr-picker-settings-error = Azami の設定を読めません。azami config explain で確認してください。
+herdr-picker-settings-error = Azami の設定を読めません。azami config show で確認してください。
 herdr-picker-endpoint = サーバー
 herdr-picker-endpoint-help = サーバーが未設定です。server_url を設定し、開き直してください。
 herdr-picker-source = サーバー設定元
@@ -1175,7 +1175,7 @@ cli-error-macos-keychain-save =
        *[other] このセッションからキーリングを利用できるか確認してください。
     } { $registration ->
         [true] その後、同じコマンドで登録を再開してください。
-       *[false] 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+       *[false] 再試行する前に azami config show で選ばれる資格情報を確認してください。
     }
 
 worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
@@ -1362,7 +1362,7 @@ herdr-picker-add-role = 新しい役割
 herdr-picker-add-role-invalid = まだ使われていない役割名を入力してください。
 
 formation-notice-created = チーム「{ $team }」を編成しました。あなたの役割は司令塔（{ $coordinator }）です。
-herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config explain を確認し、もう一度配席を確認してください。
+herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config show を確認し、もう一度配席を確認してください。
 formation-notice-added = チーム「{ $team }」に席を追加しました。あなたの役割は司令塔（{ $coordinator }）です。
 formation-notice-idle = 待機中
 formation-notice-working = 作業中

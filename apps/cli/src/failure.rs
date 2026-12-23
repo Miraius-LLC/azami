@@ -1488,10 +1488,10 @@ fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) 
     match action {
         RecoveryAction::InspectConfiguration
         | RecoveryAction::RestoreEnrollment
-        | RecoveryAction::RestoreMember => "azami config explain",
+        | RecoveryAction::RestoreMember => "azami config show",
         RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
         _ => match error.code() {
-            "run_actor_required" | "run_not_found" => "azami config explain",
+            "run_actor_required" | "run_not_found" => "azami config show",
             "ledger_event_kind_unavailable" => "azami server check-ready",
             _ => help,
         },

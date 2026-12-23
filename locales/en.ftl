@@ -9,7 +9,7 @@ worker-task-delivery =
     If blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.
 
 cli-command-config = Inspect shared configuration.
-cli-command-explain = Show effective public settings and their sources.
+cli-command-config-show = Show effective public settings and their sources.
     This command explains local CLI settings and repository policy. To trace a Worker or Member provider socket, check AZAMI_WORKER_PROVIDER_SOCKET and the Worker's deployment file. See the configuration guide for the socket lookup order.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
@@ -740,7 +740,7 @@ cli-root-long =
       Worker logs: azami worker status shows the platform's log command;
           macOS: ~/Library/Application Support/azami/org.azami.worker; Linux: user journal.
       Environment variables: docs/configuration.md and the shared-config key registry;
-          use azami config explain for effective public settings and sources. Never print tokens.
+          use azami config show for effective public settings and sources. Never print tokens.
 
     For agents
       Coordinator: azami skills read coordinator
@@ -1043,7 +1043,7 @@ herdr-picker-secret = Remove the credential from the Team name or Formation, the
 herdr-picker-empty-teams = No active Teams in this directory.
 herdr-picker-teams-unavailable = Team directory unavailable.
 herdr-picker-settings-readonly = Effective settings · read only
-herdr-picker-settings-error = Cannot read Azami settings. Check azami config explain, then reopen.
+herdr-picker-settings-error = Cannot read Azami settings. Check azami config show, then reopen.
 herdr-picker-endpoint = Server
 herdr-picker-endpoint-help = No server is configured. Set server_url and reopen.
 herdr-picker-source = Server source
@@ -1175,7 +1175,7 @@ cli-error-macos-keychain-save =
        *[other] Check Keychain access in this session.
     } { $registration ->
         [true] Then repeat the registration command to resume.
-       *[false] Check the selected credential with azami config explain before retrying.
+       *[false] Check the selected credential with azami config show before retrying.
     }
 
 worker-continuation-moved = Azami moved the seat for { $address } to the Claude conversation branch in use.
@@ -1362,7 +1362,7 @@ herdr-picker-add-role = New Role
 herdr-picker-add-role-invalid = Use a new, unique Role name.
 
 formation-notice-created = Team "{ $team }" is set up. You are the coordinator ({ $coordinator }).
-herdr-picker-settings-invalid = Could not read the Team language settings. Check azami config explain, then review again.
+herdr-picker-settings-invalid = Could not read the Team language settings. Check azami config show, then review again.
 formation-notice-added = Seats added to Team "{ $team }". You are the coordinator ({ $coordinator }).
 formation-notice-idle = Idle
 formation-notice-working = Working

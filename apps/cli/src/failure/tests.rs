@@ -112,10 +112,10 @@ fn classifies_connection_failures_with_stable_cli_exit_codes() {
     use ClientError::*;
 
     for (error, exit_code, next) in [
-        (InvalidConfiguration, 78, "azami config explain"),
-        (EndpointRejected, 10, "azami config explain"),
-        (TlsFailed, 11, "azami config explain"),
-        (AuthenticationFailed, 12, "azami config explain"),
+        (InvalidConfiguration, 78, "azami config show"),
+        (EndpointRejected, 10, "azami config show"),
+        (TlsFailed, 11, "azami config show"),
+        (AuthenticationFailed, 12, "azami config show"),
         (ProtocolIncompatible, 13, "azami --version"),
         (ServerErrorUnknown, 14, "azami --version"),
         (MemberCredentialRejected, 15, "azami team show --help"),
@@ -1225,7 +1225,7 @@ fn macos_keychain_save_identifies_the_failed_stage_and_status() {
         assert_eq!(report.code, "operator_credential_save_unconfirmed");
         assert_eq!(report.exit_code, 78);
         assert!(!report.retry_safe);
-        assert_eq!(report.next_commands, ["azami config explain"]);
+        assert_eq!(report.next_commands, ["azami config show"]);
         assert!(report.message.contains(stage));
         assert!(report.message.contains(reason));
         assert!(report.message.contains("-25308"));

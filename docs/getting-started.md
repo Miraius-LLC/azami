@@ -52,7 +52,7 @@ azami worker trust-import azami-trust.json
    `azami server admin approve --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
-3. If you registered an Operator, run `azami --json config explain` and
+3. If you registered an Operator, run `azami --json config show` and
    confirm `result.settings.server_url.value` is the verified HTTPS origin
    and `result.credential_source` is `keyring` or `protected_file`.
    Then verify a read with `azami --json team list --operator </dev/null`.
@@ -198,7 +198,7 @@ confirm. After the requester finishes, check that the effective origin and
 credential source match this trial before making an authenticated read:
 
 ```sh
-azami --json config explain | jq -e --arg origin "$AZAMI_SERVER_URL/" '
+azami --json config show | jq -e --arg origin "$AZAMI_SERVER_URL/" '
   .result as $r | $r.settings.server_url.value == $origin and
   ($r.credential_source == "keyring" or $r.credential_source == "protected_file")
 ' &&

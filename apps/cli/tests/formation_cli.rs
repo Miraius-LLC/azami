@@ -38,7 +38,7 @@ fn missing_formation_server_origin_uses_the_display_language() {
     assert_eq!(english.code, "invalid_configuration");
     assert_eq!(english.exit_code, 78);
     assert!(!english.retry_safe);
-    assert_eq!(english.next_commands, ["azami config explain"]);
+    assert_eq!(english.next_commands, ["azami config show"]);
     assert_eq!(japanese.code, english.code);
     assert_eq!(japanese.exit_code, english.exit_code);
     assert_eq!(japanese.retry_safe, english.retry_safe);
@@ -357,7 +357,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
 #[test]
 fn operator_connection_failure_suggests_configuration_without_retrying() {
     let failure = Failure::OperatorConnection(ClientError::AuthenticationFailed);
-    assert_eq!(failure.report().next_commands, ["azami config explain"]);
+    assert_eq!(failure.report().next_commands, ["azami config show"]);
     assert!(!failure.report().retry_safe);
 }
 

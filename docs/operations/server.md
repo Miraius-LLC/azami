@@ -416,7 +416,7 @@ that will request or approve enrollment or connect to the Server.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    In a terminal with the enrolled Operator credential, select the
-   same origin. Run `azami --json config explain` and confirm that
+   same origin. Run `azami --json config show` and confirm that
    `server_url` is that origin and `credential_source` is `keyring` or
    `protected_file`. Then check the observed panes.
 
@@ -557,7 +557,7 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
 In the new profile's Operator shell, run `unset AZAMI_TOKEN` before
 `azami login "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
 for rollback. Approve through the local administration endpoint inside the
-running container. Run `azami --json config explain` and confirm that
+running container. Run `azami --json config show` and confirm that
 `server_url` matches the configured HTTPS origin and `credential_source` is
 `keyring` or `protected_file`. Then check an authenticated read.
 

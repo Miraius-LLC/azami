@@ -234,7 +234,7 @@ impl Failure {
                 ("agent_launch_failed", false, "azami agent create --help", 1)
             }
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
-                ("invalid_configuration", false, "azami config explain", 78)
+                ("invalid_configuration", false, "azami config show", 78)
             }
             Self::ServerConfiguration { check_command, .. } => (
                 "server_configuration_invalid",
@@ -393,7 +393,7 @@ impl Failure {
                 ("worker_input_failed", true, "azami worker join --help", 74)
             }
             Self::SetupLanguageSave { .. } => {
-                ("setup_language_save", false, "azami config explain", 78)
+                ("setup_language_save", false, "azami config show", 78)
             }
             Self::SetupTerminalRequired { next } => {
                 ("setup_terminal_required", false, next.as_str(), 2)
@@ -436,17 +436,12 @@ impl Failure {
                     .as_deref()
                     .filter(|command| !command.trim().is_empty())
                     .unwrap_or("azami team show --help");
-                default_client_guidance(
-                    action,
-                    inspect,
-                    "azami config explain",
-                    "azami config explain",
-                )
+                default_client_guidance(action, inspect, "azami config show", "azami config show")
             }),
             Self::MissingOperatorCredential => (
                 "client_authentication_failed",
                 false,
-                "azami config explain",
+                "azami config show",
                 12,
             ),
             Self::OperatorCredentialSave { error, resume } => {
@@ -457,7 +452,7 @@ impl Failure {
                     }
                     CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
                         "operator_credential_save_unconfirmed",
-                        "azami config explain",
+                        "azami config show",
                         78,
                     ),
                     CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
@@ -489,7 +484,7 @@ impl Failure {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
                         "azami --version"
                     }
-                    _ => "azami config explain",
+                    _ => "azami config show",
                 })
             }
             Self::MemberPreparationTimedOut { .. } => {
@@ -526,7 +521,7 @@ impl Failure {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
                         "azami --version"
                     }
-                    RecoveryAction::InspectConfiguration => "azami config explain",
+                    RecoveryAction::InspectConfiguration => "azami config show",
                 })
             }
             Self::ReportRetry {

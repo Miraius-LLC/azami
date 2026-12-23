@@ -232,7 +232,7 @@ requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAct
    import trust for its private CA if required. Request the first Client
    enrollment code at that origin. A local administrator on the Server
    approves the request. Complete enrollment and save the Client credential.
-2. Run `azami --json config explain` in the Operator terminal. Confirm
+2. Run `azami --json config show` in the Operator terminal. Confirm
    that `server_url` is the new origin and `credential_source` is
    `keyring` or `protected_file`. Then run `azami team list --operator` to
    verify an authenticated read.
@@ -272,7 +272,7 @@ successful `worker join` or `worker recover`.
 [Configuration precedence](../configuration.md)
 
 Use the intended binary and the actual user, HOME, and XDG context on each
-host. Run `azami config explain` in each CLI context and check the
+host. Run `azami config show` in each CLI context and check the
 `server_url` value and source. For a managed Worker, verify the new
 registration uses the intended shared files and launch environment.
 Confirm the effective Worker destination after startup by matching its

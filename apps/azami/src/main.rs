@@ -1489,8 +1489,14 @@ async fn run_command(
             })
         }
         Command::Config {
-            action: ConfigCommand::Explain,
-        } => explain_config(json, language_option, &mut *output),
+            action: ConfigCommand::Show,
+        } => {
+            #[cfg(unix)]
+            let socket = azami_worker::hook_receipts::socket_path().ok();
+            #[cfg(not(unix))]
+            let socket: Option<PathBuf> = None;
+            explain_config(json, language_option, socket.as_deref(), &mut *output)
+        }
         Command::Plugin { action } => {
             setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await
         }

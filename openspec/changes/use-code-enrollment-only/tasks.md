@@ -46,7 +46,7 @@ preflight does not dispatch Complete.
 ## 2. Move routine commands and verification to enrolled credentials
 
 - [x] 2.1 Exercise the shared credential resolver through ordinary CLI,
-  `config explain`, setup, picker, and revoke. Verify explicit Operator
+  `config show`, setup, picker, and revoke. Verify explicit Operator
   selection with redirected stdin and JSON, Member isolation, missing
   saved credentials, exact-origin CA refusal, and no fallback from an
   invalid stored credential. Verify setup and picker enter approved
@@ -81,7 +81,7 @@ The workspace checks at `bb60f60d` passed 1,359 ordinary tests on macOS,
 fixture separately verified Member isolation and exact-origin trust with
 a saved Operator on macOS and Linux. Native Windows MSVC at `f9635446`
 verified Client and combined Credential Manager selection, including
-`config explain` in a separate process.
+`config show` in a separate process.
 
 The SQLite rehearsal registered two independent HTTPS profiles and
 returned to the first deployment using its original settings, Client,
@@ -129,7 +129,7 @@ database.
   without changes to registrations, seats, or command outcomes.
   Verify current short-reference rebind and recorded-result lookup.
   For nonempty, empty, and unset `AZAMI_TOKEN`, exercise help, version,
-  skills, explicit Operator selection, `config explain`, and Worker-only
+  skills, explicit Operator selection, `config show`, and Worker-only
   join. Verify matching text and JSON classification and exit 78 with
   `retry_safe: false` for set values, no input/RPC/state changes,
   no secret output, and normal behavior when unset. Keep the original

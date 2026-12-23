@@ -803,7 +803,7 @@ fn executable_localizes_config_explain_help() {
             (&["help", "setup"][..], &[config][..]),
             (&["config", "--help"][..], &[explain][..]),
             (
-                &["config", "explain", "--help"][..],
+                &["config", "show", "--help"][..],
                 &[explain, "--json", json][..],
             ),
         ] {
@@ -2249,7 +2249,7 @@ fn config_explain_reports_environment_and_repository_sources() {
         let mut command = fixture.azami();
         command
             .current_dir(fixture.0.join("nested"))
-            .args(["config", "explain"])
+            .args(["config", "show"])
             .env("AZAMI_LANG", "ja_JP.UTF-8");
         if json {
             command.arg("--json");
@@ -2282,7 +2282,7 @@ fn config_explain_reports_environment_and_repository_sources() {
     );
     let output = fixture
         .azami()
-        .args(["--lang", "ja", "config", "explain", "--json"])
+        .args(["--lang", "ja", "config", "show", "--json"])
         .env("AZAMI_LANG", "en")
         .output()
         .unwrap();
@@ -2306,7 +2306,7 @@ fn config_explain_distinguishes_os_locale_and_english_fallback() {
     ] {
         let mut command = fixture.azami();
         command
-            .args(["config", "explain", "--json"])
+            .args(["config", "show", "--json"])
             .env("LANG", locale);
         if let Some(input) = input {
             command.env("AZAMI_LANG", input);
@@ -2336,7 +2336,7 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
         let output = fixture
             .azami()
             .env("HOME", &fixture.0)
-            .args(["config", "explain"])
+            .args(["config", "show"])
             .args(args)
             .output()
             .unwrap();
@@ -2356,7 +2356,7 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
         &human.stderr,
         "invalid_configuration",
         false,
-        "azami config explain",
+        "azami config show",
     );
     assert!(
         String::from_utf8_lossy(&human.stderr)
@@ -2379,7 +2379,7 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
     for expected in [
         r#""code":"invalid_configuration""#,
         r#""retry_safe":false"#,
-        r#""next_commands":["azami config explain"]"#,
+        r#""next_commands":["azami config show"]"#,
         r#""exit_code":78"#,
     ] {
         assert!(diagnostic.contains(expected), "{diagnostic}");
@@ -2388,7 +2388,7 @@ fn config_explain_reports_safe_failures_before_writing_stdout() {
     let outside_home = fixture
         .azami()
         .env("HOME", fixture.0.join("xd"))
-        .args(["config", "explain", "--json"])
+        .args(["config", "show", "--json"])
         .output()
         .unwrap();
     assert_eq!(outside_home.status.code(), Some(78));
@@ -2434,7 +2434,7 @@ fn config_explain_shortens_home_in_repository_inspection_failures() {
         command
             .current_dir(&repository)
             .env("HOME", &fixture.0)
-            .args(["config", "explain"]);
+            .args(["config", "show"]);
         if json {
             command.arg("--json");
         }
@@ -2452,7 +2452,7 @@ fn config_explain_shortens_home_in_repository_inspection_failures() {
             for expected in [
                 r#""code":"invalid_configuration""#,
                 r#""retry_safe":false"#,
-                r#""next_commands":["azami config explain"]"#,
+                r#""next_commands":["azami config show"]"#,
                 r#""exit_code":78"#,
             ] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
@@ -2462,7 +2462,7 @@ fn config_explain_shortens_home_in_repository_inspection_failures() {
                 &output.stderr,
                 "invalid_configuration",
                 false,
-                "azami config explain",
+                "azami config show",
             );
         }
     }
@@ -2909,7 +2909,7 @@ fn noninteractive_operator_reports_an_unsafe_saved_store() {
     let explain = || {
         let mut command = fixture.azami();
         command
-            .args(["--json", "config", "explain"])
+            .args(["--json", "config", "show"])
             .env(
                 "AZAMI_SERVER_URL",
                 "https://noninteractive-operator-fixture.example.test",
@@ -3233,7 +3233,7 @@ fn member_status_explains_how_to_correct_an_invalid_herdr_session() {
     assert_eq!(diagnostic["code"], "invalid_configuration", "{diagnostic}");
     assert_eq!(diagnostic["retry_safe"], false, "{diagnostic}");
     assert_eq!(
-        diagnostic["next_commands"][0], "azami config explain",
+        diagnostic["next_commands"][0], "azami config show",
         "{diagnostic}"
     );
     assert!(
@@ -3981,7 +3981,7 @@ mod worker_connection {
         let output = invoke(&["team", "list", "--operator"], Some(old_token)).await;
         assert_eq!(output.status.code(), Some(78), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stderr).contains(old_token));
-        let output = invoke(&["config", "explain"], None).await;
+        let output = invoke(&["config", "show"], None).await;
         assert!(output.status.success(), "{output:?}");
         let explanation: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
@@ -12509,7 +12509,7 @@ fn config_explain_uses_defaults_without_creating_configuration_files() {
         .azami()
         .env("HOME", fixture.0.join("home"))
         .env_remove("AZAMI_DATABASE_URL")
-        .args(["config", "explain"])
+        .args(["config", "show"])
         .output()
         .expect("start azami without configuration");
 
@@ -12527,7 +12527,7 @@ fn config_explain_uses_defaults_without_creating_configuration_files() {
     {
         let help = fixture
             .azami()
-            .args(["--lang", language, "config", "explain", "--help"])
+            .args(["--lang", language, "config", "show", "--help"])
             .output()
             .unwrap();
         assert!(help.status.success(), "{help:?}");

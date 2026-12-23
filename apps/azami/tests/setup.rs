@@ -37,6 +37,58 @@ fn env(root: &Path, agents: &[&str]) -> Command {
     setup_env(Command::new(env!("CARGO_BIN_EXE_azami")), root, agents)
 }
 
+#[test]
+fn config_show_reports_hook_status_and_source_without_changes() {
+    let root = setup_root();
+    let show = || {
+        result(
+            &env(root.path(), &[])
+                .args(["config", "show", "--json"])
+                .output()
+                .unwrap(),
+        )
+    };
+    let home = root.path().join("home");
+    let claude = home.join(".claude/settings.json");
+    let codex = home.join(".codex/hooks.json");
+    assert_eq!(
+        show()["settings"]["hooks.claude.user_settings"]["value"],
+        "not_configured"
+    );
+    assert!(!claude.exists() && !codex.exists());
+    result(
+        &env(root.path(), &[])
+            .args(["hooks", "install", "--agent", "claude", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let installed = fs::read(&claude).unwrap();
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    fs::write(&codex, "unclosed JSON with private marker").unwrap();
+    let config = show();
+    assert_eq!(
+        config["settings"]["hooks.claude.user_settings"]["value"],
+        "configured"
+    );
+    assert_eq!(
+        config["settings"]["hooks.claude.user_settings"]["source"]["path"],
+        Path::new("~")
+            .join(".claude/settings.json")
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert_eq!(
+        config["settings"]["hooks.codex.user_settings"]["value"],
+        "unavailable"
+    );
+    assert!(!config.to_string().contains("private marker"));
+    assert_eq!(fs::read(&claude).unwrap(), installed);
+    assert_eq!(
+        fs::read_to_string(&codex).unwrap(),
+        "unclosed JSON with private marker"
+    );
+}
+
 #[cfg(unix)]
 fn install_herdr_fixture(package: &Path) -> (PathBuf, PathBuf) {
     let executable = package.join("bin/azami");
@@ -2014,7 +2066,7 @@ fn setup_explains_how_to_correct_an_invalid_herdr_session() {
             worker["diagnostic"]["code"], "invalid_configuration",
             "{worker}"
         );
-        assert_eq!(worker["next_command"], "azami config explain", "{worker}");
+        assert_eq!(worker["next_command"], "azami config show", "{worker}");
         let message = worker["diagnostic"]["message"].as_str().unwrap();
         assert!(
             message.contains("Correct or unset HERDR_SESSION"),
@@ -2057,7 +2109,7 @@ fn damaged_user_config_reports_unavailable_worker_and_preserves_the_file() {
     assert_eq!(worker["diagnostic"]["code"], "invalid_configuration");
     assert_eq!(worker["diagnostic"]["retry_safe"], false);
     assert_eq!(worker["diagnostic"]["exit_code"], 78);
-    assert_eq!(worker["next_command"], "azami config explain");
+    assert_eq!(worker["next_command"], "azami config show");
     let reason = worker["diagnostic"]["message"].as_str().unwrap();
     assert!(
         reason.contains("~/.config/azami/config.toml:2:8"),
@@ -2093,7 +2145,7 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
         "setup_language_save",
         config.to_str().unwrap(),
         "retry_safe: false",
-        "next: azami config explain",
+        "next: azami config show",
     ] {
         assert!(result.contains(expected), "{result}");
     }
@@ -2495,7 +2547,7 @@ fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it
     terminal.send(b"\r");
     terminal.wait_output(&mut child, &configured_origin);
     terminal.send(format!("{destination_origin}\r").as_bytes());
-    let diagnostic = terminal.wait_output(&mut child, "next: azami config explain");
+    let diagnostic = terminal.wait_output(&mut child, "next: azami config show");
     assert!(
         diagnostic.contains("enrollment_credential_override"),
         "{diagnostic}"

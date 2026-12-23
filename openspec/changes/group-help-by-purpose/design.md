@@ -126,7 +126,7 @@ References
   Worker logs: azami worker status shows the platform's log command;
       macOS: ~/Library/Application Support/azami/org.azami.worker; Linux: user journal.
   Environment variables: docs/configuration.md and the shared-config key registry;
-      use azami config explain for effective public settings and sources. Never print tokens.
+      use azami config show for effective public settings and sources. Never print tokens.
 
 For agents
   Coordinator: azami skills read coordinator
@@ -177,7 +177,7 @@ skills  案内     read, show
   Workerのlog: azami worker statusがOSに合う参照コマンドを表示。
       macOS: ~/Library/Application Support/azami/org.azami.worker。Linux: ユーザーjournal。
   環境変数: docs/configuration.mdとshared-configのkey registry。
-      有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
+      有効な公開設定と出所はazami config showで確認。tokenは表示しない。
 
 エージェントの方へ
   コーディネーター: azami skills read coordinator

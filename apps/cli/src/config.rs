@@ -24,7 +24,7 @@ use crate::{Failure, SuccessReport, write_json};
 #[derive(Subcommand)]
 pub enum ConfigCommand {
     /// Show effective public settings and their sources.
-    Explain,
+    Show,
 }
 
 #[derive(Subcommand)]
@@ -120,6 +120,7 @@ pub fn formation_communication_tag(
 pub fn explain_config(
     json: bool,
     language_option: Option<OsString>,
+    codex_socket: Option<&Path>,
     mut output: impl Write,
 ) -> Result<(), Failure> {
     Failure::reject_legacy_operator_token()?;
@@ -157,6 +158,30 @@ pub fn explain_config(
     let language = resolve_native_language_with_source(None, None, preference);
     let mut explanation = settings.explain();
     explain_language(&mut explanation, language);
+    for agent in [crate::skills::Agent::Claude, crate::skills::Agent::Codex] {
+        use crate::hook_settings::{provider_hook_status, provider_path};
+        let path = provider_path(agent);
+        let status = path.as_deref().map_or("unavailable", |path| {
+            provider_hook_status(agent, path, codex_socket)
+        });
+        explanation.settings.insert(
+            format!("hooks.{}.user_settings", agent.name()).into(),
+            ExplainedSetting {
+                value: PublicValue::Text(status.into()),
+                source: ExplainedSource {
+                    kind: if path.is_some() {
+                        SourceKind::File
+                    } else {
+                        SourceKind::Default
+                    },
+                    identifier: None,
+                    path: path
+                        .map(|path| diagnostic_path(&path).to_string_lossy().into_owned().into()),
+                    layer: Some("user"),
+                },
+            },
+        );
+    }
     if let Some(server) = &settings.server_url {
         let target = CredentialTarget::new(server.value.as_str(), CredentialScope::Client)
             .map_err(invalid_config)?;

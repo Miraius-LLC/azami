@@ -82,6 +82,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("server"), "admin") => "cli-command-server-admin".to_owned(),
         (Some("admin"), _) => format!("cli-command-server-admin-{name}"),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
+        (Some("config"), "show") => "cli-command-config-show".to_owned(),
         (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
             format!("cli-command-worker-{name}")
         }

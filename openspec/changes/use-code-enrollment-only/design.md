@@ -180,13 +180,13 @@ Select a stored Client credential for the resolved origin when the
 invocation explicitly acts as an Operator. This also works with redirected
 standard streams and JSON, without reading a credential from stdin or
 changing Member selection. Interactive registration still requires a
-terminal. `config explain` reports the stored source without exposing a
+terminal. `config show` reports the stored source without exposing a
 credential. Keep local forget, same-origin Worker replacement and recovery,
 and intentional server-side revocation. Point setup and the picker to
 registration, retain setup's local-only noninteractive mode, and keep
 registration consent explicit.
 
-At cutover, credential-resolving `config explain`, explicitly selected
+At cutover, credential-resolving `config show`, explicitly selected
 Operator commands, and enrollment entry points including Worker-only
 join reject a present `AZAMI_TOKEN`, including an empty value. Use the
 same typed `legacy_operator_token_configured` classification, exit 78,
