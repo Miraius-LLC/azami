@@ -495,17 +495,22 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
     use sqlx::SqlSafeStr as _;
 
-    let mut baseline = compatibility::release_baseline(&MIGRATIONS)
-        .unwrap()
-        .clone();
+    let baseline = compatibility::release_baseline(&MIGRATIONS).unwrap();
     // Keep both metadata notifications in one SQLite statement. The SQLite
     // worker can then reach the second hook even after the async deadline.
-    baseline.sql = sqlx::AssertSqlSafe(format!(
+    let sql = sqlx::AssertSqlSafe(format!(
         "{}\nCREATE TRIGGER test_repeat_history_write AFTER INSERT ON _sqlx_migrations
          BEGIN UPDATE _sqlx_migrations SET execution_time = 0 WHERE version = NEW.version; END;",
         baseline.sql.as_str(),
     ))
     .into_sql_str();
+    let baseline = sqlx::migrate::Migration::new(
+        baseline.version,
+        baseline.description.clone(),
+        baseline.migration_type,
+        sql,
+        baseline.no_tx,
+    );
     let migrations = Migrator {
         migrations: vec![baseline].into(),
         ..Migrator::DEFAULT
@@ -562,7 +567,7 @@ async fn fresh_sqlite_expiry_rolls_back(
         future::{Future, poll_fn},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicUsize, Ordering},
             mpsc,
         },
         task::Poll,
@@ -586,7 +591,7 @@ async fn fresh_sqlite_expiry_rolls_back(
             .await
             .unwrap();
 
-    let written = Arc::new(AtomicBool::new(false));
+    let metadata_writes = Arc::new(AtomicUsize::new(0));
     let paused = Arc::new(Notify::new());
     let rolled_back = Arc::new(Notify::new());
     let (release_write, blocked_write) = mpsc::channel();
@@ -596,18 +601,23 @@ async fn fresh_sqlite_expiry_rolls_back(
     {
         let mut handle = connection.lock_handle().await.unwrap();
         handle.set_update_hook({
-            let written = Arc::clone(&written);
+            let metadata_writes = Arc::clone(&metadata_writes);
             move |update| {
                 // The metadata row can only be written after CREATE TABLE.
                 if update.table == "_sqlx_migrations" {
-                    written.store(true, Ordering::Relaxed);
+                    metadata_writes.fetch_add(1, Ordering::Relaxed);
                 }
             }
         });
         handle.set_progress_handler(1, {
             let paused = Arc::clone(&paused);
+            let metadata_writes = Arc::clone(&metadata_writes);
+            let mut blocked_write = Some(blocked_write);
             move || {
-                if written.swap(false, Ordering::Relaxed) {
+                // A subsequent metadata update cannot wait for another release.
+                if metadata_writes.load(Ordering::Relaxed) != 0
+                    && let Some(blocked_write) = blocked_write.take()
+                {
                     write_pauses.fetch_add(1, Ordering::Relaxed);
                     paused.notify_one();
                     let _ = blocked_write.recv();
@@ -661,6 +671,9 @@ async fn fresh_sqlite_expiry_rolls_back(
     assert_eq!(wrote_before_rollback, !expire_before_write);
     stage.set("waiting for migration to report rollback");
     assert_eq!(migration.await, Err(MigrationFailure::StartupTimeout));
+    if !expire_before_write {
+        assert!(metadata_writes.load(Ordering::Relaxed) >= 2);
+    }
     stage.set("checking the rolled-back schema");
     let objects: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
