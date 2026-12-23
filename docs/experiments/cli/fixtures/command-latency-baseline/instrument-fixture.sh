@@ -21,6 +21,9 @@ awk -v overlay="$fixture/fixture-reports.rs" '
       print "                if std::env::var_os(\"AZAMI_LATENCY_SEAT_PROFILE\").is_some() {"
       print "                    command.env(\"AZAMI_SEAT_PHASE_PROBE\", \"1\");"
       print "                }"
+      print "                if std::env::var_os(\"AZAMI_LATENCY_TRANSPORT_INDEX\").is_some() {"
+      print "                    command.env(\"AZAMI_WAIT_PHASE_PROBE\", \"1\");"
+      print "                }"
       next
   }
   /let invoke_with_format =/ { preceding=1 }

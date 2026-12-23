@@ -115,3 +115,16 @@ For each case, check every sample for successful exit and count each
 phase separately within an invocation. Count the first sample separately
 when reporting warm timings. Sum durations within the same phase and
 invocation before taking percentiles across invocations.
+
+### Formation transport-count recheck
+
+Use the CLI built with `instrument-wait.sh` and the isolated test
+executable built with `instrument-fixture.sh`. The HTTPS probe records
+connection opens and RPCs. The runner measures existing live reads and
+uses a fresh SQLite fixture for each set of writes. It keeps exit
+statuses alongside the counts. It makes no live writes.
+
+```sh
+run-heavy-check -- sh "$fixture/run-formation-transport.sh" \
+    "$seat_cli" "$TEAM" "$probe" "$RESULTS/formation-transport"
+```

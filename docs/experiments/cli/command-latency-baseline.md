@@ -366,3 +366,63 @@ See the [live trace](fixtures/command-latency-baseline/evidence/seat-live.tsv),
 [isolated Message trace](fixtures/command-latency-baseline/evidence/seat-message.tsv),
 [stopped live trace](fixtures/command-latency-baseline/evidence/pilot-seat-live.tsv),
 and [reproduction steps](fixtures/command-latency-baseline/README.md#member-binding-profile).
+
+## Recheck against earlier latency improvements
+
+The following compares the original evidence with the installed
+revision's measurements and code. **Retained in counts** identifies
+the same measured traffic shape. **Retained in code** identifies an
+existing optimization whose original latency effect was not remeasured.
+**Open** identifies an unmatched path or measurement. The elapsed
+times use the boundary named in each record.
+
+| Prior record | Then | Now on `8fbcc3d6` | Assessment |
+| --- | --- | --- | --- |
+| [Seated lists](seated-list-entry.md#results) | Team, Member and Pane lists each went from 3 connections / 7 RPCs to 1 / 2. Local p50 was 15.310 → 10.670, 15.548 → 10.110 and 16.030 → 12.414 ms, respectively. | Live Member and Pane list p50 was 19.472 and 15.777 ms. Live Member and Pane lists and an isolated Coordinator Team list each used 1 / 2. | **Retained in counts.** The live non-Coordinator Team list returned exit 6 after the same RPC pair. The successful Team list was isolated. |
+| [Seated Task completion](seated-task-completion-entry.md#results) | Close and cancel each went from 3 / 7 to 1 / 2 on SQLite and PostgreSQL. | The earlier current-baseline p50 for close and cancel was 9.368 and 9.688 ms on SQLite and 23.784 and 25.546 ms on PostgreSQL. Both used 1 / 2 in the current SQLite trace. | **Retained in counts on SQLite.** Current PostgreSQL was timed in the baseline but not traced. |
+| [Seated Team mutation](seated-team-mutation-entry.md#results) | Rename and close each went from 3 / 7 to 1 / 2 on both databases. | Both used 1 / 2 in the current seated SQLite trace. The earlier 5,014.677 ms SQLite Team close median used Operator authority with no Worker subscription. | **Retained in counts on SQLite.** Current PostgreSQL mutation counts were not traced. |
+| [CLI runtime startup](cli-runtime-startup.md#apple-silicon-first-output-profile) | macOS first-output p50 / p95 was 3.817 / 4.156 ms for help and 3.793 / 4.185 ms for version. One Tokio worker previously reduced config/status instructions by 5.45% / 5.67% in paired Linux tests. | Whole-process p50 / p95 was 6.569 / 7.681 ms for root help and 5.634 / 6.862 ms for version. Launch to entry into wait preparation was 5.18 / 6.21 ms. Early presentation return and the one-worker short-command runtime are present. | **Retained in code.** The first-output and process-exit boundaries, workloads and host load differ. |
+| [Shared Fluent presentation catalog](cli-presentation-startup.md#results) | Linux debug Japanese version used 6,952,387 → 7,226,310.5 median instructions (+3.94%, inside the 5% tolerance), p50 12.153 → 11.836 ms. | The per-language `OnceLock` is still present. The current arm64 release version p50 is 5.634 ms. | **Retained in code.** Debug Japanese instruction cost and release wall time measure different things. |
+| [TCP_NODELAY](tcp-nodelay-routine-reads.md#deployed-cli-comparison) | Deployed HTTPS p50 before → after was 180 → 29 ms (Member list), 85 → 42 (Member show), 117 → 34 (Task list), 122 → 29 (sent Message list). | The same command forms gave p50 19.472, 17.915, 17.501 and 17.503 ms. The client connector still enables the option. | **Retained in code.** The median signature is consistent with the improvement. The old/new crossover was not repeated. Current tails can grow before HTTPS starts. |
+| [Claude session-start pane read](../herdr/pane-creation-notice-gap.md#claude-session-start-signals) | Targeted `pane.get` following a startup hint reduced report-to-observation p50 from 4,937.405 to 73.454 ms. | The bounded startup path still calls `pane.get`. Ordinary wait verification instead made four `events.subscribe` and four `session.snapshot` calls. Binding-check p50 was 224.227 ms in that series. | **Retained in code for startup.** The authorization path is a candidate for the same scope reduction. Its timings are distinct from startup publication. |
+| [Unchanged Worker Snapshot admission](../server/worker-observation-admission.md#decision) | Wait p95 13.031 → 3.803 ms and 14.098 → 4.569 ms by bypassing the seated-window read on unchanged layouts. | The Server still checks possible window loss from the current-generation projection before reading seated window IDs. The CLI opened a fresh lifecycle subscription at every binding check. | **Retained in code on the Server.** The admission p95 was not remeasured. The Server fast path starts from a newly received Snapshot with known generation. |
+| [Shared current-seat comparison](../decisions/share-current-seat-comparison.md) | Deferred. No latency result. Revisit a pure predicate with distinct authorization and replay tests on SQLite and PostgreSQL. | The CLI pins origin, pane, session and launch generation. Its current repeated cost is acquiring evidence, not comparing the fields. No predicate change was benchmarked. | **On hold.** Keep separate enforcement, including the transaction-time binding/session check, Role lookup and rejection order. |
+
+The RPC counts start at the outgoing client transport. Local Herdr
+connections have a separate boundary. Task wait kept one HTTPS
+connection and performed one Prepare and three Executes in all 21
+successful traces. Prepare opens the reader, and the Executes
+open the wait, match a Result and retrieve its body. The old remote
+seat discovery and credential exchange were not observed in those
+traces. The repeated work is four local reads of Herdr evidence.
+
+The startup improvement provides an existing `pane.get` request
+path. A narrow authorization read is worth measuring if it returns
+the same target and current session facts, preserves window identity
+and the existing native process and provider checks, and keeps the
+lifecycle invalidation check. A narrower payload by itself does not
+remove the subscription round trip. Loss of continuity or insufficient
+single-pane evidence still requires the full qualified read or refusal.
+Do not extrapolate the startup savings to this case.
+
+The Server's unchanged-Snapshot shortcut skips a storage read using
+fresh evidence it has already received. A CLI equivalent can first
+reuse the subscription while separately acquiring fresh evidence at
+each existing authorization boundary. Skipping a fresh read would
+require a current provider revision that covers same-pane conversation
+and foreground changes, a way to verify that revision across each
+boundary, and fail-closed handling of gaps. A previous snapshot or the
+absence of a notification does not provide that proof.
+
+The [current transport count trace](fixtures/command-latency-baseline/evidence/formation-transport.tsv)
+contains 15 successful live reads, three expected live Team list
+refusals, and 18 successful calls across three fresh SQLite fixture
+runs. All 36 reached the same one-connection, two-RPC shape. The
+isolated Message writes and live Team show, Task list and sent Message
+list also used that shape. The first runner attempt stopped on the
+system awk's reserved `index` name before collecting a count. The
+[next pilot](fixtures/command-latency-baseline/evidence/pilot-formation-transport.tsv)
+passed an unsupported Team filter to Team list and reached an invalid
+Team rename missing its required command ID. The successful series
+fixed both arguments and kept product code, parameters of the other
+commands and protocol timing unchanged.

@@ -22,6 +22,73 @@
                 }
             };
             let layout = fixture.config.to_str().unwrap();
+            if let Ok(index) = std::env::var("AZAMI_LATENCY_TRANSPORT_INDEX") {
+                let call = |case: &'static str, pane: &str, args: &[&str], body: Option<&str>| {
+                    let invocation = invoke(pane, args, body);
+                    let index = index.clone();
+                    async move {
+                        let output = invocation.await.unwrap();
+                        let stderr = std::str::from_utf8(&output.stderr).unwrap();
+                        let mut connections = 0;
+                        let mut rpcs = 0;
+                        let mut prepare = 0;
+                        let mut execute = 0;
+                        for line in stderr.lines() {
+                            let mut words = line.split_whitespace();
+                            if words.next() != Some("WAIT_PHASE") {
+                                continue;
+                            }
+                            match words.next() {
+                                Some("connection") => connections += 1,
+                                Some("rpc") => {
+                                    rpcs += 1;
+                                    match words.next() {
+                                        Some("PrepareFormationEntry") => prepare += 1,
+                                        Some("ExecuteFormationEntry") => execute += 1,
+                                        _ => {}
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let status = output.status.code().unwrap();
+                        assert!(connections > 0 && rpcs > 0, "{case} emitted no transport trace");
+                        if case.starts_with("isolated-") {
+                            println!("{case}\t{index}\t{status}\t{connections}\t{rpcs}\t{prepare}\t{execute}");
+                        } else {
+                            assert_eq!(status, 0, "{case} failed to seed the fixture");
+                        }
+                    }
+                };
+                for id in ["transport-close", "transport-cancel"] {
+                    call("seed-task", "lead-pane", &[
+                        "task", "create", "reviewer", "--team", run, "--summary", "Fixture task",
+                        "--acceptance", "Report a result", "--command-id", id,
+                    ], None).await;
+                }
+                call("seed-result", "review-pane", &[
+                    "task", "write", "task:transport-close", "--team", run, "--kind", "result",
+                ], Some("Fixture result")).await;
+                let commands: [(&str, &[&str], Option<&str>); 6] = [
+                    ("isolated-team-list", &["team", "list"], None),
+                    ("isolated-task-close", &["task", "close", "task:transport-close", "--team", run], None),
+                    ("isolated-task-cancel", &["task", "cancel", "task:transport-cancel", "--team", run,
+                        "--reason", "Fixture canceled"], None),
+                    ("isolated-message-write", &["message", "write", "member", "--member", "reviewer",
+                        "--team", run], Some("Fixture message")),
+                    ("isolated-team-rename", &["team", "rename", run, "--name", "transport-renamed",
+                        "--command-id", "transport-rename"], None),
+                    ("isolated-team-close", &["team", "close", run], None),
+                ];
+                for (case, args, body) in commands {
+                    call(case, "lead-pane", args, body).await;
+                }
+                heartbeat.finish().await;
+                herdr.abort();
+                server.abort();
+                assert!(server.await.unwrap_err().is_cancelled());
+                return;
+            }
             if subscribed_close {
                 use azami_protocol::azami::v1::{
                     DeliveryAction, DirectDeliveryOutcome, DirectDeliveryRoute,
