@@ -561,16 +561,20 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
         drop(input);
         // The first frame can still be in flight. Drain output during shutdown.
         let mut bytes = Vec::new();
-        let result = pairing_terminal::finish_with(child, || bytes.extend(output.read_output()));
+        let result = pairing_terminal::finish_with(child, |until| {
+            output.read_output(&mut bytes, until);
+        });
         let screen = String::from_utf8_lossy(&bytes);
         assert!(result.status.success(), "{screen}");
         assert!(screen.contains("\x1b[?1049l"), "{screen}");
     }
     #[cfg(not(feature = "bundled-herdr"))]
     {
-        let result = pairing_terminal::finish_with(child, || {
-            assert!(!String::from_utf8_lossy(&output.read_output()).contains("\x1b[?1049h"));
+        let mut bytes = Vec::new();
+        let result = pairing_terminal::finish_with(child, |until| {
+            output.read_output(&mut bytes, until);
         });
+        assert!(!String::from_utf8_lossy(&bytes).contains("\x1b[?1049h"));
         assert_eq!(result.status.code(), Some(2), "{result:?}");
     }
     assert!(!root.path().join("config").exists());
