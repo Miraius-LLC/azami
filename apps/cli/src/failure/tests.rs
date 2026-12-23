@@ -23,7 +23,7 @@ fn protected_storage_refusals_share_one_public_classification() {
 }
 
 #[test]
-fn enrollment_approval_refusal_points_to_the_registered_authorities() {
+fn enrollment_approval_refusal_points_to_local_administration() {
     use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
 
     let failure = Failure::CodeEnrollment {
@@ -31,18 +31,18 @@ fn enrollment_approval_refusal_points_to_the_registered_authorities() {
             reason: Refusal::AuthorityRejected,
             retry_after_ms: None,
         },
-        next: "azami approve".into(),
+        next: "azami server admin approve --help".into(),
         approving: true,
     };
     for (language, token) in [
-        (Language::English, "an enrolled Operator"),
-        (Language::Japanese, "登録済みの Operator"),
+        (Language::English, "the Server account"),
+        (Language::Japanese, "Server を動かすアカウント"),
     ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "code_enrollment_authority_rejected");
         assert_eq!(report.exit_code, 6);
         assert!(!report.retry_safe);
-        assert_eq!(report.next_commands, ["azami approve"]);
+        assert_eq!(report.next_commands, ["azami server admin approve --help"]);
         for expected in [token, "azami server admin approve"] {
             assert!(report.message.contains(expected), "{}", report.message);
         }

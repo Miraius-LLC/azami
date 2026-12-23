@@ -8,13 +8,11 @@ use axum::{
     routing::delete,
 };
 use azami_protocol::azami::v1::{
-    CancelCodeEnrollmentByOperatorRequest, CodeEnrollmentApprovalStatusRequest,
-    CodeEnrollmentAttempt, CodeEnrollmentEffect, CodeEnrollmentPreview, CodeEnrollmentProofRequest,
+    CodeEnrollmentAttempt, CodeEnrollmentEffect, CodeEnrollmentProofRequest,
     CodeEnrollmentRejection, CodeEnrollmentResponse, CodeEnrollmentService,
-    CompleteCodeEnrollmentRequest, DecideCodeEnrollmentRequest, EnrollmentScope,
-    PreviewCodeEnrollmentRequest, PreviewCodeEnrollmentResponse, StartCodeEnrollmentRequest,
+    CompleteCodeEnrollmentRequest, EnrollmentScope, StartCodeEnrollmentRequest,
     StartCodeEnrollmentResponse, StartedCodeEnrollment, code_enrollment_attempt,
-    code_enrollment_proof_request, code_enrollment_rejection, decide_code_enrollment_request,
+    code_enrollment_proof_request, code_enrollment_rejection,
 };
 use azami_storage::{
     LedgerError, Storage,
@@ -75,11 +73,7 @@ impl WorkerTransport {
         request: Result<Operation<'_>>,
     ) -> std::result::Result<Result<Reply>, ConnectError> {
         match request.and_then(|operation| Ok((self.code_context(ctx)?, operation))) {
-            Ok((context, operation)) => {
-                context
-                    .execute_as(&self.storage, operation, registry::Approver::EnrolledClient)
-                    .await
-            }
+            Ok((context, operation)) => context.execute(&self.storage, operation).await,
             Err(refusal) => Ok(Err(refusal)),
         }
     }
@@ -107,11 +101,6 @@ impl WorkerTransport {
         .await
         .map_err(|_| ConnectError::internal("Enrollment completion task ended"))?
     }
-
-    fn enrollment_authority(&self, ctx: &RequestContext) -> Result<CredentialDigest> {
-        self.enrolled_client_bearer(ctx.headers())
-            .ok_or(registry::Refusal::AuthorityRejected)
-    }
 }
 
 struct CodeContext {
@@ -126,25 +115,14 @@ impl CodeContext {
         storage: &Storage,
         operation: Operation<'_>,
     ) -> std::result::Result<Result<Reply>, ConnectError> {
-        self.execute_as(storage, operation, registry::Approver::Bootstrap)
-            .await
-    }
-
-    async fn execute_as(
-        &self,
-        storage: &Storage,
-        operation: Operation<'_>,
-        approver: registry::Approver,
-    ) -> std::result::Result<Result<Reply>, ConnectError> {
         match storage
-            .code_enrollment_as(
+            .code_enrollment(
                 registry::Registry {
                     origin: &self.origin,
                     source: &self.source,
                     code_key: &self.key,
                 },
                 operation,
-                approver,
             )
             .await
         {
@@ -479,78 +457,6 @@ impl CodeEnrollmentService for WorkerTransport {
     requester!(resume, Resume);
     requester!(cancel, Cancel);
 
-    async fn preview<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, PreviewCodeEnrollmentRequest>,
-    ) -> ServiceResult<impl Encodable<PreviewCodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            Ok(Operation::Preview {
-                authority,
-                code: text(&req.code, 64)?,
-            })
-        });
-        let reply = self.code_operation(&ctx, operation).await?;
-        let outcome = match reply {
-            Ok(Reply::Preview(preview)) => CodeEnrollmentPreview {
-                approval_handle: preview.handle,
-                attempt: attempt(preview.attempt).into(),
-                device_label: preview.label,
-                ..Default::default()
-            }
-            .into(),
-            Err(error) => rejection(error).into(),
-            _ => return Err(ConnectError::internal("Code enrollment reply mismatch")),
-        };
-        Ok(Response::new(PreviewCodeEnrollmentResponse {
-            outcome,
-            ..Default::default()
-        }))
-    }
-
-    async fn decide<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, DecideCodeEnrollmentRequest>,
-    ) -> ServiceResult<impl Encodable<CodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            use decide_code_enrollment_request::Decision;
-            let decision = match req.decision.as_known() {
-                Some(Decision::Approve) => registry::Decision::Approve(text(
-                    req.verification_phrase.as_deref().unwrap_or_default(),
-                    64,
-                )?),
-                Some(Decision::Deny) if req.verification_phrase.is_none() => {
-                    registry::Decision::Deny
-                }
-                _ => return Err(registry::Refusal::InvalidRequest),
-            };
-            Ok(Operation::Decide {
-                authority,
-                handle: text(&req.approval_handle, 256)?,
-                decision,
-            })
-        });
-        outcome(self, ctx, operation).await
-    }
-
-    async fn approval_status<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, CodeEnrollmentApprovalStatusRequest>,
-    ) -> ServiceResult<impl Encodable<CodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            Ok(Operation::ApprovalStatus {
-                authority,
-                handle: text(&req.approval_handle, 256)?,
-            })
-        });
-        outcome(self, ctx, operation).await
-    }
-
     async fn complete<'a>(
         &'a self,
         ctx: RequestContext,
@@ -562,21 +468,6 @@ impl CodeEnrollmentService for WorkerTransport {
             Err(refusal) => return enrollment_response(Err(refusal)),
         };
         enrollment_response(self.complete_code_operation(context, req).await?)
-    }
-
-    async fn cancel_by_operator<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, CancelCodeEnrollmentByOperatorRequest>,
-    ) -> ServiceResult<impl Encodable<CodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            Ok(Operation::CancelByOperator {
-                authority,
-                id: text(&req.attempt_id, 128)?,
-            })
-        });
-        outcome(self, ctx, operation).await
     }
 }
 

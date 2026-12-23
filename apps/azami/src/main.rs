@@ -314,7 +314,6 @@ async fn run_invocation(
                 }
                 | Command::Config { .. }
                 | Command::Login { .. }
-                | Command::Approve { .. }
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
@@ -1510,9 +1509,6 @@ async fn run_command(
         } => setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await,
         Command::Login { server, replace } => {
             code_enrollment::login(&server, replace, json, language).await
-        }
-        Command::Approve { server } => {
-            code_enrollment::approve(server.as_deref(), json, language).await
         }
         Command::Operator { action } => {
             manage_operator_credential(action, json, language, output).await

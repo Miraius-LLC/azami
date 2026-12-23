@@ -1,12 +1,11 @@
 //! Capability-gated enrollment at one verified HTTPS origin.
 
 pub use azami_protocol::azami::v1::{
-    CancelCodeEnrollmentByOperatorRequest, CodeEnrollmentApprovalStatusRequest,
-    CodeEnrollmentAttempt, CodeEnrollmentBearerProof, CodeEnrollmentCandidate,
-    CodeEnrollmentEffect, CodeEnrollmentPreview, CodeEnrollmentProofRequest,
-    CompleteCodeEnrollmentRequest, DecideCodeEnrollmentRequest, EnrollmentScope,
-    PreviewCodeEnrollmentRequest, StartCodeEnrollmentRequest, code_enrollment_attempt::State,
-    code_enrollment_proof_request::Attempt as AttemptLookup,
+    CodeEnrollmentApprovalStatusRequest, CodeEnrollmentAttempt, CodeEnrollmentBearerProof,
+    CodeEnrollmentCandidate, CodeEnrollmentEffect, CodeEnrollmentPreview,
+    CodeEnrollmentProofRequest, CompleteCodeEnrollmentRequest, DecideCodeEnrollmentRequest,
+    EnrollmentScope, PreviewCodeEnrollmentRequest, StartCodeEnrollmentRequest,
+    code_enrollment_attempt::State, code_enrollment_proof_request::Attempt as AttemptLookup,
     code_enrollment_rejection::Code as Refusal, decide_code_enrollment_request::Decision,
 };
 
@@ -17,7 +16,7 @@ use azami_protocol::{
     azami::v1::{
         CodeEnrollmentRejection, CodeEnrollmentResponse, CodeEnrollmentServiceClient,
         HandshakeRequest, HandshakeResponse, HandshakeServiceClient, PeerCompatibility,
-        code_enrollment_response, preview_code_enrollment_response, start_code_enrollment_response,
+        code_enrollment_response, start_code_enrollment_response,
     },
 };
 use connectrpc::{
@@ -223,64 +222,6 @@ impl CodeEnrollmentClient {
         self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
     }
 
-    /// Get the exact approval handle and effects without disclosing the expected phrase.
-    pub async fn preview(
-        &self,
-        operator: &SecretString,
-        request: PreviewCodeEnrollmentRequest,
-    ) -> Result<CodeEnrollmentPreview, CodeEnrollmentError> {
-        let bearer = Credential::Client(operator.clone()).bearer_header()?;
-        let reply = self
-            .call(Some(bearer), false, async |client, options| {
-                client.preview_with_options(request, options).await
-            })
-            .await?
-            .into_owned();
-        match reply.outcome {
-            Some(preview_code_enrollment_response::Outcome::Preview(preview)) => {
-                let attempt = self.attempt(preview.attempt.into_option())?;
-                Ok(CodeEnrollmentPreview {
-                    attempt: attempt.into(),
-                    ..*preview
-                })
-            }
-            Some(preview_code_enrollment_response::Outcome::Rejection(rejection)) => {
-                Err(refusal(&rejection))
-            }
-            None => Err(ClientError::ProtocolIncompatible.into()),
-        }
-    }
-
-    /// Submit a reviewed approval or denial using the original handle.
-    pub async fn decide(
-        &self,
-        operator: &SecretString,
-        request: DecideCodeEnrollmentRequest,
-    ) -> Result<CodeEnrollmentAttempt, CodeEnrollmentError> {
-        let bearer = Credential::Client(operator.clone()).bearer_header()?;
-        let reply = self
-            .call(Some(bearer), true, async |client, options| {
-                client.decide_with_options(request, options).await
-            })
-            .await?;
-        self.outcome(reply.into_owned(), ClientError::OutcomeUnknown)
-    }
-
-    /// Resolve a lost approval response using the original approval handle.
-    pub async fn approval_status(
-        &self,
-        operator: &SecretString,
-        request: CodeEnrollmentApprovalStatusRequest,
-    ) -> Result<CodeEnrollmentAttempt, CodeEnrollmentError> {
-        let bearer = Credential::Client(operator.clone()).bearer_header()?;
-        let reply = self
-            .call(Some(bearer), false, async |client, options| {
-                client.approval_status_with_options(request, options).await
-            })
-            .await?;
-        self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
-    }
-
     /// Submit all requested scope proofs in one call after verifying local staging.
     pub async fn complete(
         &self,
@@ -302,23 +243,6 @@ impl CodeEnrollmentClient {
         let reply = self
             .call(None, true, async |client, options| {
                 client.cancel_with_options(proof, options).await
-            })
-            .await?;
-        self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)
-    }
-
-    /// Cancel the identified attempt under deployment Operator authority.
-    pub async fn cancel_by_operator(
-        &self,
-        operator: &SecretString,
-        request: CancelCodeEnrollmentByOperatorRequest,
-    ) -> Result<CodeEnrollmentAttempt, CodeEnrollmentError> {
-        let bearer = Credential::Client(operator.clone()).bearer_header()?;
-        let reply = self
-            .call(Some(bearer), true, async |client, options| {
-                client
-                    .cancel_by_operator_with_options(request, options)
-                    .await
             })
             .await?;
         self.outcome(reply.into_owned(), ClientError::ProtocolIncompatible)

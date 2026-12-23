@@ -5,7 +5,7 @@ use azami_protocol::{
     CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
         HandshakeRequest, HandshakeResponse, PeerCompatibility, code_enrollment_response,
-        preview_code_enrollment_response, start_code_enrollment_response,
+        start_code_enrollment_response,
     },
 };
 use azami_storage::{MigrationMode, Storage};
@@ -29,7 +29,7 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
-async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority() {
+async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
@@ -138,29 +138,15 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         panic!("expected a pending code attempt");
     };
     let code = started.code.unwrap();
-    let approval = rpc(&tls_origin, "CodeEnrollmentService/Preview")
-        .bearer_auth(operator)
-        .body(
-            encode_proto(&PreviewCodeEnrollmentRequest {
-                code: code.clone(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    let denied: PreviewCodeEnrollmentResponse = decode_proto(&approval).unwrap();
-    assert!(matches!(
-        denied.outcome,
-        Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
-            if rejection.code == code_enrollment_rejection::Code::AuthorityRejected
-    ));
+    for method in ["Preview", "Decide", "ApprovalStatus", "CancelByOperator"] {
+        let reply = rpc(&tls_origin, &format!("CodeEnrollmentService/{method}"))
+            .bearer_auth(operator)
+            .body(Vec::new())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::NOT_FOUND, "{method}");
+    }
     let origin = tls_origin.replacen("http://", "https://", 1);
     let local = |request| {
         storage.code_enrollment(
@@ -268,28 +254,6 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         .await
         .unwrap();
     assert_eq!(retired.status(), reqwest::StatusCode::NOT_FOUND);
-    let denied = rpc(&tls_origin, "CodeEnrollmentService/Preview")
-        .bearer_auth(candidate)
-        .body(
-            encode_proto(&PreviewCodeEnrollmentRequest {
-                code,
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    let denied: PreviewCodeEnrollmentResponse = decode_proto(&denied).unwrap();
-    assert!(
-        matches!(denied.outcome, Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
-        if rejection.code == code_enrollment_rejection::Code::LookupRejected)
-    );
     let revoke_context = Arc::new(WorkerTransport {
         enrollment_origin: Some(origin.clone()),
         local_enrollment_authority: Some(authority),

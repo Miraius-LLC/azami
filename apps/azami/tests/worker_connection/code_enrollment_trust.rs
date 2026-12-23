@@ -27,19 +27,17 @@ use azami_config::{
 use azami_protocol::{
     CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
-        CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC, CODE_ENROLLMENT_SERVICE_START_SPEC,
-        CodeEnrollmentRejection, HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeRequest,
-        HandshakeResponse, PeerCompatibility, PreviewCodeEnrollmentRequest,
-        PreviewCodeEnrollmentResponse, StartCodeEnrollmentRequest, StartCodeEnrollmentResponse,
-        code_enrollment_rejection, handshake_response, preview_code_enrollment_response,
-        start_code_enrollment_response,
+        CODE_ENROLLMENT_SERVICE_START_SPEC, CodeEnrollmentRejection,
+        HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeRequest, HandshakeResponse, PeerCompatibility,
+        StartCodeEnrollmentRequest, StartCodeEnrollmentResponse, code_enrollment_rejection,
+        handshake_response, start_code_enrollment_response,
     },
 };
 use buffa::Message;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 
-use super::{FixtureCa, OPERATOR, Server, azami, import, success};
+use super::{FixtureCa, Server, azami, import, success};
 
 use crate::pairing_terminal::{Terminal, finish};
 
@@ -47,7 +45,6 @@ use crate::pairing_terminal::{Terminal, finish};
 enum Call {
     Handshake,
     Start,
-    Preview,
 }
 
 fn protobuf(message: &impl Message) -> Response<Body> {
@@ -67,7 +64,6 @@ fn reject() -> Box<CodeEnrollmentRejection> {
 fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
     let handshake_calls = Arc::clone(calls);
     let start_calls = Arc::clone(calls);
-    let preview_calls = Arc::clone(calls);
     let original_start = Arc::new(Mutex::new(None));
     Router::new()
         .route(
@@ -121,26 +117,10 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
                 })
             }),
         )
-        .route(
-            CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC.procedure,
-            post(move |headers: HeaderMap, body: Bytes| async move {
-                assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {OPERATOR}"));
-                let request = PreviewCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
-                assert_eq!(request.code, "fixture-code");
-                preview_calls.lock().unwrap().push(Call::Preview);
-                protobuf(&PreviewCodeEnrollmentResponse {
-                    outcome: Some(preview_code_enrollment_response::Outcome::Rejection(
-                        reject(),
-                    )),
-                    ..Default::default()
-                })
-            }),
-        )
 }
 
 fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
-    let approve = command == "approve";
-    let mut terminal = Terminal::new();
+    let terminal = Terminal::new();
     let mut diagnostics = Terminal::new();
     let mut child = Command::new(env!("CARGO_BIN_EXE_azami"));
     child
@@ -152,12 +132,7 @@ fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
         .stdin(terminal.slave.try_clone().unwrap())
         .stderr(diagnostics.slave.try_clone().unwrap())
         .stdout(Stdio::null());
-    let mut child = child.spawn().unwrap();
-    if approve {
-        terminal.wait_hidden(&mut child);
-        diagnostics.wait_output(&mut child, "Approval code:");
-        terminal.send(b"fixture-code\n");
-    }
+    let child = child.spawn().unwrap();
     let output = finish(child);
     terminal.assert_restored();
     (output.status.code().unwrap(), diagnostics.output())
@@ -222,21 +197,11 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     let (status, diagnostic) = run(home, "login", &origin);
     assert_eq!(status, 5, "{diagnostic}");
 
-    CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly)
-        .save_client(&origin, OPERATOR.into())
-        .unwrap();
     let (status, diagnostic) = run(home, "approve", &origin);
-    assert_eq!(status, 5, "{diagnostic}");
+    assert_eq!(status, 2, "{diagnostic}");
     assert_eq!(
         *calls.lock().unwrap(),
-        [
-            Call::Handshake,
-            Call::Start,
-            Call::Handshake,
-            Call::Start,
-            Call::Handshake,
-            Call::Preview,
-        ]
+        [Call::Handshake, Call::Start, Call::Handshake, Call::Start]
     );
 
     server.abort();

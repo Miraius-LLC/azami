@@ -11,14 +11,18 @@ use std::{
 };
 
 use azami_cli::{EnrollmentFailure as LocalError, Failure, Language, TrustFailure};
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+use azami_client::code_enrollment::{
+    CodeEnrollmentApprovalStatusRequest, CodeEnrollmentPreview, DecideCodeEnrollmentRequest,
+    Decision, PreviewCodeEnrollmentRequest,
+};
 use azami_client::{
     ClientError,
     code_enrollment::{
-        AttemptLookup, CodeEnrollmentApprovalStatusRequest, CodeEnrollmentAttempt,
-        CodeEnrollmentBearerProof, CodeEnrollmentCandidate, CodeEnrollmentClient,
-        CodeEnrollmentError, CodeEnrollmentPreview, CodeEnrollmentProofRequest,
-        CompleteCodeEnrollmentRequest, DecideCodeEnrollmentRequest, Decision, EnrollmentScope,
-        PreviewCodeEnrollmentRequest, StartCodeEnrollmentRequest, StartedEnrollment, State,
+        AttemptLookup, CodeEnrollmentAttempt, CodeEnrollmentBearerProof, CodeEnrollmentCandidate,
+        CodeEnrollmentClient, CodeEnrollmentError, CodeEnrollmentProofRequest,
+        CompleteCodeEnrollmentRequest, EnrollmentScope, StartCodeEnrollmentRequest,
+        StartedEnrollment, State,
     },
 };
 use azami_config::{
@@ -64,8 +68,6 @@ enum Error {
     Administration(azami_server::enrollment_admin::Error),
     #[error("protected local state is unavailable on this platform")]
     ProtectedStorageUnsupported,
-    #[error("no saved Operator credential for this origin")]
-    MissingOperatorCredential,
     #[error(transparent)]
     Local(#[from] LocalError),
     #[error(transparent)]
@@ -107,7 +109,6 @@ impl Error {
             Self::ProtectedStorageUnsupported => Failure::LocalProtectedStateUnsupported {
                 next_command: "azami login --help",
             },
-            Self::MissingOperatorCredential => Failure::MissingOperatorCredential,
             Self::Local(error) => Failure::Enrollment { error, next },
             Self::CredentialSave(error) => Failure::OperatorCredentialSave {
                 error,
@@ -262,54 +263,6 @@ pub(crate) async fn login(
             next
         };
         error.failure(next)
-    })
-}
-
-pub(crate) async fn approve(
-    server: Option<&str>,
-    json: bool,
-    language: Language,
-) -> std::result::Result<(), Failure> {
-    Failure::reject_legacy_operator_token()?;
-    #[cfg(not(any(unix, windows)))]
-    Failure::require_local_protected_state("azami approve --help")?;
-    let next = server.map_or_else(
-        || "azami approve".to_owned(),
-        |server| {
-            canonical_hint(server).map_or_else(
-                || "azami approve --help".to_owned(),
-                |origin| format!("azami approve {}", azami_cli::quote_shell_word(&origin)),
-            )
-        },
-    );
-    let run = async {
-        require_terminal(json)?;
-        let paths = Paths::capture()?;
-        let configured = paths.configured()?;
-        let origin = server.or(configured.as_deref()).ok_or(LocalError::Origin)?;
-        let client = registry_client(origin, paths.budget, false)?;
-        let store = CredentialStore::from_environment();
-        let target = CredentialTarget::new(client.origin(), CredentialScope::Client)?;
-        let operator = store
-            .resolve(&target)?
-            .ok_or(Error::MissingOperatorCredential)?;
-        review_approval(
-            &RemoteApproval {
-                client: &client,
-                operator: &operator.secret,
-            },
-            client.origin(),
-            &Terminal { language },
-        )
-        .await
-    };
-    run.await.map_err(|error: Error| match error {
-        Error::Registry(error) => Failure::CodeEnrollment {
-            error,
-            next,
-            approving: true,
-        },
-        other => other.failure(next),
     })
 }
 
@@ -566,6 +519,7 @@ trait Registry {
     ) -> Result<()>;
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
 trait ApprovalRegistry {
     async fn preview(&self, request: PreviewCodeEnrollmentRequest)
     -> Result<CodeEnrollmentPreview>;
@@ -608,31 +562,6 @@ impl Registry for CodeEnrollmentClient {
         expected_node: Option<&str>,
     ) -> Result<()> {
         local::verify_credential(self.origin(), budget, scope, secret, expected_node).await
-    }
-}
-
-struct RemoteApproval<'a> {
-    client: &'a CodeEnrollmentClient,
-    operator: &'a SecretString,
-}
-
-impl ApprovalRegistry for RemoteApproval<'_> {
-    async fn preview(
-        &self,
-        request: PreviewCodeEnrollmentRequest,
-    ) -> Result<CodeEnrollmentPreview> {
-        Ok(self.client.preview(self.operator, request).await?)
-    }
-
-    async fn decide(&self, request: DecideCodeEnrollmentRequest) -> Result<CodeEnrollmentAttempt> {
-        Ok(self.client.decide(self.operator, request).await?)
-    }
-
-    async fn approval_status(
-        &self,
-        request: CodeEnrollmentApprovalStatusRequest,
-    ) -> Result<CodeEnrollmentAttempt> {
-        Ok(self.client.approval_status(self.operator, request).await?)
     }
 }
 
@@ -878,6 +807,7 @@ fn poll_delay(server_ms: Option<u64>) -> Duration {
     Duration::from_millis(server_ms.unwrap_or_default().max(5_000))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
 async fn review_approval(
     registry: &impl ApprovalRegistry,
     origin: &str,
@@ -960,10 +890,15 @@ async fn review_approval(
 
 trait EnrollmentTerminal {
     fn request(&self, origin: &str, code: &SecretString, phrase: &SecretString) -> Result<()>;
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn code(&self, origin: &str) -> Result<SecretString>;
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()>;
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn phrase(&self) -> Result<SecretString>;
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn confirm(&self) -> Result<bool>;
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn approved(&self) -> Result<()>;
 }
 

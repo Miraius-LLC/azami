@@ -1270,7 +1270,6 @@ cli-error-setup-herdr-status = Herdr returned invalid plugin status JSON at { $d
 cli-error-setup-herdr-io = Herdr could not access the target: { $detail }.
 
 cli-command-login = Register this machine with an approval code or verify its saved Node.
-cli-command-approve = Review and approve a registration from a verified device.
 cli-enrollment-origin = Server { $origin }
 cli-enrollment-request =
     Server { $origin }
@@ -1313,7 +1312,7 @@ cli-error-code-enrollment-lookup-rejected = The Server could not verify this app
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
 cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
 cli-error-code-enrollment-authority-rejected = The server refused the registration request. If replacing a Worker, check the saved credential for that server. Use the original registration command again to check its status or obtain a fresh code.
-cli-error-code-enrollment-approval-authority-rejected = Use an enrolled Operator for Worker-only approval. To approve Client access, use azami server admin approve on the server.
+cli-error-code-enrollment-approval-authority-rejected = Run azami server admin approve as the Server account with its deployment configuration.
 cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
 cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
 cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.

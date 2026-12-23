@@ -43,7 +43,7 @@ pub(crate) async fn run(
                 &Terminal { language },
             )
             .await
-            .map_err(|error| error.failure(HELP.into()));
+            .map_err(approval_failure);
         }
         EnrollmentAdminCommand::ClientStatus {
             origin: supplied,
@@ -105,6 +105,17 @@ pub(crate) async fn run(
         writeln!(output, "{origin} {status}")
     }
     .map_err(Failure::OutputFailed)
+}
+
+fn approval_failure(error: super::Error) -> Failure {
+    match error {
+        super::Error::Registry(error) => Failure::CodeEnrollment {
+            error,
+            next: "azami server admin approve --help".into(),
+            approving: true,
+        },
+        error => error.failure(HELP.into()),
+    }
 }
 
 fn configuration(error: impl std::fmt::Display) -> Failure {

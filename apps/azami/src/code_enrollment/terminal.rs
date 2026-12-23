@@ -1,11 +1,15 @@
 //! Localized terminal prompts. Only the requester renders both shared values.
 
-use std::io::{self, BufRead, Write as _};
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+use std::io::BufRead as _;
+use std::io::{self, Write as _};
 
 use azami_cli::Language;
+#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+use azami_client::code_enrollment::CodeEnrollmentPreview;
 use azami_client::{
     ClientError,
-    code_enrollment::{CodeEnrollmentAttempt, CodeEnrollmentPreview, EnrollmentScope},
+    code_enrollment::{CodeEnrollmentAttempt, EnrollmentScope},
 };
 use azami_i18n::MessageValue::Text;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -59,30 +63,15 @@ impl Terminal {
         Ok(())
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn hidden(&self, key: &str) -> Result<SecretString> {
         let prompt = self.render(key, &[])?;
-        #[cfg(unix)]
-        {
-            let mut cancellation = crate::worker_registration::Cancellation::new()
-                .map_err(|_| LocalError::Terminal)?;
-            let input = crate::worker_registration::terminal_line(Some(&prompt), &mut cancellation)
-                .await
-                .map_err(|_| LocalError::Terminal)?;
-            Ok(SecretString::from(input.trim()))
-        }
-        #[cfg(windows)]
-        {
-            tokio::task::spawn_blocking(move || rpassword::prompt_password(prompt))
-                .await
-                .map_err(|_| LocalError::Terminal)?
-                .map(SecretString::from)
-                .map_err(|_| LocalError::Terminal.into())
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = prompt;
-            Err(LocalError::Terminal.into())
-        }
+        let mut cancellation =
+            crate::worker_registration::Cancellation::new().map_err(|_| LocalError::Terminal)?;
+        let input = crate::worker_registration::terminal_line(Some(&prompt), &mut cancellation)
+            .await
+            .map_err(|_| LocalError::Terminal)?;
+        Ok(SecretString::from(input.trim()))
     }
 }
 
@@ -100,11 +89,13 @@ impl EnrollmentTerminal for Terminal {
         )
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn code(&self, origin: &str) -> Result<SecretString> {
         self.line("cli-enrollment-origin", &[("origin", Text(origin))])?;
         self.hidden("cli-enrollment-enter-code").await
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()> {
         let attempt = preview
             .attempt
@@ -129,10 +120,12 @@ impl EnrollmentTerminal for Terminal {
         self.effects(attempt)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn phrase(&self) -> Result<SecretString> {
         self.hidden("cli-enrollment-enter-phrase").await
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn confirm(&self) -> Result<bool> {
         let text = self.render("cli-enrollment-confirm", &[])?;
         write!(io::stderr().lock(), "{text} ").map_err(|_| LocalError::Terminal)?;
@@ -148,6 +141,7 @@ impl EnrollmentTerminal for Terminal {
         Ok(line.trim().eq_ignore_ascii_case("y") || line.trim().eq_ignore_ascii_case("yes"))
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn approved(&self) -> Result<()> {
         self.line("cli-enrollment-approved", &[])
     }

@@ -2030,12 +2030,8 @@ service CodeEnrollmentService {
   rpc Start(StartCodeEnrollmentRequest) returns (StartCodeEnrollmentResponse);
   rpc Poll(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
   rpc Resume(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
-  rpc Preview(PreviewCodeEnrollmentRequest) returns (PreviewCodeEnrollmentResponse);
-  rpc Decide(DecideCodeEnrollmentRequest) returns (CodeEnrollmentResponse);
-  rpc ApprovalStatus(CodeEnrollmentApprovalStatusRequest) returns (CodeEnrollmentResponse);
   rpc Complete(CompleteCodeEnrollmentRequest) returns (CodeEnrollmentResponse);
   rpc Cancel(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
-  rpc CancelByOperator(CancelCodeEnrollmentByOperatorRequest) returns (CodeEnrollmentResponse);
 }
 
 // A per-scope SHA-256 digest of the exact bytes of the proposed bearer.
@@ -2087,13 +2083,6 @@ message PreviewCodeEnrollmentRequest {
   string code = 1 [debug_redact = true];
 }
 
-message PreviewCodeEnrollmentResponse {
-  oneof outcome {
-    CodeEnrollmentPreview preview = 1;
-    CodeEnrollmentRejection rejection = 2;
-  }
-}
-
 message CodeEnrollmentPreview {
   // Opaque handle bound to the exact attempt and approver. No phrase is returned.
   string approval_handle = 1;
@@ -2127,10 +2116,6 @@ message CodeEnrollmentBearerProof {
   EnrollmentScope scope = 1;
   // Secret exact bytes of the candidate bearer, never returned by the server.
   bytes bearer = 2 [debug_redact = true];
-}
-
-message CancelCodeEnrollmentByOperatorRequest {
-  string attempt_id = 1;
 }
 
 message CodeEnrollmentResponse {

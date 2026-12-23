@@ -325,7 +325,6 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
             ("server", Some("trust-export")),
             ("worker", Some("trust-import")),
             ("login", None),
-            ("approve", None),
             ("worker", None),
             ("hooks", None),
             ("config", None),

@@ -1270,7 +1270,6 @@ cli-error-setup-herdr-status = Herdr が返したプラグイン状態の JSON �
 cli-error-setup-herdr-io = Herdr が対象にアクセスできませんでした（{ $detail }）。
 
 cli-command-login = 承認コードでこの機械を登録するか、保存済みの Node を確認します。
-cli-command-approve = 確認した端末からの登録内容を確認し、承認します。
 cli-enrollment-origin = サーバー { $origin }
 cli-enrollment-request =
     サーバー { $origin }
@@ -1313,7 +1312,7 @@ cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録
 cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
 cli-error-code-enrollment-candidate-proof-rejected = サーバーが登録予定の資格情報を確認できませんでした。
 cli-error-code-enrollment-authority-rejected = サーバーが登録要求を拒否しました。Worker を置き換える場合は、そのサーバー用に保存した Worker 資格情報を確認してください。元の登録コマンドをもう一度実行し、要求の状態を確認するか、新しいコードを申請してください。
-cli-error-code-enrollment-approval-authority-rejected = Worker のみの申請は登録済みの Operator で承認してください。Client 権限を含む申請はサーバー上で azami server admin approve を使ってください。
+cli-error-code-enrollment-approval-authority-rejected = Server を動かすアカウントで、配備の設定を指定して azami server admin approve を実行してください。
 cli-error-code-enrollment-intent-conflict = 保存済みの登録要求と今回の要求が一致しません。
 cli-error-code-enrollment-capacity = サーバーの登録枠が埋まっています。時間をおいて再実行してください。
 cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を再実行してください。

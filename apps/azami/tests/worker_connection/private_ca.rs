@@ -18,8 +18,6 @@ use crate::{
     support::{ServerListeners, migrate_fixture_ledger},
 };
 
-const OPERATOR: &str = "fixture-trust-operator";
-
 struct FixtureCa {
     pem: String,
     issuer: Issuer<'static, KeyPair>,

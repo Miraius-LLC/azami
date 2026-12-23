@@ -180,8 +180,6 @@ pub enum Command {
         #[arg(long)]
         replace: bool,
     },
-    /// Review and approve a registration from a verified device.
-    Approve { server: Option<String> },
     /// Manage the enrolled Operator credential for the configured server.
     #[command(display_order = 103)]
     Operator {
@@ -796,11 +794,11 @@ mod tests {
 
     #[test]
     fn setup_and_enrollment_guide_examples_parse() {
+        assert!(Cli::try_parse_from(["azami", "approve", "https://example.invalid"]).is_err());
         for example in [
             "azami setup",
             "azami setup --yes",
             "azami login https://server.example.com:7420",
-            "azami approve https://server.example.com:7420",
             "azami server trust-export https://server.example.com:7420 --config server.toml",
             "azami worker trust-import azami-trust.json",
             "azami login https://server.example.com:7420 --replace",
