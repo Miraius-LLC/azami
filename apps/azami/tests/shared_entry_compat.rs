@@ -3888,10 +3888,16 @@ async fn task_completion_samples(
             let id = format!("{operation}-command-{sample}");
             let mut create = CREATE.to_vec();
             *create.last_mut().unwrap() = &seed;
+            if arm == "old" {
+                create.insert(4, "--member");
+            }
             successful_member(&fixture, server, PANE, &create, None).await;
             if operation == "close" {
                 let mut write = WRITE.to_vec();
                 write[4] = &task;
+                if arm == "old" {
+                    write.insert(4, "--task");
+                }
                 let report_id = format!("report-{seed}");
                 *write.last_mut().unwrap() = &report_id;
                 successful_member(&fixture, server, REVIEW_PANE, &write, Some(REPORT)).await;
