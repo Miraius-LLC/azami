@@ -1007,8 +1007,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         assert!(messages.to_string().contains(message));
     }
     assert_eq!(receipts(&storage, &team_id).await, first_receipts);
-    if check_busy {
-        let reviewer = reviewer.as_mut().expect("ordinary terminal");
+    if check_busy || herdr_binary.is_some() {
         let idle = fixture
             .step(
                 &mut lead,
@@ -1038,6 +1037,9 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             count_user_input(&fixture.profile.join("sessions"), IDLE_MESSAGE),
             1
         );
+    }
+    if check_busy {
+        let reviewer = reviewer.as_mut().expect("ordinary terminal");
         let previous = fs::read_to_string(fixture.root.join("worker.log")).unwrap();
         reviewer
             .terminal
