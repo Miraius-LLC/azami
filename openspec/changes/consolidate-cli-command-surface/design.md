@@ -45,7 +45,7 @@ review settles them.
 | Register or replace a Worker | `worker join SERVER` or `worker join SERVER --replace`. |
 
 Delete both target inputs when one is a hidden copy of the other. Strip
-the old `team seat` CLI-only enum shape and old actor flag plumbing while
+the retired Team seating subcommand and explicit acting-Member flag plumbing while
 retaining the atomic seating-plan operation used by Member verbs. Any
 selected, verified Member that still lives in application data remains
 an authority value, not a parser field. Remove plural object names,

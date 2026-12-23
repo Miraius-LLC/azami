@@ -29,7 +29,7 @@ existing explicit target and immutable-ID requirements.
 
 #### Scenario: Remove aliases and obsolete modes
 
-- **WHEN** a caller uses a plural object, an `ls` alias, a plural help topic, `team seat`, `--as-member`, `worker join --code`, or `message list --sent`
+- **WHEN** a caller uses a plural object, an `ls` alias, a plural help topic, the retired Team seating verb or explicit acting-Member flag, `worker join --code`, or `message list --sent`
 - **THEN** the parser rejects it before requesting credentials, reading a body, or sending an RPC
 - **AND** `worker join SERVER` uses approval-code enrollment and `message list` lists the acting Member's sent Messages
 - **AND** sent-list `--undelivered` retains its existing meaning

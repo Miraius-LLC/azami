@@ -7,7 +7,7 @@
 
 Wait for the naming review before implementing any new or renamed command.
 
-- [ ] 2.1 Write a table-driven clap test in every applicable platform build that rejects each removed flag and alias, including the composed aliases, plural help topics, `target list`, `team seat`, `--as-member`, Worker code mode, and ignored Worker config options. Pair each changed intent with a current accepted command. Preserve default selection, Member batch behavior, and the distinct acting Team and Operator flag behavior.
+- [ ] 2.1 Write a table-driven clap test in every applicable platform build that rejects each removed flag and alias, including the composed aliases, plural help topics, `target list`, the retired Team seating verb and explicit acting-Member flag, Worker code mode, and ignored Worker config options. Pair each changed intent with a current accepted command. Preserve default selection, Member batch behavior, and the distinct acting Team and Operator flag behavior.
 - [ ] 2.2 Move the eligible unseated discovery route to Pane list, with test cases for verified own launch, stale or unrelated panes, and seated inventory. Move Message sending to one positional grammar with tests for an ID colliding with a Role, an exact ID that is absent, an explicit announcement versus a Team with the same name, sent listing by default, and read-only reconciliation.
 - [ ] 2.3 Replace live examples and generated next commands in English and Japanese, bundled skills, documentation, and Herdr integration callers outside the picker. Verify rendered help and completion against the parser. Update the authoritative command table and reconcile superseded OpenSpec source requirements in the same implementation commit.
 
