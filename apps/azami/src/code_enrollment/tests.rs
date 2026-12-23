@@ -508,7 +508,7 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
         assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
         assert!(load_pending(&slot).unwrap().is_none());
 
-        let failure = error.failure(registration_command(ORIGIN, false));
+        let failure = error.failure(azami_cli::node_registration_command(ORIGIN, false));
         let advice = failure.terminal_report(Language::Japanese);
         assert_eq!(advice.code, "enrollment_code_expired");
         assert!(advice.message.contains("コードの期限が切れました。"));
@@ -561,7 +561,7 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
     let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
         .await
         .unwrap_err();
-    let failure = error.failure(registration_command(ORIGIN, false));
+    let failure = error.failure(azami_cli::node_registration_command(ORIGIN, false));
     assert_eq!(failure.report().code, "enrollment_code_expired");
     assert_eq!(
         failure.report().next_commands,
@@ -671,7 +671,7 @@ async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it()
         assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
         assert_eq!(
             error
-                .failure(registration_command(ORIGIN, false))
+                .failure(azami_cli::node_registration_command(ORIGIN, false))
                 .report()
                 .code,
             "enrollment_code_expired"
@@ -751,7 +751,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
         .await
         .unwrap_err();
-    let command = registration_command(ORIGIN, false);
+    let command = azami_cli::node_registration_command(ORIGIN, false);
     let failure = error.failure(command.clone());
     let report = failure.report();
     assert_eq!(report.code, "operator_credential_save_unconfirmed");
