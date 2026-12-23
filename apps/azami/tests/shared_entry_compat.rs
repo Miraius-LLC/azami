@@ -366,7 +366,7 @@ impl Fixture {
         }
         let output = timeout(Duration::from_secs(10), child.wait_with_output())
             .await
-            .expect("fixture CLI deadline")
+            .unwrap_or_else(|_| panic!("fixture CLI deadline: {args:?} from {pane}"))
             .unwrap();
         let data = if output.status.success() {
             &output.stdout
@@ -6560,6 +6560,7 @@ async fn check_open_task_wait(database: Option<&str>) {
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
     let (initial, release_initial) = trace.pause_execute();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     let (status, first) = {
         let pending = fixture.invoke_from(
             binary,
@@ -6571,31 +6572,41 @@ async fn check_open_task_wait(database: Option<&str>) {
         let mut pending = std::pin::pin!(pending);
         tokio::select! {
             result = &mut pending => panic!("open wait returned before its first read: {result:?}"),
-            arrived = initial => arrived.unwrap(),
+            arrived = tokio::time::timeout_at(deadline, initial) => {
+                arrived.expect("open wait did not reach the initial read").unwrap();
+            }
         }
         let (held, release_held) = trace.pause_execute();
         release_initial.send(()).unwrap();
         tokio::select! {
             result = &mut pending => panic!("open wait returned before its held read: {result:?}"),
-            arrived = held => arrived.unwrap(),
+            arrived = tokio::time::timeout_at(deadline, held) => {
+                arrived.expect("open wait did not reach the held read").unwrap();
+            }
         }
         // The first snapshot was empty and the held read has not subscribed yet.
-        successful_member(&fixture, binary, PANE, CREATE, None).await;
-        let mut progress = WRITE.to_vec();
-        progress[6] = "progress";
-        progress[8] = "matrix-progress";
-        successful_member(
-            &fixture,
-            binary,
-            REVIEW_PANE,
-            &progress,
-            Some("Review started."),
-        )
-        .await;
-        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        tokio::time::timeout_at(deadline, async {
+            successful_member(&fixture, binary, PANE, CREATE, None).await;
+            let mut progress = WRITE.to_vec();
+            progress[6] = "progress";
+            progress[8] = "matrix-progress";
+            successful_member(
+                &fixture,
+                binary,
+                REVIEW_PANE,
+                &progress,
+                Some("Review started."),
+            )
+            .await;
+            successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        })
+        .await
+        .expect("Task and Reports did not commit while the read was held");
         trace.take();
         release_held.send(()).unwrap();
-        pending.await
+        tokio::time::timeout_at(deadline, pending)
+            .await
+            .expect("the held read did not return the committed Result")
     };
     assert!(
         trace.take().is_empty(),
