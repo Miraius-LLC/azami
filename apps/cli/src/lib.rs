@@ -975,6 +975,28 @@ mod tests {
     }
 
     #[test]
+    fn member_bind_alias_accepts_role_move() {
+        assert_role_move_alias("bind");
+    }
+
+    #[test]
+    fn member_rebind_alias_accepts_role_move() {
+        assert_role_move_alias("rebind");
+    }
+
+    fn assert_role_move_alias(alias: &str) {
+        let cli =
+            Cli::try_parse_from(["azami", "member", alias, "reviewer", "--role", "docs"]).unwrap();
+        let Command::Run {
+            action: RunSubcommand::Seat { reseat, .. },
+        } = validate_command(cli.command).unwrap()
+        else {
+            panic!("member {alias} must use the Role seating plan");
+        };
+        assert_eq!(reseat, ["docs=reviewer".parse().unwrap()]);
+    }
+
+    #[test]
     fn stage_one_targets_are_explicit_and_equal_spellings_agree() {
         for args in [
             vec!["azami", "team", "close"],
