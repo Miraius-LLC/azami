@@ -5,11 +5,10 @@
 
 ## 2. Consolidate the parser and current call sites
 
-Wait for the naming review before implementing any new or renamed command.
-Obtain explicit approval before adding a command or subcommand. Approved
-renames and consolidations of existing commands follow the agreed table.
-Review the service, enrollment, and seat naming tables with their owning
-changes and confirm the specialized process and setup exceptions.
+Follow the approved naming table and coordinate service, enrollment, and
+seat changes with their owners. The approvals dated 2026-12-23 include
+`worker stop`, `server node list`, `server stop`, and `server restart`.
+Obtain explicit approval for any further new command or subcommand.
 Use Node terminology for enrollment, status, withdrawal, and the pane
 filter in the parser and user-facing guidance. Keep Worker terminology
 for the process and its login service.

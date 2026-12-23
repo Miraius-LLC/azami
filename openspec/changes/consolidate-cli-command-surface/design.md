@@ -83,13 +83,14 @@ to disambiguate intents. Their final spelling also needs review.
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `server start` | `server start` (approved exception) | Runs a foreground process using the selected deployment and applies the required Ledger schema changes during startup. |
-| No Server CLI stop or restart | `server stop` and `server restart` are allowed spellings | They describe the running process lifecycle. The naming decision does not add these commands to this change. |
+| No Server CLI stop | `server stop` (approved 2026-12-23) | Stop the running Server process. |
+| No Server CLI restart | `server restart` (approved 2026-12-23) | Restart the running Server process. |
 | `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
 | `server check-ready` | `server show` (approved) | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
 | `server trust-export ORIGIN` | `server show trust ORIGIN` | Inspect a public CA and its exact HTTPS origin. Preserve the same machine-readable trust artifact and the explicit origin. |
 | `server migrate` | Remove; schema migration runs on `server start` (approved) | Startup owns schema changes for the selected Ledger before readiness. Keep existing destination, transaction, deadline, and compatibility checks. |
 | `server admin` (Node operations) | `server node` (approved) | Find Node operations under their subject and retain Server-local authorization. Entering the group performs no action. |
-| No dedicated Server Node inventory | `server node list` (approved) | Inspect pending approvals and registered Nodes under the same local authority. |
+| No dedicated Server Node inventory | `server node list` (approved 2026-12-23) | Inspect pending approvals and registered Nodes under the same local authority. |
 | `server admin approve` | `server node add` (approved) | Authorize a Node registration with its approval code. Keep preview, verification phrase, and confirmation. |
 | `server admin client-status ORIGIN ID` | Remove with Operator credentials (approved) | The Client retirement owns the status query and its removal. |
 | `server admin revoke-client ID` | Remove with Operator credentials (approved) | The Client retirement owns revocation and its removal. |
@@ -115,7 +116,7 @@ fails or exceeds its startup budget.
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `worker start` | `worker start` (approved exception) | Run the enrolled Worker in the foreground using its existing credential. |
-| No Worker CLI stop | `worker stop` (approved spelling; new command requires approval) | Stop the process while retaining enrollment and service registration. |
+| No Worker CLI stop | `worker stop` (approved 2026-12-23) | Stop the process while retaining enrollment and service registration. |
 | `worker install` | `worker add` (approved) | Register the login service or bring it up to the selected executable version. Repeating the command restarts an existing Worker only when the executable has changed. Keep executable and working-directory selections and platform availability. |
 | `worker restart` | `worker restart` (approved exception) | Explicitly cycle the existing managed process while retaining the service and Node. Separately, repeating `worker add` applies an executable change. |
 | `worker uninstall` | `worker delete service` | Remove the login service while retaining enrollment and logs. |
