@@ -53,7 +53,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Latency | Read Message placement Events with the seat lookup | On hold | The candidate removes four PostgreSQL exchanges per write. The corrected revision awaits a clean workspace check. | [Record](../cli/message/write-placement-events.md#results) |
+| 2026-12-24 | Latency | Read Message placement Events with the seat lookup | On hold | The candidate removes four PostgreSQL exchanges per write and passes the macOS workspace check. Windows verification is pending. | [Record](../cli/message/write-placement-events.md#results) |
 | 2026-12-24 | Latency | Count PostgreSQL and Server exchanges by CLI command | On hold | The baseline identifies repeated ledger reads and closure polling. Candidate changes have not been measured. | [Record](../cli/postgres-command-round-trips.md#results) |
 | 2026-12-24 | Latency | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/startup/command-latency-baseline.md) |
 | 2026-12-16 | Latency | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/startup/all-commands-census.md#results) |
@@ -81,7 +81,7 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
-- **Read Message placement Events with the seat lookup** — Run the workspace check on the boxed placement implementation at default parallelism. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))
+- **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))
 - **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
 - **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
 - **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/startup/all-commands-census.md#results))

@@ -37,3 +37,15 @@ The first row in each cohort is an excluded warm-up. The comparer requires
 ten timed calls and exact JSON agreement after substituting generated IDs
 and the acceptance time. It records SQL and PostgreSQL exchange counts
 from the census attribution outputs.
+
+To measure the stack-overflow fixture's future layout, start from a
+disposable checkout of each revision cited in the experiment. Run the
+following from each checkout. The probe constructs the futures and
+prints their sizes in bytes. It only polls the database setup.
+
+```sh
+bun "$message_fixture/future-layout.ts"
+cargo test --locked -p azami-storage --features test-fixtures --lib \
+  ledger::member_discovery_tests::member_discovery_history_and_command_exchange_budgets_are_constant \
+  -- --exact --nocapture
+```

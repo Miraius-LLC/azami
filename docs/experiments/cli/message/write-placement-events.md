@@ -5,9 +5,9 @@ topic = "cli"
 trial_kind = "latency"
 title = "Read Message placement Events with the seat lookup"
 status = "On hold"
-reason = "The candidate removes four PostgreSQL exchanges per write. The corrected revision awaits a clean workspace check."
+reason = "The candidate removes four PostgreSQL exchanges per write and passes the macOS workspace check. Windows verification is pending."
 anchor = "results"
-revisit_when = "Run the workspace check on the boxed placement implementation at default parallelism. Compare wall time again only if it shows a consistent paired change."
+revisit_when = "Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change."
 +++
 
 # Message write placement Event lookups
@@ -113,11 +113,35 @@ Message storage, replay and point-read budgets, and the private
 coordinator-to-coordinator CLI round trip. The targeted run reported
 three passes, 794 filtered, exit zero.
 
+The macOS workspace check on `488d2d459e814962c8d52193cbc2d938ded76117`
+passed all 1,779 tests, with 155 skipped, exit zero.
+
+### Future layout
+
+The [layout probe](../fixtures/message-placement/README.md) extracted the
+overflowing test's unchanged async body and used `std::mem::size_of_val`
+on that future and its nested futures. It used debug builds of
+`ae931b64b` and `b51c6223a`, Rust 1.100.1, and Linux x86_64. It
+constructed those futures without polling them. The unchanged macOS test
+execution above provides the stack-overflow regression check.
+
+| Measured object | Inline (bytes) | Boxed (bytes) | Reduction (bytes) |
+| --- | ---: | ---: | ---: |
+| Full test body future | 56,024 | 44,984 | 11,040 |
+| `discovery_exchange_contract` future | 55,968 | 44,928 | 11,040 |
+| `current_seat_discovery_contract` future | 55,128 | 44,088 | 11,040 |
+| `CurrentSeat` | 544 | 200 | 344 |
+
+The full test body future shrank by 19.7%. The
+[recorded byte counts](../fixtures/message-placement/future-layout.tsv)
+describe type layout on the measured platform. Peak stack usage and
+Windows layout were unmeasured.
+
 ## Decision
 
-Retain the four-exchange reduction for review. Require a clean workspace
-check on the boxed revision before integration. Treat elapsed time as
-inconclusive and use the protocol exchange counts as the measured effect.
+Retain the four-exchange reduction for review. Windows verification is
+pending before integration. Treat elapsed time as inconclusive and use
+the protocol exchange counts as the measured effect.
 
 ## Revisit conditions
 
