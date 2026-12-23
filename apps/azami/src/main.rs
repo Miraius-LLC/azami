@@ -78,6 +78,8 @@ mod owned_mcp;
 #[cfg_attr(all(unix, not(feature = "bundled-herdr")), allow(dead_code))]
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_worker;
+#[cfg(windows)]
+mod windows_worker_service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
@@ -92,6 +94,10 @@ fn worker_service_adapter() -> Option<&'static dyn azami_plugin::worker::WorkerS
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if let Some(code) = windows_worker_service::invocation() {
+        return code;
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if let Some(code) = owned_mcp::invocation() {
         return code;
@@ -341,7 +347,7 @@ async fn run_invocation(
                 ..
             }))
         );
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let service_result = matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
@@ -421,7 +427,7 @@ async fn run_invocation(
         }
         Err(failure) => Err(failure),
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let writes_result = writes_result || service_result;
     if worker_output.deadline.is_some() {
         return worker_output.finish(result, invocation.json, invocation.language);
@@ -1635,7 +1641,16 @@ async fn run_command(
             ..
         } => worker_trust::import(&file, json, language, &mut *output),
         Command::Worker { config, action } => {
-            run_worker(config.as_deref(), action, json, language, worker_output).await
+            run_worker(
+                config.as_deref(),
+                action,
+                json,
+                language,
+                worker_output,
+                #[cfg(windows)]
+                None,
+            )
+            .await
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Agent {
@@ -3173,6 +3188,7 @@ async fn run_worker(
     json: bool,
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
+    #[cfg(windows)] managed: Option<&windows_worker_service::Managed>,
 ) -> Result<(), Failure> {
     match &action {
         WorkerCommand::Join { .. } if !cfg!(windows) => {
@@ -3195,6 +3211,12 @@ async fn run_worker(
     | WorkerCommand::Uninstall) = &action
     {
         return worker_service::run(deployment, action, json, language).await;
+    }
+    #[cfg(windows)]
+    if let action @ (WorkerCommand::Status | WorkerCommand::Restart | WorkerCommand::Uninstall) =
+        &action
+    {
+        return windows_worker_service::run(deployment, action, json, language).await;
     }
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
@@ -3226,10 +3248,14 @@ async fn run_worker(
         },
         ..Invocation::default()
     };
-    let loaded_deployment = match (&action, deployment) {
-        (WorkerCommand::Start | WorkerCommand::Join { .. }, Some(path)) => {
-            Some(load_worker_deployment(path).map_err(worker_config_failure)?)
-        }
+    let reads_deployment = match &action {
+        WorkerCommand::Start | WorkerCommand::Join { .. } => true,
+        #[cfg(windows)]
+        WorkerCommand::Install { .. } => true,
+        _ => false,
+    };
+    let loaded_deployment = match (reads_deployment, deployment) {
+        (true, Some(path)) => Some(load_worker_deployment(path).map_err(worker_config_failure)?),
         _ => None,
     };
     let timing = || {
@@ -3260,9 +3286,20 @@ async fn run_worker(
             .map(|server| &server.value)
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
+    #[cfg(windows)]
+    if let action @ WorkerCommand::Install { .. } = &action {
+        timing()?;
+        apply_saved_worker_origin(&mut settings, Some(saved_origin_path()?))?;
+        let origin = settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::WorkerEnrollmentMissing)?;
+        enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
+        return windows_worker_service::run(deployment, action, json, language).await;
+    }
     match action {
         WorkerCommand::TrustImport { .. } => Err(Failure::InvalidArguments),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         WorkerCommand::Install { .. }
         | WorkerCommand::Status
         | WorkerCommand::Restart
@@ -3378,9 +3415,18 @@ async fn run_worker(
                         &client,
                         timing,
                         host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
-                        worker_shutdown()?,
+                        async {
+                            if let Some(managed) = managed {
+                                managed.shutdown().await;
+                            } else {
+                                let _ = tokio::signal::ctrl_c().await;
+                            }
+                        },
                         (
                             |event| {
+                                if let Some(managed) = managed {
+                                    managed.observe(&event);
+                                }
                                 if matches!(
                                     event,
                                     azami_worker::WorkerLifecycle::Interrupted
@@ -4116,6 +4162,7 @@ fn apply_saved_worker_origin<'a>(
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

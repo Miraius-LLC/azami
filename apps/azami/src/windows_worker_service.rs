@@ -1,0 +1,346 @@
+//! The per-user Windows Task Scheduler Worker lifecycle.
+
+mod control;
+mod scheduler;
+
+use std::{
+    fs::File,
+    io::{self, Write as _},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
+
+use azami_cli::{Failure, Language, ServiceFailure, SuccessReport, WorkerCommand};
+use azami_config::{CredentialError, WindowsWorkerServiceState};
+use azami_plugin::windows_process::{Process, current_user_sid, image};
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+
+pub(crate) use control::Managed;
+use control::Runtime;
+use scheduler::{Operation, State};
+
+const ENTRY: &str = "worker-login";
+const OPERATION_BUDGET: Duration = Duration::from_secs(20);
+
+type Result<T> = std::result::Result<T, ServiceFailure>;
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct Registration {
+    executable: PathBuf,
+    working_directory: PathBuf,
+    deployment: Option<PathBuf>,
+}
+
+impl Registration {
+    fn new(
+        executable: Option<&Path>,
+        working_directory: Option<&Path>,
+        deployment: Option<&Path>,
+    ) -> Result<Self> {
+        let executable = executable.map_or_else(std::env::current_exe, std::path::absolute);
+        let executable = executable.map_err(|_| ServiceFailure::ConfigurationInvalid)?;
+        if !executable.is_file() {
+            return Err(ServiceFailure::ExecutableUnavailable {
+                path: executable.display().to_string(),
+            });
+        }
+        let working_directory =
+            working_directory.map_or_else(std::env::current_dir, std::path::absolute);
+        let working_directory =
+            working_directory.map_err(|_| ServiceFailure::ConfigurationInvalid)?;
+        if !working_directory.is_dir() {
+            return Err(ServiceFailure::ConfigurationInvalid);
+        }
+        let deployment = deployment
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|_| ServiceFailure::ConfigurationInvalid)?;
+        Ok(Self {
+            executable,
+            working_directory,
+            deployment,
+        })
+    }
+
+    fn load(state: Option<&WindowsWorkerServiceState>) -> Result<Option<Self>> {
+        state
+            .map(WindowsWorkerServiceState::registration)
+            .transpose()
+            .map_err(state_failure)?
+            .flatten()
+            .map(|bytes| {
+                serde_json::from_slice(&bytes).map_err(|_| ServiceFailure::DefinitionConflict)
+            })
+            .transpose()
+    }
+
+    fn start_image(&self) -> Result<(u64, u64)> {
+        image(&self.executable).map_err(|_| ServiceFailure::ExecutableUnavailable {
+            path: self.executable.display().to_string(),
+        })
+    }
+}
+
+fn state_failure(error: CredentialError) -> ServiceFailure {
+    match error {
+        CredentialError::MissingDirectory => ServiceFailure::ConfigurationInvalid,
+        CredentialError::EnrollmentBusy => ServiceFailure::OperationFailed,
+        _ => ServiceFailure::DefinitionConflict,
+    }
+}
+
+fn instance_guard(state: &WindowsWorkerServiceState) -> Result<File> {
+    state.lock_instance().map_err(|error| match error {
+        CredentialError::EnrollmentBusy => ServiceFailure::StopTimeout,
+        error => state_failure(error),
+    })
+}
+
+pub(crate) async fn run(
+    deployment: Option<&Path>,
+    action: &WorkerCommand,
+    json: bool,
+    language: Language,
+) -> std::result::Result<(), Failure> {
+    let deadline = Instant::now() + OPERATION_BUDGET;
+    let status = manage(deployment, action, deadline)
+        .await
+        .map_err(Failure::Service)?;
+    if json {
+        azami_cli::write_json(io::stdout().lock(), &SuccessReport { result: status })
+    } else {
+        status.write(io::stdout().lock(), language)
+    }
+    .map_err(Failure::OutputFailed)
+}
+
+async fn manage(
+    deployment: Option<&Path>,
+    action: &WorkerCommand,
+    deadline: Instant,
+) -> Result<Status> {
+    let sid = current_user_sid().map_err(|_| ServiceFailure::ManagerUnavailable)?;
+    let install = matches!(action, WorkerCommand::Install { .. });
+    let state = WindowsWorkerServiceState::open(install).map_err(state_failure)?;
+    let _lock = state
+        .as_ref()
+        .filter(|_| !matches!(action, WorkerCommand::Status))
+        .map(WindowsWorkerServiceState::lock_changes)
+        .transpose()
+        .map_err(state_failure)?;
+    let registration = Registration::load(state.as_ref())?;
+    let request = |operation| scheduler::request(operation, &sid, registration.as_ref(), deadline);
+    let mut task = request(Operation::Inspect).await?;
+    let mut runtime = None;
+    match action {
+        WorkerCommand::Install {
+            executable,
+            working_directory,
+        } => {
+            let state = state.as_ref().ok_or(ServiceFailure::ConfigurationInvalid)?;
+            let requested = Registration::new(
+                executable.as_deref(),
+                working_directory.as_deref(),
+                deployment,
+            )?;
+            if task.registered {
+                if registration.as_ref() != Some(&requested) {
+                    return Err(ServiceFailure::DefinitionConflict);
+                }
+            } else {
+                let bytes = serde_json::to_vec(&requested)
+                    .map_err(|_| ServiceFailure::ConfigurationInvalid)?;
+                state.save_registration(&bytes).map_err(state_failure)?;
+                scheduler::request(Operation::Register, &sid, Some(&requested), deadline).await?;
+            }
+            if !task.active {
+                requested.start_image()?;
+                // No earlier instance can be running outside the scheduler's view.
+                drop(instance_guard(state)?);
+                task =
+                    scheduler::request(Operation::Start, &sid, Some(&requested), deadline).await?;
+            }
+            runtime = control::inspect(&requested, deadline).await?;
+        }
+        WorkerCommand::Status => {
+            if let Some(registration) = registration.as_ref().filter(|_| task.registered) {
+                runtime = control::inspect(registration, deadline).await?;
+            }
+        }
+        WorkerCommand::Restart | WorkerCommand::Uninstall if task.registered => {
+            let state = state.as_ref().ok_or(ServiceFailure::DefinitionConflict)?;
+            let registration = registration
+                .as_ref()
+                .ok_or(ServiceFailure::DefinitionConflict)?;
+            if matches!(action, WorkerCommand::Restart) {
+                registration.start_image()?;
+            }
+            if let Some(process) = control::stop(registration, deadline).await? {
+                wait_for_exit(process, deadline).await?;
+            } else if task.active {
+                // For example, the task may be starting in another logon.
+                return Err(ServiceFailure::StopTimeout);
+            }
+            let instance = instance_guard(state)?;
+            task = if matches!(action, WorkerCommand::Restart) {
+                drop(instance);
+                request(Operation::Start).await?
+            } else {
+                // Hold the instance lock during removal so a logon trigger cannot
+                // start a Worker between the exit check and deletion.
+                let removed = request(Operation::Remove).await?;
+                state.clear_registration().map_err(state_failure)?;
+                drop(instance);
+                removed
+            };
+        }
+        WorkerCommand::Restart => return Err(ServiceFailure::StartFailed),
+        WorkerCommand::Uninstall => {}
+        _ => return Err(ServiceFailure::ConfigurationInvalid),
+    }
+    Ok(Status {
+        scheduler: task,
+        runtime,
+        log: state.as_ref().map(WindowsWorkerServiceState::log_path),
+    })
+}
+
+async fn wait_for_exit(process: Process, deadline: Instant) -> Result<()> {
+    let milliseconds = u32::try_from(
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis(),
+    )
+    .unwrap_or(u32::MAX - 1);
+    let exit = tokio::task::spawn_blocking(move || process.wait_for_exit(milliseconds));
+    if matches!(
+        tokio::time::timeout_at(deadline, exit).await,
+        Ok(Ok(Ok(true)))
+    ) {
+        Ok(())
+    } else {
+        Err(ServiceFailure::StopTimeout)
+    }
+}
+
+#[derive(Serialize)]
+struct Status {
+    scheduler: State,
+    runtime: Option<Runtime>,
+    log: Option<PathBuf>,
+}
+
+impl Status {
+    fn write(self, mut output: impl io::Write, language: Language) -> io::Result<()> {
+        let registered = self.scheduler.registered;
+        let active = self.scheduler.active;
+        let pid = self.runtime.as_ref().map(|runtime| runtime.pid);
+        let connection = self.runtime.as_ref().map(|runtime| runtime.connection);
+        let last_result = self.scheduler.last_result;
+        if language == Language::Japanese {
+            writeln!(output, "ログオンタスク登録 {registered} / 実行中 {active}")?;
+            writeln!(output, "Worker PID {pid:?} / 接続 {connection:?}")?;
+            writeln!(output, "タスクの最終結果 {last_result:?}")?;
+        } else {
+            writeln!(
+                output,
+                "Login task registered {registered} / active {active}"
+            )?;
+            writeln!(output, "Worker PID {pid:?} / connection {connection:?}")?;
+            writeln!(output, "Last task result {last_result:?}")?;
+        }
+        if let Some(runtime) = self.runtime {
+            writeln!(output, "azami {} ({})", runtime.version, runtime.commit)?;
+        }
+        if let Some(path) = self.log {
+            writeln!(output, "{}", path.display())?;
+        }
+        Ok(())
+    }
+}
+
+/// Private entry point used by the verified login task.
+pub(crate) fn invocation() -> Option<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new(ENTRY)) || args.next().is_some() {
+        return None;
+    }
+    Some(ExitCode::from(managed_start()))
+}
+
+fn managed_start() -> u8 {
+    let launch = || -> Result<_> {
+        let state = WindowsWorkerServiceState::open(false)
+            .map_err(state_failure)?
+            .ok_or(ServiceFailure::ConfigurationInvalid)?;
+        let instance = instance_guard(&state)?;
+        let registration =
+            Registration::load(Some(&state))?.ok_or(ServiceFailure::ConfigurationInvalid)?;
+        let current = std::env::current_exe().map_err(|_| ServiceFailure::ConfigurationInvalid)?;
+        if image(&current).ok() != Some(registration.start_image()?) {
+            return Err(ServiceFailure::DefinitionConflict);
+        }
+        let log = state.open_log().map_err(state_failure)?;
+        Ok((registration, instance, log))
+    };
+    let (registration, _instance, mut log) = match launch() {
+        Ok(launch) => launch,
+        Err(error) => {
+            return Failure::Service(error)
+                .terminal_report(Language::English)
+                .exit_code;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            return Failure::Service(ServiceFailure::StartFailed)
+                .terminal_report(Language::English)
+                .exit_code;
+        }
+    };
+    runtime.block_on(async {
+        let managed = match Managed::start() {
+            Ok(managed) => managed,
+            Err(error) => {
+                let report = Failure::Service(error).terminal_report(Language::English);
+                let _ = writeln!(log, "{report}");
+                return report.exit_code;
+            }
+        };
+        let _ = writeln!(
+            log,
+            "Starting Windows login Worker, PID {}, azami {} ({})",
+            std::process::id(),
+            azami_cli::build_identity::VERSION,
+            azami_cli::build_identity::COMMIT
+        );
+        let mut output = crate::worker_output::WorkerOutput::default();
+        output.service_log = log.try_clone().ok();
+        let result = crate::run_worker(
+            registration.deployment.as_deref(),
+            WorkerCommand::Start,
+            false,
+            Language::English,
+            &mut output,
+            Some(&managed),
+        )
+        .await;
+        if output.deadline.is_some() {
+            return output.finish(result, false, Language::English);
+        }
+        match result {
+            Ok(()) => 0,
+            Err(error) => {
+                let report = error.terminal_report(Language::English);
+                let _ = writeln!(log, "{report}");
+                report.exit_code
+            }
+        }
+    })
+}

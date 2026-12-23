@@ -50,6 +50,20 @@ pub fn current_logon() -> io::Result<Logon> {
     logon(&HPROCESS::GetCurrentProcess())
 }
 
+/// Read the current process's account SID, which stays the same across logons.
+pub fn current_user_sid() -> io::Result<String> {
+    let token = HPROCESS::GetCurrentProcess()
+        .OpenProcessToken(co::TOKEN::QUERY)
+        .map_err(|_| denied())?;
+    let TokenInfo::User(user) = token
+        .GetTokenInformation(co::TOKEN_INFORMATION_CLASS::User)
+        .map_err(|_| denied())?
+    else {
+        return Err(denied());
+    };
+    ConvertSidToStringSid(user.User.Sid().ok_or_else(denied)?).map_err(|_| denied())
+}
+
 /// Accept a local Windows named-pipe path.
 pub fn local_pipe(path: &Path) -> io::Result<&str> {
     let name = path.to_str().ok_or_else(denied)?;
@@ -106,6 +120,16 @@ impl Process {
             .expect("process handle")
             .WaitForSingleObject(Some(0))
             == Ok(co::WAIT::TIMEOUT)
+    }
+
+    /// Wait on the pinned process handle for a bounded time.
+    pub fn wait_for_exit(&self, milliseconds: u32) -> io::Result<bool> {
+        self.handle
+            .lock()
+            .expect("process handle")
+            .WaitForSingleObject(Some(milliseconds))
+            .map(|result| result == co::WAIT::OBJECT_0)
+            .map_err(|_| denied())
     }
 
     pub fn image(&self) -> io::Result<(u64, u64)> {

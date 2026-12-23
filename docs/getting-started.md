@@ -76,6 +76,39 @@ or preference save already failed, setup returns that failure's exit status.
 | Operator and Worker | `azami login https://server.example:8443 --with-worker` |
 | Operator | `azami login https://server.example:8443` |
 
+## Start the Worker at sign-in on Windows
+
+Open a terminal in the Windows account that will run the Worker. Use the
+matching Azami build and enroll that account with the Server. If the Server
+uses a private CA, first [import its trusted export](#register-with-a-live-approval-code).
+
+```powershell
+azami worker join https://server.example:8443 --code
+azami worker install
+azami worker status
+```
+
+An Operator approves the enrollment request as described above. If a
+foreground `azami worker start` is running, stop it with Ctrl+C before
+installing the login task. Install uses the current account and starts the
+Worker at each interactive sign-in. Keep the installed executable at its
+recorded path. For a separate Worker deployment file, pass its path with
+`azami worker --config <file> install`.
+
+Status shows whether the login task is registered and active. The Worker PID
+and connection state come from the live Worker. Check that the connection is
+`Connected` before asking a coordinator to seat a Member. When the Worker
+is unavailable, status gives the task's last result and the path to the
+Worker log.
+
+```powershell
+azami worker restart
+azami worker uninstall
+```
+
+Restart stops the running Worker and starts it again. Uninstall removes login
+startup and keeps enrollment, trust, configuration and logs.
+
 ## Try a local SQLite server
 
 Before starting this trial, check `azami worker status` and stop any Worker

@@ -117,6 +117,8 @@ struct Shared {
 
 #[derive(Default)]
 pub(crate) struct WorkerOutput {
+    #[cfg(windows)]
+    pub(crate) service_log: Option<std::fs::File>,
     writer: Option<Writer>,
     pub(crate) deadline: Option<Instant>,
     pub(crate) writer_finished: bool,
@@ -143,7 +145,13 @@ impl WorkerOutput {
     pub(crate) fn start(&mut self) -> impl Fn(Priority, String) + Send + Sync + 'static {
         #[cfg(all(test, unix))]
         process_tests::hold_stderr_if_requested();
-        self.start_with(|stream, bytes| {
+        #[cfg(windows)]
+        let mut service_log = self.service_log.take();
+        self.start_with(move |stream, bytes| {
+            #[cfg(windows)]
+            if let Some(file) = &mut service_log {
+                return file.write_all(bytes);
+            }
             #[cfg(all(test, unix))]
             process_tests::mark_writer_started();
             #[cfg(all(test, target_os = "macos"))]
