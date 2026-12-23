@@ -503,7 +503,7 @@ fn task_failure_body(
             "azami member rebind --team={team} -- {}",
             quote(&task.member.0)
         ),
-        Outcome::UnsupportedRuntime => format!("azami member list --team={team}"),
+        Outcome::UnsupportedRuntime => format!("azami member list {team}"),
         Outcome::PayloadTooLarge => {
             format!("azami task read --team={team} -- {}", quote(&task.id.0))
         }

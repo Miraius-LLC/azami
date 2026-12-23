@@ -864,12 +864,8 @@ fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some(command_id.to_owned()),
-        inspect_command: team.map(|team| {
-            format!(
-                "azami team show --team={}",
-                azami_cli::quote_shell_word(team)
-            )
-        }),
+        inspect_command: team
+            .map(|team| format!("azami team show {}", azami_cli::quote_shell_word(team))),
     }
 }
 
@@ -939,7 +935,7 @@ async fn complete_task(
         };
         let word = azami_cli::quote_shell_word;
         let mut retry = format!(
-            "azami task {subcommand} --task={} --team={} --command-id={}",
+            "azami task {subcommand} {} --team={} --command-id={}",
             word(task),
             word(&selected.run),
             word(id),
@@ -1024,7 +1020,7 @@ pub(super) async fn dispatch_team_mutation(
                 },
                 "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
                     inspect: format!(
-                        "azami team show --operator --team {}",
+                        "azami team show --operator {}",
                         azami_cli::quote_shell_word(&selector.run)
                     ),
                 },
@@ -1226,7 +1222,7 @@ pub(super) async fn dispatch_single_task(
                     subcommand: "assign",
                     command_id: Some(id.clone()),
                     inspect_command: Some(format!(
-                        "azami team show --team={}",
+                        "azami team show {}",
                         azami_cli::quote_shell_word(&selected.run)
                     )),
                 }
@@ -1240,7 +1236,7 @@ pub(super) async fn dispatch_single_task(
                 *result,
                 id,
                 &format!(
-                    "azami team show --team={}",
+                    "azami team show {}",
                     azami_cli::quote_shell_word(&selected.run)
                 ),
                 json,
@@ -1607,7 +1603,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
                 ..Default::default()
             },
             "create-command".into(),
-            "azami team show --team='run:fixture'",
+            "azami team show 'run:fixture'",
             json,
             Language::English,
         )
@@ -1623,7 +1619,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
                 created_output,
                 created,
                 "create-command",
-                "azami team show --team='run:fixture'",
+                "azami team show 'run:fixture'",
             ),
         ] {
             let failure =
@@ -1704,6 +1700,23 @@ pub(super) async fn contexts(
             as_member: actor.member_id.clone(),
         })
         .collect::<Vec<_>>();
+    let positional_team_help = match intent {
+        Intent::MemberList => Some("azami member list --help"),
+        Intent::TeamShow => Some("azami team show --help"),
+        _ => None,
+    };
+    if let Some(help) = positional_team_help
+        && team.is_none()
+        && actors.len() > 1
+    {
+        let mut candidates: Vec<_> = actors.iter().map(|actor| actor.run.clone()).collect();
+        candidates.sort();
+        candidates.dedup();
+        return Err(Failure::PositionalTeamAmbiguous {
+            candidates: format_candidates(&candidates),
+            help,
+        });
+    }
     let scoped_team = if team.is_some_and(team_selector_is_name) {
         actors.first().ok_or_else(incompatible)?.run.clone()
     } else {
@@ -2042,7 +2055,7 @@ fn rebind_member_id(
         let mode = if operator { " --operator" } else { "" };
         let failure = Failure::RebindMemberNotFound {
             inspect: format!(
-                "azami member list --team {}{mode}",
+                "azami member list {}{mode}",
                 azami_cli::quote_shell_word(&actor.run)
             ),
         };

@@ -27,6 +27,18 @@ existing explicit target and immutable-ID requirements.
 - **THEN** the Team is positional wherever the old option duplicated that position
 - **AND** a Team selected as a source or acting scope remains a separate `--team` value
 
+#### Scenario: Infer a Team from the verified seat
+
+- **WHEN** a caller lists Members, reads a selected Member, or shows a Team without a Team
+- **THEN** one matching verified seat supplies the Team
+- **AND** several matching seats require explicit Team selection before returning Member data
+
+#### Scenario: Preserve exact Message recipients
+
+- **WHEN** a sender uses the positional recipient `id=MEMBER_ID`
+- **THEN** the CLI requests that exact Member in the acting Team
+- **AND** an absent ID fails even if the same text names a Role in that Team
+
 #### Scenario: Remove aliases and obsolete modes
 
 - **WHEN** a caller uses a plural object, an `ls` alias, a plural help topic, the retired Team seating verb or explicit acting-Member flag, `worker join --code`, or `message list --sent`

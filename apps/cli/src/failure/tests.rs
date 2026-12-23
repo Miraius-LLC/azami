@@ -216,11 +216,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
         (
             Failure::ReportRetry {
                 error: ClientError::DeadlineExceeded,
-                retry_command: "azami task write --team='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'".into(),
+                retry_command: "azami task write --team='fixture-run' --as-member='fixture-member' 'fixture-assignment' --kind=result --command-id='fixture-report'".into(),
             },
             "client_deadline_exceeded",
             true,
-            "azami task write --team='fixture-run' --as-member='fixture-member' --task='fixture-assignment' --kind=result --command-id='fixture-report'",
+            "azami task write --team='fixture-run' --as-member='fixture-member' 'fixture-assignment' --kind=result --command-id='fixture-report'",
             7,
             "The server call exceeded its deadline. Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input.",
             "サーバー呼び出しが期限を超えました。 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。",
@@ -633,7 +633,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::RunEnd {
             unconfirmed_correction_roles: Vec::new(),
             command_id: "cmd-1".into(),
-            inspect_command: "azami team show --team=fixture".into(),
+            inspect_command: "azami team show fixture".into(),
             error: Box::new(ClientError::OutcomeUnknown),
             retry_command: "azami team close".into(),
         },
@@ -820,8 +820,8 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         unconfirmed_correction_roles: Vec::new(),
         command_id: "original".into(),
         error: Box::new(ClientError::Unavailable),
-        inspect_command: "azami team show --team='run:a'".into(),
-        retry_command: "azami team close --team='run:a' --command-id='original'".into(),
+        inspect_command: "azami team show 'run:a'".into(),
+        retry_command: "azami team close 'run:a' --command-id='original'".into(),
     }
     .for_member(&actor);
     let report = failure.report();
@@ -829,7 +829,7 @@ fn seated_recovery_preserves_member_mode_and_original_command() {
         report
             .next_commands
             .iter()
-            .all(|command| command.contains("--team='run:a'") && !command.contains("--as-member"))
+            .all(|command| command.contains("'run:a'") && !command.contains("--as-member"))
     );
     assert!(report.next_commands[0].contains("original"));
     let selected = report.actor.as_ref().unwrap();
@@ -856,8 +856,8 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
             unconfirmed_correction_roles: Vec::new(),
             command_id: "close:fixture".into(),
             error: Box::new(error),
-            inspect_command: "azami team show --team=run:fixture".into(),
-            retry_command: "azami team close --team=run:fixture --command-id=close:fixture".into(),
+            inspect_command: "azami team show run:fixture".into(),
+            retry_command: "azami team close run:fixture --command-id=close:fixture".into(),
         }
         .for_operator();
         let report = failure.report();
@@ -938,13 +938,10 @@ fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some("original-task".into()),
-        inspect_command: Some("azami team show --team='run:original'".into()),
+        inspect_command: Some("azami team show 'run:original'".into()),
     };
     let report = scoped.report();
-    assert_eq!(
-        report.next_commands,
-        ["azami team show --team='run:original'"]
-    );
+    assert_eq!(report.next_commands, ["azami team show 'run:original'"]);
     assert!(!report.message.contains("next_after"));
     assert!(!report.retry_safe);
 }
@@ -964,10 +961,7 @@ fn team_create_unknown_keeps_its_new_id_in_member_mode() {
     .for_member(&source);
     let report = failure.report();
     assert_eq!(report.actor.unwrap()["team_id"], "run:source");
-    assert_eq!(
-        report.next_commands,
-        ["azami team show --team='run:new-team'"]
-    );
+    assert_eq!(report.next_commands, ["azami team show 'run:new-team'"]);
     assert!(report.message.contains("owning Operator"));
     assert!(report.message.contains("same Team ID"));
 
@@ -1025,7 +1019,7 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
     ] {
         let failure = Failure::TaskInputUnresolved {
             delivery_id: "delivery:fixture".into(),
-            inspect_command: "azami team show --team=run:fixture".into(),
+            inspect_command: "azami team show run:fixture".into(),
             closing: true,
             member_has_open_tasks: false,
             abandon_command: None,
@@ -1033,7 +1027,7 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
         };
         let baseline = Failure::TaskInputUnresolved {
             delivery_id: "delivery:fixture".into(),
-            inspect_command: "azami team show --team=run:fixture".into(),
+            inspect_command: "azami team show run:fixture".into(),
             closing: false,
             member_has_open_tasks: false,
             abandon_command: None,
@@ -1046,7 +1040,7 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
         assert_eq!(report.exit_code, 5);
         assert!(!report.retry_safe);
         assert_eq!(report.unresolved_delivery_id, Some("delivery:fixture"));
-        assert_eq!(report.next_commands, ["azami team show --team=run:fixture"]);
+        assert_eq!(report.next_commands, ["azami team show run:fixture"]);
         assert!(report.message.contains(wait), "{}", report.message);
         assert!(report.message.contains(retry), "{}", report.message);
         assert!(

@@ -633,7 +633,7 @@ tool=$!
                 ;;
             before-loss|after-loss)
                 IFS= read -r team < team
-                set -- team rename --team "$team" --name "$operation" --command-id "$operation"
+                set -- team rename "$team" --name "$operation" --command-id "$operation"
                 ;;
             *) exit 1 ;;
         esac
@@ -1406,7 +1406,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         ] {
             let output = tokio::process::Command::new(receipt_server_binary())
                 .args(options)
-                .args(["team", "show", "--operator", "--team", &run.0])
+                .args(["team", "show", "--operator", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
                 .env("XDG_DATA_HOME", root.path().join("data"))
                 .output()

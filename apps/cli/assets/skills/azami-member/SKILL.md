@@ -28,7 +28,7 @@ Write one Result after meeting every acceptance criterion. First check `azami me
 Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 
 ```sh
-azami task write --team '[TEAM ID]' --task '[TASK ID]' --kind result <<'AZAMI_REPORT'
+azami task write --team '[TEAM ID]' '[TASK ID]' --kind result <<'AZAMI_REPORT'
 [REPLACE with actual outcome, executed checks, failures or skips, and remaining issues]
 AZAMI_REPORT
 ```
@@ -39,7 +39,7 @@ With one open Task in your verified seat, omit its ID for `azami task write -k r
 
 - Read the notice's Message with `--json` for its full sender ID. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --history --json`.
 - Continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
-- Reply on the same Team with `azami message write member --member-id '[FULL SENDER ID]' --team '[YOUR TEAM ID]'`. Address a new Message to `azami message write coordinator --team '[YOUR TEAM ID]'`. Find other IDs with `azami member list --team '[YOUR TEAM ID]'` and use `--member-id`.
+- Reply on the same Team with `azami message write member id='[FULL SENDER ID]' --team '[YOUR TEAM ID]'`. Address a new Message to `azami message write coordinator --team '[YOUR TEAM ID]'`. Find other IDs with `azami member list '[YOUR TEAM ID]'` and use `id=MEMBER_ID`.
 - To contact another Team's coordinator, ask your own coordinator to send the Message.
 
 When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, stop reporting this Task and inspect its history with `azami task list --all`.

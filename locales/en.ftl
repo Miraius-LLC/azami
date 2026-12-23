@@ -228,10 +228,10 @@ cli-example =
     For Herdr and hooks preparation, see docs/getting-started.md.
 cli-example-task-create =
     Examples:
-      azami task create --team team-id --member member-2 \
+      azami task create --team team-id member-2 \
         --summary "Review the patch" --acceptance "Review every changed file" \
         --acceptance "Report findings" --command-id assign-review-1
-cli-example-status = Example: azami team show --team team-id
+cli-example-status = Example: azami team show team-id
 
 picker-new-run = Start { $formation }
 picker-active-run = { $formation } · { $time }
@@ -555,12 +555,13 @@ cli-error-member-selection-no-match = No active seat matches. Use azami member s
 cli-error-member-pane-unseated = This pane has no active Member seat. Open a seated pane to act as a Member.
 cli-error-member-selection-ambiguous = Several seats match. Use azami member show and choose the intended Team explicitly with --team.
 cli-error-member-selection-candidates = Several seats match. Specify the intended Team with --team. Candidates include { $candidates }.
+cli-error-positional-team-selection-candidates = Several seats match. Give the intended Team as a positional argument. Candidates include { $candidates }.
 
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = That Role is occupied. Use team show to find a vacant Role on the selected Team.
 cli-error-member-add-role-unknown = That Role is unknown on the selected Team. Use team show to find its vacant Roles.
-cli-error-member-add-mixed-modes = --new-role creates a Role. --add and positional ROLE@LABEL fill existing vacant Roles. Invoke the two modes separately.
-cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argument or with --add to fill a vacant Role. Use --new-role ROLE@LABEL to create a Role and seat its first Member.
+cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE@LABEL fill existing vacant Roles. Invoke the two modes separately.
+cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argument to fill a vacant Role. Use --new-role ROLE@LABEL to create a Role and seat its first Member.
 
 cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
 
@@ -633,9 +634,9 @@ cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $st
 
 cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list --all.
 
-cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify --task.
-cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify --task.
-cli-error-task-selection-candidates = Several open Tasks are assigned to you. Specify --task for the intended Task. Candidates include { $candidates }.
+cli-error-task-selection-no-match = No open Task is assigned to this Member. Use azami task list and specify a Task ID.
+cli-error-task-selection-ambiguous = Several open Tasks are assigned to this Member. Use azami task list and specify a Task ID.
+cli-error-task-selection-candidates = Several open Tasks are assigned to you. specify a Task ID for the intended Task. Candidates include { $candidates }.
 cli-error-task-full-id-required = The short Task reference is unavailable. Select the original Team or ask the sender which Team to use. Open its history with azami task list --team TEAM --all --json, and use the full Task ID.
 
 cli-self-default = Omit selectors to use your own seat. For multiple seats, use --team; team list and pane list are exceptions.
@@ -660,7 +661,7 @@ cli-command-team-abandon-input = Record an unknown Delivery input outcome after 
 
 cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
-cli-command-member-list = List Members. From a seated pane, use --team to list Message recipient IDs in that active Team.
+cli-command-member-list = List Members. Use the Team argument to choose a Team explicitly and list its Message recipient IDs.
 cli-member-message-recipients = Message recipients (Member | Role | Window)
 cli-message-recipient-candidates = Available recipients (Member | Role)
 
@@ -693,7 +694,7 @@ cli-command-task-wait =
 cli-example-member-add = Use azami pane list for window labels (no --operator from a seat). For identity_pending, ask the person in that pane to complete one turn, then inspect again.
 cli-examples-member-add =
     Fill a vacant Role
-      azami member add --add review@review-pane
+      azami member add review@review-pane
     Create a Role and seat its first Member
       azami member add --new-role docs@docs-pane
 
@@ -777,7 +778,7 @@ cli-root-shape = azami <object> <verb>
 cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename, close, and abandon-input require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
 cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task =
-    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit --task only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
+    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
 
     To read a Report that has already arrived, find its Task ID in the list, then use it as TASK:
       azami task list --team TEAM
@@ -856,14 +857,14 @@ cli-example-message-write =
     Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
     All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
     Send a new Message to a Role on the same Team: azami message write member lead --team TEAM < message.txt
-    Reply to the sender shown by azami message read: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
-    Use azami member list --team TEAM to find other recipient Roles and Member IDs.
+    Reply to the sender shown by azami message read: azami message write member id=MEMBER_ID --team TEAM < reply.txt
+    Use azami member list TEAM to find other recipient Roles and Member IDs.
     Check a previous write: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     Read from your seat: azami message read 1a2b3c4d
     To reply across Teams, pass the source Team ID shown on the left as the destination:
     azami message write run:original-source < reply.txt
-    This addresses the Team's coordinator. For a same-Team reply, use the shown source Member ID with azami message write member --member-id MEMBER_ID --team TEAM < reply.txt.
+    This addresses the Team's coordinator. For a same-Team reply, use the shown source Member ID with azami message write member id=MEMBER_ID --team TEAM < reply.txt.
 cli-example-team-list-message =
     The team_name and team_id columns supply destinations for azami message write.
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
@@ -878,7 +879,7 @@ cli-message-lookup-with-write-input =
         azami message write DESTINATION --team=TEAM < message.txt
     To look up the earlier write, use its original Team and Command ID.
         azami message write --team=TEAM --command-id=COMMAND </dev/null
-cli-message-invalid-destination = Use a Team name or Team ID as the destination. To address a Member, use member followed by the role, or member with --member-id.
+cli-message-invalid-destination = Use a Team name or Team ID as the destination. To address a Member, use member followed by the role, or member followed by id=MEMBER_ID.
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
 cli-message-body-too-large = The Message body exceeds 16 KiB. Shorten the UTF-8 text before sending.
@@ -903,7 +904,7 @@ cli-message-rate = The write rate limit was reached before recording. Wait befor
 cli-message-capacity = Capacity was exhausted before recording. Maintenance can free capacity for a new send.
 cli-message-pending = The outcome is pending. The preparation has at most { $seconds } seconds remaining. Repeat the lookup.
 cli-message-incompatible = This server does not support the Message operation. Check that the client and server releases match.
-cli-message-exact-recipient-unsupported = The connected Azami Server does not support --member-id. Ask the Operator to update the Server to a release that supports exact Message recipients, then run the original command again. The command below shows the local CLI version.
+cli-message-exact-recipient-unsupported = The connected Azami Server does not support exact Member recipients. Ask the Operator to update the Server to a release that supports exact Message recipients, then run the original command again. The command below shows the local CLI version.
 cli-message-lookup-connection = The lookup could not obtain a server reply. The write outcome is still unknown.
 cli-message-connection = The operation could not obtain a valid server reply. Check the connection and command help.
 cli-message-recorded = Recorded Message
@@ -950,7 +951,7 @@ cli-message-notice-retrying = Held until the Worker can retry the notice.
 cli-message-notice-short-binding-changed = Held: seat changed
 cli-message-notice-short-observation-unavailable = Held: observation unavailable
 cli-message-notice-short-retrying = Held: retry pending
-cli-message-notice-follow-up = Contact the recipient another way or ask their Operator to use azami team show --operator --team { $team } to check the seat.
+cli-message-notice-follow-up = Contact the recipient another way or ask their Operator to use azami team show --operator { $team } to check the seat.
 cli-message-announcement-follow-up = Contact affected recipients another way or ask their Operators to check their seats.
 cli-message-body-missing = The ledger contains the Message record, but its body is missing before the retention deadline. Ask the Server operator to check the ledger and its backup.
 cli-message-recorded-output = The Server recorded the Message, but its receipt could not be written to standard output. Use the lookup command to recover the receipt without sending again.
@@ -1371,7 +1372,7 @@ formation-notice-unknown = Status unknown
 formation-notice-window = "{ $window }" window
 formation-notice-window-unavailable = Window name unavailable
 formation-notice-guide = Coordinator guide: azami skills read coordinator
-formation-notice-assign = Assign work: azami task create --team { $team } --member { $member } --summary "Review the changes" --acceptance "Summarize findings in a Result"
+formation-notice-assign = Assign work: azami task create --team { $team } { $member } --summary "Review the changes" --acceptance "Summarize findings in a Result"
 formation-notice-member-joined-team = You joined Team { $team }.
 formation-notice-member-joined = You joined a team.
 formation-notice-member-role = Your role is { $role }.

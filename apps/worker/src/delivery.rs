@@ -2269,7 +2269,7 @@ pub mod native_input {
     }
 
     fn team_show_command(run: &str) -> String {
-        format!("azami team show --team={}", shell_argument(run))
+        format!("azami team show {}", shell_argument(run))
     }
 
     fn oversized_payload_diagnostic(catalog: &Catalog, run: &str) -> serde_json::Value {
@@ -2547,7 +2547,7 @@ pub mod native_input {
             let actor = format!("--team={}", shell_argument(&offer.run_id));
             (
                 format!(
-                    "azami task write {actor} --task={} --kind result",
+                    "azami task write {actor} {} --kind result",
                     shell_argument(&offer.assignment_id),
                 ),
                 format!("azami task list {actor}"),
@@ -4163,10 +4163,7 @@ pub mod native_input {
             assert_eq!(unknown["reason"], "client_outcome_unknown");
             assert_eq!(unknown["outcome"], "admission_unconfirmed");
             assert_eq!(unknown["retry_safe"], false);
-            assert_eq!(
-                unknown["next_commands"][0],
-                "azami team show --team='run:fixture'"
-            );
+            assert_eq!(unknown["next_commands"][0], "azami team show 'run:fixture'");
             assert!(
                 unknown["message"]
                     .as_str()
@@ -4619,10 +4616,7 @@ pub mod native_input {
                 assert_eq!(header.lines().count(), 6, "{header}");
                 for expected in [
                     "azami task list --team='run:reviewer'\\''s'",
-                    &format!(
-                        "--task={} --kind result",
-                        shell_argument(&offer.assignment_id)
-                    ),
+                    &format!("{} --kind result", shell_argument(&offer.assignment_id)),
                 ] {
                     assert!(header.contains(expected), "{header}");
                 }
@@ -6438,7 +6432,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 assert_eq!(diagnostic["retry_safe"], false);
                 assert_eq!(
                     diagnostic["next_commands"][0],
-                    "azami team show --team='run:fixture'"
+                    "azami team show 'run:fixture'"
                 );
                 assert!(
                     diagnostic["message"]
@@ -6541,7 +6535,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 assert_eq!(diagnostic["retry_safe"], false);
                 assert_eq!(
                     diagnostic["next_commands"][0],
-                    "azami team show --team='run:fixture'"
+                    "azami team show 'run:fixture'"
                 );
                 let message = diagnostic["message"].as_str().unwrap();
                 if recorded {
@@ -7138,7 +7132,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             assert!(text.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(text.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nFor updates, replace result with progress and keep working in this turn while you can.\nSubmit a Result only when every acceptance criterion is met.\nIf blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.\n"
+                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' 'assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nFor updates, replace result with progress and keep working in this turn while you can.\nSubmit a Result only when every acceptance criterion is met.\nIf blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.\n"
             ), "unexpected Codex delivery header");
             assert!(
                 text.split_once("\n\n")
@@ -7224,7 +7218,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     render_native_delivery_text(&offer, &token, &catalog, Some("5a17c0de"), None)
                         .unwrap();
                 assert!(same_team.contains(&format!(
-                    "azami message write member --member-id='{member}' --team='run:destination-team'"
+                    "azami message write member id='{member}' --team='run:destination-team'"
                 )));
                 assert!(same_team.contains("source-team/member-aaaaaaaa…"));
                 let message = offer.message.as_option_mut().unwrap();
@@ -7763,7 +7757,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 text,
                 format!(
                     "source-team/member-01234567…
-azami message write member --member-id='{sender}' --team='{team}'
+azami message write member id='{sender}' --team='{team}'
 {body}
 
 [azami-delivery:v3 {receipt}]"
@@ -8142,7 +8136,7 @@ azami message write member --member-id='{sender}' --team='{team}'
             assert!(body.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(body.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n"
+                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' 'assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n"
             ), "unexpected Claude delivery header");
             assert!(
                 body.split_once("\n\n")

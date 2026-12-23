@@ -494,7 +494,7 @@ fn resolve_member_selection_from_seats(
                 {
                     Failure::ExplicitTeamSeatUnavailable {
                         inspect: format!(
-                            "azami team show --operator --team {}",
+                            "azami team show --operator {}",
                             azami_cli::quote_shell_word(&actor.run)
                         ),
                     }
@@ -1906,6 +1906,15 @@ async fn run_scoped_read(
         return Err(no_read_seat(OperatorRead::TeamShow));
     }
     select_team_seats(&mut seats, team)?;
+    if team.is_none() && inbox.is_none() && seats.len() > 1 {
+        let mut candidates: Vec<_> = seats.iter().map(|seat| seat.run_id.clone()).collect();
+        candidates.sort();
+        candidates.dedup();
+        return Err(Failure::PositionalTeamAmbiguous {
+            candidates: format_candidates(&candidates),
+            help: "azami team show --help",
+        });
+    }
     seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
     if seats.is_empty() {
         return Err(Failure::MemberSelection(
@@ -2066,6 +2075,14 @@ async fn write_member_contexts(
         }
         #[cfg(not(unix))]
         select_team_seats(&mut seats, team)?;
+        if team.is_none() && target != Some("self") && seats.len() > 1 {
+            let mut candidates: Vec<_> = seats.iter().map(|seat| seat.run_id.clone()).collect();
+            candidates.sort();
+            candidates.dedup();
+            return Err(Failure::ReadSeatAmbiguous {
+                candidates: format_candidates(&candidates),
+            });
+        }
         seats.sort_by(|a, b| (&a.run_id, &a.member_id).cmp(&(&b.run_id, &b.member_id)));
         if seats.is_empty() {
             if team.is_none() && target == Some("self") {
@@ -5449,7 +5466,6 @@ mod task_wait_deadline_tests {
         };
 
         let mut state = TaskWaitState::new(TaskWaitArgs {
-            task_option: Vec::new(),
             actor: azami_cli::MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),
@@ -5520,7 +5536,6 @@ mod task_wait_deadline_tests {
 
         for count in [1, 8, 9, 17] {
             let mut state = TaskWaitState::new(TaskWaitArgs {
-                task_option: Vec::new(),
                 actor: azami_cli::MemberArgs {
                     run: "run:test".into(),
                     as_member: "lead".into(),
@@ -5629,7 +5644,6 @@ mod task_wait_deadline_tests {
         use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
 
         let mut state = TaskWaitState::new(TaskWaitArgs {
-            task_option: Vec::new(),
             actor: azami_cli::MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),
@@ -5721,7 +5735,6 @@ mod task_wait_deadline_tests {
         use azami_client::{AssignmentReport, ListAssignmentReportsResponse, ReportKind};
 
         let mut state = TaskWaitState::new(TaskWaitArgs {
-            task_option: Vec::new(),
             actor: azami_cli::MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),

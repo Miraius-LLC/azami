@@ -50,12 +50,14 @@ task write/read SHALL infer an omitted Task only from exactly one open non-cance
 - **WHEN** exactly one held Task remains open with a recorded Result
 - **THEN** it remains eligible for inference subject to normal authorization
 
-### Requirement: Selectors and positional equality
-The common selectors SHALL be --team, --member, --task, --machine and --operator as admitted by the table. The primary positional target SHALL equal its named form; conflicting forms SHALL fail before action. Stage 1 team create SHALL reject a positional source Team; --team alone selects its source, and future positional content is a new name.
+### Requirement: Positional targets
+The CLI SHALL take Task and Team operation targets as positional arguments.
+An acting or source Team uses `--team`. Team creation uses its positional
+argument for the new Team name.
 
-#### Scenario: Equal or conflicting Task inputs
-- **WHEN** positional and --task inputs are provided together
-- **THEN** equal resolved targets are accepted and different targets fail without mutation
+#### Scenario: Reject the duplicate Task selector
+- **WHEN** a caller supplies `--task` to choose the primary Task
+- **THEN** the parser refuses the option before dispatch
 
 #### Scenario: Administrative evidence
 - **WHEN** team abandon-input names an explicit Team and --delivery

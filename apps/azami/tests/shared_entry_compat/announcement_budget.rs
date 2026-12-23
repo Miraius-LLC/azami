@@ -51,7 +51,6 @@ pub(super) async fn measure(database: &str, log: &Path) {
                     "team",
                     "close",
                     "--operator",
-                    "--team",
                     &team,
                     "--command-id",
                     &close_id,

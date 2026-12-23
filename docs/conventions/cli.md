@@ -128,7 +128,8 @@ failure code and exit, omit binding and credential values, and point to
 `azami member show` or `azami worker status`. For reads that support
 `--operator`, a missing pane context or verified empty seat list instead
 offers the explicit Operator form to a terminal configured for that authority.
-For `team show` and `member list`, include an explicit `--team`.
+For `team show` and `member list`, give the Team as a positional argument
+when using Operator authority or when several verified Member seats match.
 For `member show` as Operator, also name a Member other than `self`.
 Use a seated pane to inspect your own seat.
 Check a manually started Worker's
@@ -226,7 +227,7 @@ and Member reports.
 
 | Client or Team code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
+| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
 | `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config show` to inspect the resolved origin and settings. |
@@ -236,7 +237,7 @@ and Member reports.
 | `team_actor_required` | 6 | No | Check the configured server with `azami config show` and use an actor authorized for the Team. |
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config show`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server show` and verify that the Ledger supports the required event. |
-| `ledger_command_conflict` | 5 | No | Use the supplied `azami team show --team` command to inspect the requested Team before deciding what to do next. |
+| `ledger_command_conflict` | 5 | No | Use the supplied `azami team show` command to inspect the requested Team before deciding what to do next. |
 | `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Team coordinator can record it with `azami team abandon-input`. |
 | `delivery_input_lease_active` | 5 | Yes, after expiry | Wait for the lease and grace period to expire, then repeat the same command. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
@@ -246,9 +247,9 @@ From the coordinator's verified seat, use
 to record an unknown input outcome after the server's admission lease and
 grace period expire. The owning Operator can add `--operator`. The reason
 belongs to this invocation. Use
-`azami team close --operator --team <TEAM> --command-id <COMMAND>` separately when the Team meets its closure
+`azami team close --operator <TEAM> --command-id <COMMAND>` separately when the Team meets its closure
 conditions. If the abandonment response is lost, inspect the affected Team
-with the supplied `azami team show --team` command before deciding what to do.
+with the supplied `azami team show` command before deciding what to do.
 An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the approximate remaining wait in
 seconds and JSON reports the deadline as `abandon_after_unix_ms`.
@@ -305,7 +306,7 @@ sequence.
 includes the visible count. Use `azami team close` once all Tasks are
 terminal and all admitted Delivery inputs are resolved. After the Team ends,
 the Team Operator can read the latest cancellation and its reason with
-`azami team show --operator --team <TEAM>`.
+`azami team show --operator <TEAM>`.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
@@ -334,7 +335,7 @@ abandonment uses `coordinator_reported_unknown_outcome` or
 original explanation appears separately as `detail`. The existing Operator
 and Member read permissions determine which notices appear.
 
-When the native capability is unclear, read `azami team show --team <team> --json`
+When the native capability is unclear, read `azami team show <team> --json`
 and find the affected Delivery. For `no_eligible_native_route`, use
 `azami pane list --json` to locate the target node and pane and check its
 `freshness` and `binding_revision`. On the Worker host, verify that the
@@ -594,7 +595,7 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
 same-Team only. `member show coordinator` reads the current seat.
-From a seated pane, `member list --team TEAM` lists each Message recipient's
+From a seated pane, `member list TEAM` lists each Message recipient's
 Member ID, Role ID, and current window label when available. The JSON retains
 `message_recipient_ids` and adds `message_recipients` with `member_id`,
 `role_id` and `window_label`.
@@ -661,7 +662,7 @@ For example, use `azami message write member lead` when the coordinator's
 Role is `lead`. A current exact Member ID takes precedence over a matching
 Role ID. A vacant or ambiguous Role cannot receive a Message. Use the
 recipient list to find the intended Member ID. Use
-`azami message write member --member-id MEMBER_ID` for an exact Member ID.
+`azami message write member id=MEMBER_ID` for an exact Member ID.
 Reply commands use this form so a reply fails if its original sender no
 longer has a seat on the Team. This form requires an updated Server.
 

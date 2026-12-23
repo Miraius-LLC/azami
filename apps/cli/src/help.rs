@@ -88,14 +88,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         _ => format!("cli-command-{name}"),
     };
     let required_group: Option<(&str, &[&str])> = match (parent, name.as_str()) {
-        (Some("task"), "create") => Some(("required_member_target", &["member", "member_option"])),
-        (Some("task"), "close" | "cancel") => {
-            Some(("required_task_target", &["task", "task_option"]))
-        }
-        (Some("member"), "add") => Some(("required_member_batch", &["entries", "add", "new_role"])),
-        (Some("member"), "delete") => Some(("required_member_batch", &["entries", "member"])),
         (Some("member"), "move") => Some(("required_member_batch", &["entries", "moves"])),
-        (Some("team"), "close" | "abandon-input") => {
+        (Some("team"), "abandon-input") => {
             Some(("required_team_target", &["team_positional", "run"]))
         }
         _ => None,
@@ -545,11 +539,7 @@ mod tests {
                     "{text}"
                 );
                 if object == "team" {
-                    assert_eq!(
-                        text.matches("azami team show --team team-id").count(),
-                        1,
-                        "{text}"
-                    );
+                    assert_eq!(text.matches("azami team show team-id").count(), 1, "{text}");
                 }
             }
             for &(object, verbs) in OBJECTS {

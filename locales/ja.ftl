@@ -228,10 +228,10 @@ cli-example =
     Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
-      azami task create --team team-id --member member-2 \
+      azami task create --team team-id member-2 \
         --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
         --acceptance "指摘事項を報告する" --command-id assign-review-1
-cli-example-status = 例: azami team show --team team-id
+cli-example-status = 例: azami team show team-id
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -555,12 +555,13 @@ cli-error-member-selection-no-match = 一致する有効な席がありません
 cli-error-member-pane-unseated = このペインに有効な Member の席がありません。Member として操作するには、席のあるペインを開いてください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 cli-error-member-selection-candidates = 一致する席が複数あります。目的の Team を --team で指定してください。候補には { $candidates } があります。
+cli-error-positional-team-selection-candidates = 一致する席が複数あります。目的の Team を位置引数で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = その Role にはすでに席があります。team show で、選択した Team の空いている Role を確認してください。
 cli-error-member-add-role-unknown = 選択した Team にその Role はありません。team show で空いている Role を確認してください。
-cli-error-member-add-mixed-modes = --new-role は Role を新設します。--add と位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
-cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数または --add で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
+cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
+cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
 
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
 
@@ -633,9 +634,9 @@ cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state
 
 cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。azami task list --all を確認してください。
 
-cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
-cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
-cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task を --task で指定してください。候補には { $candidates } があります。
+cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、Task ID を位置引数で指定してください。
+cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、Task ID を位置引数で指定してください。
+cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task を Task ID を位置引数で指定してください。候補には { $candidates } があります。
 cli-error-task-full-id-required = 短い Task 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
 cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
@@ -660,7 +661,7 @@ cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入�
 
 cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
-cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
+cli-command-member-list = Member を一覧表示します。Team を位置引数で指定すると、その Team のメッセージ宛先 ID を確認できます。
 cli-member-message-recipients = メッセージの宛先（Member | 役 | 窓）
 cli-message-recipient-candidates = 選べる宛先（Member | 役）
 
@@ -693,7 +694,7 @@ cli-command-task-wait =
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =
     既存の空き Role に配席
-      azami member add --add review@review-pane
+      azami member add review@review-pane
     Role を新設して最初の Member を配席
       azami member add --new-role docs@docs-pane
 
@@ -777,7 +778,7 @@ cli-root-shape = azami <物> <動詞>
 cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename、close、abandon-input には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
 cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task =
-    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
+    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
 
     すでに届いた報告を読み返すには、一覧に出た Task ID を TASK に指定します。
       azami task list --team TEAM
@@ -856,14 +857,14 @@ cli-example-message-write =
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
     自分以外の全コーディネーターへ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
     同じ Team の役名に新しい Message を送る: azami message write member lead --team TEAM < message.txt
-    azami message read に表示された送り主に返信する: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
-    ほかの宛先の役名と Member ID は azami member list --team TEAM で確認できます。
+    azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID --team TEAM < reply.txt
+    ほかの宛先の役名と Member ID は azami member list TEAM で確認できます。
     送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
     azami message write run:original-source < reply.txt
-    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
+    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member id=MEMBER_ID --team TEAM < reply.txt
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
@@ -878,7 +879,7 @@ cli-message-lookup-with-write-input =
         azami message write DESTINATION --team=TEAM < message.txt
     照合には元の Team と Command ID を使ってください。
         azami message write --team=TEAM --command-id=COMMAND </dev/null
-cli-message-invalid-destination = 宛先には Team 名か Team ID を指定してください。同じ Team の Member へ送るには、member に続けて役名を指定するか、member と --member-id で完全な Member ID を指定します。
+cli-message-invalid-destination = 宛先には Team 名か Team ID を指定してください。同じ Team の Member へ送るには、member に続けて役名を指定するか、member に続けて id=MEMBER_ID で完全な Member ID を指定します。
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
 cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
 cli-message-body-too-large = 本文が 16 KiB を超えています。UTF-8 本文を短くしてから送信してください。
@@ -903,7 +904,7 @@ cli-message-rate = 送信回数の上限に達し、記録されませんでし�
 cli-message-capacity = 容量の上限に達し、記録されませんでした。メンテナンスで容量が空いてから、新たな送信を検討してください。
 cli-message-pending = 結果は未確定です。準備の期限まで最大 { $seconds } 秒です。再度照合してください。
 cli-message-incompatible = サーバーはこの操作に対応していません。クライアントとサーバーの版を確認してください。
-cli-message-exact-recipient-unsupported = 接続先の Azami Server は --member-id に対応していません。Operator に Member ID の完全一致指定に対応した版へ Server を更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
+cli-message-exact-recipient-unsupported = 接続先の Azami Server は Member ID の完全一致指定に対応していません。Operator に Member ID の完全一致指定に対応した版へ Server を更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
 cli-message-lookup-connection = 照合でサーバーの応答を確認できませんでした。書き込みの成否は不明です。
 cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
 cli-message-recorded = メッセージを記録しました
@@ -950,7 +951,7 @@ cli-message-notice-retrying = 保留中です。Worker が通知を再試行で�
 cli-message-notice-short-binding-changed = 保留（席と不一致）
 cli-message-notice-short-observation-unavailable = 保留（観測なし）
 cli-message-notice-short-retrying = 保留（再試行待ち）
-cli-message-notice-follow-up = 別の手段で連絡するか、相手の Operator に azami team show --operator --team { $team } で席を確認してもらってください。
+cli-message-notice-follow-up = 別の手段で連絡するか、相手の Operator に azami team show --operator { $team } で席を確認してもらってください。
 cli-message-announcement-follow-up = 別の手段で対象の宛先に連絡するか、相手の Operator に席を確認してもらってください。
 cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
 cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
@@ -1371,7 +1372,7 @@ formation-notice-unknown = 状態不明
 formation-notice-window = 窓「{ $window }」
 formation-notice-window-unavailable = 窓名不明
 formation-notice-guide = 司令塔の案内: azami skills read coordinator
-formation-notice-assign = 仕事を頼む: azami task create --team { $team } --member { $member } --summary "変更をレビューする" --acceptance "指摘を Result にまとめる"
+formation-notice-assign = 仕事を頼む: azami task create --team { $team } { $member } --summary "変更をレビューする" --acceptance "指摘を Result にまとめる"
 formation-notice-member-joined-team = チーム「{ $team }」に入りました。
 formation-notice-member-joined = チームに入りました。
 formation-notice-member-role = あなたは { $role } です。

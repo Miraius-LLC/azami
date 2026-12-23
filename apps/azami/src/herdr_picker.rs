@@ -851,7 +851,7 @@ impl Popup {
             ),
             Err(error) if error.report().code == "client_outcome_unknown" => {
                 Closure::Unknown(format!(
-                    "azami team close --team={} --command-id={}",
+                    "azami team close {} --command-id={}",
                     azami_cli::quote_shell_word(&review.status.run_id),
                     azami_cli::quote_shell_word(&review.command),
                 ))

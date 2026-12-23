@@ -148,21 +148,13 @@ pub struct RestartArgs {
 #[derive(Args)]
 pub struct ListArgs {
     /// Select the Team by name or immutable ID.
-    #[arg(long, value_name = "NAME-OR-ID")]
-    pub team: Option<String>,
     #[arg(value_name = "NAME-OR-ID")]
-    pub positional: Option<String>,
+    pub team: Option<String>,
     #[arg(long)]
     pub operator: bool,
 }
 impl ListArgs {
     pub(crate) fn normalize(&mut self) -> Result<(), Failure> {
-        if let (Some(a), Some(b)) = (&self.team, &self.positional)
-            && a != b
-        {
-            return Err(Failure::InvalidArguments);
-        }
-        self.team = self.team.take().or(self.positional.take());
         if self.operator && self.team.is_none() {
             return Err(Failure::InvalidArguments);
         }
@@ -241,7 +233,7 @@ pub fn write_current(
         .into_iter()
         .map(|seat| Seat {
             next_commands: vec![format!(
-                "azami team show --team {}",
+                "azami team show {}",
                 quote_shell_word(&seat.run_id)
             )],
             run_id: seat.run_id,

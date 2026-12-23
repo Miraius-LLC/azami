@@ -88,7 +88,7 @@ before retrying the CLI command with the same Command ID.
 Ask `lead` to send a Task to `reviewer` and keep the returned `result.task_id`.
 
 ```sh
-azami --json task create --team first-review --member reviewer \
+azami --json task create --team first-review reviewer \
   --summary 'Calculate 2 + 2 and report how you checked it. Leave files unchanged.' \
   --acceptance 'The Result gives the sum and confirms no files changed.' \
   --command-id first-review-task

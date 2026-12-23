@@ -69,6 +69,9 @@ impl Failure {
             Self::ReadSeatAmbiguous { .. } => {
                 ("member_selection_ambiguous", false, "azami member show", 2)
             }
+            Self::PositionalTeamAmbiguous { help, .. } => {
+                ("member_selection_ambiguous", false, help, 2)
+            }
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {

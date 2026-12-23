@@ -5,29 +5,28 @@
 This table is the sole command/argument contract for this change and its help and
 contact dependencies. Stage 1 is the syntax/default/help cutover; Stage 2 is not
 advertised or implemented by it. Other designs must reference this table rather
-than maintain a competing copy. `T`, `M`, `K`, `N` mean --team, --member, --task,
---machine. Stage 1 accepts immutable IDs, not the future readable names. O means
+than maintain a competing copy. `T` and `N` mean --team and --machine. Stage 1 accepts immutable IDs, not the future readable names. O means
 --operator is supported; otherwise authority is the verified Member seat.
 
 | Command | Team | Member | Task | Machine | Positional form | O / omission and operation inputs |
 | --- | --- | --- | --- | --- | --- | --- |
 | team create | Optional source T | — | — | — | None in Stage 1; new name reserved for Stage 2 | O; --formation and explicit --seat plan; Member source defaults to own Team |
-| team show | T | — | — | — | Team | O; own Team default; ambiguous reads return authorized per-seat results |
-| member add | T | — | — | — | ROLE@LABEL entries, repeatable | O; --add ROLE@LABEL repeatable; automatic IDs, vacant Roles only |
-| member delete | T | Required M, repeatable | — | — | Members | O; remove explicit seats, never history |
+| team show | — | — | — | — | Team | O; own Team default; ambiguous reads require an explicit Team |
+| member add | T | — | — | — | ROLE@LABEL entries, repeatable | O; automatic IDs, vacant Roles only |
+| member delete | T | — | — | — | Members | O; remove explicit seats, never history |
 | member move | T | Explicit destination entries | — | — | ROLE=MEMBER entries, repeatable | O; --move ROLE=MEMBER repeatable; same Member/session; reject unfinished Tasks |
-| team close | Required explicit T | — | — | — | Team | O; never infer target; existing closure checks |
+| team close | — | — | — | — | Team | O; never infer target; existing closure checks |
 | team abandon-input | Required explicit T | — | — | — | Team | C or O; required --delivery evidence reference, --reason, --command-id |
 | team list | — | — | — | Optional N | None | O; all active same-owner Teams across Nodes; never a Team selector disguised as a filter |
-| member show | Optional T | M, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
+| member show | Optional T | Positional, default self; coordinator is symbolic target | — | — | Member | O; no selectors returns verified own seats as a list, including zero/multiple |
 | task list | T | — | — | — | None | Own requests, allowed paths, acceptance and cancellation notices; scoped multi-seat reads |
-| member list | T | — | — | — | Team | O; authorized same-Team rows only, never a cross-Team roster |
-| task create | T | Required explicit M | — | — | Recipient Member | Exactly one acting seat; --summary carries request details; --acceptance and --touching; already available stdin is rejected on Unix without waiting |
-| task write | T | — | K | — | Task | Required --kind progress/result (no default); stdin; omitted K only for one currently held open Task |
-| task read | T | — | K | — | Task | Report bodies; omitted K only for one currently held open Task; paging |
-| task wait | T | — | Optional K, repeatable | — | Tasks | Omission waits for all readable open Tasks as the current coordinator; --timeout, --progress, --after |
-| task close | T | — | Required explicit K | — | Task | Coordinator explicitly identifies the result it accepts; --command-id |
-| task cancel | T | — | Required explicit K | — | Task | O; never infer Task; --reason and --command-id |
+| member list | — | — | — | — | Team | O; infer one verified Team, require selection when ambiguous; authorized same-Team rows only, never a cross-Team roster |
+| task create | T | — | — | — | Recipient Member | Exactly one acting seat; --summary carries request details; --acceptance and --touching; already available stdin is rejected on Unix without waiting |
+| task write | T | — | — | — | Task | Required --kind progress/result (no default); stdin; omitted Task only for one currently held open Task |
+| task read | T | — | — | — | Task | Report bodies; omitted Task only for one currently held open Task; paging |
+| task wait | T | — | — | — | Tasks | Omission waits for all readable open Tasks as the current coordinator; --timeout, --progress, --after |
+| task close | T | — | — | — | Task | Coordinator explicitly identifies the result it accepts; --command-id |
+| task cancel | T | — | — | — | Task | O; never infer Task; --reason and --command-id |
 | pane list | — | — | — | Optional N | None | O; authorized panes across own verified contexts; no --team authority pseudo-filter |
 | skills read | — | — | — | — | Optional skill role (content, not identity) | Offline guidance |
 | skills install | — | — | — | — | None | Local --agent option |
@@ -156,11 +155,9 @@ Stage 2 messages are separate content and are not fabricated Tasks.
 
 Batch membership syntax:
 
-- `member add ROLE@LABEL ROLE@LABEL` or repeated `--add ROLE@LABEL` creates Member
-  IDs and fills vacant Roles in one transaction, preserving former seat --add
-  operation semantics while using the new intent version. Equal positional/flag entry lists
-  are accepted, conflicting lists rejected; repeated entries are not silently deduped.
-- `member delete MEMBER MEMBER` or repeated --member removes those current seats
+- `member add ROLE@LABEL ROLE@LABEL` creates Member
+  IDs and fills vacant Roles in one transaction, using the existing intent version. Repeated entries are not silently deduped.
+- `member delete MEMBER MEMBER` removes those current seats
   atomically. Targets are mandatory; never default deletion to self. Open Task
   holders cannot be removed, retired Member IDs cannot be reused, and all existing
   admission/fencing rules apply. History remains readable.
@@ -205,9 +202,8 @@ conflicts. Finish in-flight legacy seating recovery with the old CLI before upgr
 
 ## Selector and authority rules
 
-The five common identity/authority options are --team, --member, --task,
---machine and --operator. Only meaningful options in the table are accepted.
---member targets a person, including self/coordinator, never selects who acts.
+Only meaningful options in the table are accepted. Positional Member and Task
+arguments target objects. They do not select who acts.
 --machine narrows authorized list rows by immutable Node ID in Stage 1, never
 selects a credential. Exact names and naming persistence wait for Stage 2.
 
@@ -238,8 +234,8 @@ context change requires a fresh read, not silent privilege expansion.
 
 For task write/read, “own Task” means currently assigned to the verified actor,
 open and not canceled, not Tasks the coordinator created. A Result does not close
-it. Omitted K resolves only if exactly one such authorized Task exists in one
-unambiguous context. Zero/multiple candidates stop with --task guidance. Task wait
+it. Omitted Task resolves only if exactly one such authorized Task exists in one
+unambiguous context. Zero/multiple candidates stop with guidance to provide a Task. Task wait
 accepts explicit Tasks or, from the current coordinator seat, all readable open
 Tasks. Task close requires an explicit Task. Task create requires an explicit recipient; explicit self
 is allowed subject to normal creation permission, but omission is never self.
@@ -248,7 +244,7 @@ team close, task cancel and team abandon-input require explicit targets even wit
 one candidate. The [Stage 2 naming contract](../archive/2026-12-17-name-teams/design.md#confirm-irreversible-team-targets-before-writing)
 requires immutable Team IDs for irreversible Team writes. Explicit positional
 targets count. Task cancel's Team may be derived under normal own-context rules,
-but its Task is mandatory. Keep acting identity separate from --member and --task.
+but its Task is mandatory. Keep acting identity separate from the positional target.
 
 ## Positional and administrative inputs
 

@@ -82,7 +82,6 @@ fn hyphen_values_keep_the_grammar_and_offer_equals() {
         "create",
         "--team",
         "fixture",
-        "--member",
         "fixture",
         "--summary",
         "fixture",
@@ -119,20 +118,11 @@ fn submitted_text_never_reaches_diagnostics_or_debug_logs() {
     ] {
         for args in [
             vec!["azami", sentinel],
-            vec![
-                "azami",
-                "team",
-                "show",
-                "--team",
-                sentinel,
-                "--unknown-fixture",
-            ],
+            vec!["azami", "team", "show", sentinel, "--unknown-fixture"],
             vec![
                 "azami", "task", "list", "--team", "fixture", "--after", sentinel,
             ],
-            vec![
-                "azami", "team", "show", "--team", sentinel, "--team", sentinel,
-            ],
+            vec!["azami", "team", "show", sentinel, "--team", sentinel],
         ] {
             let error = failure(&args);
             for lang in [Language::English, Language::Japanese] {
@@ -202,7 +192,7 @@ fn complete_reports_use_specific_help_and_localized_text() {
         error.terminal_report(Language::Japanese).to_string(),
         "invalid_arguments: 必須の引数がありません: --kind。 指定できる値: progress, result。\nretry_safe: false\nnext: azami task write --help\nnext: azami --help"
     );
-    let error = failure(&["azami", "--lang", "ja", "--json", "team", "show", "--teamm"]);
+    let error = failure(&["azami", "--lang", "ja", "--json", "task", "read", "--teamm"]);
     let report = error.report();
     assert!(report.message.contains("--team"));
     assert_eq!(report.diagnostic.unwrap().input_position, Some(6));
@@ -309,22 +299,18 @@ fn opaque_member_binding_and_uncertain_outcomes_stay_separate() {
 #[test]
 fn positions_follow_the_parser_boundary_and_never_identify_a_value_as_a_command() {
     for (args, position) in [
-        (
-            vec!["azami", "team", "show", "--team", "-", "--unrecognized"],
-            5,
-        ),
+        (vec!["azami", "team", "show", "-", "--unrecognized"], 3),
         (
             vec![
                 "azami",
                 "team",
                 "show",
-                "--team",
                 "run",
                 "--",
                 "private-fixture",
                 "extra-fixture",
             ],
-            7,
+            5,
         ),
         (
             vec![
@@ -483,7 +469,6 @@ fn corrected_typed_values_parse_without_dispatch_or_mutation() {
             "write",
             "--team",
             "fixture",
-            "--task",
             "task:fixture",
             "--kind",
             "progress",
@@ -494,7 +479,6 @@ fn corrected_typed_values_parse_without_dispatch_or_mutation() {
             "write",
             "--team",
             "fixture",
-            "--task",
             "assignment:fixture",
             "--kind",
             "result",

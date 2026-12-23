@@ -548,7 +548,7 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
                         {
                             Failure::MemberAddMixedModes
                         } else if detail.help == "azami member add --help"
-                            && detail.missing_target == Some("--add")
+                            && matches!(detail.detail.reason, DiagnosticReason::MissingArgument)
                         {
                             Failure::MemberAddMissingTarget
                         } else if let Some(flag) = detail.missing_target {
@@ -616,11 +616,11 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         "team_positional"
     };
     let team = ["run", "team", positional];
-    let task = ["task", "tasks", "task_option"];
+    let task = ["task", "tasks"];
     let member: &[&str] = match (object, verb) {
         ("member", "show") => &["positional", "member"],
-        ("member", "delete") => &["entries", "member"],
-        _ => &["member", "member_option"],
+        ("member", "delete") => &["entries"],
+        _ => &["member"],
     };
     let operator = args.try_get_one::<bool>("operator").ok().flatten() == Some(&true);
     let operator_needs_team = operator
@@ -641,7 +641,7 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         (
             "--add",
             if (object, verb) == ("member", "add") {
-                &["entries", "add"]
+                &["entries"]
             } else {
                 &[]
             },
@@ -668,7 +668,10 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
                 .flatten()
                 .any(|value| value.to_str().is_some_and(|value| value.trim().is_empty()))
         {
-            return Err(Failure::MissingTarget { flag, help: help() });
+            return Err(Failure::MissingTarget {
+                flag: if flag == "--task" { "TASK" } else { flag },
+                help: help(),
+            });
         }
         let symbolic_show = (object, verb, flag) == ("member", "show", "--member")
             && supplied
@@ -709,10 +712,10 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
 fn validate_command(mut command: Command) -> Result<Command, Failure> {
     command = match command {
         Command::Member(member_current::MemberCommand::Add(args)) => Command::Run {
-            action: args.command()?,
+            action: args.command(),
         },
         Command::Member(member_current::MemberCommand::Delete(args)) => Command::Run {
-            action: args.command()?,
+            action: args.command(),
         },
         Command::Member(member_current::MemberCommand::Move(args)) => Command::Run {
             action: args.command()?,
@@ -726,23 +729,8 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
-        Command::Task(TaskCommand::Create(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Write(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Close(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Cancel(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::Cancel(args)) => args.normalize_authority(),
         Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
-        Command::Task(TaskCommand::Reports(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Wait(args)) => {
-            if !args.tasks.is_empty()
-                && !args.task_option.is_empty()
-                && args.tasks != args.task_option
-            {
-                return Err(Failure::InvalidArguments);
-            }
-            if args.tasks.is_empty() {
-                args.tasks = std::mem::take(&mut args.task_option);
-            }
-        }
         _ => {}
     }
     if let Command::Task(TaskCommand::Create(create)) = &command {
@@ -796,7 +784,7 @@ mod tests {
             vec!["azami", "team", "list", "--operator"],
             vec!["azami", "member", "show", "coordinator"],
             vec!["azami", "member", "list", "run:a"],
-            vec!["azami", "member", "list", "--team", "run:a", "--operator"],
+            vec!["azami", "member", "list", "run:a", "--operator"],
         ] {
             assert!(
                 parse_invocation(args.into_iter().map(OsString::from).collect())
@@ -951,19 +939,20 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
         }
-        let cli =
+        assert!(
             Cli::try_parse_from(["azami", "member", "add", "builder@a", "--add", "builder@b"])
-                .unwrap();
-        assert!(validate_command(cli.command).is_err());
+                .is_err()
+        );
     }
 
     #[test]
-    fn stage_one_targets_are_explicit_and_equal_spellings_agree() {
+    fn task_targets_are_positional_and_required_for_destructive_commands() {
         for args in [
             vec!["azami", "team", "close"],
             vec!["azami", "task", "close"],
             vec!["azami", "task", "create", "--summary", "work"],
             vec!["azami", "task", "close", "task:a", "--task", "task:b"],
+            vec!["azami", "task", "close", "task:a", "--task", "task:a"],
             vec!["azami", "team", "close", "run:a", "--team", "run:b"],
         ] {
             let parsed = Cli::try_parse_from(args.clone())
@@ -972,11 +961,9 @@ mod tests {
             assert!(parsed.is_none(), "{args:?}");
         }
         for args in [
-            vec!["azami", "team", "close", "run:a", "--team", "run:a"],
-            vec!["azami", "task", "close", "task:a", "--task", "task:a"],
-            vec![
-                "azami", "task", "wait", "--task", "task:a", "--task", "task:b",
-            ],
+            vec!["azami", "team", "close", "run:a"],
+            vec!["azami", "task", "close", "task:a"],
+            vec!["azami", "task", "wait", "task:a", "task:b"],
         ] {
             assert!(validate_command(Cli::try_parse_from(args).unwrap().command).is_ok());
         }
@@ -993,11 +980,8 @@ mod tests {
             assert!(Cli::try_parse_from(args).is_err());
         }
         for (args, member_mode) in [
-            (vec!["azami", "team", "show", "--team", "run:a"], true),
-            (
-                vec!["azami", "team", "show", "--team", "run:a", "--operator"],
-                false,
-            ),
+            (vec!["azami", "team", "show", "run:a"], true),
+            (vec!["azami", "team", "show", "run:a", "--operator"], false),
         ] {
             let Command::Run { action } =
                 validate_command(Cli::try_parse_from(args).unwrap().command).unwrap()
@@ -1072,19 +1056,9 @@ mod tests {
     #[test]
     fn member_add_rejects_other_seating_operations_in_either_order() {
         for args in [
-            vec!["azami", "member", "add", "--add", "review@pane"],
-            vec![
-                "azami",
-                "member",
-                "add",
-                "--team",
-                "run:a",
-                "--add",
-                "review@pane",
-            ],
-            vec![
-                "azami", "member", "add", "--add", "one@a", "two@b", "--add", "three@c",
-            ],
+            vec!["azami", "member", "add", "review@pane"],
+            vec!["azami", "member", "add", "--team", "run:a", "review@pane"],
+            vec!["azami", "member", "add", "one@a", "two@b", "three@c"],
         ] {
             assert!(Cli::try_parse_from(args).is_ok());
         }
@@ -1094,21 +1068,21 @@ mod tests {
             vec!["--reseat", "one=two"],
             vec!["--new-role", "new@pane"],
         ] {
-            let prefix = ["azami", "member", "add", "--add", "review@pane"];
+            let prefix = ["azami", "member", "add", "review@pane"];
             assert!(Cli::try_parse_from(prefix.into_iter().chain(extra.iter().copied())).is_err());
             assert!(
                 Cli::try_parse_from(
                     ["azami", "member", "add"]
                         .into_iter()
                         .chain(extra)
-                        .chain(["--add", "review@pane"])
+                        .chain(["review@pane"])
                 )
                 .is_err()
             );
         }
         for args in [
             vec!["azami", "member", "add", "--as-member"],
-            vec!["azami", "run", "seat", "--add", "review@pane"],
+            vec!["azami", "run", "seat", "review@pane"],
             vec!["azami", "run", "seat", "--as-member", "--add"],
             vec!["azami", "member", "add", "--seat", "review@pane"],
             vec!["azami", "run", "seat", "--as-member", "review@pane"],
@@ -1118,10 +1092,9 @@ mod tests {
     }
 
     #[test]
-    fn repeated_add_groups_preserve_role_and_label_order() {
+    fn positional_add_batch_preserves_role_and_label_order() {
         let parsed = Cli::try_parse_from([
-            "azami", "member", "add", "--add", "third@c", "first@a", "--add", "fourth@d",
-            "second@b",
+            "azami", "member", "add", "third@c", "first@a", "fourth@d", "second@b",
         ])
         .unwrap();
         let Command::Run {
@@ -1268,7 +1241,6 @@ mod tests {
                 "create",
                 "--team",
                 "run-1",
-                "--member",
                 "reviewer",
                 "--summary",
                 "Review",
@@ -1280,7 +1252,6 @@ mod tests {
                 "write",
                 "--team",
                 "run-1",
-                "--task",
                 "assignment-1",
                 "--kind",
                 "result",
@@ -1293,7 +1264,7 @@ mod tests {
                 "--after",
                 "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:7",
             ],
-            &["team", "show", "--team", "run-1"],
+            &["team", "show", "run-1"],
         ];
         for args in cases {
             let argv = std::iter::once("azami").chain(args.iter().copied());
@@ -1334,7 +1305,7 @@ mod tests {
             assert_eq!(
                 commands,
                 [
-                    "azami member add --add review@review-pane",
+                    "azami member add review@review-pane",
                     "azami member add --new-role docs@docs-pane",
                 ],
             );
@@ -1399,9 +1370,7 @@ mod tests {
             Cli::try_parse_from(prefix.into_iter().chain(["--assignment", "assignment:old"]))
                 .is_err()
         );
-        assert!(
-            Cli::try_parse_from(prefix.into_iter().chain(["--task", "assignment:old"])).is_ok()
-        );
+        assert!(Cli::try_parse_from(prefix.into_iter().chain(["assignment:old"])).is_ok());
     }
 
     #[test]
@@ -1731,7 +1700,7 @@ mod noun_command_tests {
         Cli::command().debug_assert();
         for args in [
             vec!["pane", "list"],
-            vec!["team", "show", "--team", "run:fixture"],
+            vec!["team", "show", "run:fixture"],
             vec!["server", "start", "--bind-address", "0.0.0.0"],
             vec![
                 "server",
@@ -1759,7 +1728,7 @@ mod noun_command_tests {
             vec!["hooks", "uninstall"],
             vec!["task", "list", "--team", "fixture"],
             vec![
-                "task", "write", "--team", "fixture", "--task", "fixture", "--kind", "result",
+                "task", "write", "--team", "fixture", "fixture", "--kind", "result",
             ],
             vec!["hook-receipt"],
         ] {

@@ -174,7 +174,7 @@ and existing seats.
 
 Deleting the key or file leaves the saved name in place. To remove the name,
 set `display_name = ""`, restart the Worker, and confirm the seat shows only its
-Node ID in `azami team show --team TEAM`. Anyone who can read the seat can see
+Node ID in `azami team show TEAM`. Anyone who can read the seat can see
 its saved name while the Worker is offline. Keep secrets and internal machine
 names out of the setting.
 

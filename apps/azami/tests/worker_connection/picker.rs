@@ -1428,7 +1428,6 @@ pub(super) async fn exercise_disband(
             "create",
             "--team",
             team,
-            "--member",
             &member.member_id,
             "--summary",
             "Verify the release",
@@ -1548,7 +1547,6 @@ pub(super) async fn exercise_disband(
             "--json",
             "team",
             "close",
-            "--team",
             team,
             "--command-id",
             "cli-disband",
@@ -1623,7 +1621,6 @@ pub(super) async fn exercise_disband(
             "--json",
             "team",
             "close",
-            "--team",
             team,
             "--command-id",
             "cli-disband",
@@ -1927,7 +1924,6 @@ pub(super) async fn exercise_legacy_language(
         "--operator",
         "--team",
         &team.run_id,
-        "--add",
         "verify@verify desk",
     ]);
     let added = tokio::process::Command::from(command)

@@ -900,7 +900,6 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                 "create",
                 "--team",
                 TEAM,
-                "--member",
                 "reviewer",
                 "--summary",
                 SUMMARY,
@@ -964,9 +963,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .step(
                 reviewer,
                 "REPORT",
-                &[
-                    "task", "write", "--team", TEAM, "--task", TASK, "--kind", "result",
-                ],
+                &["task", "write", "--team", TEAM, TASK, "--kind", "result"],
                 Some("The sum is 4."),
             )
             .await;

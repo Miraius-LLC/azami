@@ -117,12 +117,12 @@ publishes Linux and macOS archives.
    [Create a Team from Picker](#create-a-team-from-picker) from that
    coordinator window. Assign the Windows pane to a Member Role and keep
    the Team ID shown by Picker.
-5. From the coordinator seat, run `azami team show --team TEAM_ID` and find
+5. From the coordinator seat, run `azami team show TEAM_ID` and find
    the Member ID for the Windows pane's Role. Create a Task for that Member
    and keep the returned `result.task_id`.
 
    ```sh
-   azami --json task create --team TEAM_ID --member MEMBER_ID \
+   azami --json task create --team TEAM_ID MEMBER_ID \
      --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.' \
      --command-id windows-first-task
    ```
@@ -579,7 +579,7 @@ has a new Delivery ID linked to the original Task Delivery. The Worker retries
 automatically through the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
-Use `azami team show --team <team> --json` or the corresponding
+Use `azami team show <team> --json` or the corresponding
 `azami task list --team <team> --all --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.

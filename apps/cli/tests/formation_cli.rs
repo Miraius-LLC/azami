@@ -216,7 +216,7 @@ fn abandon_input_requires_its_own_reasoned_intent() {
 
 #[test]
 fn uncertain_input_abandonment_suggests_read_only_status() {
-    let status = "azami team show --team='run-1'";
+    let status = "azami team show 'run-1'";
     let failure = Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
         subcommand: "abandon-input",
@@ -277,7 +277,7 @@ fn parses_a_single_run_seating_intent_without_raw_observation_arguments() {
 
 #[test]
 fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
-    let status = "azami team show --team='run-1'";
+    let status = "azami team show 'run-1'";
     for command in ["assign", "report", "close"] {
         for (error, exit_code) in [
             (ClientError::OutcomeUnknown, 9),
@@ -304,8 +304,8 @@ fn uncertain_member_writes_offer_read_only_status_for_the_same_member() {
 
 #[test]
 fn uncertain_team_close_guides_the_operator_to_team_show() {
-    let command = "azami team close --team='run-1' --command-id='end-1'";
-    let status = "azami team show --team='run-1'";
+    let command = "azami team close 'run-1' --command-id='end-1'";
+    let status = "azami team show 'run-1'";
     let failure = Failure::RunEnd {
         unconfirmed_correction_roles: Vec::new(),
         command_id: "end-1".into(),
@@ -335,7 +335,7 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
 
 #[test]
 fn safe_run_end_retries_preserve_the_original_command_id() {
-    let command = "azami team close --team='run-1' --command-id='end-1'";
+    let command = "azami team close 'run-1' --command-id='end-1'";
     for (error, exit_code) in [
         (ClientError::DeadlineExceeded, 7),
         (ClientError::Unavailable, 8),
@@ -344,7 +344,7 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
             unconfirmed_correction_roles: Vec::new(),
             command_id: "end-1".into(),
             error: Box::new(error),
-            inspect_command: "azami team show --team='run-1'".into(),
+            inspect_command: "azami team show 'run-1'".into(),
             retry_command: command.into(),
         };
         let report = failure.report();

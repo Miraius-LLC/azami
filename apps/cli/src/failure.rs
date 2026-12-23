@@ -228,6 +228,10 @@ pub enum Failure {
     ReadSeatAmbiguous {
         candidates: String,
     },
+    PositionalTeamAmbiguous {
+        candidates: String,
+        help: &'static str,
+    },
     TaskFullIdRequired {
         next: String,
     },
@@ -669,10 +673,7 @@ impl Failure {
 
     /// Preserve the selected Member in inspection and exact-retry guidance.
     pub fn for_member(mut self, actor: &crate::MemberArgs) -> Self {
-        let inspect = format!(
-            "azami team show --team={}",
-            crate::quote_shell_word(&actor.run)
-        );
+        let inspect = format!("azami team show {}", crate::quote_shell_word(&actor.run));
         match &mut self {
             Self::RunWrite {
                 error: ClientError::OutcomeUnknown,
@@ -1176,6 +1177,10 @@ impl Failure {
             )),
             Self::ReadSeatAmbiguous { candidates } => Some((
                 "cli-error-member-selection-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::PositionalTeamAmbiguous { candidates, .. } => Some((
+                "cli-error-positional-team-selection-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
             )),
             Self::TeamNameAmbiguous { candidates } => Some((

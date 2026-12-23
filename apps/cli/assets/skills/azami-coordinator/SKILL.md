@@ -21,7 +21,7 @@ Never use `/clear` in seated Codex panes. Herdr may report the old thread until 
 Read `azami team show` and `azami task list`. Use immutable Team IDs for rename and close. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
-azami --json task create --team '[TEAM ID]' --member '[ROLE OR MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
+azami --json task create --team '[TEAM ID]' '[ROLE OR MEMBER ID]' --summary 'Review without edits.' --acceptance 'Cite defects and evidence, or report none.'
 ```
 
 Keep `result.task_id` and `result.command_id`. Put work in `--summary` and
@@ -41,7 +41,7 @@ Inspect uncertain Message writes with original IDs: `azami message write --team 
 - `azami message read` shows the latest received Message. Rereading a `--history` page repeats it.
   Full IDs: add `--json` to the notice command or use `azami message read --history --team '[TEAM ID]' --json`.
   Record work in Task Results.
-- Same-Team reply: `azami message write member --member-id '[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
+- Same-Team reply: `azami message write member id='[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Reply to another coordinator under your Operator: `azami message write '[SOURCE TEAM ID]' --team '[YOUR TEAM ID]'` (JSON `source_team_id`).
 - Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text. Add a reply destination if needed.
 
