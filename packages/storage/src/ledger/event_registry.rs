@@ -1014,6 +1014,8 @@ mod tests {
         let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let reader = storage.register_ledger_reader().await.unwrap();
+        let expired = storage.register_ledger_reader().await.unwrap();
+        expire_fixture_reader(&expired).await;
         let mut tx = storage.begin_ledger_write().await.unwrap();
         let LedgerConnection::Sqlite(connection) = tx.connection() else {
             unreachable!();
