@@ -971,7 +971,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
 #[cfg(unix)]
 #[tokio::test]
 async fn accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
-    verify_accepted_hook_receipt_recovery(None).await;
+    Box::pin(verify_accepted_hook_receipt_recovery(None)).await;
 }
 
 #[cfg(unix)]
@@ -980,7 +980,7 @@ async fn accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
 async fn postgres_accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url();
-    verify_accepted_hook_receipt_recovery(Some(url)).await;
+    Box::pin(verify_accepted_hook_receipt_recovery(Some(url))).await;
 }
 
 #[cfg(unix)]

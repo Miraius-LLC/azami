@@ -2821,7 +2821,7 @@ id = 'lead'
             // Use a different Storage to keep the fixture's writer cache out of the read path.
             let storage = Arc::new(Storage::connect(&url).await.unwrap());
             let lifecycle = RunLifecycle::new(Arc::clone(&storage));
-            let ((), raw_reads) = count_run_event_reads(async {
+            let ((), raw_reads) = count_run_event_reads(Box::pin(async {
                 if prepare_first {
                     let (placement, prep) = count_cold_snapshot_replays(
                         storage.read_member_placement_snapshot(&run, &member),
@@ -2882,7 +2882,7 @@ id = 'lead'
                 assert!(!seating.seating_plan_revision.is_empty());
                 assert_eq!(seating.seats[0].role_id, role.0);
                 assert_eq!(view_replay, (0, 0));
-            })
+            }))
             .await;
             assert_eq!(raw_reads, (0, 0));
         }
