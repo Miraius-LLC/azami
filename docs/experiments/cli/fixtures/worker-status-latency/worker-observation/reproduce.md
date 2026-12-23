@@ -23,6 +23,10 @@ with a temporary Ledger, local Server and fixture adapter. Both
 status binaries inspect that same Worker. The test stops the
 LaunchAgent and removes its fixture credential.
 
+The recorded binaries preceded the CLI rename and both used
+`worker status`. The current fixture uses that spelling for the
+pinned control and `node show` for the current candidate.
+
 ```sh
 run-heavy-check -- env AZAMI_STATUS_TRIAL_BASELINE="$BASELINE" \
   AZAMI_STATUS_TRIAL_CANDIDATE="$CANDIDATE" \

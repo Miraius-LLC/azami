@@ -109,7 +109,7 @@ async fn paired_worker_status_on_an_isolated_launch_agent() {
     start(&paths, &manager).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let (pid, expected) = loop {
-        let (result, _) = sample(&candidate, &home).await;
+        let (result, _) = sample(&candidate, &home, ["node", "show"]).await;
         if result["managed"]["delivery_ready"] == true
             && result["provider_availability"] == "available"
         {
@@ -139,8 +139,12 @@ async fn paired_worker_status_on_an_isolated_launch_agent() {
             ["b", "a2", "a1"]
         };
         for (index, arm) in order.into_iter().enumerate() {
-            let binary = if arm == "b" { &candidate } else { &baseline };
-            let (result, duration) = sample(binary, &home).await;
+            let (binary, command) = if arm == "b" {
+                (&candidate, ["node", "show"])
+            } else {
+                (&baseline, ["worker", "status"])
+            };
+            let (result, duration) = sample(binary, &home, command).await;
             assert_eq!(result["pid"], pid);
             assert_eq!(comparable(result), expected);
             println!(
@@ -201,10 +205,11 @@ fn trial_binary(variable: &str) -> PathBuf {
     path
 }
 
-async fn sample(binary: &Path, home: &Path) -> (Value, Duration) {
+async fn sample(binary: &Path, home: &Path, command: [&str; 2]) -> (Value, Duration) {
     let now = Instant::now();
     let output = tokio::process::Command::new(binary)
-        .args(["--lang", "en", "worker", "status", "--json"])
+        .args(["--lang", "en", "--json"])
+        .args(command)
         .env_clear()
         .env("HOME", home)
         .env("PATH", MINIMAL_PATH)

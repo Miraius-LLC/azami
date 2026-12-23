@@ -83,7 +83,7 @@ SHALL identify the necessary existing operation or configuration source.
 
 ### Requirement: Limit Worker status to explicitly enabled terminal adapters
 
-Worker status SHALL report endpoint availability only for an adapter
+`node show` SHALL report endpoint availability only for an adapter
 explicitly enabled in the managed Worker's local configuration. An
 availability check SHALL establish whether the endpoint responds without
 subscribing or verifying windows or conversations.

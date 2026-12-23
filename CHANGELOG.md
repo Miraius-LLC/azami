@@ -39,7 +39,7 @@
 - **Verify native delivery before reporting it.** Codex checks available receipt history before retrying an uncertain delivery. Pending failure notices are withdrawn when their original Message is delivered.
 - **Reduce wait and network overhead.** Waiting Message scans skip an unnecessary Team start lookup, and RPC sockets send small writes without waiting for TCP batching. The Picker and terminal notice writes retry interrupted system calls.
 - **Keep terminal integration in the plugin.** The Herdr plugin owns picker presentation and plugin setup. Azami retains seat authorization and Delivery decisions. See [ADR 0018](docs/adr/0018-keep-azami-independent-of-host-plugins.md).
-- **Show Worker status faster.** Status reuses the running Worker's build and latest observation of an enabled terminal adapter. A stopped Worker uses a short endpoint check.
+- **Show Node status faster.** `node show` reuses the running Worker's build and latest observation of an enabled terminal adapter. A stopped Worker uses a short endpoint check.
 
 ### Verification
 
