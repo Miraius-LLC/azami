@@ -89,6 +89,7 @@ Azami SHALL automatically retry recoverable non-submission for an open Task usin
 - **AND** a later candidate blocked by an earlier eligible Task SHALL remain pending for reevaluation on the same subscription
 - **AND** a current observation that positively replaces an earlier destination SHALL allow the next eligible Task to proceed, while a missing observation SHALL preserve the earlier place
 - **AND** a matching Task creation retry SHALL retain its place from fence commit until the Worker subscription yields its offer
+- **AND** if the retry ends after committing the fence or with an uncertain commit, before handing off the offer, the Server SHALL retire that Worker generation before releasing the pending offer so the next generation can resume in order
 
 #### Scenario: Capacity recovery has no scheduled time yet
 

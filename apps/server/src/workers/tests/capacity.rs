@@ -761,7 +761,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
         ReconnectOrder::CanceledReplay => {
             let run = RunId("team-z".into());
             let committed = Arc::new(tokio::sync::Notify::new());
-            *transport.connections.task_publication_pause.lock().unwrap() =
+            *transport.connections.recovery_commit_pause.lock().unwrap() =
                 Some((Arc::clone(&committed), Arc::new(tokio::sync::Notify::new())));
             let mut replay = Box::pin(crate::run_commands::create_task_with_authority(
                 &transport.lifecycle,

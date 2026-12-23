@@ -64,7 +64,7 @@ pub struct WorkerConnections {
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
     #[cfg(test)]
-    pub(super) task_publication_pause:
+    pub(super) recovery_commit_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
     recovery_unavailable: Mutex<HashSet<DeliveryId>>,
@@ -115,8 +115,17 @@ pub(crate) struct TaskOfferReservation {
     pub(crate) generation: String,
     destination: SeatBinding,
     revision: BindingRevision,
-    permit: mpsc::OwnedPermit<Delivery>,
+    // Retire an interrupted publication before returning its queue permit.
     publication: Option<TaskPublication>,
+    permit: mpsc::OwnedPermit<Delivery>,
+}
+
+impl TaskOfferReservation {
+    pub(crate) fn retain_generation_on_drop(&mut self) {
+        if let Some(publication) = &mut self.publication {
+            publication.retire_if_unpublished = false;
+        }
+    }
 }
 
 /// Keeps the delivery in the subscription's ordering state until it is queued
@@ -127,14 +136,22 @@ struct TaskPublication {
     generation: String,
     delivery: Option<DeliveryId>,
     binding: Arc<SeatBinding>,
+    retire_if_unpublished: bool,
 }
 
 // A canceled attempt may still be unwinding after a new attempt claimed the slot.
 impl Drop for TaskPublication {
     fn drop(&mut self) {
-        if let Some(delivery) = &self.delivery
-            && let Some(connections) = self.connections.upgrade()
-            && let Ok(connection) = current(&mut connections.nodes(), &self.node, &self.generation)
+        let Some((delivery, connections)) = self.delivery.as_ref().zip(self.connections.upgrade())
+        else {
+            return;
+        };
+        if self.retire_if_unpublished {
+            // A committed fence can only be recovered by another generation.
+            connections.request_disconnect(&self.node, &self.generation);
+            return;
+        }
+        if let Ok(connection) = current(&mut connections.nodes(), &self.node, &self.generation)
             && connection
                 .queued_task_windows
                 .get(delivery)
@@ -371,7 +388,7 @@ impl WorkerConnections {
             report_wait_slots: tokio::sync::Semaphore::new(64),
             recovery_checks: Mutex::default(),
             #[cfg(test)]
-            task_publication_pause: Mutex::default(),
+            recovery_commit_pause: Mutex::default(),
             recovery_schedule: Mutex::default(),
             recovery_unavailable: Mutex::default(),
             owned_delivery_events_active: AtomicBool::new(false),
@@ -994,8 +1011,8 @@ impl WorkerConnections {
     }
 
     #[cfg(test)]
-    pub(crate) async fn pause_before_task_publication(&self) {
-        let pause = self.task_publication_pause.lock().unwrap().take();
+    pub(crate) async fn pause_after_recovery_commit(&self) {
+        let pause = self.recovery_commit_pause.lock().unwrap().take();
         if let Some((committed, resume)) = pause {
             committed.notify_one();
             resume.notified().await;
@@ -1039,10 +1056,12 @@ impl WorkerConnections {
         previous: Option<&str>,
     ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
         let mut reservation = self.reserve_task_offer(destination, previous)?;
-        reservation.publication = Some(
-            self.track_task_publication(delivery, destination, &reservation.generation)
-                .ok_or(DeliveryDeferralReason::WorkerUnavailable)?,
-        );
+        let mut publication = self
+            .track_task_publication(delivery, destination, &reservation.generation)
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        // The request may disappear while the writer is committing the fence.
+        publication.retire_if_unpublished = true;
+        reservation.publication = Some(publication);
         Ok(reservation)
     }
 
@@ -1064,6 +1083,7 @@ impl WorkerConnections {
             generation: generation.to_owned(),
             delivery: Some(delivery.clone()),
             binding,
+            retire_if_unpublished: false,
         })
     }
 
@@ -1299,6 +1319,9 @@ impl WorkerConnections {
             .await
         {
             Ok((_, recipient)) => {
+                if let Some(publication) = &mut publication {
+                    publication.retire_if_unpublished = false;
+                }
                 if let Some(recipient) = recipient {
                     wake(recipient);
                 }

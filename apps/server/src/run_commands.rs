@@ -1045,7 +1045,14 @@ pub(super) async fn create_task_with_authority(
         Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
             (*projection, None, true, None)
         }
-        Err(error) => return Err(command_error(error)),
+        Err(error) => {
+            if !matches!(&error, RunCommandError::Ledger(LedgerError::CommitUnknown))
+                && let Some((reserved, _)) = &mut reservation
+            {
+                reserved.retain_generation_on_drop();
+            }
+            return Err(command_error(error));
+        }
     };
     let id = projection
         .delivery_binding(&delivery)
@@ -1060,14 +1067,21 @@ pub(super) async fn create_task_with_authority(
         );
     }
     let offer_uncertain = commit_unknown || reoffer_error == Some(LedgerError::CommitUnknown);
-    // A retry may reserve queue space before the Ledger checks its place in order.
-    // Use that slot only after recording the fence or when COMMIT is uncertain.
-    let dispatch = if let Some((reserved, destination)) = reservation
-        && projection.delivery_is_pending(&delivery)
-        && (offer_uncertain
-            || (reoffer_error.is_none()
-                && projection.fenced_delivery_generation(&delivery) == Some(&reserved.generation)))
-    {
+    // A retry can reserve queue space without changing its current fence.
+    let reservation = reservation.and_then(|(mut reserved, destination)| {
+        let publish = projection.delivery_is_pending(&delivery)
+            && (offer_uncertain
+                || (reoffer_error.is_none()
+                    && projection.fenced_delivery_generation(&delivery)
+                        == Some(&reserved.generation)));
+        if publish {
+            Some((reserved, destination))
+        } else {
+            reserved.retain_generation_on_drop();
+            None
+        }
+    });
+    let dispatch = if let Some((reserved, destination)) = reservation {
         // Bind and BeginDeliveryInput check this Delivery's persisted reservation
         // before input, including when COMMIT could not be acknowledged here.
         let member = &projection
@@ -1087,7 +1101,7 @@ pub(super) async fn create_task_with_authority(
             .name()
             .map_or_else(String::new, |name| name.as_str().to_owned());
         #[cfg(test)]
-        workers.pause_before_task_publication().await;
+        workers.pause_after_recovery_commit().await;
         offer.short_reference = lifecycle
             .task_delivery_reference(&run, &TaskId(id.clone()), member, &destination)
             .await
