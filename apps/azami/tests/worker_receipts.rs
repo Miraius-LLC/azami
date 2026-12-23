@@ -1,3 +1,7 @@
+#[cfg(all(unix, feature = "bundled-herdr"))]
+#[path = "support/herdr_registration.rs"]
+mod herdr_registration;
+
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
 
@@ -33,6 +37,13 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
 
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let listener = Listener::bind(&runtime.path().join("azami-hooks/receipt.sock")).unwrap();
+    let config = runtime.path().join("config");
+    #[cfg(feature = "bundled-herdr")]
+    {
+        azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+            .unwrap();
+        herdr_registration::register(&config);
+    }
     let session = "10000000-0000-4000-8000-000000000000";
     let input = serde_json::json!({
         "hook_event_name": "SessionStart", "source": "startup", "session_id": session
@@ -40,16 +51,26 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
     .to_string();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     tokio::time::timeout_at(deadline, async {
-        for expected in [Some("fixture-pane"), None] {
+        for (has_terminal, target) in [
+            (false, Some("stale-pane")),
+            (true, Some("fixture-pane")),
+            (true, None),
+        ] {
+            if has_terminal {
+                listener
+                    .publish_provider_socket(&runtime.path().join("terminal.sock"))
+                    .unwrap();
+            }
             let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
             command
                 .arg("hook-receipt")
                 .env_clear()
                 .env("HOME", runtime.path())
+                .env("XDG_CONFIG_HOME", &config)
                 .env("XDG_RUNTIME_DIR", runtime.path())
                 .stdin(std::process::Stdio::piped())
                 .kill_on_drop(true);
-            if let Some(target) = expected {
+            if let Some(target) = target {
                 command.env("HERDR_PANE_ID", target);
             }
             let mut hook = command.spawn().unwrap();
@@ -65,8 +86,8 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
             };
             assert_eq!(
                 report.session_start_hint(&peer),
-                expected
-                    .filter(|_| cfg!(feature = "bundled-herdr"))
+                target
+                    .filter(|_| has_terminal && cfg!(feature = "bundled-herdr"))
                     .map(|target| (target, session))
             );
             acknowledge_use(&mut peer).await;
@@ -276,6 +297,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     }
 
     let pane = |target: &str, role: &str| PaneObservation {
+        kind: azami_plugin::worker::TargetKind::Adapter,
         workspace_id: None,
         target: TargetId(target.into()),
         window_id: Some(format!("{role}-window")),
@@ -311,6 +333,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     let mut subscription = worker.subscribe_deliveries().await.unwrap();
     let independent_id = "a3".repeat(16);
     let independent = ObservedPane {
+        target_kind: azami_client::ObservedTargetKind::IndependentLaunch.into(),
         pane_id: format!(
             "{}{independent_id}",
             azami_client::NATIVE_LAUNCH_TARGET_PREFIX
@@ -354,6 +377,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     };
     assert!(panes.is_empty(), "Herdr has not connected yet");
     let native_pane = ObservedPane {
+        target_kind: azami_client::ObservedTargetKind::NativeTerminal.into(),
         pane_id: "tty:mixed-fixture".into(),
         window_id: Some("tty:mixed-fixture".into()),
         session: ObservedSession {
@@ -624,7 +648,7 @@ tool=$!
 (
     while IFS= read -r operation <&3; do
         case "$operation" in
-            targets) set -- target list ;;
+            targets) set -- pane list ;;
             create)
                 IFS= read -r target < target
                 set -- team create relay-fixture --formation formation.toml --seat "lead=leader@$target"
@@ -2289,6 +2313,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
             azami_plugin::ObservationSubscription {
                 initial: azami_plugin::ObservationSnapshot {
                     panes: vec![azami_plugin::PaneObservation {
+                        kind: azami_plugin::worker::TargetKind::Adapter,
                         target: azami_plugin::TargetId("pane".into()),
                         label: None,
                         window_id: None,
@@ -2296,7 +2321,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                         session: Some(azami_plugin::SessionObservation {
                             window_rebind_verified: false,
                             id: azami_plugin::SessionId(SESSION.into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                         }),
                     }],

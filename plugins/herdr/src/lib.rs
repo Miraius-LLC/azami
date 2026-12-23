@@ -27,7 +27,7 @@ pub fn hook_target() -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin, SkillBundle};
+use azami_plugin::{HookRegistry, Plugin, SkillBundle};
 
 const SKILLS: [SkillBundle; 1] = [SkillBundle {
     name: "azami-herdr",
@@ -51,16 +51,50 @@ impl Plugin for HerdrPlugin {
         &self,
         selection: azami_plugin::setup::Selection,
     ) -> azami_plugin::HostFuture<'_, Option<azami_plugin::setup::Offer>> {
-        Box::pin(setup::discover(selection))
+        Box::pin(std::future::ready(setup::discover(selection)))
     }
 
-    fn register(&self, hooks: &mut dyn HookRegistry) {
-        hooks.on_server_started(
-            DEFAULT_PRIORITY,
-            Box::new(|event| {
-                tracing::info!(listen = %event.listen, "Herdr integration started");
+    #[cfg(windows)]
+    fn setup(
+        &self,
+        selection: azami_plugin::setup::Selection,
+    ) -> azami_plugin::HostFuture<'_, Option<azami_plugin::setup::Offer>> {
+        use azami_plugin::setup::{Offer, Selection};
+
+        // Windows installs only the Worker integration. The Herdr popup
+        // manifest is packaged for Unix.
+        Box::pin(std::future::ready(
+            matches!(selection, Selection::Explicit).then(|| Offer {
+                label: "Herdr",
+                guide: concat!(
+                    env!("CARGO_PKG_REPOSITORY"),
+                    "/blob/develop/plugins/herdr/skills/azami-herdr/SKILL.md"
+                ),
+                selected: true,
+                registration: Box::new(WindowsRegistration),
             }),
-        );
+        ))
+    }
+
+    fn register(&self, _: &mut dyn HookRegistry) {}
+}
+
+#[cfg(windows)]
+struct WindowsRegistration;
+
+#[cfg(windows)]
+impl azami_plugin::setup::Registration for WindowsRegistration {
+    fn apply(
+        &self,
+        _: azami_plugin::setup::Action,
+        _: bool,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<azami_plugin::setup::Applied, azami_plugin::setup::Failure>,
+    > {
+        Box::pin(std::future::ready(Ok(
+            azami_plugin::setup::Applied::Managed,
+        )))
     }
 }
 

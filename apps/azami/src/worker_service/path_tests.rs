@@ -462,6 +462,12 @@ async fn install_recovers_missing_definition_with_saved_adapter() {
             None
         };
         set_adapter(&mut previous, endpoint, "plugin").unwrap();
+        if had_socket && cfg!(feature = "bundled-herdr") {
+            let registration = azami_config::user_config_path(None, Some(&paths.home)).unwrap();
+            azami_config::save_worker_adapter(&registration, "herdr", true, None).unwrap();
+            #[cfg(feature = "bundled-herdr")]
+            herdr_registration::register(&paths.home.join(".config"));
+        }
         {
             let _lock = lock(&paths).unwrap();
             prepare_files(&paths, &previous).unwrap();

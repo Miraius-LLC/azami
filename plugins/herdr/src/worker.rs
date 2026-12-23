@@ -231,10 +231,9 @@ fn no_input(reason: NonSubmissionReason) -> SubmissionOutcome {
     SubmissionOutcome::DefinitiveNonSubmission(reason)
 }
 
-/// Resolve the inherited Herdr hint only when the plugin can verify the caller's pane.
+/// Verify the caller's inherited pane hint at the active Worker's endpoint.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub async fn current_unix_pane() -> Option<(std::path::PathBuf, TargetId)> {
-    let socket = std::path::PathBuf::from(std::env::var_os("HERDR_SOCKET_PATH")?);
+pub async fn current_unix_pane(socket: PathBuf) -> Option<(PathBuf, TargetId)> {
     let pane = TargetId(
         std::env::var("HERDR_PANE_ID")
             .ok()
@@ -369,9 +368,11 @@ impl WorkerHost for HerdrWorkerHost {
             if sessions.as_slice() != std::slice::from_ref(identity) {
                 return Err(HostUnavailable);
             }
-            Ok(processes
-                .iter()
-                .any(|agent| agent.pid != 0 && agent.name == identity.agent_label))
+            Ok(processes.iter().any(|agent| {
+                agent.pid != 0
+                    && crate::observation::runtime_id(&agent.name)
+                        == Some(identity.agent_label.as_str())
+            }))
         })
     }
 

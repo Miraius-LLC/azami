@@ -1,12 +1,34 @@
 # Tasks
 
 Use the [design](design.md) for the end state and the acceptance
-details. Give each numbered item one owner and one branch. Preserve
-the existing entry points while their replacement is incomplete.
+details. Give each numbered item one owner and one branch. Replace
+each public contract and its callers together.
 Paths indicate the expected ownership of shared edits. Tests listed
 below are implementation acceptance checks.
 
-## Integration order
+## Remaining implementation order
+
+The implementation baseline for this order is `origin/develop` at
+`4b9384db6`. Refresh it before implementation. Keep the landed owned
+Codex restart and rebind behavior in each slice. The checkpoints below
+supersede the original integration sequence for unfinished work.
+
+| Order | Change to land together | Checks before the next slice |
+| --- | --- | --- |
+| 1. Isolate the hook entry | Move the optional host hint lookup behind executable composition. Keep the session-only path and existing deadline. Scope this to the hook and optional dependency. | Build with and without the bundled adapter. Exercise both hook paths and verify that an absent hint still reaches the Worker. |
+| 2. Apply plugin activation at assembly | Wire the approved install/uninstall surface from the CLI cleanup branch into the single registration decision. Gate Unix and Windows I/O before reading host context or selecting an endpoint. Install and uninstall use the existing managed service lifecycle, including the planned-stop path landed at `b7e2d258f`. Update the Worker status response and the direct CLI consumers in the same slice. | With a bundled adapter, a reachable fixture and old settings, verify no host I/O when uninstalled. Exercise install, override selection, uninstall while subscribed, and restart on Unix and Windows. Confirm the current Worker's report and a working native path. |
+| 3. Move Agent checks and prove attempt scoping | Move each remaining Claude or Codex verifier with its caller from the adapter into the Worker. Use raw host evidence and keep verification budgets. Add the late-Receipt cases against the original persisted Bind and admission before changing the target representation. | Run owned and attached launch, hook and reconnect cases. A matching Receipt after target withdrawal settles the original attempt once. Mismatched evidence is rejected on SQLite and PostgreSQL. If a fixture needs the new representation, land it with slice 5. |
+| 4. Finish Picker ownership | Move the remaining controller, terminal settings and private manifest entry as one slice. Keep the scoped methods with authorization, write and Command ID lookup in core. Consume the approved `agent create` and `pane list` changes from the CLI cleanup branch and update their callers, manifests and guidance together. | Run real PTY Picker launch, review, write and outcome lookup. Check that core help excludes the private Picker entry and completion, and native launch with the adapter inactive. |
+| 5. Cut over the typed target contract | Update Worker publication, protocol and generated bindings, Server gates, Ledger, CLI JSON, diagnostics and skills together. Use the verified kind instead of ID syntax. Keep late Receipt authority from slice 3. Delete stock Codex classifier branches with the retired route after automatic Delivery qualification. Remove superseded contracts and readers in the same slice as each replacement. | On fresh SQLite and PostgreSQL, prove native and host-backed targeting, collision and withdrawal, reconnect, and matching and invalid late Receipts. Run bundled and plugin-free CLI/Worker checks with matching builds. |
+| 6. Qualify the release boundary | Turn on the existing workspace vocabulary and build gates after the last slice has cleared the remaining references. Use the existing release procedure with the Server and all Nodes stopped for replacement. | Run the macOS and Windows workspace checks on the exact candidate and both backend suites. Exercise the standalone workflow and the separately enabled plugin workflow. |
+
+Keep tests that exercise a replaced entry with its replacement and
+change the fixtures in the same commit. The CLI cleanup owners land
+the approved command names. This work consumes those changes and
+updates the adapter callers. Each merged slice builds and passes its
+applicable checks with matching components.
+
+## Original integration order
 
 The independent baseline is `origin/develop` at `7969851f`. The owned
 route baseline is `1fe0c4cd` on the automatic Delivery change, plus its
@@ -130,6 +152,16 @@ without waiting for A2 or changing what existing installations do.
     observation files. Keep the picker and setup service interfaces
     from 4.1 and 4.3 out of the native Worker contract.
 
+- [ ] **2.5 Remove Agent verification from the adapter call path.**
+  Move remaining Claude and Codex verification to the Worker where
+  the evidence is consumed. Replace adapter-initiated verifier calls
+  with raw pane, peer and foreground observations. Keep host operations
+  in the adapter and preserve the observation's incarnation and deadline.
+  - **Verify** Use the existing owned and attached fixtures to check the
+    same native approval, refusal, hook and Receipt behavior. Cover
+    a stale or mismatched reported process or session. Feed Picker
+    eligibility from the Worker view.
+
 ## 3. Qualify the independent CLI workflow
 
 - [x] **3.1 Compose independent observations in the Worker.** Assign
@@ -166,7 +198,7 @@ without waiting for A2 or changing what existing installations do.
     3.4 consume this evidence.
 
 - [ ] **3.3 Resolve self-targets and reuse enrolled Team creation.**
-  Implement verified `target list` with the self marker and scoped
+  Implement verified inventory with the self marker and scoped
   vacant targets. Connect enrolled first Team creation to the same
   caller and current target revisions. Check the verified CLI-owned
   coordinator at the existing write boundary. Exercise the path in
@@ -207,11 +239,15 @@ without waiting for A2 or changing what existing installations do.
 
 ## 4. Move bundled integration behavior behind public contracts
 
-- [x] **4.1 Move picker presentation while preserving command authority.**
+- [ ] **4.1 Finish moving picker presentation while preserving command authority.**
   Move popup rendering, interaction and terminal context into
   `plugins/herdr`. Supply only the reviewed inventory, preview,
   apply and Command ID lookup operations through a scoped host handle.
-  Keep the bundled picker opening with the existing manifest.
+  The renderer and event loop have moved. Finish the controller,
+  shortcuts, configuration and popup strings. Route the existing
+  manifest invocation through the enabled plugin and remove the
+  host-specific clap entry. Keep managed Claude on the existing
+  core launch entry.
   - **Files** `apps/azami/src/herdr_picker.rs`,
     `apps/azami/src/herdr_picker/`, `apps/cli/src/formation_picker/`,
     `packages/plugin/src/lib.rs`, `plugins/herdr/src/lib.rs`,
@@ -234,8 +270,8 @@ without waiting for A2 or changing what existing installations do.
   Move endpoint resolution and probing to the adapter contract.
   Reuse the existing Worker restart and status flow to replace the
   approved definition and manifest, then verify the running child's
-  effective configuration. Continue to support the existing
-  installation and invocation overrides.
+  effective configuration. Keep invocation overrides scoped to the
+  launch and document the plugin-owned settings for the release.
   - **Files** `apps/azami/src/worker_service.rs`,
     `apps/azami/src/worker_service/systemd.rs`,
     `apps/azami/src/worker_service/tests.rs`,
@@ -262,9 +298,9 @@ without waiting for A2 or changing what existing installations do.
     `locales/en.ftl`, `locales/ja.ftl`.
   - **Needs** 1.1, 1.2, 4.1 and 4.2. Reuse the existing setup recovery
     guidance until 4.4 supplies the focused command family.
-  - **Verify** New installed Herdr preselected, absent Herdr with no
+  - **Verify** Explicit selection of a new Herdr installation, absent Herdr with no
     optional stage, deselection, explicit disablement preserved,
-    and `--yes` matching each initial selection. Cover partial
+    and general `--yes` preserving activation. Cover partial
     registration or skill effects and retry, conflicts and removed
     owned files. On disable or removal with a locally edited skill in
     one agent and an unchanged copy in another, verify that setup
@@ -274,16 +310,18 @@ without waiting for A2 or changing what existing installations do.
     share public registration. 4.4 consumes the same operation
     implementation. Align CLI diagnostic edits with 5.1.
 
-- [ ] **4.4 Implement `azami plugin install <id>` and `azami plugin uninstall <id>`.**
-  Use the command family recorded in [ADR 0006](../../../docs/adr/0006-plugins.md#loading-and-activation)
-  and the same apply path as initial setup.
+- [ ] **4.4 Use the approved top-level plugin command family.**
+  Use `plugin install` (`add`, `update`) and `plugin uninstall`
+  (`remove`) and the same installation path as explicit setup.
+  Stop active host I/O at deactivation through the existing Worker
+  stop and restart path.
   - **Files** `apps/cli/src/lib.rs`, `apps/azami/src/main.rs`,
     `apps/azami/src/setup.rs`, `apps/azami/tests/setup.rs`,
     `locales/en.ftl`, `locales/ja.ftl`.
   - **Needs** 4.3.
   - **Verify** Named operation affects only the selected integration
-    and skill. General setup preserves external disablement.
-    Explicit installation reuses the managed registration; uninstall and retry
+    and skill. General setup after uninstall leaves it inactive.
+    Explicit install reuses a matching registration; uninstall and retry
     preserve edits and unrelated core components. Repeat the mixed
     edited/unchanged agent case from 4.3 and verify that the command
     identifies any unchanged copy still present after the conflict.
@@ -294,12 +332,20 @@ without waiting for A2 or changing what existing installations do.
 
 ## 5. Cut over public surfaces and qualify the release boundary
 
-- [ ] **5.1 Migrate public surfaces with a bundled compatibility window.**
-  Complete neutral selectors, diagnostics and settings. Ship
-  `azami target list` with neutral JSON and retain `azami pane list`
-  with its existing JSON in bundled composition through the migration
-  builds. Move the
-  Herdr walkthrough and role instructions to plugin-owned guidance.
+- [ ] **5.1 Cut over public surfaces on a fresh Ledger.**
+  Ship `azami pane list` with neutral JSON. Remove `azami target list`
+  and the previous JSON, use neutral target and terminal identity on the Rust
+  and wire contracts, and update generated bindings. Move current
+  Herdr guidance to the plugin and remove the unused Delivery setting.
+  Preserve inventory visibility, target eligibility, Command ID
+  lookup, reconnect refusal and Receipt scoping.
+  Remove each old RPC, wire or database reader, CLI alias and
+  older-client branch in the same change as its replacement.
+  Replace prefix-based authority and routing checks with the
+  Worker-verified target kind. Normalize aliases at the adapter.
+  Delete stock Codex classification branches in Server and storage
+  with the stock route. Preserve late Receipt authority through
+  recorded Bind and admission, independent of the current target.
   - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
     `apps/cli/src/failure.rs`, `apps/azami/src/main.rs`,
     `locales/en.ftl`, `locales/ja.ftl`, `apps/cli/assets/skills/`,
@@ -307,19 +353,24 @@ without waiting for A2 or changing what existing installations do.
     `docs/conventions/cli.md`, `docs/worker-service.md`,
     `docs/worker-service-linux.md`, `plugins/herdr/` docs.
   - **Needs** 3.4, 4.1 and 4.4.
-  - **Verify** Compare old and new CLI/JSON visibility, target revision
-    checks, typed diagnostics, endpoint migration and original Command
-    ID lookup. Verify new and existing installations follow their
-    matching guides; regenerate and verify the core skill inventory.
+  - **Verify** Test target selection and rejection, reconnect and
+    Receipt proofs on SQLite and PostgreSQL with matching builds.
+    Cover a native-looking adapter ID and a valid late Receipt after
+    target withdrawal, plus a mismatched admission refusal.
+    Verify the new CLI/JSON and diagnostics and regenerate the core
+    skill inventory.
   - **Shared edits** 3.3 and 4.4 establish the earlier command surface.
-    Sequence the executable/composition edits with 5.2. 5.3 owns
-    removal of the compatibility entry.
+    Sequence the executable/composition edits with 5.2.
 
 - [ ] **5.2 Make the bundled adapter optional in the product build.**
   Put the concrete dependency and registration in one composition
-  boundary. Keep the default bundled release and its assets, including
+  boundary, including the optional hook target hint and the Windows
+  and Unix launch wiring. Keep the default bundled release and its assets, including
   the integration-owned skill. Produce a core CLI build without the
   adapter and its assets.
+  Resolve explicit activation at assembly before resolving endpoints,
+  reading host context or performing host I/O. Reuse the local Worker
+  response for facts it already holds.
   - **Files** `apps/azami/Cargo.toml`, `apps/azami/src/main.rs` and
     its composition module (new if needed), `Cargo.lock`,
     `plugins/herdr/Cargo.toml`, `.github/workflows/release.yml`.
@@ -329,14 +380,21 @@ without waiting for A2 or changing what existing installations do.
     setup and skill. Build the product with
     `cargo build --locked -p azami --no-default-features`. Confirm the
     resolved graph and packaged assets exclude Herdr and run the
-    qualified CLI workflow from the built entry point.
+    qualified CLI workflow and session-start hook from the built entry
+    point. The hook hint wiring can land before the remaining UI moves.
+    On Windows and Unix, cover a disabled plugin with valid overrides,
+    saved settings and a listening fake host that sees no calls.
+    Cover uninstall with an active subscription followed by restart,
+    leaving the bundled adapter and old endpoint present. Verify
+    no host subprocess, connection or subscription and confirm the
+    new Worker reports absence.
+    On Windows, cover a scheduled Worker, a manually started Worker,
+    and retention of registration when the stop cannot be verified.
   - **Shared edits** 4.1 and 4.3 introduce registrations consumed here.
-    5.1 changes compatibility wiring. 5.3 enables the permanent gate.
+    5.3 enables the permanent gate.
 
-- [ ] **5.3 Remove transition surfaces and enforce release acceptance.**
-  Retire `azami pane list`, its JSON and any temporary adapter bridge
-  after the migration builds and before accepting the final v0.0.3
-  release candidate. Make the single composition exception,
+- [ ] **5.3 Enforce release acceptance.**
+  Make the single composition exception,
   plugin-free product build and bundled regression checks part of
   the existing workspace checks. Keep stock Codex retirement subject
   to automatic Delivery qualification.
@@ -346,10 +404,12 @@ without waiting for A2 or changing what existing installations do.
     `docs/operations/upgrade-v0-0-3.md`.
   - **Needs** 5.1, 5.2 and qualification under the automatic Delivery
     change before completing the stock retirement and release gates.
-  - **Verify** New and migrated installations on both bundled and
+  - **Verify** Fresh installations on both bundled and
     plugin-excluded builds, the full standalone CLI round trip,
     rejection of branded core vocabulary outside composition, and
     retained bundled Delivery/Receipt behavior. Run workspace and
     platform checks and retain the two-backend Ledger evidence.
+    Stop the Server and all Nodes for the cutover and start matching
+    binaries together.
   - **Shared edits** 5.1 and 5.2 must land first. Coordinate release
     workflow and upgrade edits with the automatic Delivery cutover.

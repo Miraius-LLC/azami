@@ -18,11 +18,12 @@ pub use azami_protocol::formation_entry::{
 };
 
 pub use azami_protocol::azami::v1::{
-    ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor, OpenTaskWait,
-    OpenTaskWaitPosition, PrepareFormationEntryRequest, PrepareFormationEntryResponse,
-    ReadOpenTaskWait, ReadWaitReportBatch, RebindMember, WaitReportBatch, WaitReportRejection,
-    WaitReportVisit, WaitReportVisitResult, execute_formation_entry_request,
-    execute_formation_entry_response, wait_report_visit_result,
+    ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor,
+    MessageRecipient, OpenTaskWait, OpenTaskWaitPosition, PrepareFormationEntryRequest,
+    PrepareFormationEntryResponse, ReadOpenTaskWait, ReadWaitReportBatch, RebindMember,
+    RecipientSelection, WaitReportBatch, WaitReportRejection, WaitReportVisit,
+    WaitReportVisitResult, execute_formation_entry_request, execute_formation_entry_response,
+    wait_report_visit_result,
 };
 
 tokio::task_local! {
@@ -83,6 +84,12 @@ pub struct PreparedReportReader {
     expires_at: Option<Instant>,
 }
 
+/// Verified selection details returned with a preparation refusal.
+pub enum SelectionCandidates {
+    Ids(Vec<String>),
+    Recipients(RecipientSelection),
+}
+
 impl Client {
     /// Request a preparation from a matching Formation peer.
     ///
@@ -105,7 +112,7 @@ impl Client {
         deadline_after(self.unary_budget)
     }
 
-    /// Prepare within the caller's deadline and pass authorized candidate IDs on ambiguity.
+    /// Prepare within the caller's deadline and pass authorized selection guidance.
     ///
     /// # Errors
     /// Returns transport, authorization or a classified selection failure.
@@ -113,7 +120,7 @@ impl Client {
         self,
         request: PrepareFormationEntryRequest,
         deadline: Instant,
-        mut candidates: impl FnMut(Vec<String>) + Send,
+        mut candidates: impl FnMut(SelectionCandidates) + Send,
     ) -> Result<Option<PreparedFormationEntry>, ClientError> {
         let (transport, config, bearer) = self.prepare()?;
         if request.message_write.as_option().is_some_and(|draft| {
@@ -168,6 +175,7 @@ impl Client {
                             | "team_name_ambiguous"
                             | "member_selection_ambiguous"
                             | "task_selection_ambiguous"
+                            | "message_destination_unavailable"
                     )
                 ) {
                     use azami_protocol::azami::v1::{
@@ -187,17 +195,27 @@ impl Client {
                             {
                                 CoordinatorAnnouncementReceipt::decode_from_slice(&raw)
                                     .ok()
-                                    .map(|found| found.skipped_unseated_teams)
+                                    .map(|found| {
+                                        SelectionCandidates::Ids(found.skipped_unseated_teams)
+                                    })
                             }
                             "azami.v1.TeamNameCandidates" => {
                                 TeamNameCandidates::decode_from_slice(&raw)
                                     .ok()
-                                    .map(|found| found.team_ids)
+                                    .map(|found| SelectionCandidates::Ids(found.team_ids))
+                            }
+                            "azami.v1.RecipientSelection"
+                                if error.message.as_deref()
+                                    == Some("message_destination_unavailable") =>
+                            {
+                                RecipientSelection::decode_from_slice(&raw)
+                                    .ok()
+                                    .map(SelectionCandidates::Recipients)
                             }
                             "azami.v1.ReadSelectionCandidates" => {
                                 ReadSelectionCandidates::decode_from_slice(&raw)
                                     .ok()
-                                    .map(|found| found.ids)
+                                    .map(|found| SelectionCandidates::Ids(found.ids))
                             }
                             _ => None,
                         }
@@ -546,6 +564,7 @@ impl PreparedFormationEntry {
         corrections: &mut Vec<String>,
     ) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
+        let creates_task = matches!(command, Command::CreateTask(_));
         let completion = matches!(
             command,
             Command::CloseTask(_) | Command::CancelTask(_) | Command::ApplySeating(_)
@@ -640,6 +659,10 @@ impl PreparedFormationEntry {
             let failure = if message_submit {
                 super::team_messages::shared_rejection(&error)
                     .unwrap_or_else(|| self.owner.classify_rpc_error(error))
+            } else if creates_task
+                && let Some(rejection) = super::team_messages::shared_rejection(&error)
+            {
+                rejection
             } else if write {
                 self.owner.classify_ledger_write_rpc_error(error, report)
             } else {

@@ -195,7 +195,7 @@ impl VerifiedReconnect {
             identity: NativeSessionIdentity {
                 target: TargetId(self.pane),
                 binding: SessionId(self.binding),
-                agent_label: "claude".into(),
+                agent_label: "claude-code".into(),
                 id: self.native_session,
             },
             claude: self.claude,

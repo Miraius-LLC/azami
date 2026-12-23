@@ -56,8 +56,13 @@ directory, flush it, then publish with Windows' same-volume replace operation.
 Hold verified directory handles from the volume root to the destination,
 with directory-list access and without delete sharing, through each
 mutation. Verify the profile boundary and the owner/System DACL on every
-protected directory and regular file. Reject reparse points. The enrollment
-and recovery lock serializes origin changes, the pending-slot lock
+protected directory and regular file. Reject reparse points. The protected
+store assigns the current token's user as owner of new directories and staged
+files, including newly created locks and append-only files. This also works
+when the token defaults new objects to Administrators. Existing entries are
+still verified against the user as owner.
+
+The enrollment and recovery lock serializes origin changes, the pending-slot lock
 serializes its replacement and removal, and CA imports share a writer lock
 in the trust directory. The checked directory remains pinned after closing
 the validated destination file handle, which Windows requires before

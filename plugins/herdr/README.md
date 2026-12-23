@@ -3,10 +3,10 @@
 [Install and register Azami](../../docs/getting-started.md#start-with-the-cli)
 first. Have Herdr 0.9.5 or later, an authenticated Codex CLI, and `jq` on
 your PATH. For a new Codex integration, run `herdr integration install codex`.
-Run `herdr` in its own terminal and leave it open. Select the Herdr plugin in
-`azami setup`.
-
-To enable the integration from Azami, run `azami plugin install herdr`.
+Run `herdr` in its own terminal and leave it open. For the local SQLite trial,
+use its environment and set `HERDR_SESSION=azami-preview` in the Herdr and
+plugin setup terminals. Enable the integration by selecting the Herdr plugin
+in `azami setup` or by running `azami plugin install herdr`.
 For Herdr's own plugin commands, use its registered ID `azami`, for example
 `herdr plugin list --plugin azami`.
 

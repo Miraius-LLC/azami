@@ -18,9 +18,8 @@ The staged work can land incrementally before release qualification.
   skills, documentation, initial setup and Rust interfaces. Keep Herdr
   names and pane conventions inside the plugin and one executable
   composition boundary.
-- Replace `azami pane list` with `azami target list`. Keep both commands
-  and their JSON formats during the bundled migration, then remove
-  the old command and JSON for the final v0.0.3 release.
+- Use `azami pane list` with neutral target-oriented JSON. Remove
+  `azami target list` and the old inventory JSON in the same change.
 - Use the Herdr-free CLI workflow to assign responsibility. Seating,
   Task and Message commands, waiting, Results and `azami agent create codex`
   belong to Azami. A Member workflow without Herdr needs verified
@@ -33,11 +32,16 @@ The staged work can land incrementally before release qualification.
   registration and Herdr endpoint configuration. Keep shared command
   authorization, general setup and the full Worker service lifecycle in
   Azami.
+- Use one composition decision for explicit plugin activation on
+  Unix and Windows. Use Worker-held verified target kind and caller
+  context for CLI operations. Keep Agent-specific verification in
+  the Worker and move host alias mapping to the adapter.
 - Give interactive setup a core stage followed by an optional plugin
-  stage driven by contributions that declare their availability and
-  initial selection. Preselect a new available Herdr installation, preserve
-  an explicit disablement, and use the same defaults for `--yes`. Complete setup with CLI guidance when no plugin
-  is selected. Document the Herdr workflow
+  stage driven by contributions that declare their availability.
+  Require confirmation of the plugin item to activate a new or
+  disabled integration. General `--yes` leaves its activation unchanged.
+  Complete setup with CLI guidance when no plugin is selected.
+  Document the Herdr workflow
   with the plugin.
 - Package the dedicated skill under `plugins/herdr/skills/` in the
   plugin payload. The core role skills and revision inventory ship
@@ -48,9 +52,8 @@ The staged work can land incrementally before release qualification.
   native and Worker modules. Preserve current seat and Delivery
   guarantees during extraction. Qualify any additional terminal-free
   authority path separately before enabling it.
-- Require a product build and CLI smoke test with the Herdr adapter excluded. The
-  refactor keeps current RPCs, saved identities and Ledger records
-  compatible.
+- Require a product build and CLI smoke test with the Herdr adapter
+  excluded. Qualify matching binaries on a fresh v0.0.3 Ledger.
 
 ## Capabilities
 
@@ -70,7 +73,8 @@ The staged work can land incrementally before release qualification.
 
 ## Impact
 
-The affected code is in the bundled Herdr adapter, the public Rust plugin
-contract, the executable and the Worker. The plan uses existing crates and stages user-visible changes separately
-from extraction. Preserve recorded identities and the supported wire
-and Ledger contracts.
+The affected code is in the bundled adapter, public plugin contract,
+executable, Worker, client, Server, protocol and Ledger. Use existing
+crates and switch each affected producer and consumer together. The
+fresh-Ledger release needs no bridge for retired host-specific
+representations. Preserve authority, ordering and evidence checks.

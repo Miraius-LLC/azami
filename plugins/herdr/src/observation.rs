@@ -349,10 +349,10 @@ async fn prove_window_session(
         Some(session) => session.agent_label.as_deref()?,
         None => "codex",
     };
-    if !matches!(agent, "codex" | "claude") {
+    if !matches!(agent, "codex" | "claude-code") {
         return None;
     }
-    if agent == "claude" && claude.is_none() {
+    if agent == "claude-code" && claude.is_none() {
         return None;
     }
     prove_in_current_window(socket, pane, deadline, async {
@@ -360,7 +360,7 @@ async fn prove_window_session(
         let [process] = processes.as_slice() else {
             return None;
         };
-        if process.name != agent {
+        if runtime_id(&process.name) != Some(agent) {
             return None;
         }
         let (pid, claude) = (process.pid, claude.cloned());
@@ -999,7 +999,7 @@ fn claude_candidate(pane: &PaneObservation) -> bool {
         session
             .agent_label
             .as_deref()
-            .is_none_or(|label| label == "claude")
+            .is_none_or(|label| label == "claude-code")
     })
 }
 
@@ -1088,7 +1088,7 @@ pub(crate) fn claude_identity(target: &TargetId, session: String) -> NativeSessi
     NativeSessionIdentity {
         target: target.clone(),
         binding: claude_binding(&session),
-        agent_label: "claude".into(),
+        agent_label: "claude-code".into(),
         id: session,
     }
 }
@@ -1139,7 +1139,9 @@ pub(crate) async fn wait_for_session(
                 return false;
             }
             if pane.agent_session.is_some_and(|session| {
-                session.kind == "id" && session.agent == agent && session.value == expected
+                session.kind == "id"
+                    && runtime_id(&session.agent) == Some(agent)
+                    && session.value == expected
             }) {
                 return true;
             }
@@ -1373,7 +1375,7 @@ pub(crate) async fn native_sessions(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let identities = {
         let mut identities = identities;
-        identities.retain(|identity| identity.agent_label != "claude");
+        identities.retain(|identity| identity.agent_label != "claude-code");
         for target in candidates {
             if let Ok(observed) = crate::worker::resolve_claude(socket, &target).await
                 && !observed.continuity_only
@@ -1404,15 +1406,15 @@ pub(crate) async fn native_sessions_at(
             && session
                 .agent_label
                 .as_deref()
-                .is_some_and(|agent| agent != "claude")
+                .is_some_and(|agent| agent != "claude-code")
         {
             let binding = session.id;
-            let [_, agent_label, id] =
+            let [_, _, id] =
                 serde_json::from_str::<[String; 3]>(&binding.0).map_err(|_| HostUnavailable)?;
             return Ok(vec![NativeSessionIdentity {
                 target: pane.target,
                 binding,
-                agent_label,
+                agent_label: session.agent_label.unwrap_or_default(),
                 id,
             }]);
         }
@@ -1473,7 +1475,7 @@ pub(crate) async fn inventory(
             agent_label: pane
                 .agent_session
                 .as_ref()
-                .map(|session| session.agent.clone()),
+                .map(|session| runtime_id(&session.agent).unwrap_or_default().to_owned()),
         })
         .collect();
     Ok(TerminalInventory {
@@ -1497,7 +1499,7 @@ fn native_identities(
             identities.push(NativeSessionIdentity {
                 target: TargetId(pane.pane_id),
                 binding,
-                agent_label: session.agent,
+                agent_label: runtime_id(&session.agent).unwrap_or_default().to_owned(),
                 id: session.value,
             });
         }
@@ -1695,6 +1697,14 @@ pub(crate) fn claude_binding(session: &str) -> SessionId {
     session_binding("herdr:claude", "claude", session)
 }
 
+pub(crate) fn runtime_id(label: &str) -> Option<&'static str> {
+    match label {
+        "claude" => Some("claude-code"),
+        "codex" => Some("codex"),
+        _ => None,
+    }
+}
+
 fn session_binding(source: &str, agent: &str, session: &str) -> SessionId {
     SessionId(json!([source, agent, session]).to_string())
 }
@@ -1710,11 +1720,12 @@ impl Pane {
             Some(SessionObservation {
                 window_rebind_verified: false,
                 id: session.binding_id()?,
-                agent_label: Some(session.agent),
+                agent_label: Some(runtime_id(&session.agent).unwrap_or_default().to_owned()),
                 activity: self.agent_status,
             })
         });
         Ok(PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId(self.pane_id),
             window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
             workspace_id: self.workspace_id,
@@ -2017,6 +2028,15 @@ mod tests {
     use tokio::{io::AsyncWriteExt as _, net::UnixListener, time::timeout};
 
     use super::*;
+
+    #[test]
+    fn terminal_labels_map_to_only_their_exact_runtime_id() {
+        assert_eq!(runtime_id("claude"), Some("claude-code"));
+        assert_eq!(runtime_id("codex"), Some("codex"));
+        for label in ["unknown", "claude-code", "Claude", " claude "] {
+            assert_eq!(runtime_id(label), None, "{label}");
+        }
+    }
 
     #[test]
     fn native_identities_preserve_the_provider_binding_and_reject_duplicate_panes() {
@@ -2581,6 +2601,7 @@ mod tests {
             let socket = directory.path().join("herdr.sock");
             let mut listener = UnixListener::bind(&socket).unwrap();
             let pane = PaneObservation {
+                kind: azami_plugin::worker::TargetKind::Adapter,
                 target: TargetId("pane".into()),
                 workspace_id: None,
                 window_id: Some(window_identity(
@@ -2680,6 +2701,7 @@ mod tests {
         let directory = codex_launch_directory(&window).unwrap();
         std::fs::create_dir(&directory).unwrap();
         let mut pane = PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId("pane".into()),
             window_id: Some(window),
             workspace_id: None,
@@ -3315,6 +3337,7 @@ mod tests {
                 (
                     name.clone(),
                     PaneObservation {
+                        kind: azami_plugin::worker::TargetKind::Adapter,
                         target: TargetId(name),
                         window_id: None,
                         workspace_id: None,
@@ -3322,7 +3345,7 @@ mod tests {
                         session: Some(SessionObservation {
                             window_rebind_verified: false,
                             id: SessionId("A".into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                         }),
                     },
@@ -3492,7 +3515,7 @@ mod tests {
                 replacement.map(|id| SessionObservation {
                     window_rebind_verified: false,
                     id,
-                    agent_label: Some("claude".into()),
+                    agent_label: Some("claude-code".into()),
                     activity: None,
                 });
             let mut checked = Vec::new();
@@ -3598,7 +3621,7 @@ mod tests {
         };
         tokio::time::timeout(Duration::from_secs(3), async {
             tokio::select! {
-                result = wait_for_session(&socket, &target, "claude", "expected") => assert!(!result),
+                result = wait_for_session(&socket, &target, "claude-code", "expected") => assert!(!result),
                 () = serve_old_session => unreachable!(),
             }
         }).await.expect("the hint must end even while the provider reports the old session");
@@ -3628,7 +3651,7 @@ mod tests {
         let target = TargetId("target".into());
         let (observed, ()) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
-                wait_for_session(&path, &target, "claude", "expected"),
+                wait_for_session(&path, &target, "claude-code", "expected"),
                 provider
             )
         })

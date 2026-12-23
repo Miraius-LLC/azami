@@ -209,6 +209,7 @@ mod discovery_tests {
     }
     fn pane(session: &str) -> PaneObservation {
         PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId("pane".into()),
             window_id: None,
             workspace_id: None,

@@ -14,12 +14,11 @@ changing the effective endpoint.
 
 ### Requirement: Verify an optional adapter endpoint before saving an implicit selection
 
-Worker service installation SHALL support a plan without a terminal
-adapter. When a selected adapter derives an implicit default endpoint
-from the invoking terminal context for a new registration, the adapter
-SHALL verify that context in the selected endpoint's read-only snapshot
-before core writes or starts the service. The check SHALL require no
-agent session ID and SHALL NOT try another endpoint.
+Worker install and start SHALL run without an adapter unless its plugin
+is explicitly enabled. For a new registration using an implicit endpoint,
+the enabled adapter SHALL verify the invoking context in that endpoint's
+read-only snapshot before core writes or starts the service. This check
+SHALL require no agent session ID and SHALL NOT try another endpoint.
 
 #### Scenario: The selected endpoint cannot verify the current context
 
@@ -39,8 +38,9 @@ agent session ID and SHALL NOT try another endpoint.
 
 #### Scenario: No adapter is selected
 
-- **WHEN** a user installs the Worker without an optional terminal adapter
-- **THEN** the service plan omits the adapter endpoint and the Worker can start
+- **WHEN** a user installs or starts the Worker without an enabled adapter, including on Windows
+- **THEN** the service uses its native path without resolving or probing an adapter endpoint or executable
+- **AND** bundling, saved settings and environment overrides do not change that behavior
 
 ### Requirement: Report when plugin settings take effect on the Worker
 
@@ -50,11 +50,23 @@ override. Setup SHALL report whether the running Worker reflects the
 approved configuration. If a restart or correction is required, setup
 SHALL identify the necessary existing operation or configuration source.
 
-#### Scenario: A plugin is added or removed while a Worker is running
+#### Scenario: An endpoint changes while an installed adapter is running
 
 - **WHEN** the approved configuration differs from the running configuration
 - **THEN** setup reports the Worker change pending and identifies the existing steps to apply it
 - **AND** Core continues providing the Worker service while the plugin change is pending
+
+#### Scenario: A plugin is uninstalled while a Worker is running
+
+- **WHEN** the named plugin is uninstalled on Unix or Windows
+- **THEN** the existing stop and restart operations end the active subscription and adapter operations at deactivation
+- **AND** a restarted Worker ignores the saved endpoint for that plugin and reports the adapter absent
+
+#### Scenario: Windows cannot confirm the running Worker's exit
+
+- **WHEN** plugin uninstall cannot confirm that the Windows Worker has stopped, including a Worker started manually
+- **THEN** the registration and skill remain installed and a typed failure identifies the stop that could not be verified
+- **AND** the CLI tells the user to stop the Worker in its original terminal and gives the same uninstall command
 
 #### Scenario: Restart applies an approved managed Worker plan
 
@@ -74,10 +86,10 @@ SHALL identify the necessary existing operation or configuration source.
 - **THEN** status continues to report pending
 - **AND** a missing or stale report also leaves the change pending
 
-#### Scenario: A plugin endpoint setting is migrated
+#### Scenario: Select an endpoint for the optional adapter
 
-- **WHEN** migration resolves a saved plan, explicit setting or launch-time override
-- **THEN** the Worker uses the same effective endpoint after that migration
+- **WHEN** the adapter resolves a saved plan, explicit setting or launch-time override
+- **THEN** the service planner and Worker use the endpoint selected by that adapter
 - **AND** an override retains its launch scope
 - **AND** if the effective endpoint cannot be verified, setup preserves the current running service and identifies the configuration to repair
 

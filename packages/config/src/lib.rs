@@ -4,6 +4,11 @@
 #[doc(hidden)]
 pub const TEST_FIXTURES_ENABLED: bool = cfg!(feature = "test-fixtures");
 
+#[cfg(all(windows, feature = "test-fixtures"))]
+#[path = "../tests/support/windows_profile.rs"]
+#[doc(hidden)]
+pub mod test_fixtures;
+
 mod credentials;
 mod explain;
 #[cfg(unix)]

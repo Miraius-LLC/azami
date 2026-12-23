@@ -3,7 +3,8 @@ pub mod terminal;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    env,
+    env, fs,
+    io::{self, Read as _},
     os::unix::fs::{FileTypeExt as _, MetadataExt as _},
     path::{Path, PathBuf},
 };
@@ -22,6 +23,80 @@ use crate::{
         window_namespace,
     },
 };
+
+const CONFIG_LIMIT: u64 = 256 * 1024;
+
+/// The private executable entry used by the Herdr popup manifest.
+pub const POPUP_ENTRY: &str = "herdr-picker-popup";
+
+/// Read the configured keys for opening this plugin's picker.
+pub fn open_shortcuts() -> Option<Vec<String>> {
+    let path = env::var_os("HERDR_CONFIG_PATH")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let directory = env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+            Some(directory.join("herdr/config.toml"))
+        })?;
+    read_open_shortcuts(&path)
+}
+
+fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
+        _ => return None,
+    }
+    // A configured path may name a FIFO. Opening it must not wait for a writer.
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let file = match open(path, flags, Mode::empty()).map(fs::File::from) {
+        Ok(file) => file,
+        Err(error) if io::Error::from(error).kind() == io::ErrorKind::NotFound => {
+            return Some(Vec::new());
+        }
+        Err(_) => return None,
+    };
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > CONFIG_LIMIT {
+        return None;
+    }
+    let mut config = String::new();
+    file.take(CONFIG_LIMIT + 1)
+        .read_to_string(&mut config)
+        .ok()?;
+    if config.len() as u64 > CONFIG_LIMIT {
+        return None;
+    }
+    configured_open_shortcuts(config.trim_prefix('\u{feff}'))
+}
+
+fn configured_open_shortcuts(config: &str) -> Option<Vec<String>> {
+    let config: toml::Table = toml::from_str(config).ok()?;
+    let commands = config
+        .get("keys")
+        .and_then(|keys| keys.get("command"))
+        .and_then(toml::Value::as_array);
+    let mut shortcuts = Vec::new();
+    for command in commands.into_iter().flatten() {
+        if command.get("type").and_then(toml::Value::as_str) == Some("plugin_action")
+            && command.get("command").and_then(toml::Value::as_str) == Some("azami.open")
+            && let Some(keys) = command.get("key")
+        {
+            let keys = keys
+                .as_array()
+                .map_or(std::slice::from_ref(keys), Vec::as_slice);
+            for key in keys.iter().filter_map(toml::Value::as_str) {
+                if !key.trim().is_empty() && !shortcuts.iter().any(|shortcut| shortcut == key) {
+                    shortcuts.push(key.to_owned());
+                }
+            }
+        }
+    }
+    Some(shortcuts)
+}
 
 /// The context of the window that opened the picker.
 #[derive(Clone, Default, Deserialize)]
@@ -595,6 +670,62 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::process::Command;
+
+    #[test]
+    fn parsing_keeps_only_this_plugin_shortcuts_in_order() {
+        let shortcuts = configured_open_shortcuts(
+            r#"
+    [[keys.command]]
+    key = "prefix+x"
+    type = "plugin_action"
+    command = "other.open"
+
+    [[keys.command]]
+    key = ["prefix+f", "ctrl+alt+f"]
+    type = "plugin_action"
+    command = "azami.open"
+
+    [[keys.command]]
+    key = "prefix+f"
+    type = "plugin_action"
+    command = "azami.open"
+    "#,
+        );
+        assert_eq!(shortcuts.as_ref().unwrap(), &["prefix+f", "ctrl+alt+f"]);
+        assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
+        assert_eq!(configured_open_shortcuts("[keys"), None);
+    }
+
+    #[test]
+    fn reads_only_small_regular_herdr_configs_and_accepts_a_bom() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        assert_eq!(read_open_shortcuts(&path), Some(Vec::new()));
+        fs::write(
+            &path,
+            "\u{feff}[[keys.command]]\nkey = 'prefix+f'\ntype = 'plugin_action'\ncommand = 'azami.open'",
+        )
+        .unwrap();
+        assert_eq!(read_open_shortcuts(&path).unwrap(), ["prefix+f"]);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(CONFIG_LIMIT + 1)
+            .unwrap();
+        assert_eq!(read_open_shortcuts(&path), None);
+        assert_eq!(read_open_shortcuts(directory.path()), None);
+
+        let fifo = directory.path().join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(read_open_shortcuts(&fifo), None);
+    }
 
     fn git(path: &Path, args: &[&str]) {
         assert!(

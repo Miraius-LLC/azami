@@ -160,7 +160,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new(after_complete: Option<AfterComplete>, replace: bool) -> Self {
-        let profile = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+        let profile = azami_config::test_fixtures::windows_profile().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let peer = Arc::new(Peer {
@@ -400,11 +400,7 @@ async fn missing_each_enrollment_capability_preserves_windows_cli_state() {
         for seeded in [false, true] {
             if seeded {
                 fixture.seed(BEARER).await;
-                fs::write(
-                    fixture.peer.worker_dir.join("worker-origin"),
-                    &fixture.peer.origin,
-                )
-                .unwrap();
+                fixture.seed_origin(&fixture.peer.origin).await;
                 OsKeyring.write(&target, &OLD.into()).unwrap();
             }
             let worker_dir = &fixture.peer.worker_dir;
@@ -524,6 +520,7 @@ async fn windows_cli_resumes_the_same_node_across_both_commit_boundaries() {
         if matches!(after, AfterComplete::PreventOriginWrite) {
             // The old origin is readable during preflight. Windows refuses
             // atomic replacement of a read-only destination after bearer save.
+            fixture.seed_origin(&fixture.peer.origin).await;
             fs::write(&origin_file, &previous_origin).unwrap();
             set_read_only(&origin_file, true);
         }

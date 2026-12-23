@@ -30,14 +30,6 @@ pub enum NativeRoute {
     SessionQueue,
 }
 
-/// Host-reported aliases associated with one runtime family.
-#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostAliases {
-    #[serde(default)]
-    pub herdr: Vec<String>,
-}
-
 /// One decoded, versioned agent runtime definition.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AgentDefinition {
@@ -45,7 +37,6 @@ pub struct AgentDefinition {
     pub id: AgentRuntimeId,
     pub display_name: String,
     pub native_routes: Vec<NativeRoute>,
-    pub host_aliases: HostAliases,
 }
 
 /// A definition error with a byte range when the input identifies its location.
@@ -83,8 +74,6 @@ struct DefinitionV1 {
     display_name: Spanned<String>,
     #[serde(default)]
     native_routes: Vec<Spanned<NativeRoute>>,
-    #[serde(default)]
-    host_aliases: HostAliases,
 }
 
 impl AgentDefinition {
@@ -133,7 +122,6 @@ impl AgentDefinition {
                 .into_iter()
                 .map(Spanned::into_inner)
                 .collect(),
-            host_aliases: definition.host_aliases,
         })
     }
 }

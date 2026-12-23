@@ -599,6 +599,14 @@ async fn serve_provider_snapshot(
 }
 
 #[cfg(feature = "bundled-herdr")]
+fn register_fixture_adapter(paths: &Paths, plan: &Plan) {
+    let xdg = plan.environment.get("XDG_CONFIG_HOME").map(Path::new);
+    let path = azami_config::user_config_path(xdg, Some(&paths.home)).unwrap();
+    azami_config::save_worker_adapter(&path, "herdr", true, None).unwrap();
+    herdr_registration::register(path.parent().unwrap().parent().unwrap());
+}
+
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn implicit_install_verifies_current_pane_before_registration() {
@@ -606,6 +614,7 @@ async fn implicit_install_verifies_current_pane_before_registration() {
     use tokio::net::UnixListener;
 
     let (_temp, paths, mut plan) = fixture();
+    register_fixture_adapter(&paths, &plan);
     for (source, saved, pane, observed, allowed) in [
         ("default", false, Some("current"), "other", false),
         ("default", false, Some("current"), "current", true),
@@ -632,7 +641,7 @@ async fn implicit_install_verifies_current_pane_before_registration() {
         let listener = UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
         let (result, _subscription) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(
-                verify_install_provider(&plan, saved, pane),
+                verify_install_provider(&paths, &plan, saved, pane),
                 serve_provider_snapshot(&listener, json!([{"pane_id": observed}]))
             )
         })
@@ -650,12 +659,12 @@ async fn implicit_install_verifies_current_pane_before_registration() {
     }
 
     assert!(matches!(
-        verify_install_provider(&plan, false, Some("current")).await,
+        verify_install_provider(&paths, &plan, false, Some("current")).await,
         Err(Error::ProviderUnavailable)
     ));
     plan.provider_source = "default".into();
     assert!(matches!(
-        verify_install_provider(&plan, false, Some("current")).await,
+        verify_install_provider(&paths, &plan, false, Some("current")).await,
         Err(Error::ProviderUnavailable)
     ));
 }
@@ -667,7 +676,8 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     use tokio::net::UnixListener;
 
-    let (_temp, _paths, plan) = fixture();
+    let (_temp, paths, plan) = fixture();
+    register_fixture_adapter(&paths, &plan);
     let listener = UnixListener::bind(plan.provider_socket.as_ref().unwrap()).unwrap();
     let stall = async {
         let (stream, _) = listener.accept().await.unwrap();
@@ -680,7 +690,7 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
     };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(
-            verify_install_provider(&plan, false, Some("current")),
+            verify_install_provider(&paths, &plan, false, Some("current")),
             stall
         )
     })

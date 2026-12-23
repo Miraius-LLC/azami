@@ -42,6 +42,7 @@ impl WorkerHost for Host {
         Box::pin(ready(Ok(ObservationSubscription {
             initial: ObservationSnapshot {
                 panes: vec![PaneObservation {
+                    kind: azami_plugin::worker::TargetKind::Adapter,
                     target: TargetId("pane".into()),
                     window_id: None,
                     workspace_id: None,

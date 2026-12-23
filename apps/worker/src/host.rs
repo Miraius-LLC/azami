@@ -470,6 +470,7 @@ impl MixedObservations {
         if let Some(launch) = launch {
             let pane = observed_pane(
                 &PaneObservation {
+                    kind: azami_plugin::worker::TargetKind::IndependentLaunch,
                     target: TargetId(id.clone()),
                     window_id: None,
                     workspace_id: None,
@@ -677,6 +678,16 @@ fn observed_pane(
     connection_generation: &str,
 ) -> ObservedPane {
     let mut result = ObservedPane {
+        target_kind: match pane.kind {
+            azami_plugin::worker::TargetKind::Adapter => azami_client::ObservedTargetKind::Adapter,
+            azami_plugin::worker::TargetKind::NativeTerminal => {
+                azami_client::ObservedTargetKind::NativeTerminal
+            }
+            azami_plugin::worker::TargetKind::IndependentLaunch => {
+                azami_client::ObservedTargetKind::IndependentLaunch
+            }
+        }
+        .into(),
         pane_id: pane.target.0.clone(),
         window_id: pane
             .window_id
@@ -728,7 +739,7 @@ fn observed_pane(
             agent_runtime_id: session
                 .agent_label
                 .as_deref()
-                .and_then(|alias| catalog.resolve_herdr_alias(alias))
+                .and_then(|id| catalog.resolve(id))
                 .map(|definition| definition.id.as_str().to_owned()),
             activity: session.activity.clone(),
             continuity_only,
@@ -774,6 +785,7 @@ mod tests {
 
     fn pane(id: &str, agent: &str) -> PaneObservation {
         PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId(id.into()),
             window_id: None,
             workspace_id: None,
@@ -1215,6 +1227,7 @@ mod tests {
         let mut original = pane("original", "codex");
         original.window_id = Some("same-window".into());
         let moved = PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId("moved".into()),
             ..original.clone()
         };
@@ -1262,7 +1275,7 @@ mod tests {
             subscription(
                 vec![
                     pane("z", "unknown"),
-                    pane("a", "claude"),
+                    pane("a", "claude-code"),
                     pane("native-launch:reserved", "unknown"),
                 ],
                 [
@@ -1345,7 +1358,7 @@ mod tests {
     #[tokio::test]
     async fn reconnect_starts_at_one_with_a_fresh_snapshot() {
         let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
-            subscription(vec![pane("old", "claude")], []),
+            subscription(vec![pane("old", "claude-code")], []),
             subscription(vec![pane("fresh", "codex")], []),
         ]))));
         let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
@@ -1368,7 +1381,7 @@ mod tests {
     #[tokio::test]
     async fn requested_snapshot_keeps_the_current_generation_and_sequence() {
         let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([subscription(
-            vec![pane("pane", "claude")],
+            vec![pane("pane", "claude-code")],
             [Ok(ObservationChange::PaneUpdated(pane("pane", "codex")))],
         )]))));
         let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();

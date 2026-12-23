@@ -415,6 +415,7 @@ impl RunLifecycle {
             |by| RunTransition::IssueTask { by, task },
         )
         .await
+        .map(|(result, _)| result)
     }
 
     /// Issues an Task with a Delivery to its current durable binding.
@@ -520,6 +521,24 @@ impl RunLifecycle {
         kind: ReportKind,
         body: &str,
     ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.report_with_notification(command, principal, task, id, kind, body)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// Record a Member Report and return this attempt's notification registration.
+    ///
+    /// # Errors
+    /// Returns the same failures as [Self::report_with_body].
+    pub async fn report_with_notification(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: &TaskId,
+        id: ReportId,
+        kind: ReportKind,
+        body: &str,
+    ) -> Result<(LedgerCommandResult, Option<bool>), RunCommandError> {
         self.write_member_command(
             command,
             principal,
@@ -982,7 +1001,7 @@ impl RunLifecycle {
         intent: RunIntent<'_>,
         body: Option<&str>,
         transition: impl FnOnce(MemberId) -> RunTransition,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
+    ) -> Result<(LedgerCommandResult, Option<bool>), RunCommandError> {
         let actor = self.authorize_command(command, principal, intent).await?;
         let (SeatingActor::Member { member, .. }, RunPrincipal::Member { binding, .. }) =
             (&actor, principal)
@@ -995,14 +1014,14 @@ impl RunLifecycle {
         let result = match body {
             Some(body) => {
                 self.storage
-                    .append_bound_member_report(&event, binding, body)
+                    .append_member_report_with_notification(&event, binding, body, None)
                     .await
             }
-            None => {
-                self.storage
-                    .append_bound_member_command(&event, binding)
-                    .await
-            }
+            None => self
+                .storage
+                .append_bound_member_command(&event, binding)
+                .await
+                .map(|result| (result, None)),
         };
         Ok(result?)
     }
@@ -1165,7 +1184,7 @@ impl RunLifecycle {
         report: Report,
         body: &str,
         admission: MemberWriteAdmission<'_>,
-    ) -> Result<LedgerCommandResult, RunCommandError> {
+    ) -> Result<(LedgerCommandResult, Option<bool>), RunCommandError> {
         let actor = prepared_seating_actor(command, principal)?;
         let entry = command.event(
             RunTransition::RecordReport {
@@ -1177,7 +1196,12 @@ impl RunLifecycle {
         );
         Ok(self
             .storage
-            .append_prepared_member_report(&entry, body, admission)
+            .append_member_report_with_notification(
+                &entry,
+                admission.query.binding,
+                body,
+                Some(admission),
+            )
             .await?)
     }
 }

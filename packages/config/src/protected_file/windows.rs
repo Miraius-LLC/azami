@@ -21,7 +21,6 @@ const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const REPARSE_POINT: u32 = 0x400;
 const LIST_DIRECTORY: u32 = 1;
 const READ_CONTROL: u32 = 0x0002_0000;
-const WRITE_DAC: u32 = 0x0004_0000;
 const SHARE_READ_WRITE: u32 = 3;
 
 pub(crate) struct Directory {
@@ -49,10 +48,15 @@ fn checked_type(file: &File, directory: bool) -> Result<(), CredentialError> {
     Ok(())
 }
 
-fn directory_options(write_acl: bool) -> OpenOptions {
+fn directory_options(creating: bool) -> OpenOptions {
+    let create_access = if creating {
+        (AccessRights::WriteDac | AccessRights::WriteOwner).bits()
+    } else {
+        0
+    };
     let mut options = OpenOptions::new();
     options
-        .access_mode(LIST_DIRECTORY | READ_CONTROL | if write_acl { WRITE_DAC } else { 0 })
+        .access_mode(LIST_DIRECTORY | READ_CONTROL | create_access)
         .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
         .share_mode(SHARE_READ_WRITE);
     options
@@ -167,8 +171,10 @@ fn create_private_directory(
         SetSecurityInfo(
             &mut file,
             SeObjectType::SE_FILE_OBJECT,
-            SecurityInformation::Dacl | SecurityInformation::ProtectedDacl,
-            None,
+            SecurityInformation::Owner
+                | SecurityInformation::Dacl
+                | SecurityInformation::ProtectedDacl,
+            Some(owner),
             None,
             descriptor.dacl(),
             None,
@@ -276,31 +282,41 @@ pub(crate) fn open_file(root: &Directory, name: &str) -> Result<Option<File>, Cr
 }
 
 pub(crate) fn append_file(root: &Directory, name: &str) -> Result<File, CredentialError> {
-    let file = OpenOptions::new()
-        .append(true)
-        .create(true)
-        .custom_flags(OPEN_REPARSE_POINT)
-        .open(root.entry(name)?)
-        .map_err(operation)?;
-    root.check(&file)?;
-    Ok(file)
+    open_or_create_file(root, name, OpenOptions::new().append(true))
 }
 
 pub(crate) fn lock_file(root: &Directory, name: &str) -> Result<File, CredentialError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .custom_flags(OPEN_REPARSE_POINT)
-        .share_mode(SHARE_READ_WRITE)
-        .open(root.entry(name)?)
-        .map_err(operation)?;
-    root.check(&file)?;
+    let file = open_or_create_file(
+        root,
+        name,
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(SHARE_READ_WRITE),
+    )?;
     file.try_lock().map_err(|error| match error {
         std::fs::TryLockError::WouldBlock => CredentialError::EnrollmentBusy,
         std::fs::TryLockError::Error(error) => operation(error),
     })?;
+    Ok(file)
+}
+
+fn open_or_create_file(
+    root: &Directory,
+    name: &str,
+    options: &mut OpenOptions,
+) -> Result<File, CredentialError> {
+    let path = root.entry(name)?;
+    options.custom_flags(OPEN_REPARSE_POINT);
+    let file = match options.open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            create_file(root, name, &[])?;
+            options.open(path).map_err(operation)?
+        }
+        Err(error) => return Err(operation(error)),
+    };
+    root.check(&file)?;
     Ok(file)
 }
 
@@ -332,7 +348,29 @@ fn install_file(
     replace: bool,
 ) -> Result<bool, CredentialError> {
     let destination = root.entry(name)?;
-    let mut staged = tempfile::NamedTempFile::new_in(&root.path).map_err(operation)?;
+    let mut staged = tempfile::Builder::new()
+        .make_in(&root.path, |path| {
+            OpenOptions::new()
+                .create_new(true)
+                .access_mode(
+                    (AccessRights::GenericRead
+                        | AccessRights::GenericWrite
+                        | AccessRights::WriteOwner)
+                        .bits(),
+                )
+                .open(path)
+        })
+        .map_err(operation)?;
+    SetSecurityInfo(
+        staged.as_file_mut(),
+        SeObjectType::SE_FILE_OBJECT,
+        SecurityInformation::Owner,
+        Some(&root.owner),
+        None,
+        None,
+        None,
+    )
+    .map_err(operation)?;
     root.check(staged.as_file())?;
     staged.write_all(contents).map_err(operation)?;
     staged.as_file().sync_all().map_err(operation)?;

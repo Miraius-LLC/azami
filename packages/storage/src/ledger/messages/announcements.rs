@@ -1,14 +1,16 @@
 use std::collections::HashSet;
 
+#[cfg(any(test, feature = "test-fixtures"))]
+use super::finish;
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, MessageEndpoint,
     MessageError, MessageNotice, MessageOutcome, MessagePlacement, MessageRecord, MessageScope,
     NewLedgerEvent, RunEvent, RunId, RunTransition, SeatBinding, SenderColumns, Sha256, Storage,
-    check_new_ids, close_submission, database_time_ms, direct, encode, finish, intent_digest,
-    load_team, message_id, message_notices, message_savepoint, new_command_id, placement,
-    preparation, record_message, recorded, recorded_range, reserve_preparation, source,
-    validate_message_body,
+    check_new_ids, close_submission, database_time_ms, direct, encode, intent_digest, load_team,
+    message_id, message_notices, message_savepoint, new_command_id, placement, preparation,
+    record_message, recorded, recorded_range, reserve_preparation, source, validate_message_body,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
 use azami_formation::SeatingActor;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;

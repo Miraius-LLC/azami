@@ -171,7 +171,7 @@ pub struct TerminalInventory {
 pub struct TerminalPane {
     /// Target selected by this terminal.
     pub target: TargetId,
-    /// The raw runtime label.
+    /// The canonical runtime ID, if the adapter identified it.
     pub agent_label: Option<String>,
 }
 
@@ -217,6 +217,9 @@ pub struct WorkerEndpointError {
 pub trait WorkerServiceAdapter: Send + Sync {
     /// Stable identifier used for plugin-scoped settings.
     fn id(&self) -> &'static str;
+
+    /// Check whether the plugin has an enabled local registration without contacting the host.
+    fn registered(&self, home: Option<&Path>, config: Option<&Path>) -> bool;
 
     /// Locate the configured endpoint or detect that the adapter is absent.
     fn endpoint(
@@ -649,7 +652,7 @@ pub struct NativeSessionIdentity {
     pub target: TargetId,
     /// The provider's existing opaque session binding.
     pub binding: SessionId,
-    /// The agent runtime label reported by the provider.
+    /// The canonical runtime ID. An empty value indicates an unsupported runtime.
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
@@ -824,6 +827,7 @@ pub struct ObservationSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub target: TargetId,
+    pub kind: TargetKind,
     /// The opaque identity of this window for its lifetime.
     pub window_id: Option<String>,
     /// An opaque, Node-local grouping for display, when the host reports one.
@@ -832,7 +836,18 @@ pub struct PaneObservation {
     pub session: Option<SessionObservation>,
 }
 
-/// Host-reported session facts for Worker normalization.
+/// How the Worker established this target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetKind {
+    /// The target belongs to an attached terminal adapter.
+    Adapter,
+    /// The Worker verified an operating-system terminal.
+    NativeTerminal,
+    /// The Worker verified a provider launch without a terminal.
+    IndependentLaunch,
+}
+
+/// Host-reported session facts with canonical runtime IDs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
     /// The foreground terminal had no stopped job that could still own its former seat.

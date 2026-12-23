@@ -408,7 +408,7 @@ impl VerifiedContinuationUse {
             identity: NativeSessionIdentity {
                 target: TargetId(self.target_pane),
                 binding: SessionId(self.target_binding),
-                agent_label: "claude".into(),
+                agent_label: "claude-code".into(),
                 id: self.target_session,
             },
             anchor_target: TargetId(self.source_pane),
@@ -589,7 +589,7 @@ mod tests {
                     identity: NativeSessionIdentity {
                         target: TargetId("target".into()),
                         binding: SessionId(session.into()),
-                        agent_label: "claude".into(),
+                        agent_label: "claude-code".into(),
                         id: session.into(),
                     },
                     anchor_target: TargetId("source".into()),

@@ -93,6 +93,83 @@ async fn waiting_rows(tx: &mut LedgerWriteTx, sql: &str, pane: Option<&str>) -> 
 }
 
 #[tokio::test]
+async fn sqlite_direct_offer_uses_verified_window_kind() {
+    let database = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    direct_offer_uses_verified_window_kind(Storage::connect(database.url()).await.unwrap()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_direct_offer_uses_verified_window_kind() {
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    direct_offer_uses_verified_window_kind(Storage::connect(database.url()).await.unwrap()).await;
+}
+
+async fn direct_offer_uses_verified_window_kind(storage: Storage) {
+    let mut tx = waiting_fixture(&storage, 7, 4).await;
+    execute!(&mut tx, |conn| sqlx::raw_sql(
+        "UPDATE azami_delivery_seats SET window_id = 'tty:adapter-window' WHERE member_id = 'first';
+         UPDATE azami_delivery_seats SET window_id = 'opaque-native-window' WHERE member_id = 'second';
+         UPDATE azami_messages SET expires_ms = 9223372036854775807;"
+    )
+    .execute(conn))
+    .unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    let claim = async |delivery, member: &MemberId, pane, window, session, kind| {
+        storage
+            .claim_direct_offer_with_body(
+                delivery,
+                "waiting-fixture-node",
+                window,
+                session,
+                (member, pane, false, kind),
+                "abcdef01",
+            )
+            .await
+            .unwrap()
+    };
+    let first = MemberId("first".into());
+    let second = MemberId("second".into());
+    assert!(
+        claim(
+            "delivery:waiting-fixture-1",
+            &first,
+            "new-adapter-pane",
+            "tty:adapter-window",
+            "new-adapter-session",
+            DirectWindowKind::Adapter,
+        )
+        .await
+        .is_some()
+    );
+    assert!(
+        claim(
+            "delivery:waiting-fixture-2",
+            &second,
+            "different-native-pane",
+            "opaque-native-window",
+            "different-native-session",
+            DirectWindowKind::NativeTerminal,
+        )
+        .await
+        .is_none()
+    );
+    assert!(
+        claim(
+            "delivery:waiting-fixture-2",
+            &second,
+            "pane-2",
+            "opaque-native-window",
+            "s2",
+            DirectWindowKind::NativeTerminal,
+        )
+        .await
+        .is_some()
+    );
+}
+
+#[tokio::test]
 async fn sqlite_waiting_delivery_keeps_all_columns_in_order() {
     let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
     let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();

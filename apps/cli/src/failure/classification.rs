@@ -408,6 +408,9 @@ impl Failure {
             Self::PluginWorkerConfigMismatch { next, .. } => {
                 ("plugin_worker_config_mismatch", false, next.as_str(), 5)
             }
+            Self::PluginWorkerStopUnconfirmed { next, .. } => {
+                ("plugin_worker_stop_unconfirmed", false, next.as_str(), 5)
+            }
             Self::SetupIncomplete { .. } => ("setup_incomplete", false, "azami setup --help", 5),
 
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),

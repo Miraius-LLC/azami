@@ -1840,7 +1840,7 @@ pub mod native_input {
                 return deferral.report(worker, offer).await;
             }
         };
-        let Some(agent) = catalog.agents.resolve_herdr_alias(&identity.agent_label) else {
+        let Some(agent) = catalog.agents.resolve(&identity.agent_label) else {
             log_native_deferral(&offer, "selection", NativeRouteRejection::AgentUnsupported);
             if recovery_check {
                 return report_recovery(worker, offer, RecoveryOutcome::UnsupportedRuntime).await;
@@ -4072,7 +4072,7 @@ pub mod native_input {
                     target: target.clone(),
                     binding: binding.clone(),
                     id: "A".into(),
-                    agent_label: "claude".into(),
+                    agent_label: "claude-code".into(),
                 },
             };
             let host = Switched(expected.clone());
@@ -4115,7 +4115,7 @@ pub mod native_input {
                 identity: NativeSessionIdentity {
                     target: TargetId("pane".into()),
                     binding: SessionId("binding".into()),
-                    agent_label: "claude".into(),
+                    agent_label: "claude-code".into(),
                     id: "session".into(),
                 },
                 process_id: std::process::id(),
@@ -4438,7 +4438,7 @@ pub mod native_input {
                 identity: NativeSessionIdentity {
                     target: TargetId("pane".into()),
                     binding: SessionId(BINDING.into()),
-                    agent_label: "claude".into(),
+                    agent_label: "claude-code".into(),
                     id: SESSION.into(),
                 },
                 process_id: std::process::id(),
@@ -4446,7 +4446,7 @@ pub mod native_input {
             };
             let listener = UnixListener::bind(&socket.path).unwrap();
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 socket: Some(socket.clone()),
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
@@ -5857,7 +5857,7 @@ done
                 let target = TargetId(pane.into());
                 let live = NativeSessionIdentity {
                     target: target.clone(),
-                    agent_label: "claude".into(),
+                    agent_label: "claude-code".into(),
                     binding: SessionId(current.into()),
                     id: "current".into(),
                 };
@@ -5942,7 +5942,7 @@ done
             let listener = UnixListener::bind(&path).unwrap();
             let target = TargetId("pane".into());
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 socket: Some(NativeSocket {
                     path,
                     process_id: std::process::id(),
@@ -5950,7 +5950,7 @@ done
                     #[cfg(target_os = "macos")]
                     identity: NativeSessionIdentity {
                         target: target.clone(),
-                        agent_label: "claude".into(),
+                        agent_label: "claude-code".into(),
                         binding: SessionId(BINDING.into()),
                         id: SESSION.into(),
                     },
@@ -6383,7 +6383,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             ] {
                 let host = MissingForeground(
                     Host {
-                        agent: "claude",
+                        agent: "claude-code",
                         socket: None,
                         changes: AtomicUsize::new(0),
                         replace_after_selection: false,
@@ -6936,7 +6936,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         #[tokio::test]
         async fn socket_probe_deadline_records_a_deferral_before_input() {
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
@@ -6981,7 +6981,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             let expected = NativeSessionIdentity {
                 target: TargetId("pane".into()),
                 binding: SessionId(BINDING.into()),
-                agent_label: "claude".into(),
+                agent_label: "claude-code".into(),
                 id: SESSION.into(),
             };
             let mut observed = expected.clone();
@@ -7008,7 +7008,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         async fn recovery_distinguishes_transient_foreground_from_changed_session() {
             let catalog = runtime_catalog(Language::English).unwrap();
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
@@ -7092,7 +7092,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             offer.recovery_check_id = "check".into();
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 0,
@@ -7106,7 +7106,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     identity: NativeSessionIdentity {
                         target: TargetId("pane".into()),
                         binding: SessionId(BINDING.into()),
-                        agent_label: "claude".into(),
+                        agent_label: "claude-code".into(),
                         id: SESSION.into(),
                     },
                 }),
@@ -7846,7 +7846,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             message.source_member_id.clone_from(&sender);
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 0,
@@ -7860,7 +7860,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     identity: NativeSessionIdentity {
                         target: TargetId("pane".into()),
                         binding: SessionId(BINDING.into()),
-                        agent_label: "claude".into(),
+                        agent_label: "claude-code".into(),
                         id: SESSION.into(),
                     },
                 }),
@@ -7927,7 +7927,7 @@ azami message write member id='{sender}' --team='{team}'
                 target: target.clone(),
                 binding: binding.clone(),
                 id: SESSION.into(),
-                agent_label: "claude".into(),
+                agent_label: "claude-code".into(),
             };
             for first_observation in [true, false] {
                 for times_out in [true, false] {
@@ -7943,7 +7943,7 @@ azami message write member id='{sender}' --team='{team}'
                         identity: identity.clone(),
                     };
                     let host = Host {
-                        agent: "claude",
+                        agent: "claude-code",
                         socket: Some(socket.clone()),
                         changes: AtomicUsize::new(0),
                         replace_after_selection: false,
@@ -8037,7 +8037,7 @@ azami message write member id='{sender}' --team='{team}'
                 target: TargetId("pane".into()),
                 binding: SessionId(BINDING.into()),
                 id: SESSION.into(),
-                agent_label: "claude".into(),
+                agent_label: "claude-code".into(),
             };
             let directory = tempfile::tempdir_in("/tmp").unwrap();
             let socket = NativeSocket {
@@ -8046,7 +8046,7 @@ azami message write member id='{sender}' --team='{team}'
                 process_generation: std::num::NonZeroU64::MIN,
             };
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
@@ -8108,7 +8108,7 @@ azami message write member id='{sender}' --team='{team}'
                 target: target.clone(),
                 binding: binding.clone(),
                 id: SESSION.into(),
-                agent_label: "claude".into(),
+                agent_label: "claude-code".into(),
             };
             let socket = NativeSocket {
                 path,
@@ -8119,7 +8119,7 @@ azami message write member id='{sender}' --team='{team}'
                 identity: identity.clone(),
             };
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 socket: Some(socket.clone()),
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
@@ -8219,7 +8219,7 @@ azami message write member id='{sender}' --team='{team}'
             let offer = offer();
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,
                 failed_lookups: 0,
@@ -8233,7 +8233,7 @@ azami message write member id='{sender}' --team='{team}'
                     identity: NativeSessionIdentity {
                         target: TargetId("pane".into()),
                         binding: SessionId(BINDING.into()),
-                        agent_label: "claude".into(),
+                        agent_label: "claude-code".into(),
                         id: SESSION.into(),
                     },
                 }),
@@ -8382,7 +8382,7 @@ azami message write member id='{sender}' --team='{team}'
             let offer = offer();
             let gate = DeliveryInputGate::for_offer(&offer, "generation");
             let host = Host {
-                agent: "claude",
+                agent: "claude-code",
                 socket: None,
                 changes: AtomicUsize::new(0),
                 replace_after_selection: false,

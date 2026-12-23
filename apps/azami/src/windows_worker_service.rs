@@ -103,6 +103,62 @@ fn instance_guard(state: &WindowsWorkerServiceState) -> Result<File> {
     })
 }
 
+pub(super) fn manual_instance() -> Result<File> {
+    let state = WindowsWorkerServiceState::open(true)
+        .map_err(state_failure)?
+        .ok_or(ServiceFailure::ConfigurationInvalid)?;
+    instance_guard(&state)
+}
+
+pub(super) struct PausedPluginWorker {
+    _changes: File,
+    instance: File,
+    sid: String,
+    restart: Option<Registration>,
+}
+
+impl PausedPluginWorker {
+    pub(super) async fn restart(self) -> Result<()> {
+        drop(self.instance);
+        if let Some(registration) = self.restart {
+            scheduler::request(
+                Operation::Start,
+                &self.sid,
+                Some(&registration),
+                Instant::now() + OPERATION_BUDGET,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn stop_for_plugin_uninstall() -> Result<PausedPluginWorker> {
+    let deadline = Instant::now() + OPERATION_BUDGET;
+    let state = WindowsWorkerServiceState::open(true)
+        .map_err(state_failure)?
+        .ok_or(ServiceFailure::ConfigurationInvalid)?;
+    let changes = state.lock_changes().map_err(state_failure)?;
+    let sid = current_user_sid().map_err(|_| ServiceFailure::ManagerUnavailable)?;
+    let restart = if let Some(registration) = Registration::load(Some(&state))? {
+        let task =
+            scheduler::request(Operation::Inspect, &sid, Some(&registration), deadline).await?;
+        if task.registered && stop_verified(&registration, task.active, deadline).await? {
+            Some(registration)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(PausedPluginWorker {
+        _changes: changes,
+        instance: instance_guard(&state)?,
+        sid,
+        restart,
+    })
+}
+
 pub(crate) async fn run(
     deployment: Option<&Path>,
     action: &WorkerAction,
@@ -196,12 +252,7 @@ async fn manage(
             if matches!(action, WorkerAction::Restart) {
                 registration.start_image()?;
             }
-            if let Some(process) = control::stop(registration, deadline).await? {
-                wait_for_exit(process, deadline).await?;
-            } else if task.active {
-                // For example, the task may be starting in another logon.
-                return Err(ServiceFailure::StopTimeout);
-            }
+            stop_verified(registration, task.active, deadline).await?;
             let instance = instance_guard(state)?;
             task = if matches!(action, WorkerAction::Restart) {
                 drop(instance);
@@ -228,6 +279,22 @@ async fn manage(
         runtime,
         log: state.as_ref().map(WindowsWorkerServiceState::log_path),
     })
+}
+
+async fn stop_verified(
+    registration: &Registration,
+    active: bool,
+    deadline: Instant,
+) -> Result<bool> {
+    if let Some(process) = control::stop(registration, deadline).await? {
+        wait_for_exit(process, deadline).await?;
+        Ok(true)
+    } else if active {
+        // The task may be starting in another logon.
+        Err(ServiceFailure::StopTimeout)
+    } else {
+        Ok(false)
+    }
 }
 
 async fn wait_for_exit(process: Process, deadline: Instant) -> Result<()> {
@@ -286,6 +353,17 @@ impl Status {
                 )?;
             }
             writeln!(output, "azami {} ({})", runtime.version, runtime.commit)?;
+            match (japanese, runtime.adapter) {
+                (true, Some(control::Adapter::Active { endpoint })) => {
+                    writeln!(output, "連携先: {}", endpoint.display())?;
+                }
+                (false, Some(control::Adapter::Active { endpoint })) => {
+                    writeln!(output, "Adapter endpoint: {}", endpoint.display())?;
+                }
+                (true, Some(control::Adapter::Inactive)) => writeln!(output, "連携先: 無効")?,
+                (false, Some(control::Adapter::Inactive)) => writeln!(output, "Adapter: Inactive")?,
+                (_, None) => {}
+            }
         } else if self.scheduler.active {
             if japanese {
                 writeln!(

@@ -11,7 +11,7 @@ the caller and placement.
 #### Scenario: A verified launch identifies its own target
 
 - **GIVEN** multiple vacant targets, including targets with identical display labels
-- **WHEN** a verified unseated caller runs `azami target list`
+- **WHEN** a verified unseated caller runs `azami pane list`
 - **THEN** only its current launch is marked as the caller's target, with `is_self: true` in JSON
 - **AND** the returned target ID is usable as a selector and grants no authority
 
@@ -46,21 +46,14 @@ the caller and placement.
 
 ### Requirement: Migrate the target inventory command for v0.0.3
 
-Azami SHALL expose verified execution targets through `azami target list`.
-Bundled migration builds SHALL also support `azami pane list` and its
-existing JSON format. The final v0.0.3 release SHALL remove the legacy
-command and JSON format. The new command SHALL preserve existing
-authority and target eligibility checks.
-
-#### Scenario: Use both inventory commands in a migration build
-
-- **WHEN** a caller invokes either inventory command in a bundled migration build
-- **THEN** each command returns the results visible to that caller in its own documented format
+Azami SHALL expose verified execution targets through `azami pane list`
+and preserve the caller's authorized visibility and target eligibility
+checks. The final release SHALL remove `azami target list` and the previous inventory JSON.
 
 #### Scenario: Use the target inventory in the final v0.0.3 release
 
 - **WHEN** a caller uses the final v0.0.3 build
-- **THEN** the target inventory is available through `azami target list` and its neutral JSON
+- **THEN** the target inventory is available through `azami pane list` and its neutral JSON
 - **AND** the old command and its JSON are unavailable
 
 ### Requirement: Preserve foreground verification for owned seats
@@ -84,6 +77,29 @@ guarded actions, presentation, setup and connection settings through
 public plugin contracts. The executable's composition boundary SHALL
 register and wire optional adapters.
 
+#### Scenario: Bundled adapter with settings but without enablement
+
+- **WHEN** the plugin has no enabled registration and the installation still supplies an override, saved endpoint or bundled executable
+- **THEN** setup, Worker start, native launch and hooks operate without contacting the terminal host
+- **AND** an override selects an endpoint only after the adapter is explicitly enabled
+
+#### Scenario: Worker-held target identity is available
+
+- **WHEN** the CLI needs the current caller, target or terminal fact held by the Worker
+- **THEN** the CLI consumes the authenticated Worker view without querying the host itself
+- **AND** a target ID or label cannot supply the verified target kind
+
+#### Scenario: An adapter reports a target with a native-looking identifier
+
+- **WHEN** the adapter reports a foreground target whose identifier resembles a native target
+- **THEN** only proof verified by the Worker can establish its kind and qualify it for a seat or Delivery
+
+#### Scenario: A Receipt arrives after its original target is withdrawn
+
+- **WHEN** valid Receipt evidence arrives for an admitted attempt after the target was withdrawn or rebound
+- **THEN** the original persisted Bind and admission determine whether the Receipt settles that attempt
+- **AND** a Receipt without matching persisted evidence is refused
+
 #### Scenario: No terminal adapter is installed
 
 - **WHEN** a user runs setup or starts the Worker without a terminal adapter
@@ -95,6 +111,22 @@ register and wire optional adapters.
 - **WHEN** a user confirms a proposed seat through the adapter
 - **THEN** the adapter submits that selection through the scoped public contract
 - **AND** core verifies the actor, target and placement through the existing seating authority path
+
+#### Scenario: The private Popup entry is invoked with the adapter disabled
+
+- **WHEN** the existing manifest entry is invoked without an enabled plugin
+- **THEN** it does not open the popup or contact the host
+
+#### Scenario: A session start hook runs without a terminal adapter
+
+- **WHEN** a supported hook reports a session start in a build without the adapter
+- **THEN** Azami forwards the native session report without a host target hint
+- **AND** an optional hint from a bundled adapter provides no authority by itself
+
+#### Scenario: A replacement terminal has a different incarnation
+
+- **WHEN** the reconnect path verifies a different terminal incarnation
+- **THEN** Azami refuses reconnect with a host-neutral reason and preserves the existing seat
 
 ### Requirement: Keep independently verified targets during adapter withdrawal
 
@@ -124,15 +156,16 @@ Worker generation change SHALL invalidate evidence from both sources.
 Interactive setup SHALL present agent skills, hooks and Worker service
 options in a core stage independent of plugin availability. If any
 plugins report available setup items through the public contract, setup
-SHALL present those items in a following stage. Setup SHALL apply the
-same initial selection with `--yes`. Skipping an item SHALL leave its
-installation unchanged.
+SHALL present those items in a following stage. Enabling a new or
+disabled plugin SHALL require explicit confirmation of its item or an
+explicit lifecycle operation. Skipping an item or running general
+`setup --yes` SHALL leave plugin activation unchanged.
 
 #### Scenario: Herdr reports that it is available
 
 - **WHEN** the Herdr plugin reports that it is usable in the current environment and has no explicit disablement
-- **THEN** interactive setup starts with the Herdr item selected and allows the user to clear it
-- **AND** setup with `--yes` applies that item, including its declared skill, through the same application path
+- **THEN** interactive setup offers the Herdr item for explicit confirmation
+- **AND** general `setup --yes` keeps an uninstalled plugin inactive
 
 #### Scenario: An existing installation was explicitly disabled
 
@@ -177,35 +210,33 @@ installation unchanged.
 
 ### Requirement: Provide one command family for ongoing plugin management
 
-Azami SHALL use `azami plugin install <id>` to activate or repair an
-integration and `azami plugin uninstall <id>` to remove its managed
-registration.
-Each invocation SHALL act on the named plugin and its declared skill.
-`azami setup` SHALL remain the combined first-run workflow and use the
-same plugin lifecycle operations.
+Azami SHALL use `azami plugin install <id>` (`add`, `update`) to
+activate or refresh an integration and `azami plugin uninstall <id>`
+(`remove`) to deactivate it and remove its managed registration.
+`azami setup` SHALL use the same installation operation after confirmation.
 
-#### Scenario: Install, repair or uninstall a managed integration
+#### Scenario: Uninstall while the adapter is serving a running Worker
 
-- **WHEN** the user runs an explicit lifecycle command for a managed plugin
-- **THEN** install reuses the matching registration and uninstall removes the managed registration
-- **AND** both actions reconcile only the named plugin's owned skill files, preserving local edits
-- **AND** retry addresses outstanding effects for that same plugin
+- **WHEN** the user uninstalls a plugin with an active subscription
+- **THEN** the operation withdraws the adapter and stops its subscription through the existing Worker service lifecycle
+- **AND** a restart uses current registration and does not resolve the old saved adapter endpoint
+- **AND** uninstall preserves local skill edits and leaves other plugins alone
 
 ### Requirement: Manage plugin-owned skills through the public contract
 
 The Herdr plugin SHALL package its dedicated skill under
 `plugins/herdr/skills/` and declare it through the public plugin
 contract. The shared installer SHALL reconcile the declared bundle on
-an explicit install or uninstall operation. Core role skills
+an explicit install or uninstall. Core role skills
 SHALL cover the CLI-only workflow, and their assets, revision
 inventory and installation code SHALL contain no Herdr skill
 identifiers or content.
 
-#### Scenario: Enable and disable the adapter
+#### Scenario: Install and uninstall the adapter
 
 - **WHEN** the user enables the adapter through the managed installation workflow
 - **THEN** the installer installs its declared skill through the existing ownership mechanism
-- **AND** on disable or removal it deletes the unchanged installation it owns and preserves user edits
+- **AND** on uninstall it deletes the unchanged installation it owns and preserves user edits
 
 ### Requirement: Verify the terminal boundary in the workspace check
 

@@ -68,14 +68,7 @@ impl Component {
         }
     }
 
-    async fn inspect(
-        self,
-        #[cfg_attr(
-            not(any(target_os = "macos", target_os = "linux")),
-            allow(unused_variables)
-        )]
-        discover_adapter: bool,
-    ) -> Result<(), Failure> {
+    async fn inspect(self) -> Result<(), Failure> {
         match self {
             Self::Skills(agent) => skills::inspect_agent_skills(agent).map_err(Failure::from),
             Self::Hooks(agent) => azami_cli::inspect_agent_hook_settings(agent),
@@ -84,7 +77,7 @@ impl Component {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 {
                     let enrolled = !worker_needs_enrollment()?;
-                    super::worker_service::inspect_setup_state(discover_adapter, enrolled).await?;
+                    super::worker_service::inspect_setup_state(enrolled).await?;
                 }
                 Ok(())
             }
@@ -95,11 +88,6 @@ impl Component {
         self,
         json: bool,
         language: Language,
-        #[cfg_attr(
-            not(any(target_os = "macos", target_os = "linux")),
-            allow(unused_variables)
-        )]
-        discover_adapter: bool,
     ) -> Result<Applied, (Operation, Box<Failure>)> {
         let install_error = |error| (Operation::Install, Box::new(error));
         match self {
@@ -128,7 +116,7 @@ impl Component {
                     {
                         return Ok(Applied::from((Outcome::Deferred, Some(self.retry()))));
                     }
-                    return super::worker_service::setup_install(discover_adapter)
+                    return super::worker_service::setup_install()
                         .await
                         .map(Applied::from_worker_install)
                         .map_err(install_error);
@@ -429,13 +417,19 @@ async fn apply_plugin(
     step: &mut Step,
     plugin: &dyn Plugin,
     action: Action,
-    explicit: bool,
     agents: &[Agent],
 ) -> Result<(), Failure> {
     use azami_plugin::setup::Applied;
 
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let (home, xdg) = (
+        azami_config::user_home_from(|name| std::env::var_os(name)),
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+    );
+    // The login task and an interactive uninstall read the same profile
+    // registration even when the invoking shell sets another XDG directory.
+    #[cfg(windows)]
+    let (home, xdg): (_, Option<PathBuf>) = (super::composition::plugin_home(), None);
     let config =
         azami_config::user_config_path(xdg.as_deref(), home.as_deref()).ok_or_else(|| {
             Failure::SetupPluginConfig {
@@ -445,11 +439,7 @@ async fn apply_plugin(
         })?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-        let retry = if explicit {
-            plugin_command(action, plugin.name())
-        } else {
-            "azami setup".into()
-        };
+        let retry = plugin_command(action, plugin.name());
         super::worker_service::inspect_adapter_approval(&config, plugin.name(), &retry)?;
     }
     let user_config = azami_config::load_user_config(xdg.as_deref(), home.as_deref())
@@ -458,10 +448,6 @@ async fn apply_plugin(
         .as_ref()
         .and_then(|user| user.settings.plugins.get(plugin.name()))
         .and_then(|plugin| plugin.worker.as_ref());
-    if action.enables() && !explicit && approval.is_some_and(|worker| !worker.enabled) {
-        step.outcome = Outcome::Disabled;
-        return Ok(());
-    }
     if action.enables()
         && approval
             .and_then(|worker| worker.socket.as_ref())
@@ -487,39 +473,47 @@ async fn apply_plugin(
             bundle.preflight_install()?;
         }
     }
-    // A saved endpoint belongs to the service plan, and a start-time
-    // override belongs to that invocation. Keep both scopes intact.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let socket = action
-        .enables()
-        .then(|| super::worker_service::setup_adapter_socket(plugin.name(), xdg.as_deref()))
-        .flatten();
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let socket: Option<PathBuf> = None;
-    // First-run setup can register an integration before the host starts.
-    // Leave the Worker plan alone until there is an endpoint or explicit approval.
     let config_error = |source| Failure::SetupPluginConfig {
         path: Some(config.clone()),
         source,
     };
-    let publish = if !action.enables() || explicit || approval.is_some() || socket.is_some() {
+    let publish =
+        azami_config::prepare_worker_adapter(&config, plugin.name(), action.enables(), None)
+            .map_err(config_error)?;
+
+    #[cfg(windows)]
+    let paused = if !action.enables() {
         Some(
-            azami_config::prepare_worker_adapter(
-                &config,
-                plugin.name(),
-                action.enables(),
-                socket.as_deref(),
-            )
-            .map_err(config_error)?,
+            super::windows_worker_service::stop_for_plugin_uninstall()
+                .await
+                .map_err(|source| Failure::PluginWorkerStopUnconfirmed {
+                    next: plugin_command(action, plugin.name()),
+                    source,
+                })?,
         )
     } else {
         None
     };
-
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let paused = if !action.enables() {
+        Some(
+            super::worker_service::stop_for_plugin_uninstall()
+                .await
+                .map_err(|error| match error {
+                    Failure::Service(source) => Failure::PluginWorkerStopUnconfirmed {
+                        next: plugin_command(action, plugin.name()),
+                        source,
+                    },
+                    other => other,
+                })?,
+        )
+    } else {
+        None
+    };
     let offer = step.offer.as_ref().expect("selected plugin is declared");
     let applied = offer
         .registration
-        .apply(action, explicit)
+        .apply(action, true)
         .await
         .map_err(|error| {
             use azami_plugin::setup::Reason;
@@ -532,6 +526,9 @@ async fn apply_plugin(
                 Reason::InvalidStatus { line, column } => {
                     ("cli-error-setup-plugin-status", format!("{line}:{column}"))
                 }
+                Reason::UnsupportedVersion { minimum } => {
+                    ("cli-error-setup-plugin-version", minimum.clone())
+                }
                 Reason::Io(error) => ("cli-error-setup-plugin-io", error.to_string()),
             };
             Failure::SetupPluginFailed {
@@ -542,7 +539,22 @@ async fn apply_plugin(
                 detail,
                 source: Box::new(error.reason),
             }
-        })?;
+        });
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let resume = async move {
+        if let Some(paused) = paused {
+            paused.restart().await.map_err(Failure::Service)?;
+        }
+        Ok(())
+    };
+    let applied = match applied {
+        Ok(applied) => applied,
+        Err(error) => {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            let _ = resume.await;
+            return Err(error);
+        }
+    };
     let guide = offer.guide;
     match applied {
         Applied::Preserved { enabled, next } => {
@@ -565,9 +577,12 @@ async fn apply_plugin(
             });
         }
     }
-    if let Some(publish) = publish {
-        publish().map_err(config_error)?;
-    }
+    let published = publish().map_err(config_error);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let restarted: Result<(), Failure> = resume.await;
+    published?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    restarted?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if super::worker_service::setup_adapter_pending().await {
         step.adapter_settings = Some("pending");
@@ -665,16 +680,27 @@ pub(super) async fn manage_plugin(
                 }
             }
         }
-        apply_plugin(&mut step, plugin, action, true, &agents).await
+        apply_plugin(&mut step, plugin, action, &agents).await
     }
     .await;
     if let Err(error) = result {
+        if matches!(error, Failure::PluginWorkerStopUnconfirmed { .. }) {
+            return Err(error);
+        }
         let retry = match &error {
             Failure::PluginWorkerConfigMismatch { next, .. } => next.clone(),
             _ => plugin_command(action, plugin.name()),
         };
+        let inspect = match &error {
+            Failure::SetupPluginFailed {
+                inspect: true,
+                next,
+                ..
+            } => Some(next.clone()),
+            _ => None,
+        };
         step.fail_plugin(error);
-        step.next_command = Some(retry.clone());
+        step.next_command = Some(inspect.unwrap_or_else(|| retry.clone()));
         let mut next_commands = vec![retry];
         if step.adapter_settings.is_some() {
             next_commands.extend(["azami worker restart".into(), "azami node show".into()]);
@@ -935,31 +961,37 @@ pub(super) async fn run(
     if agent.is_none() && SERVICE_MANAGER.is_some() {
         report.steps.push(Step::new(Component::WorkerService));
     }
-    if agent.is_none() && !plugins.is_empty() {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    if !yes && agent.is_none() && !plugins.is_empty() {
+        #[cfg(not(windows))]
+        let (home, xdg) = (
+            azami_config::user_home_from(|name| std::env::var_os(name)),
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        );
+        #[cfg(windows)]
+        let (home, xdg): (_, Option<PathBuf>) = (super::composition::plugin_home(), None);
         let local = azami_cli::LocalConfig::load(xdg.as_deref(), home.as_deref()).ok();
         for &plugin in plugins {
             let enabled = local
                 .as_ref()
                 .and_then(|local| local.worker_adapter(plugin.name()))
                 .map(|worker| worker.enabled);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let enabled = enabled.map(|_| {
+                local.as_ref().is_some_and(|local| {
+                    super::composition::approved_terminal(local, home.as_deref(), xdg.as_deref())
+                        .is_some()
+                })
+            });
             if let Some(offer) = plugin.setup(Selection::Automatic { enabled }).await {
                 report.steps.push(Step::plugin(plugin, offer));
             }
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let adapter_id = super::worker_service_adapter().map(|adapter| adapter.id());
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let adapter_id: Option<&str> = None;
-    let adapter_offered =
-        adapter_id.is_some() && report.steps.iter().any(|step| step.plugin_id == adapter_id);
     for step in &mut report.steps {
         if !step.available() {
             continue;
         }
-        let inspected = step.component.inspect(!adapter_offered).await;
+        let inspected = step.component.inspect().await;
         if let Err(error) = inspected {
             let optional = matches!(step.component, Component::WorkerService)
                 && matches!(
@@ -1020,11 +1052,6 @@ pub(super) async fn run(
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         return Err(terminal_required);
     };
-    let discover_adapter =
-        !adapter_offered
-            || report.steps.iter().zip(&selected).any(|(step, checked)| {
-                *checked && step.available() && step.plugin_id == adapter_id
-            });
     for (step, selected) in report.steps.iter_mut().zip(selected) {
         if !selected || !step.available() {
             continue;
@@ -1038,25 +1065,14 @@ pub(super) async fn run(
                 .copied()
                 .find(|plugin| Some(plugin.name()) == step.plugin_id)
                 .expect("setup offer belongs to a declared plugin");
-            let reenable = !yes && !step.initially_selected();
-            if let Err(error) = apply_plugin(
-                step,
-                plugin,
-                Action::Enable,
-                reenable,
-                &report.detected_agents,
-            )
-            .await
+            if let Err(error) =
+                apply_plugin(step, plugin, Action::Enable, &report.detected_agents).await
             {
                 step.fail_plugin(error);
             }
             continue;
         }
-        match step
-            .component
-            .install(json, language, discover_adapter)
-            .await
-        {
+        match step.component.install(json, language).await {
             Ok(result) => step.applied(result),
             Err((operation, error)) => step.fail(operation, *error),
         }

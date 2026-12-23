@@ -328,10 +328,9 @@ original explanation appears separately as `detail`. The existing Operator
 and Member read permissions determine which notices appear.
 
 When the native capability is unclear, read `azami team show <team> --json`
-and find the affected Delivery. For `no_eligible_native_route`, use
-`azami pane list --json` to locate the target node and pane and check its
-`freshness` and `binding_revision`. On the Worker host, verify that the
-target still runs the expected agent session and that its native route is
+and find the affected Delivery. For `no_eligible_native_route`, check
+whether the target appears in `azami pane list --json`. On the Worker host,
+verify that the target still runs the expected agent session and that its native route is
 available. For a Claude Code session socket on Linux or macOS, the
 Worker must be able to verify socket ownership for the intended session.
 If `non_submission` is present, its route and reason distinguish an expired
@@ -583,7 +582,8 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
 `--node` filters by immutable Node ID. Team list is limited to active Teams
-of the same Operator owner and is denied to ordinary Members. Member list is
+of the same Operator owner and is denied to ordinary Members. Pane list uses
+`targets` with an opaque `target_id` for each eligible target. Member list is
 same-Team only. `member show coordinator` reads the current seat.
 From a seated pane, `member list TEAM` lists each Message recipient's
 Member ID, Role ID, and current window label when available. The JSON retains
