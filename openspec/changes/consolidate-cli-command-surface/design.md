@@ -130,7 +130,7 @@ enrollment. A Worker can restart using the same Node identity.
 | --- | --- | --- |
 | `worker join SERVER` (including code and replace forms) | `node add SERVER` (approved); hidden alias `node update`; `node add SERVER --replace` | Use one registration entry. The replacement mode rotates the credential of the same Node. |
 | `worker status` | `node show` (approved) | Inspect local enrollment and available Worker service and connection status. Report process presence and confirmed connectivity separately. |
-| `worker recover SERVER` | `node add SERVER --recover` (selector proposed) | Restore the local origin after verifying the existing saved credential. If verification fails, refuse before opening an enrollment request. |
+| `worker recover SERVER` | `node add SERVER` | Verify the saved credential for the explicit origin and restore the local origin with the same Node identity. |
 | `worker forget SERVER` | `node delete SERVER` (verb approved; origin operand proposed) | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
 | `worker trust-import FILE` | `node add trust FILE` | Store the CA and exact origin for enrollment from the verified artifact displayed by `server show trust`. |
 | `worker revoke SERVER NODE` | Remove; use `server node delete NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
@@ -148,6 +148,26 @@ management, and process logs. Apply these terms to parser diagnostics,
 localized text, completion, documentation, skills, and generated next
 commands together. Keep the existing wire and Ledger identities.
 
+For the default `node add SERVER`, look up the credential for the exact
+requested origin before applying enrollment-only terminal, HTTPS, and
+origin-replacement checks. Reuse the authenticated check that verifies the
+credential without opening a Worker connection generation. On success,
+restore the saved origin and apply the normal update behavior with the same
+Node identity. Preserve this path for JSON and noninteractive callers, for
+a missing or different saved origin, and for endpoints already accepted by
+the verification path, including loopback HTTP.
+
+Start ordinary HTTPS code enrollment when the protected store reports no
+registration for a fresh setup. Resume an existing pending attempt with its
+original identity. If a compatible Server definitively refuses the saved
+credential, explain the refusal and ask for confirmation in an interactive
+terminal before starting a new enrollment. Preserve the saved credential
+until its replacement is confirmed. A declined confirmation, noninteractive
+call, store error, TLS error, timeout, or incompatible peer leaves enrollment
+untouched. A different saved origin still blocks new enrollment under the
+existing profile rules. Explicit `--replace` remains the same-Node rotation
+operation.
+
 #### Seats, delivery outcomes, and related commands
 
 | Current | Proposed | Reason |
@@ -163,7 +183,7 @@ commands together. Keep the existing wire and Ledger identities.
 | `config explain` | `config show` | Inspect effective settings and their sources, with current redaction. |
 | `config plugin enable ID` | `config plugin add ID` (approved); aliases `install` and `update` | Add or repair the managed integration registration. |
 | `config plugin remove ID` | `config plugin delete ID` (approved); alias `uninstall` | Remove the managed integration registration. |
-| `config plugin disable ID` | Remove without a replacement (approved) | Plugin management exposes add and delete. The inactive-registration mode has no command. |
+| `config plugin disable ID` | Remove (approved) | Use `config plugin delete` to remove the integration and `config plugin add` to use it again. |
 | `hooks install`, `hooks uninstall` | `hooks add` (aliases `install` and `update`), `hooks delete` (alias `uninstall`) | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
 | No dedicated hook inspection | `hooks show` (new command proposed) | Inspect installed hook entries and ownership without changing settings. |
 | `skills install`, `skills uninstall` | `skills add` (aliases `install` and `update`), `skills delete` (alias `uninstall`) | Add or remove owned skill registrations, preserving user edits. |
@@ -194,7 +214,7 @@ The earlier Worker and Team spellings in this design describe the
 separate alias-removal proposal. Apply the naming table only after
 review, and reconcile overlaps with enrollment and service changes at
 the same time. The review does not select an implementation order.
-`node add` enrolls a Node. `worker add` registers or refreshes the
+`node add` verifies an existing enrollment or enrolls a Node. `worker add` registers or refreshes the
 Worker login service.
 
 ### Settle expired input on the Server

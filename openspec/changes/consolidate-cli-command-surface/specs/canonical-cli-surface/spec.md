@@ -31,7 +31,7 @@ existing explicit target and immutable-ID requirements.
 
 - **WHEN** a caller uses a plural object, an `ls` alias, a plural help topic, the retired Team seating verb or explicit acting-Member flag, `worker join --code`, or `message list --sent`
 - **THEN** the parser rejects it before requesting credentials, reading a body, or sending an RPC
-- **AND** `node add SERVER` uses approval-code enrollment and `message list` lists the acting Member's sent Messages
+- **AND** `message list` lists the acting Member's sent Messages
 - **AND** sent-list `--undelivered` retains its existing meaning
 
 #### Scenario: Reject manual Delivery input abandonment
@@ -53,6 +53,26 @@ existing explicit target and immutable-ID requirements.
 - **WHEN** a caller uses `node update`
 - **THEN** parsing and execution use `node add` with the same arguments and checks
 - **AND** Node enrollment help presents `node add` and the parser rejects `node install` and `node uninstall`
+
+#### Scenario: Verify an existing Node registration
+
+- **WHEN** a caller runs `node add SERVER` and the Server accepts the saved credential for that exact origin
+- **THEN** the CLI restores the local origin and converges on the current version using the same Node identity
+- **AND** it starts no enrollment attempt and needs no interactive approval, including in JSON mode
+
+#### Scenario: Enroll with approval when there is no usable registration
+
+- **WHEN** a fresh setup uses `node add SERVER`
+- **THEN** the CLI uses the existing interactive HTTPS approval-code flow
+- **AND** an interrupted attempt resumes with its original identity
+- **AND** after a compatible Server definitively rejects a saved credential, the CLI starts a new attempt only after the caller confirms in an interactive terminal
+- **AND** a declined confirmation, noninteractive call, or indeterminate verification starts no new attempt
+
+#### Scenario: Remove the inactive plugin registration mode
+
+- **WHEN** a caller removes an integration with `config plugin delete` or adds it again with `config plugin add`
+- **THEN** the CLI uses the active integration lifecycle
+- **AND** the parser refuses `config plugin disable` and a request to keep the registration on deletion
 
 #### Scenario: Select a deployment file
 
