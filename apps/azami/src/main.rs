@@ -3424,11 +3424,12 @@ async fn run_worker(
                 .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
             let _owned_relay = relay;
             let notices = worker_notices::WorkerNotices::new(json, language);
-            let show_connection = azami_cli::worker_notices_enabled(
-                json,
-                io::stdout().is_terminal(),
-                io::stderr().is_terminal(),
-            );
+            let show_connection = managed.is_none()
+                && azami_cli::worker_notices_enabled(
+                    json,
+                    io::stdout().is_terminal(),
+                    io::stderr().is_terminal(),
+                );
             build_identity::log("worker");
             worker_output
                 .run(

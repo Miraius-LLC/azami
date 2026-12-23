@@ -150,7 +150,14 @@ impl WorkerOutput {
         self.start_with(move |stream, bytes| {
             #[cfg(windows)]
             if let Some(file) = &mut service_log {
-                return file.write_all(bytes);
+                file.write_all(bytes)?;
+                // Publish readiness to log readers while the Worker keeps the
+                // append handle open. Windows defers file-change notifications
+                // until a flush or close.
+                if bytes.starts_with(br#"{"event":"worker_connected","#) {
+                    file.sync_data()?;
+                }
+                return Ok(());
             }
             #[cfg(all(test, unix))]
             process_tests::mark_writer_started();
