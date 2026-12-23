@@ -26,7 +26,10 @@ use azami_protocol::{
     },
 };
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{broadcast, watch},
+    time::Instant,
+};
 
 use axum::{
     Router,
@@ -156,6 +159,7 @@ pub(crate) struct WorkerTransport {
     #[cfg(test)]
     before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
+    closure_receipts: broadcast::Sender<String>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -206,6 +210,7 @@ impl WorkerTransport {
             #[cfg(test)]
             before_window_notice_write: Mutex::default(),
             direct_dispatch: Arc::default(),
+            closure_receipts: broadcast::Sender::new(64),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
@@ -2069,6 +2074,7 @@ impl WorkerService for WorkerTransport {
                 .await
             {
                 Ok(Some((delivery, true))) => {
+                    self.notify_closure_receipt(&delivery);
                     self.withdraw_confirmed_direct_offer(&delivery, true).await;
                     tracing::info!(event = "direct_delivery_started", delivery_id = %delivery);
                     return Response::ok(RecordDeliveryReceiptResponse {
@@ -2125,6 +2131,7 @@ impl WorkerService for WorkerTransport {
                 )) => ConnectError::failed_precondition("delivery_receipt_evidence_invalid"),
                 error => delivery_receipt_error(error),
             })?;
+        self.notify_closure_receipt(&delivery.0);
         self.connections.forget_input_admission(&delivery);
         self.connections
             .delivery_capacity_progress(&node, generation, &delivery, false);

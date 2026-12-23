@@ -178,12 +178,51 @@ impl WorkerTransport {
         mut recipients: Vec<ClosureRecipient>,
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
+        if recipients.is_empty() {
+            return Vec::new();
+        }
+        let mut receipts = self.closure_receipts.subscribe();
+        let members: HashMap<_, _> = recipients
+            .iter()
+            .map(|seat| {
+                (
+                    azami_storage::messages::formation_notice_delivery_id(notice, &seat.member),
+                    seat.member.clone(),
+                )
+            })
+            .collect();
+        // Leave a bounded interval for an authoritative read if a commit
+        // produced no notification. The wait still ends at the same deadline.
+        let backstop = tokio::time::sleep_until(deadline - Duration::from_millis(100));
+        tokio::pin!(backstop);
         let _ = tokio::time::timeout_at(deadline, async {
+            self.remove_confirmed_closure_notices(notice, &mut recipients)
+                .await;
+            let mut backstop_done = tokio::time::Instant::now() >= backstop.deadline();
             while !recipients.is_empty() {
-                self.remove_confirmed_closure_notices(notice, &mut recipients)
-                    .await;
-                if !recipients.is_empty() {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let result = tokio::select! {
+                    result = receipts.recv() => result,
+                    () = &mut backstop, if !backstop_done => {
+                        backstop_done = true;
+                        self.remove_confirmed_closure_notices(notice, &mut recipients).await;
+                        continue;
+                    }
+                };
+                match result {
+                    Ok(delivery) => {
+                        if let Some(member) = members.get(&delivery)
+                            && let Some(index) =
+                                recipients.iter().position(|seat| &seat.member == member)
+                            && self.closure_notice_confirmed(notice, member).await
+                        {
+                            recipients.remove(index);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        self.remove_confirmed_closure_notices(notice, &mut recipients)
+                            .await;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         })
@@ -198,17 +237,27 @@ impl WorkerTransport {
     ) {
         let mut index = 0;
         while let Some(seat) = recipients.get(index) {
-            if matches!(
-                self.storage
-                    .formation_notice_status(notice, &seat.member)
-                    .await
-                    .as_str(),
-                "received" | "turn_started"
-            ) {
+            if self.closure_notice_confirmed(notice, &seat.member).await {
                 recipients.remove(index);
             } else {
                 index += 1;
             }
+        }
+    }
+
+    async fn closure_notice_confirmed(&self, notice: &str, member: &MemberId) -> bool {
+        matches!(
+            self.storage
+                .formation_notice_status(notice, member)
+                .await
+                .as_str(),
+            "received" | "turn_started"
+        )
+    }
+
+    pub(super) fn notify_closure_receipt(&self, delivery: &str) {
+        if self.closure_receipts.receiver_count() > 0 {
+            let _ = self.closure_receipts.send(delivery.to_owned());
         }
     }
 
@@ -1362,6 +1411,14 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
             )
             .await;
+        if !failed
+            && matches!(
+                &outcome,
+                Ok((true, _, _)) | Err(azami_storage::messages::MessageError::CommitUnknown)
+            )
+        {
+            self.notify_closure_receipt(delivery);
+        }
         let (recorded, pending, withdraw_notice) = match outcome {
             Ok((false, None, false))
             | Err(azami_storage::messages::MessageError::CommitUnknown)

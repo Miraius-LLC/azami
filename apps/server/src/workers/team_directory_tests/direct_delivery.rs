@@ -15,6 +15,210 @@ use azami_protocol::{
 use futures_util::StreamExt as _;
 use sha2::Sha256;
 
+#[derive(Clone, Copy, Debug)]
+enum ClosureHandoff {
+    Receipt,
+    Unconfirmed,
+    Disconnect,
+}
+
+#[tokio::test]
+async fn sqlite_team_close_waits_for_committed_notice() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    exercise_closure_handoffs(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_team_close_waits_for_committed_notice() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_closure_handoffs(database.url()).await;
+}
+
+async fn exercise_closure_handoffs(url: &str) {
+    Fixture::with_renderers(url, None, Some(|_, _| Some("Advance".into())))
+        .await
+        .run(async |fixture| {
+            for handoff in [
+                ClosureHandoff::Receipt,
+                ClosureHandoff::Unconfirmed,
+                ClosureHandoff::Disconnect,
+            ] {
+                close_with_handoff(fixture, handoff, 0).await;
+            }
+        })
+        .await;
+}
+
+async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: usize) -> Duration {
+    use azami_protocol::azami::v1::{EndRunRequest, EndRunResponse};
+    let suffix = format!("{handoff:?}-{round}").to_ascii_lowercase();
+    let team = format!("run:close-{suffix}");
+    let run = RunId(team.clone());
+    let command = format!("close-{suffix}");
+    let generation = format!("generation-{suffix}");
+    fixture.seed(&team, "operator").await;
+    let transport = &fixture.transport;
+    transport
+        .lifecycle
+        .rename_team(
+            &RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            },
+            &run,
+            &format!("name-{suffix}"),
+            2,
+            &azami_formation::TeamName::parse(&format!("close-{suffix}")).unwrap(),
+            || Ok(()),
+        )
+        .await
+        .unwrap();
+    transport.connections.connect(
+        "node",
+        &generation,
+        WorkerResources::default(),
+        [
+            WORKER_OBSERVATIONS_CAPABILITY,
+            WORKER_DELIVERY_OFFERS_CAPABILITY,
+            WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+            WORKER_DIRECT_DELIVERY_CAPABILITY,
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+    );
+    let mut deliveries = transport
+        .connections
+        .subscribe("node", &generation)
+        .unwrap();
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                connection_generation: generation.clone(),
+                sequence: 1,
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: team.clone(),
+                            window_id: Some("closure-window".into()),
+                            session: ObservedSession {
+                                session_id: team.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let close = async {
+        let start = Instant::now();
+        let response = fixture
+            .rpc("FormationService/EndRun", "directory-operator")
+            .timeout(azami_protocol::TEAM_CLOSE_NOTICE_WAIT + Duration::from_secs(3))
+            .body(
+                encode_proto(&EndRunRequest {
+                    command_id: command.clone(),
+                    run_id: team,
+                    closure_notice_language: Some("en".into()),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let result: EndRunResponse = decode_proto(&response.bytes().await.unwrap()).unwrap();
+        (start.elapsed(), result)
+    };
+    let deliver = async {
+        let offer = tokio::time::timeout(Duration::from_secs(3), deliveries.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.message.body, "Advance");
+        match handoff {
+            ClosureHandoff::Receipt => {
+                fixture
+                    .rpc(
+                        "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                        "directory-worker",
+                    )
+                    .body(
+                        encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                            delivery_id: offer.delivery_id,
+                            connection_generation: generation.clone(),
+                            window_id: offer.window_id,
+                            direct_offer_reference: offer.direct_offer_reference,
+                            outcome: DirectDeliveryOutcome::HandedOff.into(),
+                            route: azami_protocol::azami::v1::DirectDeliveryRoute::Terminal.into(),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            }
+            ClosureHandoff::Disconnect => {
+                transport
+                    .connections
+                    .request_disconnect("node", &generation);
+            }
+            ClosureHandoff::Unconfirmed => (),
+        }
+    };
+    let ((elapsed, result), ()) = tokio::join!(close, deliver);
+    assert_eq!(result.closure_notices_reported, Some(true));
+    let received = matches!(handoff, ClosureHandoff::Receipt);
+    if received {
+        assert!(result.unconfirmed_notice_roles.is_empty());
+    } else {
+        assert_eq!(result.unconfirmed_notice_roles, ["lead"]);
+        assert!(
+            elapsed >= azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
+            "{handoff:?} closed after {elapsed:?}"
+        );
+    }
+    assert_eq!(
+        transport
+            .storage
+            .formation_notice_status(
+                &format!("team-close:advance:{command}"),
+                &MemberId("leader".into())
+            )
+            .await,
+        if received { "received" } else { "pending" },
+    );
+    let events = transport.storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| matches!(row.entry.event.transition, RunTransition::End))
+            .count(),
+        1,
+    );
+    elapsed
+}
+
 #[tokio::test]
 async fn closure_does_not_wait_for_a_subscription_on_another_node() {
     assert_closure_skips_unreachable_recipient(false).await;
