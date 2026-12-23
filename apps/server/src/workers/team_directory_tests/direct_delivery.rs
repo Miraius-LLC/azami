@@ -487,7 +487,6 @@ async fn closure_waits_for_the_recipient_to_resubscribe_after_handshake() {
             .unwrap()
             .unwrap();
         assert_eq!(offer.message.body, "Advance");
-        assert!(futures_util::poll!(&mut handoff).is_pending());
         assert!(
             !transport
                 .storage
@@ -497,7 +496,8 @@ async fn closure_waits_for_the_recipient_to_resubscribe_after_handshake() {
                 .iter()
                 .any(|row| matches!(row.entry.event.transition, RunTransition::End))
         );
-        fixture
+        assert!(futures_util::poll!(&mut handoff).is_pending());
+        let report_outcome = fixture
             .rpc(
                 "DirectDeliveryService/ReportDirectDeliveryOutcome",
                 "directory-worker",
@@ -514,12 +514,11 @@ async fn closure_waits_for_the_recipient_to_resubscribe_after_handshake() {
                 })
                 .unwrap(),
             )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        assert!(handoff.await.is_empty());
+            .send();
+        // Keep polling Close while the outcome RPC waits on the same dispatch gate.
+        let (unconfirmed, response) = tokio::join!(&mut handoff, report_outcome);
+        response.unwrap().error_for_status().unwrap();
+        assert!(unconfirmed.is_empty());
         transport
             .lifecycle
             .end_with_entry(&command, &principal, None, Some(&recipients))
