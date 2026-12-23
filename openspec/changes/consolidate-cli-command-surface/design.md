@@ -36,7 +36,7 @@ review settles them.
 | --- | --- |
 | Read, write, or wait for a Task | `task read [TASK]`, `task write [TASK]`, `task wait [TASK ...]`. Acting scope stays `--team`. |
 | Create, close, or cancel a Task | `task create MEMBER`, `task close TASK`, `task cancel TASK`. |
-| Add, delete, move, or show Members | `member add ROLE@LABEL ...`, `member delete MEMBER ...`, `member move ROLE=MEMBER ...`, `member show [MEMBER]`. Keep distinct creation of a role through `--new-role`. |
+| Add, delete, move, or show Members | `member add ROLE@LABEL ...`, `member delete MEMBER ...`, `member move MEMBER [PANE]`, `member show [MEMBER]`. Keep distinct creation of a role through `--new-role`. |
 | Select the Team being listed, shown, or changed | `member list [TEAM]`, `team show [TEAM]`, `team rename TEAM-ID`, `team close TEAM-ID`. The rename destination still uses `--name`. |
 | Select a source Team while creating a Team | `team create NAME --team SOURCE`. The source differs from the positional name. |
 | Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator`, `message write TEAM`, `message write @all-coordinators`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
@@ -172,12 +172,11 @@ operation.
 | --- | --- | --- |
 | `help [TOPIC]` | `help [TOPIC]` (approved exception) | Explain how to use the CLI and show setup guidance. |
 | `team abandon-input` | Remove without a replacement command (approved) | After the lease and grace period, the Server records still-unknown input and notifies the original sender. The Task stays open. |
-| `member rebind MEMBER TARGET` | `member move MEMBER TARGET` (aliases `bind` and `rebind`) | Move the same Member to a verified target while retaining work and Role. Keep the existing distinct Role-move syntax and require an unambiguous target. |
-| `member rebind MEMBER` (preview) | `pane list --for MEMBER` | Enumerate the authorized replacement targets for that Member. Preserve Team selection and the current preview's authorization and evidence. |
-| `member rebind` (reconciliation) | `member read COMMAND` | Read the recorded move outcome using its original Team, Member and target as required. Keep explicit reconciliation and its scope. |
-| `member reconnect` | `member move --here` | Move the same Member's binding to the verified current pane and session. Keep the same-window and stale-source checks and immutable Team selection. Use `member read COMMAND` for lookup. |
-| Coordinator seat recovery | `member move` from the replacement window (approved) | Use the enrolled Node's credential and verify the current destination. The writer rechecks the original binding and permits the move only after confirming that the original conversation has ended. An observable original conversation prevents the move. |
-| `member restart MEMBER --fresh` | `member move MEMBER --fresh` (approved) | Move the seat to a fresh conversation in the same Role. The explicit fresh mode retains the existing confirmation and seats a new Member. Use `member read COMMAND` for the original outcome. |
+| `member rebind MEMBER TARGET` and `member reconnect` | `member move MEMBER [PANE] [--team TEAM] [--command-id COMMAND] [--json]` (aliases `bind` and `rebind`) | Move the same Member to a verified pane in one invocation while retaining work and Role. Omit `PANE` to use the verified calling pane. |
+| Move preview and eight-digit confirmation | Remove (approved) | The writer rechecks the original binding and destination when applying the move. |
+| Move with `--operator` | Remove (approved) | Use the enrolled Node credential for seat recovery, including when recovering the coordinator. |
+| Move with `--reconcile` | `member move MEMBER [PANE] --command-id COMMAND` | Check the recorded outcome with the original Command ID and intent. A repeated command returns its recorded outcome without another move. |
+| `member restart MEMBER --fresh` | `member move MEMBER --fresh` (removal candidate) | Revisit after automatic seating in the same pane can take over the fresh-conversation workflow. |
 | `agent run PROVIDER` | `agent create PROVIDER` | Create a foreground Azami agent launch. Preserve the existing attach and resume inputs for the provider conversation. |
 | `config explain` | `config show` (approved) | Inspect effective settings and their sources, including hook status and its source, with current redaction. This is the only action under `config`. |
 | `config plugin enable ID` | `plugin install ID` (approved, aliases `add` and `update`) | Install or repair the managed integration through the top-level `plugin` object. |
@@ -195,6 +194,12 @@ Declare `bind` and `rebind` as clap aliases of `member move`. All three
 spellings use the same arguments, authorization, and implementation.
 Show one help row as `move (bind, rebind)` and use `member move` in
 generated next commands.
+
+For a seat move, verify the destination and the original binding under the
+writer. Refuse while the original conversation is observable. Require
+confirmation that it ended before moving the seat. The same decision applies
+to coordinator recovery from the replacement pane. A locally entered
+confirmation code and a separate preview are outside this workflow.
 
 For hooks, skills, and plugins, declare `add` and `update` as clap aliases
 of `install` and `remove` as the alias of `uninstall`. Each alias uses

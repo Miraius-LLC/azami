@@ -17,10 +17,14 @@ a read-only inventory of pending and registered Nodes. Retire standalone
 migration and verify that startup, recovery guidance, and the deployment
 runbook use the existing startup migration path. Verify that bulk Node
 deletion rejects normal mode and closes pending approvals in recovery
-mode. Coordinate coordinator recovery through the existing `member move`
-with the enrollment change that owns the implementation. Verify that the
-writer refuses an observable original conversation and requires confirmed
-termination before the move.
+mode. Coordinate one-step seat moves and coordinator recovery with the
+enrollment change that owns the writer. Verify that a live or unconfirmed
+original conversation blocks the move, a verified destination can be
+selected explicitly or inferred from the calling pane, and an uncertain
+outcome can be resolved with the original Command ID without a second move.
+Verify removal of the preview, confirmation code, Operator mode, and
+`--reconcile` option. Revisit `--fresh` when automatic seating in the same
+pane covers its workflow.
 Move plugin installation and removal to the top-level `plugin` object.
 Verify that `config` exposes only `show` and refuses the old plugin routes.
 Verify that `config show` presents hook status and its source with the

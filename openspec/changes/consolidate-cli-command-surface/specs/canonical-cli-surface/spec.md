@@ -61,6 +61,19 @@ existing explicit target and immutable-ID requirements.
 - **AND** Member help shows the single row `move (bind, rebind)`
 - **AND** generated next commands use `member move`
 
+#### Scenario: Move a seat with one invocation
+
+- **WHEN** an enrolled Node calls `member move MEMBER [PANE]` under the selected Team
+- **THEN** the writer verifies the original binding and destination, using the verified calling pane when `PANE` is omitted
+- **AND** it refuses the move while the original conversation is observable or its termination is unconfirmed
+- **AND** once the original conversation has ended, it can move the seat in this invocation without a preview or eight-digit confirmation
+- **AND** the CLI rejects `--operator` and `--reconcile` for this action
+
+#### Scenario: Resolve an uncertain seat move
+
+- **WHEN** a caller repeats the move with the original `--command-id` and intent after losing the response
+- **THEN** the CLI returns the recorded outcome if present without moving the seat again
+
 #### Scenario: Verify an existing Node registration
 
 - **WHEN** a caller runs `node add SERVER` and the Server accepts the saved credential for that exact origin
