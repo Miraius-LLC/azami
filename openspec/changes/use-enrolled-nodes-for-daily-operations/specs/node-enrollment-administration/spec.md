@@ -7,18 +7,20 @@ credential administration on the Server host.
 
 ### Requirement: Register an ordinary machine once
 
-The ordinary enrollment and setup flows SHALL request only the Worker
-scope through `login SERVER`. Setup SHALL show that command when needed
-without opening an enrollment attempt. The CLI SHALL remove `login
---with-worker`, `worker join`, and the former Client credential selection
-and storage paths. Credential replacement uses explicit `login SERVER --replace`.
+The CLI SHALL use `azami setup --server SERVER` as the single machine
+registration entry. The registration requests only the Worker scope.
+Plain setup SHALL display the command when registration is needed and
+SHALL create no request. The CLI SHALL reject `login`, `--with-worker`,
+and `worker join` and remove the former Client credential selection and
+storage paths. Credential replacement SHALL require
+`azami setup --server SERVER --replace`.
 
 #### Scenario: Register and restart
 
-- **WHEN** a new requester completes one Server-approved code enrollment
+- **WHEN** a new requester completes one Server-approved registration using `setup --server`
 - **THEN** it can start or restart the Worker on the same Node without selecting or storing a Client credential
-- **AND** setup displays the registration command when needed and creates no registration request
-- **AND** login uses the saved Worker credential when available
+- **AND** plain setup displays the registration command when needed and creates no registration request
+- **AND** repeating `setup --server` verifies the saved Node without requesting a new approval
 
 ### Requirement: Administer enrollment on the Server host
 

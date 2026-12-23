@@ -16,7 +16,7 @@ credential can also approve or revoke a Worker remotely.
 - Scope the unseated view to the requesting Node's windows and Teams whose
   original creation is attributable to that Node. Use the same reads in the
   CLI and Picker.
-- Use `azami login SERVER` as the single Node registration command.
+- Use `azami setup --server SERVER` as the single Node registration command.
   Setup displays that command. Remove `login --with-worker` and
   `worker join`.
 - Keep approval, revocation, and reset on the protected Server

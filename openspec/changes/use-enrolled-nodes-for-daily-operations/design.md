@@ -31,14 +31,13 @@ would leave that authority available to older clients.
 ### Registration and administration
 
 Use the existing Worker code enrollment and protected storage.
-`azami login SERVER` is the single requester command. It is shorter than
-`azami worker join SERVER --code` and can be entered directly on Unix or
-Windows with one required argument and no setup menu. Interactive and
-noninteractive setup show the same command when registration is needed
-and do not start a request. Run setup again after login to install a
-Worker service that required registration. Use `login SERVER --replace`
-when explicitly replacing the credential of an already approved Node.
-Remove `login --with-worker`, `worker join`, Client credential loading
+`azami setup --server SERVER` is the single requester command. A first-time
+user can start registration in one invocation on Unix or Windows with no
+role selection. Plain setup and `setup --yes` show the registration command
+when needed and apply local integrations. After approval, run plain setup
+to install any deferred Worker service. Use `azami setup --server SERVER
+--replace` to rotate the saved credential and keep the existing Node.
+Remove `login`, `--with-worker`, `worker join`, Client credential loading
 and saving, and guidance that requests a Client credential. Picker
 settings and config explain report Node registration.
 

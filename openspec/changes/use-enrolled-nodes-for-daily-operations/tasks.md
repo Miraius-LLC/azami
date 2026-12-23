@@ -5,7 +5,7 @@
 
 ## 2. Cover one registration and daily operations
 
-- [ ] 2.1 Use `azami login SERVER` as the only Worker requester command and `login SERVER --replace` for an explicit credential replacement. Setup only prints the login command when needed. Remove `--with-worker`, `worker join` and legacy Client selection, storage and enrollment resume. Verify one approval and restart on the same Node through the supported Windows and Unix entry points.
+- [ ] 2.1 Make `azami setup --server SERVER` the single registration entry. Verify explicit replacement with `--replace`, plain setup without a request, rejection of `login`, `--with-worker` and `worker join`, and removal of legacy Client selection, storage and resume. Verify one approval and Worker restart on the same Node on Windows and Unix.
 - [ ] 2.2 Add the enrolled Node read with current Node/window verification and persisted creation provenance. Reuse CLI and Picker display. Exercise name and ID lookups, exact empty/denied results, and cursor reuse across two Nodes at the same origin. Include a retained Team with no creator provenance and a Team whose coordinator has moved.
 - [ ] 2.3 With an isolated server and no Client credential, create a Team, list and show it from another verified local window, list its eligible local targets, and add, move, and remove members from the coordinator seat, including adding a seat on a different enrolled Node with one `azami member add` invocation. Exercise routine Task operations, rename, and close, including refusal with open work. Test exact Command ID replay and ensure ordinary Members and unseated windows cannot perform coordinator writes.
 
