@@ -735,7 +735,6 @@ pub struct Client {
     delivery_offers: bool,
     direct_delivery: bool,
     worker_display_name: Option<String>,
-    coordinator_guides: bool,
     seating_notices: bool,
     owned_observations: bool,
     owned_task_delivery: bool,
@@ -1907,7 +1906,6 @@ impl Client {
             delivery_offers: false,
             direct_delivery: false,
             worker_display_name: None,
-            coordinator_guides: false,
             seating_notices: false,
             owned_observations: false,
             owned_task_delivery: false,
@@ -2075,13 +2073,6 @@ impl Client {
         self
     }
 
-    /// Advertise coordinator guide support when connecting an input Worker.
-    #[must_use]
-    pub fn with_coordinator_guides(mut self) -> Self {
-        self.coordinator_guides = true;
-        self
-    }
-
     /// Advertise a terminal provider that can submit a fixed seating notice.
     #[must_use]
     pub fn with_seating_notices(mut self) -> Self {
@@ -2169,9 +2160,6 @@ impl Client {
         // Fenced Task input and retirement still require the Unix Worker path.
         if cfg!(unix) && self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
-            if self.coordinator_guides {
-                optional.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY);
-            }
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
             optional.push(WORKER_RETIREMENT_CAPABILITY);
             optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
@@ -3121,7 +3109,11 @@ impl Client {
 
     fn prepare(&self) -> Result<(OriginTransport, ClientConfig, HeaderValue), ClientError> {
         let bearer = self.credential.bearer_header()?;
-        let transport = OriginTransport::new(self.private_roots.as_ref())?;
+        // Cleartext loopback does not need to query the OS trust store.
+        let cleartext_roots = (self.origin.scheme() == Some(&http::uri::Scheme::HTTP))
+            .then(rustls::RootCertStore::empty);
+        let transport =
+            OriginTransport::new(cleartext_roots.as_ref().or(self.private_roots.as_ref()))?;
         Ok((transport, ClientConfig::new(self.origin.clone()), bearer))
     }
 
@@ -3624,27 +3616,8 @@ struct OriginTransport {
 }
 
 impl OriginTransport {
-    #[allow(
-        deprecated,
-        reason = "Use the workspace's Rustls crypto provider explicitly"
-    )]
     fn new(private_roots: Option<&rustls::RootCertStore>) -> Result<Self, ClientError> {
-        static NATIVE_ROOTS: std::sync::OnceLock<rustls::RootCertStore> =
-            std::sync::OnceLock::new();
-        let roots = private_roots.unwrap_or_else(|| {
-            NATIVE_ROOTS.get_or_init(|| {
-                let mut roots = rustls::RootCertStore::empty();
-                roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-                roots
-            })
-        });
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| ClientError::TlsFailed)?
-        .with_root_certificates(roots.clone())
-        .with_no_client_auth();
+        let tls = tls::client_config(private_roots)?;
         // All requests originate from the validated URI, and redirects never reach the connector.
         let mut tcp = HttpConnector::new();
         tcp.enforce_http(false);

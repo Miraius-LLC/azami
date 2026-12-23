@@ -266,9 +266,16 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
         );
     }
     let observed = status(&paths, &NoManager).await.unwrap();
-    let mut visible = plan.clone();
-    set_adapter(&mut visible, None, "plugin").unwrap();
-    assert_eq!(observed.plan.as_ref(), Some(&visible));
+    assert_eq!(read_manifest(&paths).unwrap().unwrap().plan, plan);
+    let visible = observed.plan.as_ref().unwrap();
+    assert_eq!(visible.executable, plan.executable);
+    assert_eq!(visible.config, plan.config);
+    assert_eq!(visible.working_directory, plan.working_directory);
+    assert_eq!(
+        visible.environment.get("PATH"),
+        plan.environment.get("PATH")
+    );
+    assert!(visible.provider_socket.is_none());
     assert!(
         !observed
             .next_commands

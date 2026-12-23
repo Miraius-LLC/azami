@@ -2,7 +2,9 @@ use azami_formation::{
     DeliveryId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent,
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
-use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
+use azami_storage::{
+    DeliveryReofferReservation, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -379,7 +381,13 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
 
     let (_, candidates) = f
         .storage
-        .deferred_delivery_candidates(node, 0, &mut std::collections::HashSet::new())
+        .deferred_delivery_candidates(
+            node,
+            "replacement-generation",
+            None,
+            0,
+            &mut std::collections::HashSet::new(),
+        )
         .await
         .unwrap();
     let candidate = candidates
@@ -393,7 +401,8 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             Outcome::Ready,
             "replacement",
             (origin, &credential),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         )
         .await
         .unwrap();
@@ -438,7 +447,8 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
             Outcome::UnsupportedRuntime,
             "replacement",
             (origin, &credential),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         )
         .await
         .unwrap();
@@ -743,6 +753,8 @@ async fn task_deferral_notice(fixture: Fixture) {
         .storage
         .deferred_delivery_candidates(
             &destination.node_id,
+            "replacement-generation",
+            None,
             0,
             &mut std::collections::HashSet::new(),
         )
@@ -760,7 +772,8 @@ async fn task_deferral_notice(fixture: Fixture) {
             azami_formation::DeliveryRecoveryOutcome::Ready,
             "new",
             (origin, &[32; 32]),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         )
         .await
         .unwrap();
@@ -1114,14 +1127,14 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         .await
         .unwrap();
     assert!(offers.is_empty());
-    assert!(
+    assert_eq!(
         f.storage
-            .reserve_delivery_reoffer(candidate, "replacement", (origin, &worker), || {
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &worker), None, || {
                 panic!("the stale candidate must be rejected before checking its binding")
             },)
             .await
-            .unwrap()
-            .is_none()
+            .unwrap(),
+        DeliveryReofferReservation::Obsolete
     );
     let replay = f
         .storage

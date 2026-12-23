@@ -6,7 +6,9 @@ mod herdr_registration;
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
-#[cfg(unix)]
+#[path = "support/isolated_service.rs"]
+mod isolated_service;
+#[cfg(all(unix, feature = "bundled-herdr"))]
 #[path = "support/receipt_socket.rs"]
 mod receipt_socket;
 #[cfg(all(unix, feature = "bundled-herdr"))]
@@ -2835,6 +2837,9 @@ impl ServerConfigFixture {
         }
         #[cfg(windows)]
         command.env("LOCALAPPDATA", self.0.join("local"));
+        isolated_service::isolate_service(&mut command, &self.0.join("home"));
+        #[cfg(unix)]
+        command.env("PATH", "/usr/bin:/bin");
         command
     }
 }
@@ -3027,15 +3032,10 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let origin = format!("http://{address}");
-        let file_origin = if worker {
-            "http://127.0.0.1:1"
-        } else {
-            &origin
-        };
         fixture.write(
             "xdg/azami/config.toml",
             &format!(
-                "version = 1\nserver_url = '{file_origin}'\n[client]\nunary_deadline_ms = {budget_ms}\n"
+                "version = 1\nserver_url = '{origin}'\n[client]\nunary_deadline_ms = {budget_ms}\n"
             ),
         );
         fixture.write("worker.toml", "[worker]\n");
@@ -3044,7 +3044,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
         });
         let mut command = fixture.azami();
         if worker {
-            // The explicit origin wins over the different configured origin.
+            // Registration uses the explicit origin with the configured deadline.
             let target =
                 azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
                     .unwrap();
@@ -3054,8 +3054,7 @@ async fn client_entries_send_the_resolved_origin_and_unary_budget() {
             )
             .save_enrollment(&target, Ok("fixture-worker".into()))
             .unwrap();
-            command.args(["worker", "--config", "worker.toml", "recover", &origin]);
-            command.env("AZAMI_SERVER_URL", "invalid-origin");
+            command.args(["node", "add", &origin, "--config", "worker.toml"]);
         } else {
             command.args(["team", "close", "--operator", "fixture-run"]);
         }
@@ -3475,92 +3474,127 @@ mod pairing_terminal;
 #[cfg(unix)]
 #[tokio::test]
 async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
-    use pairing_terminal::{Terminal, finish};
-    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    use pairing_terminal::Terminal;
+    use std::{process::Stdio, time::Duration};
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        sync::oneshot,
+        time::{Instant, timeout_at},
+    };
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let mut request = BufReader::new(stream);
-            let mut line = String::new();
-            let mut length = 0;
-            while request.read_line(&mut line).await.unwrap() != 0 && line != "\r\n" {
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap();
-                }
-                line.clear();
-            }
-            request.read_exact(&mut vec![0; length]).await.unwrap();
-            let payload = r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#;
-            let response = format!(
-                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                payload.len()
-            );
-            request
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
-        }
-    });
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("config/azami");
-    std::fs::create_dir_all(&config).unwrap();
-    let _saved = fixture_operator::FixtureOperator::save(
-        root.path(),
-        &format!("http://{address}"),
-        "formation-notice-fixture",
-    );
     let notice = "Waiting for the Azami server to respond.";
     for (json, budget, expected_notices) in [(false, 250, 0), (false, 1_600, 1), (true, 1_600, 0)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (started, serving) = oneshot::channel();
+        let (first_response, response_written) = oneshot::channel();
+        let server = async move {
+            let mut first_response = Some(first_response);
+            started.send(()).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(stream);
+                let mut line = String::new();
+                let mut length = 0;
+                while request.read_line(&mut line).await.unwrap() != 0 && line != "\r\n" {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                request.read_exact(&mut vec![0; length]).await.unwrap();
+                let payload = r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#;
+                let response = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                request
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+                if let Some(first_response) = first_response.take() {
+                    first_response.send(()).unwrap();
+                }
+            }
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config/azami");
+        std::fs::create_dir_all(&config).unwrap();
+        let _saved = fixture_operator::FixtureOperator::save(
+            root.path(),
+            &format!("http://{address}"),
+            "formation-notice-fixture",
+        );
         std::fs::write(
             config.join("config.toml"),
             format!("version = 1\nserver_url = 'http://{address}'\n[client]\nunary_deadline_ms = {budget}\n"),
         )
         .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
         command
             .current_dir(root.path())
             .env_clear()
             .env("HOME", root.path())
             .env("XDG_CONFIG_HOME", root.path().join("config"))
             .env("XDG_DATA_HOME", root.path().join("data"))
-            .args(["--lang", "en", "team", "show", "--operator", "run:fixture"]);
-        if json {
-            command.arg("--json");
-            let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .args(["--lang", "en", "team", "show", "--operator", "run:fixture"])
+            .kill_on_drop(true);
+
+        // The fixture watchdog is independent of the CLI budget under test.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let check = async {
+            timeout_at(deadline, serving)
                 .await
+                .expect("the reader-gate fixture did not start")
                 .unwrap();
-            assert_eq!(output.status.code(), Some(7), "{output:?}");
-            assert!(output.stdout.is_empty());
-            let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert_eq!(diagnostic["code"], "client_ledger_reader_deadline_exceeded");
-            assert!(!String::from_utf8_lossy(&output.stderr).contains(notice));
-        } else {
-            let (status, text) = tokio::task::spawn_blocking(move || {
-                let mut terminal = Terminal::new();
-                let child = command
+            let terminal = if json {
+                command
+                    .arg("--json")
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                None
+            } else {
+                let terminal = Terminal::new();
+                command
                     .stdin(terminal.slave.try_clone().unwrap())
                     .stdout(terminal.slave.try_clone().unwrap())
-                    .stderr(terminal.slave.try_clone().unwrap())
-                    .spawn()
-                    .unwrap();
-                (finish(child).status, terminal.output())
-            })
-            .await
-            .unwrap();
-            assert_eq!(status.code(), Some(7), "{text}");
-            assert_eq!(text.matches(notice).count(), expected_notices, "{text}");
-            assert!(
-                text.contains("could not confirm Ledger read access"),
-                "{text}"
-            );
+                    .stderr(terminal.slave.try_clone().unwrap());
+                Some(terminal)
+            };
+            let child = command.spawn().unwrap();
+            timeout_at(deadline, response_written)
+                .await
+                .expect("the reader-gate fixture did not write its first 503")
+                .unwrap();
+            let output = timeout_at(deadline, child.wait_with_output())
+                .await
+                .expect("the CLI did not finish after the first reader-gate 503")
+                .unwrap();
+            if let Some(mut terminal) = terminal {
+                let text = terminal.output();
+                assert_eq!(output.status.code(), Some(7), "{text}");
+                assert_eq!(text.matches(notice).count(), expected_notices, "{text}");
+                assert!(
+                    text.contains("could not confirm Ledger read access"),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(output.status.code(), Some(7), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(diagnostic["code"], "client_ledger_reader_deadline_exceeded");
+                assert!(!String::from_utf8_lossy(&output.stderr).contains(notice));
+            }
+        };
+        tokio::select! {
+            () = check => {}
+            () = server => unreachable!("the reader-gate fixture serves until the CLI exits"),
         }
     }
-    server.abort();
 }
 
 mod worker_connection {
@@ -3686,10 +3720,8 @@ mod worker_connection {
         }
 
         #[cfg(unix)]
-        fn worker_client(&self) -> Client {
-            let origin =
-                azami_config::load_worker_origin(&self.directory.0.join("xdg/azami/worker-origin"))
-                    .unwrap();
+        fn worker_client(&self, origin_path: &std::path::Path) -> Client {
+            let origin = azami_config::load_worker_origin(origin_path).unwrap();
             assert_eq!(origin, self.origin);
             let store = azami_config::CredentialStore::new(
                 Some(self.directory.0.join("data/azami/credentials")),
@@ -4040,7 +4072,7 @@ mod worker_connection {
                 .unwrap()
                 .contains("No saved Worker enrollment")
         );
-        assert_eq!(report["next_commands"][0], "azami setup --help");
+        assert_eq!(report["next_commands"][0], "azami node add --help");
         assert!(report["diagnostic"].is_null());
 
         // A stale credential present at the selected origin is a different failure.
@@ -4057,9 +4089,9 @@ mod worker_connection {
             report["message"]
                 .as_str()
                 .unwrap()
-                .contains("server rejected this Worker's saved credential")
+                .contains("using its enrollment origin")
         );
-        assert_eq!(report["next_commands"][0], "azami setup --help");
+        assert_eq!(report["next_commands"][0], "azami node add --help");
         for target in [old, selected] {
             assert!(
                 store
@@ -4090,11 +4122,14 @@ mod worker_connection {
             task::JoinHandle,
         };
 
-        struct Intervention {
-            arrived: oneshot::Sender<()>,
-            forward: oneshot::Receiver<()>,
-            responded: oneshot::Sender<String>,
-            return_response: oneshot::Receiver<()>,
+        enum Intervention {
+            Drop(oneshot::Sender<String>),
+            Hold {
+                arrived: oneshot::Sender<()>,
+                forward: oneshot::Receiver<()>,
+                responded: oneshot::Sender<String>,
+                return_response: oneshot::Receiver<()>,
+            },
         }
 
         pub(super) struct HeldRequest {
@@ -4137,6 +4172,12 @@ mod worker_connection {
                 }
             }
 
+            pub(super) fn drop_next(&self, route: String) -> oneshot::Receiver<String> {
+                let (send, receive) = oneshot::channel();
+                self.arm(route, Intervention::Drop(send));
+                receive
+            }
+
             pub(super) fn hold_next(&self, route: String) -> HeldRequest {
                 let (arrived, arrived_signal) = oneshot::channel();
                 let (forward_signal, forward) = oneshot::channel();
@@ -4144,7 +4185,7 @@ mod worker_connection {
                 let (return_signal, return_response) = oneshot::channel();
                 self.arm(
                     route,
-                    Intervention {
+                    Intervention::Hold {
                         arrived,
                         forward,
                         responded,
@@ -4220,7 +4261,8 @@ mod worker_connection {
             }
             request.extend_from_slice(b"Connection: close\r\n\r\n");
             let response = match intervention {
-                Some(Intervention {
+                Some(Intervention::Drop(responded)) => Some((responded, None)),
+                Some(Intervention::Hold {
                     arrived,
                     forward,
                     responded,
@@ -4228,7 +4270,7 @@ mod worker_connection {
                 }) => {
                     let _ = arrived.send(());
                     forward.await.map_err(io::Error::other)?;
-                    Some((responded, return_response))
+                    Some((responded, Some(return_response)))
                 }
                 None => None,
             };
@@ -4239,6 +4281,9 @@ mod worker_connection {
                 let mut status = String::new();
                 server.read_line(&mut status).await?;
                 let _ = responded.send(status.clone());
+                let Some(return_response) = return_response else {
+                    return front.get_mut().shutdown().await;
+                };
                 return_response.await.map_err(io::Error::other)?;
                 front.get_mut().write_all(status.as_bytes()).await?;
             }
@@ -4388,13 +4433,7 @@ mod worker_connection {
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
-        if localized_pending
-            || disband
-            || matches!(
-                popup,
-                Some(picker::Scenario::Create("en", picker::Guide::Supported))
-            )
-        {
+        if localized_pending || disband || matches!(popup, Some(picker::Scenario::Create("en"))) {
             fixture.directory.write(
                 ".azami.toml",
                 "version = 1\n[language]\ncommunication = 'ja'\n",
@@ -4417,17 +4456,14 @@ mod worker_connection {
         store
             .save_enrollment(&target, Ok(enrolled.credential.clone()))
             .unwrap();
-        azami_config::save_worker_origin(
-            &fixture.directory.0.join("xdg/azami/worker-origin"),
-            &fixture.origin,
-        )
-        .unwrap();
+        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        azami_config::save_worker_origin(&origin_path, &fixture.origin).unwrap();
         if popup.is_none() {
             let mut explain = fixture.directory.azami();
             let output = explain
                 .env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
-                .args(["--json", "config", "explain"])
+                .args(["--json", "config", "show"])
                 .output()
                 .unwrap();
             assert!(output.status.success(), "{output:?}");
@@ -4438,20 +4474,9 @@ mod worker_connection {
             );
             assert_eq!(explanation["result"]["credential_source"], "protected_file");
         }
-        let worker_client = fixture.worker_client();
+        let worker_client = fixture.worker_client(&origin_path);
         let worker = if popup.is_some() {
             let client = worker_client.clone().with_delivery_offers();
-            let client = if matches!(
-                popup,
-                Some(picker::Scenario::Create(
-                    _,
-                    picker::Guide::Supported | picker::Guide::Downgrade
-                ))
-            ) {
-                client.with_coordinator_guides()
-            } else {
-                client
-            };
             let client = if localized_pending || disband {
                 client.with_direct_delivery().with_seating_notices()
             } else {
@@ -4516,11 +4541,7 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let proxy = if matches!(
-            popup,
-            Some(picker::Scenario::Create("ja", _))
-                | Some(picker::Scenario::Create("en", picker::Guide::Supported))
-        ) {
+        let proxy = if matches!(popup, Some(picker::Scenario::Create(_))) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
                     .await;
@@ -4619,12 +4640,12 @@ mod worker_connection {
         });
         if let Some(scenario) = popup {
             match scenario {
-                picker::Scenario::Create(language, guide) => {
+                picker::Scenario::Create(language) => {
                     picker::exercise(
                         &fixture,
                         &socket,
                         &operator,
-                        (language, guide),
+                        language,
                         &worker,
                         proxy.as_ref(),
                         (
@@ -5057,7 +5078,7 @@ mod worker_connection {
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "operator-pane")
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
-            .args(["--json", "team", "show", "--team", &retained.run_id]);
+            .args(["--json", "team", "show", &retained.run_id]);
         let retained_show = tokio::task::spawn_blocking(move || retained_show.output().unwrap())
             .await
             .unwrap();
@@ -5149,7 +5170,7 @@ mod worker_connection {
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "verify-pane")
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
-                .args(["--json", "team", "show", "--team", selector]);
+                .args(["--json", "team", "show", selector]);
             let show = tokio::task::spawn_blocking(move || show.output().unwrap())
                 .await
                 .unwrap();
@@ -5161,7 +5182,7 @@ mod worker_connection {
             assert!(show["result"]["roles"][0].get("node_id").is_none());
         }
         for args in [
-            vec!["member", "list", "--team", status.run_id.as_str()],
+            vec!["member", "list", status.run_id.as_str()],
             vec![
                 "member",
                 "show",
@@ -5238,7 +5259,6 @@ mod worker_connection {
                 "add",
                 "--team",
                 &status.run_id,
-                "--add",
                 "verify@remote desk",
             ]);
         let added_remote = tokio::task::spawn_blocking(move || add_remote.output())
@@ -5633,12 +5653,15 @@ mod worker_connection {
         );
         let added: serde_json::Value = serde_json::from_slice(&seated.stdout).unwrap();
         let tester_id = added["result"]["added"][0]["member_id"].as_str().unwrap();
-        let move_tester = format!("coordinator={tester_id}");
         let swapped = invoke(&[
             "member",
             "move",
-            "tester=owner",
-            &move_tester,
+            "owner",
+            tester_id,
+            "--role",
+            "tester",
+            "--role",
+            "coordinator",
             "--team",
             "fixture-team",
             "--command-id",
@@ -6551,6 +6574,7 @@ mod worker_connection {
             keep_active: bool,
         },
         ReofferFailure,
+        CloseRecovery,
     }
 
     #[cfg(unix)]
@@ -6743,7 +6767,30 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
-    async fn member_report_contract(
+    #[test]
+    fn coordinator_recovers_the_original_team_close_after_losing_the_reply() {
+        run_member_report_fixture(async || {
+            member_report_contract(
+                ServerFixture::new("coordinator-close-recovery"),
+                Addition::CloseRecovery,
+                None,
+            )
+            .await;
+        });
+    }
+
+    #[cfg(unix)]
+    fn member_report_contract(
+        fixture: ServerFixture,
+        addition: Addition,
+        previous_cli: Option<&std::path::Path>,
+    ) -> std::pin::Pin<Box<impl Future<Output = ()> + '_>> {
+        // Keep the large fixture off the test thread's stack during unwinding.
+        Box::pin(run_member_report_contract(fixture, addition, previous_cli))
+    }
+
+    #[cfg(unix)]
+    async fn run_member_report_contract(
         fixture: ServerFixture,
         addition: Addition,
         previous_cli: Option<&std::path::Path>,
@@ -7031,6 +7078,95 @@ mod worker_connection {
                 .await
                 .unwrap()
         };
+        if addition == Addition::CloseRecovery {
+            let team = seed(
+                "member-close-recovery",
+                [("lead", "leader", "lead"), ("review", "reviewer", "review")],
+            )
+            .await
+            .run_id;
+            let proxy =
+                response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
+                    .await;
+            let target = azami_config::CredentialTarget::new(
+                &proxy.origin,
+                azami_config::CredentialScope::Worker,
+            )
+            .unwrap();
+            azami_config::CredentialStore::new(
+                Some(fixture.directory.0.join("data/azami/credentials")),
+                azami_config::OsKeyring,
+            )
+            .save_enrollment(&target, Ok(enrollment.credential))
+            .unwrap();
+            azami_config::save_worker_origin(
+                &fixture.directory.0.join("xdg/azami/worker-origin"),
+                &proxy.origin,
+            )
+            .unwrap();
+            fixture.directory.write(
+                "xdg/azami/config.toml",
+                "version = 1\n[client]\nunary_deadline_ms = 1200\n",
+            );
+            let close_args = ["team", "close", &team, "--command-id", "member-close"];
+            let status = operator
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: team.clone(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert!(!status.ended);
+            let dropped =
+                proxy.drop_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
+            let close = invoke_seated("lead-pane", &close_args).await.unwrap();
+            assert_eq!(close.status.code(), Some(9), "{close:?}");
+            let response = timeout(Duration::from_secs(2), dropped)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(response.contains("200"), "{response}");
+            let error: serde_json::Value = serde_json::from_slice(&close.stderr).unwrap();
+            assert_eq!(error["code"], "client_outcome_unknown");
+            assert_eq!(error["retry_safe"], false);
+            assert_eq!(
+                error["next_commands"][0],
+                format!("azami team show '{team}'")
+            );
+            assert_eq!(
+                error["retry_same_command"],
+                format!("azami team close '{team}' --command-id='member-close'")
+            );
+            let storage = azami_storage::Storage::connect(&fixture.database_url)
+                .await
+                .unwrap();
+            let run_id = azami_formation::RunId(team.clone());
+            let recorded = storage.read_run_events(&run_id).await.unwrap();
+            let inspected = invoke_seated("lead-pane", &close_args).await.unwrap();
+            assert!(inspected.status.success(), "{inspected:?}");
+            let status: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
+            assert_eq!(status["result"]["closure_notice_status"], "replayed");
+            assert_eq!(status["result"]["team_id"], team);
+            assert_eq!(status["result"]["command_id"], "member-close");
+            assert_eq!(
+                recorded
+                    .iter()
+                    .filter(|row| {
+                        row.entry.event.transition == azami_formation::RunTransition::End
+                    })
+                    .count(),
+                1
+            );
+            assert_only_existing_notice_progress(
+                &recorded,
+                &storage.read_run_events(&run_id).await.unwrap(),
+            );
+            heartbeat.finish().await;
+            herdr.abort();
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            return;
+        }
         seed(
             "member-cli",
             [("lead", "leader", "lead"), ("review", "reviewer", "review")],
@@ -7230,7 +7366,7 @@ mod worker_connection {
             let listed = invoke_seated("lead-pane", &["team", "list"]).await.unwrap();
             assert!(listed.status.success(), "{listed:?}");
             print_count();
-            assert!(String::from_utf8_lossy(&listed.stdout).contains(target));
+            assert!(!String::from_utf8_lossy(&listed.stdout).contains(target));
             // Change only the observation. The recorded destination seat still
             // belongs to the original session when the coordinator sends.
             target_worker
@@ -7737,177 +7873,77 @@ mod worker_connection {
                 assert_eq!(mailbox["result"]["messages"][0]["source_team_id"], target);
                 assert_eq!(mailbox["result"]["messages"][0]["body"], REPLY);
                 println!("reply ({language_flag}): {}", reply.trim());
-                const ANNOUNCEMENT: &str = "Scheduled maintenance fixture";
-                let long_announcement = ANNOUNCEMENT.repeat(100);
-                for (args, operator_sender, body) in [
-                    (
-                        &["message", "write", "--all", "--team", run][..],
-                        false,
-                        ANNOUNCEMENT,
-                    ),
-                    (
-                        &["message", "write", "--all", "--operator"][..],
-                        true,
-                        long_announcement.as_str(),
-                    ),
+                let body = "Explicit maintenance Message fixture".repeat(100);
+                for args in [
+                    &["message", "write", "--all", "--team", run][..],
+                    &["message", "write", "--all", "--operator"][..],
                 ] {
-                    if operator_sender {
-                        let mut source_panes = panes();
-                        let lead = source_panes
-                            .iter_mut()
-                            .find(|pane| pane.pane_id == "lead-pane")
-                            .unwrap();
-                        lead.session = ObservedSession {
-                            session_id: "fixture-remote-lead".into(),
-                            ..Default::default()
-                        }
-                        .into();
-                        sender_after_restart
-                            .report_observations(
-                                2,
-                                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                                    panes: source_panes,
-                                    ..Default::default()
-                                })),
-                            )
-                            .await
-                            .unwrap();
-                    }
-                    let announcement_receipt = hold_receipt();
-                    let output = invoke("lead-pane", args, Some(body)).await.unwrap();
-                    assert!(output.status.success(), "{output:?}");
-                    assert!(!String::from_utf8_lossy(&output.stdout).contains(ANNOUNCEMENT));
-                    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-                    assert_eq!(result["result"]["recorded"], 1);
-                    let (_, offer) = timeout(Duration::from_secs(8), observed.recv())
-                        .await
-                        .expect("announcement reaches target Worker")
-                        .unwrap();
-                    assert_eq!((&*offer.run_id, &*offer.member_id), (target, "target-lead"));
-                    let message = offer.message.as_option().unwrap();
-                    assert!(message.announcement && message.body.is_empty());
-                    assert_eq!(message.operator_sender, operator_sender);
-                    let (mut peer, _) = timeout(Duration::from_secs(5), listener.accept())
-                        .await
-                        .expect("announcement reaches the native Claude socket")
-                        .unwrap();
-                    let mut notice = Vec::new();
-                    timeout(Duration::from_secs(5), peer.read_to_end(&mut notice))
-                        .await
-                        .unwrap()
-                        .unwrap();
-                    let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
-                    let rendered = native["message"]["content"].as_str().unwrap();
-                    assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
-                    assert!(!rendered.contains("azami message read "));
-                    assert!(rendered.contains(body));
-                    assert!(!rendered.contains("Reply by Message") && !rendered.contains("返信"));
-                    assert_eq!(rendered.contains("Operator"), operator_sender);
-                    let mail = invoke_seated(
-                        "work-a-pane",
-                        &["message", "read", &message.message_id, "--team", target],
-                    )
+                    let denied = invoke("lead-pane", args, Some(&body)).await.unwrap();
+                    assert_eq!(denied.status.code(), Some(2), "{denied:?}");
+                    let failure: serde_json::Value =
+                        serde_json::from_slice(&denied.stderr).unwrap();
+                    assert_eq!(failure["code"], "invalid_arguments");
+                }
+                let receipt = hold_receipt();
+                let sent = invoke(
+                    "lead-pane",
+                    &["message", "write", "message-target", "--team", run],
+                    Some(&body),
+                )
+                .await
+                .unwrap();
+                assert!(sent.status.success(), "{sent:?}");
+                let result: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+                let command = result["result"]["command_id"].as_str().unwrap();
+                let message_id = result["result"]["message_id"].as_str().unwrap();
+                let (_, offer) = timeout(Duration::from_secs(8), observed.recv())
                     .await
+                    .expect("explicit Message reaches target Worker")
                     .unwrap();
-                    assert!(mail.status.success(), "{mail:?}");
-                    let mail: serde_json::Value = serde_json::from_slice(&mail.stdout).unwrap();
-                    assert_eq!(mail["result"]["messages"][0]["body"], body);
-                    assert_eq!(
-                        mail["result"]["messages"][0]["source_mode"] == "operator",
-                        operator_sender
-                    );
-                    let command = result["result"]["command_id"].as_str().unwrap();
-                    let reference = azami_formation::ShortReference::from_message_id(&format!(
-                        "message:{command}"
-                    ))
+                assert_eq!((&*offer.run_id, &*offer.member_id), (target, "target-lead"));
+                let message = offer.message.as_option().unwrap();
+                assert_eq!(message.message_id, message_id);
+                assert!(!message.announcement && !message.operator_sender);
+                let (mut peer, _) = timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .expect("explicit Message reaches the native Claude socket")
+                    .unwrap();
+                let mut notice = Vec::new();
+                timeout(Duration::from_secs(5), peer.read_to_end(&mut notice))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let native: serde_json::Value = serde_json::from_slice(&notice).unwrap();
+                assert_eq!(native["session_id"], MessageFixtureHost::NATIVE_ID);
+                assert!(
+                    native["message"]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&body)
+                );
+                let mail = invoke_seated(
+                    "work-a-pane",
+                    &["message", "read", message_id, "--team", target],
+                )
+                .await
+                .unwrap();
+                assert!(mail.status.success(), "{mail:?}");
+                let mail: serde_json::Value = serde_json::from_slice(&mail.stdout).unwrap();
+                assert_eq!(mail["result"]["messages"][0]["body"], body);
+                let reference = azami_formation::ShortReference::from_message_id(message_id)
                     .unwrap()
                     .to_string();
-                    let mut lookup = vec!["message", "write", "-c", &reference];
-                    if operator_sender {
-                        lookup.push("--operator");
-                    } else {
-                        lookup.extend(["--team", run]);
-                    }
-                    let short = invoke("lead-pane", &lookup, None).await.unwrap();
-                    assert!(short.status.success(), "{short:?}");
-                    let short: serde_json::Value = serde_json::from_slice(&short.stdout).unwrap();
-                    assert_eq!(short["result"]["command_id"], command);
-                    assert_eq!(short["result"]["recorded"], 1);
-                    assert_eq!(
-                        short["result"]["lookup_command"],
-                        result["result"]["lookup_command"]
-                    );
-
-                    let assert_operator_receipt = |result: &serde_json::Value, received| {
-                        assert_eq!(result["recorded"], 1);
-                        assert_eq!(result["skipped_unseated_teams"], serde_json::json!([run]));
-                        let [row] = result["recipients"].as_array().unwrap().as_slice() else {
-                            panic!("expected only the active recipient: {result}");
-                        };
-                        assert_eq!(row["team_id"], target);
-                        let (code, status, stage) = if received {
-                            ("received", "delivered", "handed_off")
-                        } else {
-                            ("pending", "pending", "waiting")
-                        };
-                        assert_eq!(row["notice_state"], code);
-                        assert_eq!(row["notice_status"], status);
-                        assert_eq!(row["delivery_stage"], stage);
-                        assert!(result.get("notice_next").is_none());
-                    };
-                    if operator_sender {
-                        assert_operator_receipt(&result["result"], false);
-                    }
-                    finish_receipt(announcement_receipt).await;
-                    if operator_sender {
-                        let id = result["result"]["command_id"].as_str().unwrap();
-                        let verify = ["message", "write", "--operator", "--command-id", id];
-                        for (flags, skipped, delivered) in [
-                            (&["--json"][..], "", ""),
-                            (
-                                &["--lang", "en"][..],
-                                "Teams skipped because no coordinator was seated:",
-                                "Handed off to the window",
-                            ),
-                            (
-                                &["--lang", "ja"][..],
-                                "司令塔の席が無いので送らなかった Team:",
-                                "窓に渡した",
-                            ),
-                        ] {
-                            let checked = invoke_with_format("lead-pane", flags, &verify, None)
-                                .await
-                                .unwrap();
-                            assert!(checked.status.success(), "{checked:?}");
-                            let text = String::from_utf8(checked.stdout).unwrap();
-                            assert!(!text.contains(ANNOUNCEMENT), "{text}");
-                            if flags == ["--json"] {
-                                let checked: serde_json::Value =
-                                    serde_json::from_str(&text).unwrap();
-                                assert_operator_receipt(&checked["result"], true);
-                            } else {
-                                assert!(
-                                    text.lines().any(|line| line == format!("{skipped} {run}")),
-                                    "{text}"
-                                );
-                                assert!(
-                                    text.contains(&format!("{target} / target-lead: {delivered}")),
-                                    "{text}"
-                                );
-                            }
-                        }
-                        sender_after_restart
-                            .report_observations(
-                                3,
-                                WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
-                                    panes: panes(),
-                                    ..Default::default()
-                                })),
-                            )
-                            .await
-                            .unwrap();
-                    }
-                }
+                let lookup = ["message", "write", "-c", &reference, "--team", run];
+                let pending = invoke("lead-pane", &lookup, None).await.unwrap();
+                assert!(pending.status.success(), "{pending:?}");
+                let pending: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
+                assert_eq!(pending["result"]["command_id"], command);
+                assert_eq!(pending["result"]["notice_state"], "input_unknown");
+                finish_receipt(receipt).await;
+                let received = invoke("lead-pane", &lookup, None).await.unwrap();
+                assert!(received.status.success(), "{received:?}");
+                let received: serde_json::Value = serde_json::from_slice(&received.stdout).unwrap();
+                assert_eq!(received["result"]["notice_state"], "received");
                 stop.send(()).unwrap();
             });
             let (worker_result, ()) = tokio::join!(worker_task, exercise);
@@ -7937,7 +7973,7 @@ mod worker_connection {
                     )
                 })
                 .collect();
-            assert_eq!(reservations.len(), 4);
+            assert_eq!(reservations.len(), 3);
             assert!(reservations[1].entry.occurred_at >= retry_at);
             let azami_formation::RunTransition::ReserveFencedDeliveryOffer { delivery, .. } =
                 &reservations[0].entry.event.transition
@@ -8436,11 +8472,8 @@ mod worker_connection {
                     &[
                         "task",
                         "create",
-                        "reviewer",
-                        "--summary",
-                        "Fixture for two reader pages",
-                        "--acceptance",
-                        "Find the final report",
+                        "--team",
+                        run,
                         "--command-id",
                         "continuation-task",
                     ],
@@ -8485,17 +8518,7 @@ mod worker_connection {
             if additional_teams == 0 {
                 let missing = invoke(
                     "lead-pane",
-                    &[
-                        "task",
-                        "create",
-                        "reviewer",
-                        "--summary",
-                        "Never create a replacement",
-                        "--acceptance",
-                        "Check the original Team",
-                        "--command-id",
-                        "missing-create-command",
-                    ],
+                    &["task", "create", "--command-id", "missing-create-command"],
                     None,
                 )
                 .await
@@ -9113,8 +9136,11 @@ mod worker_connection {
                 original_offer.delivery_id,
                 "delivery:assign-reoffer-fixture"
             );
-            drop(offers);
+            // Dropping the stream retires its Worker generation. Join the
+            // heartbeat first so an in-flight renewal can still complete.
             heartbeat.finish().await;
+            worker.heartbeat().await.unwrap();
+            drop(offers);
 
             let replacement = worker_client
                 .connect_input_worker(report(), true)
@@ -9160,6 +9186,10 @@ mod worker_connection {
                 format!("azami team show '{run}'")
             );
             assert_eq!(source_history().await, before_retry);
+            replacement
+                .heartbeat()
+                .await
+                .expect("a rejected reoffer must keep the replacement generation");
 
             reject_delivery_reoffer(&source_ledger, false)
                 .await
@@ -11901,8 +11931,7 @@ mod worker_connection {
         assert!(!other_member.status.success(), "{other_member:?}");
         assert!(other_member.stdout.is_empty(), "{other_member:?}");
         assert!(
-            String::from_utf8_lossy(&other_member.stderr)
-                .contains(r#""code":"member_selection_no_match""#),
+            String::from_utf8_lossy(&other_member.stderr).contains(r#""code":"team_not_found""#),
             "{other_member:?}"
         );
         let ended_write = invoke("lead-pane", &assign_input, None).await.unwrap();
@@ -12459,9 +12488,20 @@ mod worker_connection {
     #[cfg(unix)]
     async fn worker_recovers_origin(database_url: Option<&str>) {
         let fixture = ServerFixture::with_database_url("worker-recover-origin", database_url);
+        let runtime = tempfile::tempdir_in("/tmp").unwrap();
         let server = fixture.start().await;
         let enrollment = fixture.enroll_worker().await;
-        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        // Put the service definition inside the fixture home. A target directory
+        // can live below a shared root such as /var/tmp.
+        let config_home = fixture.directory.0.join("home/.config");
+        let origin_path = config_home.join("azami/worker-origin");
+        let recover = || {
+            let mut command = fixture.directory.azami();
+            command
+                .env("XDG_CONFIG_HOME", &config_home)
+                .env("XDG_RUNTIME_DIR", runtime.path());
+            command
+        };
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -12483,29 +12523,54 @@ mod worker_connection {
                 &["--lang", "ja"][..],
                 format!("{} への登録が完了しました。\n", fixture.origin),
             ),
-            (&["--json"][..], "{\"result\":null}\n".to_owned()),
+            (&["--json"][..], String::new()),
         ] {
-            let mut recover = fixture.directory.azami();
+            let mut recover = recover();
             recover.args(options).args(["node", "add", &fixture.origin]);
             let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
                 .await
                 .unwrap();
             assert!(restored.status.success(), "{restored:?}");
             if options == ["--json"] {
-                assert_eq!(String::from_utf8(restored.stdout).unwrap(), expected);
-                assert!(restored.stderr.is_empty());
+                let status: serde_json::Value = serde_json::from_slice(&restored.stdout).unwrap();
+                assert_eq!(status["result"]["installed"], true);
             } else {
-                assert!(restored.stdout.is_empty());
-                assert_eq!(String::from_utf8(restored.stderr).unwrap(), expected);
+                assert!(
+                    String::from_utf8(restored.stderr)
+                        .unwrap()
+                        .starts_with(&expected)
+                );
             }
             assert_eq!(
                 std::fs::read_to_string(&origin_path).unwrap().trim_end(),
                 fixture.origin
             );
         }
+        let journal =
+            std::fs::read_to_string(fixture.directory.0.join("home/service-fixture.log")).unwrap();
+        let expected_action = if cfg!(target_os = "macos") {
+            "bootstrap fixture/"
+        } else {
+            "start azami-worker-fixture.service"
+        };
+        assert_eq!(
+            journal
+                .lines()
+                .filter(|line| line.starts_with(expected_action))
+                .count(),
+            1
+        );
+        assert!(journal.contains(if cfg!(target_os = "macos") {
+            "org.azami.test.worker"
+        } else {
+            "azami-worker-fixture.service"
+        }));
+        assert!(!journal.contains("org.azami.worker"));
+        assert!(!journal.contains("azami-worker.service"));
+        assert!(!journal.contains("gui/"));
         assert_eq!(
             fixture
-                .worker_client()
+                .worker_client(&origin_path)
                 .connect_worker(report())
                 .await
                 .unwrap()
@@ -12522,7 +12587,7 @@ mod worker_connection {
                 .unwrap()
         );
         std::fs::remove_file(&origin_path).unwrap();
-        let mut recover = fixture.directory.azami();
+        let mut recover = recover();
         recover.args(["node", "add", &fixture.origin]);
         let rejected = tokio::task::spawn_blocking(move || recover.output().unwrap())
             .await

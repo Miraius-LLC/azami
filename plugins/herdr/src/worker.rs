@@ -78,6 +78,8 @@ impl HerdrWorkerProvider {
             default_socket,
             refresh: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
+            observation: tokio::sync::watch::Sender::new(None),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             owned: std::sync::OnceLock::new(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             codex_thread: None,
@@ -196,12 +198,22 @@ pub struct HerdrWorkerHost {
     default_socket: Option<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    observation: tokio::sync::watch::Sender<Option<azami_plugin::worker::AdapterObservation>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     owned: std::sync::OnceLock<tokio::sync::watch::Receiver<crate::observation::PaneLaunches>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     codex_thread: Option<CodexThreadProbe>,
 }
 
 impl HerdrWorkerHost {
+    /// Read the health of the active observation without contacting the endpoint.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn observation_status(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<azami_plugin::worker::AdapterObservation>> {
+        self.observation.subscribe()
+    }
+
     /// Supply the application's native App Server probe for dedicated windows.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[must_use]
@@ -733,13 +745,7 @@ async fn codex_launch_identity_survives_an_unavailable_endpoint() {
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
     let socket = fixture.path().join("herdr.sock");
     let herdr = tokio::net::UnixListener::bind(&socket).unwrap();
-    let host = HerdrWorkerHost {
-        socket: Mutex::new(Arc::new(socket)),
-        default_socket: None,
-        refresh: Arc::default(),
-        owned: Default::default(),
-        codex_thread: None,
-    };
+    let host = HerdrWorkerProvider::new(socket).host(None).unwrap();
     let identity = NativeSessionIdentity {
         target: azami_plugin::TargetId("pane".into()),
         binding: azami_plugin::SessionId("binding".into()),
@@ -1042,6 +1048,7 @@ impl TerminalHost for HerdrWorkerHost {
             self.observation_socket(),
             Arc::clone(&self.refresh),
             (qualifier, self.owned.get().cloned(), self.codex_thread),
+            self.observation.clone(),
         ))
     }
 

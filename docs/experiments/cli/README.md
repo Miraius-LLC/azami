@@ -29,6 +29,9 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Read sent Message placement Events with the current seats | Adopted | Sent-list preparation eliminated one placement SELECT per invocation while preserving results. | [Record](../cli/read-path-snapshots.md#results) |
+| 2026-12-24 | Latency | Reuse the Codex queue capability in a running Worker | Adopted | Warm delivery started one instead of two Codex children with matched inputs and counted RPCs. Wall time stayed within A/A variation. | [Record](../cli/worker/codex-queue-capability.md) |
+| 2026-12-24 | Diagnosis | Attribute live Worker status latency | Adopted | Reuse live Worker observations and build identity. With verified launchd ownership, isolated macOS status had p50 70 ms and p95 77 ms. | [Record](../cli/worker/worker-status-latency.md) |
 | 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/pane/picker-overlay-opening.md) |
 | 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/pane/picker-staged-opening.md) |
 | 2026-12-21 | Latency | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/startup/tcp-nodelay-routine-reads.md) |
@@ -53,6 +56,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Read Message placement Events with the seat lookup | On hold | The candidate removes four PostgreSQL exchanges per write and passes the macOS workspace check. Windows verification is pending. | [Record](../cli/message/write-placement-events.md#results) |
 | 2026-12-24 | Latency | Count PostgreSQL and Server exchanges by CLI command | On hold | The baseline identifies repeated ledger reads and closure polling. Candidate changes have not been measured. | [Record](../cli/postgres-command-round-trips.md#results) |
 | 2026-12-24 | Latency | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/startup/command-latency-baseline.md) |
 | 2026-12-16 | Latency | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/startup/all-commands-census.md#results) |
@@ -80,6 +84,7 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
+- **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))
 - **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
 - **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
 - **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/startup/all-commands-census.md#results))

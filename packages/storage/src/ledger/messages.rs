@@ -11,7 +11,9 @@ pub use super::message_notices::{DeliveryIssue, LEGACY_EXPIRED_WAITING, MessageN
 use super::{
     LedgerActor, LedgerConnection, LedgerError, LedgerTransaction, LedgerWriteTx, NewLedgerEvent,
     Run, RunEvent, RunId, RunTransition, SCHEMA_VERSION, Storage, append, database_time_ms,
-    enrolled_seats::{CurrentSeat, current_member_seat, current_seats_at, current_team_seats},
+    enrolled_seats::{
+        CurrentSeat, current_message_member_seat, current_message_seats_at, current_team_seats,
+    },
     member_entry::placement_event_id,
     read_run_events_through, record_command_range, recorded_range, require_active,
     transaction_time_ms, write_secrets,
@@ -435,7 +437,7 @@ async fn source_placement(
 
 async fn member_placement(
     tx: &mut LedgerTransaction,
-    seat: &CurrentSeat,
+    seat: &mut CurrentSeat,
 ) -> Result<MessagePlacement, MessageError> {
     Ok(MessagePlacement {
         endpoint: MessageEndpoint {
@@ -458,11 +460,11 @@ async fn current_message_source(
         scope.credential.1,
     )
     .await?;
-    let seat = current_member_seat(tx, scope.team, scope.member)
+    let mut seat = current_message_member_seat(tx, scope.team, scope.member)
         .await?
         .filter(|seat| &seat.binding() == scope.binding)
         .ok_or(MessageError::Source)?;
-    member_placement(tx, &seat).await
+    member_placement(tx, &mut seat).await
 }
 
 async fn other_member_destination(
@@ -470,10 +472,10 @@ async fn other_member_destination(
     team: &RunId,
     member: &MemberId,
 ) -> Result<(MessagePlacement, SeatBinding), MessageError> {
-    let seat = current_member_seat(tx, team, member)
+    let mut seat = current_message_member_seat(tx, team, member)
         .await?
         .ok_or(MessageError::DestinationUnavailable)?;
-    let placement = member_placement(tx, &seat).await?;
+    let placement = member_placement(tx, &mut seat).await?;
     seat_destination(tx, &seat, placement).await
 }
 
@@ -561,8 +563,8 @@ async fn projected_destination(
         }
         target_coordinator
     };
-    for seat in current_team_seats(tx, target_team).await? {
-        let placement = member_placement(tx, &seat).await?;
+    for mut seat in current_team_seats(tx, target_team).await? {
+        let placement = member_placement(tx, &mut seat).await?;
         if placement.role == target_coordinator {
             return seat_destination(tx, &seat, placement).await;
         }
@@ -575,11 +577,11 @@ async fn member_selector(
     team: &RunId,
     selector: &MemberId,
 ) -> Result<CurrentSeat, MessageError> {
-    if let Some(seat) = current_member_seat(tx, team, selector).await? {
+    if let Some(seat) = current_message_member_seat(tx, team, selector).await? {
         return Ok(seat);
     }
     let mut seats = Vec::new();
-    for seat in current_team_seats(tx, team).await? {
+    for mut seat in current_team_seats(tx, team).await? {
         seats.push((seat.role(tx).await?, seat));
     }
     let index = azami_formation::select_member(
@@ -757,10 +759,10 @@ async fn reserve_message(
         }
         MessageDestination::Route(MessageRoute::OwnMember(selector)) => {
             let team = &actor.endpoint.team;
-            let seat = member_selector(&mut tx.0, team, &selector).await?;
+            let mut seat = member_selector(&mut tx.0, team, &selector).await?;
             let route = MessageRoute::OwnMember(MemberId(seat.member_id.clone()));
             check_own_member_route(&mut tx.0, actor, &route).await?;
-            let placement = member_placement(&mut tx.0, &seat).await?;
+            let placement = member_placement(&mut tx.0, &mut seat).await?;
             let (recipient, _) = seat_destination(&mut tx.0, &seat, placement).await?;
             (route, None, recipient)
         }
@@ -818,7 +820,7 @@ async fn current_message_placements(
         credential.1,
     )
     .await?;
-    let seats = current_seats_at(tx, query.binding).await?;
+    let seats = current_message_seats_at(tx, query.binding).await?;
     let mut placements = Vec::new();
     for seat in seats {
         if query.team.is_some_and(|team| team.0 != seat.team_id)

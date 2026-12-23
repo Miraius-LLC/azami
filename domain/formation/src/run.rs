@@ -10,7 +10,10 @@ use cancellation::CancellationNotice;
 pub use cancellation::CancellationNoticeSummary;
 mod recovery;
 mod seating;
-pub use recovery::{DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary};
+pub use recovery::{
+    DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary, WindowTaskOrder,
+    WindowTaskProbe,
+};
 
 pub use seating::{SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError};
 
@@ -264,6 +267,7 @@ pub struct DeliveryInputAdmission {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeliveryState {
+    registered_at: usize,
     task: Option<TaskId>,
     task_generation: usize,
     deferred: Option<DeliveryDeferralReason>,
@@ -285,6 +289,7 @@ struct DeliveryState {
 impl DeliveryState {
     fn new(task: Option<TaskId>, task_generation: usize, destination: SeatBinding) -> Self {
         Self {
+            registered_at: 0,
             task,
             task_generation,
             deferred: None,
@@ -1176,7 +1181,10 @@ impl Run {
         }
         self.deliveries.insert(
             delivery.clone(),
-            DeliveryState::new(Some(task.clone()), state.generation, destination.clone()),
+            DeliveryState {
+                registered_at: self.event_count,
+                ..DeliveryState::new(Some(task.clone()), state.generation, destination.clone())
+            },
         );
         Ok(())
     }

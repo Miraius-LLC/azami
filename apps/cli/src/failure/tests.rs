@@ -738,7 +738,7 @@ fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
             assert_eq!(report.code, code);
             assert_eq!(report.exit_code, exit);
             assert!(report.retry_safe);
-            assert_eq!(report.next_commands, ["azami setup --help"]);
+            assert_eq!(report.next_commands, ["azami node add --help"]);
             assert!(!report.message.is_empty());
         }
     }
@@ -871,6 +871,14 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         assert!(crate::Cli::try_parse_from(words).is_ok());
         if error == azami_client::ClientError::Unavailable {
             assert!(command.contains("--command-id=close:fixture"));
+        } else {
+            assert!(!report.retry_safe);
+            assert_eq!(
+                report.retry_same_command,
+                Some("azami team close run:fixture --command-id=close:fixture --operator")
+            );
+            let retry = report.retry_same_command.unwrap();
+            assert!(crate::Cli::try_parse_from(retry.split_whitespace()).is_ok());
         }
     }
 }

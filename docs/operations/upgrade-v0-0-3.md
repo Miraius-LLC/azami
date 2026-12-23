@@ -228,34 +228,20 @@ Worker configuration, and launch environment for rollback. In the new
 profile's shell, remove the inherited token with `unset AZAMI_TOKEN` before
 requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
 
-1. Once the new Server is Ready, verify the new HTTPS name and port and
-   import trust for its private CA if required. Request the first Client
-   enrollment code at that origin. A local administrator on the Server
-   approves the request. Complete enrollment and save the Client credential.
-2. Run `azami --json config show` in the Operator terminal. Confirm
-   that `server_url` is the new origin and `credential_source` is
-   `keyring` or `protected_file`. Then run `azami team list --operator` to
-   verify an authenticated read.
-3. Enroll the Workers at the new HTTPS origin using code approval.
-   Verify each Worker context uses the new origin. Review the previous
-   Worker enrollment and seating before changing the client context.
-   Keep the old Node registrations and credentials for rollback. Keep the
-   old Workers stopped and defer revoking the old Nodes until the rollback
-   window closes.
-4. Run `azami setup` in each client account to refresh the local agent
-   integrations. Select managed service installation in setup for a
-   Worker using the default service settings. For a managed Worker with
-   explicit settings, leave that option unselected. Use the
-   [macOS](../worker-service.md#install-and-inspect) or
-   [Linux](../worker-service-linux.md#move-a-foreground-worker-to-the-service)
-   managed install procedure with the recorded settings. Carry forward the
-   deployment file, working directory, and Herdr socket, and select the
-   matching new executable at the intended path. For a foreground Worker,
-   leave managed service installation unselected and run `azami worker start`.
-   Use [the first Team procedure](../getting-started.md) to verify
-   pane readiness and seating. Check that the new Server logs a connection
-   for each enrolled Node and that `azami --json pane list --operator`
-   shows the expected Nodes and panes.
+1. Once the new Server is Ready, verify its HTTPS origin. For a private CA,
+   [add it to the operating system trust store](../getting-started.md#register-with-a-live-approval-code)
+   for the accounts that run Azami.
+2. Run `azami node add SERVER` in each Worker account. On the Server, use
+   `azami server node add --config server-v0.0.3.toml` to approve each
+   request through the [registration procedure](../getting-started.md#register-with-a-live-approval-code).
+3. Run `azami setup` to install the local agent integrations. Registration
+   sets up login startup. For a foreground Worker, use `azami worker stop`
+   before `azami worker start`. Carry forward the required deployment file,
+   working directory, and terminal adapter socket. Keep old Workers stopped
+   and preserve their credentials until the rollback window closes.
+4. Check `azami node show` on each Node and run `azami --json pane list`
+   from a verified agent window to check the observed panes. Check the
+   Server log for each expected Node connection.
 
 Create new Teams with `azami team create NAME` using the updated Formation
 definitions. Use the new Team IDs and seats before resuming agents.
@@ -268,7 +254,7 @@ configuration. Remove or update any `AZAMI_SERVER_URL` override in the
 Worker launch context, management service or wrapper, Operator terminal,
 and agent panes. The environment overrides shared files. An explicit
 setting takes precedence over the saved Worker origin, even after a
-successful `azami node add SERVER` or `azami node add SERVER`.
+successful `azami node add SERVER`.
 [Configuration precedence](../configuration.md)
 
 Use the intended binary and the actual user, HOME, and XDG context on each
@@ -332,13 +318,8 @@ cutoff and obtain acceptance of any records lost since that backup before
 restoring. Start the old server on its original origin and check readiness
 with the old binary. [Set the effective client origin](#verify-client-destinations)
 back to the original origin in the Worker and CLI contexts, including
-explicit settings and overrides. On each Worker host, run
-`azami node add OLD_ORIGIN` with the v0.0.2 executable under the
-original user account and HOME/XDG settings. Require exit 0 before
-continuing. This verifies the preserved credential against the old server
-and restores the saved origin. If recovery fails, stop and inspect that
-version's diagnostics before doing any enrollment. Start the Workers with
-the v0.0.2 foreground command. Check a fresh connection for each expected
+explicit settings and overrides. Start the v0.0.2 Workers under their original user accounts and HOME/XDG
+settings, with the preserved credentials. Check a fresh connection for each expected
 old Node in the old server log. Use the v0.0.2 CLI in the configured
 Operator terminal to verify the expected Nodes and panes before resuming
 agent commands. Follow the

@@ -4245,9 +4245,17 @@ async fn run_worker(
                             timing,
                             (
                                 local_host.clone(),
-                                adapter_endpoint
-                                    .as_ref()
-                                    .map(|endpoint| endpoint.path.clone()),
+                                managed_worker::AdapterSource {
+                                    endpoint: adapter_endpoint
+                                        .as_ref()
+                                        .map(|endpoint| endpoint.path.clone()),
+                                    #[cfg(feature = "bundled-herdr")]
+                                    observations: native_host
+                                        .as_ref()
+                                        .map(|host| host.observation_status()),
+                                    #[cfg(not(feature = "bundled-herdr"))]
+                                    observations: None,
+                                },
                                 |receipt, executable, worker, generation| {
                                     start_unix_owned_dispatch(
                                         receipt,

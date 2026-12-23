@@ -182,6 +182,7 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
             for file in preserved {
                 assert_eq!(fs::read(root.join(file)).unwrap(), b"preserve");
             }
+            assert_eq!(fs::read_dir(root).unwrap().count(), 2);
             assert_eq!(fs::read_dir(root.join("config/azami")).unwrap().count(), 1);
             assert_eq!(
                 fs::read_dir(root.join("data/azami/credentials"))

@@ -2,28 +2,30 @@
 
 ### Requirement: Preserve managed Worker replacement when retiring older children
 
-Managed replacement SHALL use child v3 after retirement of child v1 and
-v2. The host SHALL preserve its control contract and stored receipt
-evidence. Unsupported child negotiation SHALL fail before starting an
-incompatible delivery connection.
+Live child replacement SHALL require the running host and the selected
+child image to implement the same managed child protocol contract. The
+host SHALL verify the selected image before sending Prepare to the
+running child. An update that changes the contract SHALL restart the
+managed host with a child that implements the new contract. The Worker
+SHALL preserve stored Receipt evidence.
 
-#### Scenario: A supported host replaces its child
+#### Scenario: The host and replacement child use the same contract
 
-- **WHEN** the owned host negotiates v3 with a supported replacement build
-- **THEN** replacement retains the receipt listener and existing restart workflow
-- **AND** pending ordinary and late Receipts can finish via the supported child
+- **WHEN** the selected image passes the host's check for the current child contract
+- **THEN** the existing live replacement workflow retains the same host and receipt listener
+- **AND** pending ordinary and late Receipts can finish through the replacement child
 
-#### Scenario: A running stable host updates and rolls back its child
+#### Scenario: The selected child uses a different contract
 
-- **WHEN** the preceding supported stable host switches to the candidate child and then rolls back to its stable child
-- **THEN** both transitions negotiate v3 and preserve the same host and listener
-- **AND** ordinary and late Receipts can finish through that listener after each transition
+- **WHEN** the selected image fails the host's check for the current child contract
+- **THEN** the host reports the incompatible replacement before sending Prepare
+- **AND** the running child and durable state are unchanged
 
-#### Scenario: A selected image offers only an older child protocol
+#### Scenario: An update or rollback changes the child contract
 
-- **WHEN** the host verifies that the selected image cannot negotiate v3
-- **THEN** the host leaves the running child and durable state unchanged
-- **AND** it reports the incompatible replacement
+- **WHEN** the selected build changes the managed child protocol contract
+- **THEN** the service stops the running host and child and starts the host and child from the selected build
+- **AND** the restarted Worker can forward pending ordinary and late Receipts
 
 ### Requirement: Diagnose old Worker service registrations
 

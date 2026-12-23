@@ -120,6 +120,14 @@ fn azami_command(home: &Path) -> std::process::Command {
     if ca.is_file() {
         command.env("SSL_CERT_FILE", ca);
     }
+    crate::isolated_service::isolate_service(&mut command, home);
+    let runtime = home.join("run");
+    if !runtime.exists() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    }
+    command.env("XDG_RUNTIME_DIR", runtime);
+    command.env("PATH", "/usr/bin:/bin");
     command
 }
 
@@ -139,6 +147,36 @@ fn import(home: &Path, bundle: &Value, origin: &str) {
     let path = home.join("trusted.pem");
     let pem = bundle["result"]["ca_pem"].as_str().unwrap();
     fs::write(path, pem).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_default_rejects_an_unknown_ca_and_honors_the_file_override() {
+    use crate::fixture_operator::FixtureOperator;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("client");
+    fs::create_dir(&home).unwrap();
+    let ca = FixtureCa::new();
+    let server = Server::start(&scratch.path().join("server"), &ca, false).await;
+    let bearer = "fixture-operator-using-a-private-ca";
+    FixtureOperator::register(&server.database, &server.origin, bearer).await;
+    let _saved = FixtureOperator::save(&home, &server.origin, bearer);
+    let list_teams = || {
+        let mut command = azami(&home);
+        command
+            .env("AZAMI_SERVER_URL", &server.origin)
+            .args(["team", "list", "--operator"]);
+        command
+    };
+
+    let rejected = list_teams().output().await.unwrap();
+    assert_eq!(rejected.status.code(), Some(11), "{rejected:?}");
+    let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
+    assert_eq!(error["code"], "client_tls_failed");
+
+    fs::write(home.join("trusted.pem"), ca.pem.as_bytes()).unwrap();
+    success(list_teams().output().await.unwrap());
 }
 
 async fn start_worker(home: &Path, node: &str) {

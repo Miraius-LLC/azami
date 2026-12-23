@@ -57,8 +57,8 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
         terminal.send(b"x");
         terminal.wait_output(&mut supervisor, "Fixture launcher exited");
         assert!(
-            pairing_terminal::finish_with(supervisor, || {
-                terminal.output();
+            pairing_terminal::finish_with(supervisor, |until| {
+                terminal.read_output(&mut Vec::new(), until);
             })
             .status
             .success()

@@ -334,7 +334,7 @@ cli-error-invalid-initial-seating-selection = Select a unique current pane label
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
 cli-error-task-create-reconcile = The server may have recorded command { $command }. Use azami task create --command-id with the original ID and no creation inputs to look it up. This creates no Task. If necessary, match command_id in azami --json task list --all. If the first page has no match and returns next_after, use --team and --after to check the next page.
 cli-run-ended = Ended Team { $run } (command { $command }).
-cli-error-run-end-outcome-unknown = The server may have ended the Team. Check the Team with the suggested team show command before submitting another write.
+cli-error-run-end-outcome-unknown = The server may have ended the Team. Check it with the suggested team show command. If you repeat the close, use the original Command ID and authority.
 cli-error-run-not-found = The Team does not exist. Verify the Team ID and server origin.
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
@@ -450,8 +450,8 @@ cli-pairing-operator-prompt = Paste the Operator token and press Enter (input is
 cli-operator-token-input-cancelled = Operator token entry was cancelled. No request was sent.
 cli-operator-token-input-failed = Could not read the Operator token with echo disabled or restore the terminal. No request was sent. Check your terminal settings, then use hidden terminal input or redirect standard input from a private token file.
 
-cli-error-worker-input-cancelled = Worker pairing input was cancelled. No enrollment was attempted.
-cli-error-worker-input-failed = Could not read hidden Worker pairing input or restore terminal settings. Check the terminal before retrying; no enrollment was attempted.
+cli-error-worker-input-cancelled = Worker registration input was cancelled. Check the registration state before trying again.
+cli-error-worker-input-failed = Could not read Worker registration input or restore terminal settings. Check the terminal and registration state before trying again.
 
 cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
@@ -650,6 +650,8 @@ cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
 cli-command-member-move = Move a Member to a pane with MEMBER [PANE], or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
+cli-option-member-move-command-id = For a seat move or fresh launch, use the original Command ID only to look up the result. For a Role move, use the same ID and inputs to reconcile the batch.
+cli-option-member-move-operator = Use explicit Operator authority for a Role move.
 cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
@@ -854,7 +856,7 @@ cli-example-team-list-message =
     An empty coordinator_node_id means the Team has no seated coordinator to receive a Message.
 cli-option-message-page-size = Return 1 to 50 Messages per history page. The default history page size is 20.
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Role or Member ID.
-cli-option-message-member = Choose a recipient by exact Role or Member ID.
+cli-option-message-member = Choose a recipient by Role or Member ID. Use id=MEMBER_ID to require an exact Member ID.
 cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to read the latest received Message.
 cli-option-message-command-id = Look up an earlier write using its original Command ID and sender scope. For a recorded send, the original sender can also use eight hex digits. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =
@@ -1417,6 +1419,7 @@ herdr-picker-shortcut-set = Configured
 herdr-picker-explain-settings = Inspect settings
 
 cli-service-adapter-no-endpoint = none
+cli-service-adapter-last-observed = Last adapter observation
 cli-service-adapter-absent = The Worker will start without a terminal adapter.
 cli-setup-plugin = Plugin
 cli-setup-integration-skill = Integration and agent skill

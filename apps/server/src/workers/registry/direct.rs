@@ -198,6 +198,20 @@ impl WorkerConnections {
             })
     }
 
+    pub(in crate::workers) fn has_live_direct_recipient<'a>(
+        &self,
+        mut recipient_nodes: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        let nodes = self.nodes();
+        let now = Instant::now();
+        recipient_nodes.any(|node| {
+            nodes
+                .get(node)
+                .and_then(|entry| entry.connection.as_ref())
+                .is_some_and(|connection| connection.is_live(now) && connection.supports_direct())
+        })
+    }
+
     pub(in crate::workers) fn direct_windows(
         &self,
         node_id: &str,

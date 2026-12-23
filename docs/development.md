@@ -71,7 +71,8 @@ uses this task when it runs the full workspace check.
 
 The workspace check validates dependency boundaries, runs OpenSpec at the
 version pinned in `.config/openspec-ci.json`, and runs formatting, Clippy,
-nextest, and documentation tests.
+a workspace type check without default features, nextest, and documentation
+tests.
 `cargo xtask check` also works directly when the check tools are on the
 command path.
 

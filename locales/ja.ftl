@@ -334,7 +334,7 @@ cli-error-invalid-initial-seating-selection = 初回の配席では、各席に�
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
 cli-error-task-create-reconcile = サーバーがコマンド { $command } を記録した可能性があります。azami task create --command-id に元の ID を渡し、作成用の入力を省くと、Task を作成せずに照合できます。 必要なら azami --json task list --all の command_id で照合してください。next_after があれば --team と --after で次のページを確認できます。
 cli-run-ended = Team { $run } を終了しました（コマンド ID: { $command }）。
-cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
+cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能性があります。案内された team show で確認してください。終了操作を繰り返す場合は、元のコマンド ID と権限を使用してください。
 cli-error-run-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
@@ -450,8 +450,8 @@ cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を�
 cli-operator-token-input-cancelled = Operator トークンの入力を取り消しました。要求は送信されていません。
 cli-operator-token-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。要求は送信されていません。端末設定を確認して非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。
 
-cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
-cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
+cli-error-worker-input-cancelled = Worker の登録入力を取り消しました。やり直す前に登録状態を確認してください。
+cli-error-worker-input-failed = Worker の登録入力の読み取り、または端末設定の復元に失敗しました。やり直す前に端末と登録状態を確認してください。
 
 cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。{ -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = サーバーから Worker の登録結果を確認できませんでした。{ -worker-enrollment-recovery }
@@ -650,6 +650,8 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
 cli-command-member-move = MEMBER [窓] で席を移し、MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
+cli-option-member-move-command-id = 窓への席移動や新規起動では、元の Command ID を結果の照会にだけ使います。Role の移動を照合するには同じ ID と入力を指定します。
+cli-option-member-move-operator = Role の移動に明示的な Operator 権限を使います。
 cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
@@ -854,7 +856,7 @@ cli-example-team-list-message =
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
 cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
-cli-option-message-member = 宛先を正確な役名または Member ID で指定します。
+cli-option-message-member = 宛先を役名または Member ID で指定します。Member ID の完全一致で指定するには id=MEMBER_ID を使います。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
 cli-option-message-command-id = 元の送信時と同じ権限で Command ID を照合します。記録済みの送信は、元の送信者なら 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
@@ -1413,6 +1415,7 @@ herdr-picker-shortcut-set = 設定済み
 herdr-picker-explain-settings = 設定の確認
 
 cli-service-adapter-no-endpoint = なし
+cli-service-adapter-last-observed = アダプターの最終観測時刻
 cli-service-adapter-absent = 端末アダプターを使わずに Worker を起動します。
 cli-setup-plugin = プラグイン
 cli-setup-integration-skill = 連携とエージェント用スキル

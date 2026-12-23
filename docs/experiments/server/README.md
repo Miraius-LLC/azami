@@ -14,6 +14,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - [Server replacement drain](server-replacement-drain.md)
 - [SQLite server startup baseline](sqlite-startup-baseline.md)
 - [SQLite startup deadline under contention](sqlite-startup-deadline-under-contention.md)
+- [Team close notice waiting and Worker reconnects](team-close-notice-wait.md)
 - [Server projection of Worker observations](worker-observation-projection.md)
 
 <!-- Generated topic decisions -->
@@ -22,8 +23,12 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Keep Team close notices available during Worker reconnect | Adopted | PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End. | [Record](../server/team-close-notice-wait.md#postgresql-19-reconnect-results) |
 | 2026-12-21 | Latency | Accept eight Tasks on one Worker subscription | Adopted | Eight initial offers in all three pairs; median simulated handoff wait fell from 14.07 s to 28.56 ms. | [Record](../server/eight-task-worker-burst.md) |
 | 2026-12-21 | Latency | Resume the ninth through twelfth Tasks on capacity release | Adopted | All four overflow offers skipped scheduled recovery in each pair; median simulated handoff wait fell from 8.06 s to 45.39 ms. | [Record](../server/eight-task-worker-burst.md#capacity-wake-twelve-tasks) |
+| 2026-12-21 | Latency | Preserve same-window capacity order on reconnect | Adopted | The former stream checked the second Task first; the candidate reoffers the first Task before the second and shows no consistent burst regression. | [Record](../server/eight-task-worker-burst.md#capacity-order-reconnect) |
+| 2026-12-21 | Latency | Measure Task writer cost with a long shared-window Team | Adopted | With no peer deferral, history fell from 2,004 to 2 rows and median writer time from 21.76 to 1.31 ms; a historical deferral still reads the peer. | [Record](../server/eight-task-worker-burst.md#shared-window-writer-time) |
+| 2026-12-21 | Latency | Skip the Team close wait without recipient subscriptions | Adopted | With no recipient subscription, the Ledger gap fell from 5,003–5,005 ms to 2–3 ms across nine samples per build. A subscribed recipient retained the existing wait. | [Record](../server/team-close-notice-wait.md#results-for-skipping-the-unsubscribed-wait) |
 | 2026-12-21 | Latency | Attribute Worker admission waits to seated-window reads | Adopted | Skipping the seat read for unchanged Snapshots cut paired admission-wait p95 by 9.23–9.53 ms, beyond the 1.04 ms A/A spread. | [Record](../server/worker-observation-admission.md) |
 | 2026-12-20 | Latency | Measure the everyday direct delivery migration with 80,000 Events | Adopted | PostgreSQL 19 preserved the 0015 history and backfilled all 1,000 current seats in each 80,000-Event sample. | [Record](../server/everyday-direct-migration.md) |
 | 2026-12-20 | Latency | Observe slow Ledger writes before and after writer history reuse | Adopted | Writer waits and holds longer than one second fell from 8.76 to 1.05 per minute after startup. They did not disappear. | [Record](../server/everyday-writer-history-reuse.md#slow-writes) |
@@ -32,6 +37,12 @@ Experiments for `apps/server` and its interfaces with Workers.
 | 2026-12-15 | Latency | Check reconnect and readiness gates in a TLS Server swap | Adopted | Both drain regressions passed and the isolated TLS replacement completed all 67 operations without failure, duplication, missing effects, or manual recovery. | [Record](../server/develop-server-swap-stage-one.md#drain-gaps-tls) |
 | 2026-12-12 | Diagnosis | Return SQLite startup timeouts without waiting for busy handler restoration | Adopted | A gate on the SQLite worker reproduced a second wait after the timeout was known. Discard the affected connection instead of waiting for its original busy handler to be restored. | [Record](../server/sqlite-startup-deadline-under-contention.md#trial-sqlite-timeout-cleanup) |
 | 2026-12-11 | Latency | Shorten the request drain during server replacement | Adopted | The open API subscription consumed the previous nine-second grace. Two seconds cleared the paired acceptance threshold, and Delivery, Receipt, and Report recovery checks passed on both databases. The experiment records the initial PostgreSQL Report timeout. | [Record](../decisions/server-request-drain.md) |
+
+## Declined
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Diagnosis | Explain the close delay without a delivery subscription | Declined | The existing closure contract gives windows a bounded chance to receive advance notice, and ordinary dispatch loses its recipient seats after Close. | [Record](../server/team-close-notice-wait.md) |
 
 ## On hold
 
@@ -99,6 +110,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - **Wake a committed first Message notice through the Worker** — Repeat the fixture after constraining notice offers to available Worker slots and confirm at least four pending notices do not cause capacity retries. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
 - **Start the first Message fixture through the Bun shim** — Run both arms with the actual Bun executable, which succeeded in the subsequent matched comparison. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
 - **Calibrate retained Ledger history weight against live allocations** — Repeat with a dedicated disposable fixture matching the live Event mix and text-length distribution. ([Record](../server/history-weight.md))
+- **Explain the close delay without a delivery subscription** — Repeat the same Operator close and original Command ID in a disposable Ledger. Reopen timeout attribution if exit 9 occurs without a reply drop, or reconsider the ordering if post-close handoff is required and verified after seat removal. ([Record](../server/team-close-notice-wait.md))
 - **Discover deferred Tasks with an evidence index** — Repeat the same two- and 15-second reconnect cohorts if schedule latency reaches two seconds on either backend. ([Record](../server/deferred-recovery-index.md#recovery-schedule-latency))
 - **Repeat recovery schedule timing after dispatch review** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a trial misses an inherited check or fenced reoffer. ([Record](../server/deferred-recovery-index.md#recovery-dispatch-review))
 - **Verify schedule timing with independent recovery jobs** — Repeat both reconnect cohorts if schedule latency reaches two seconds, or if a blocked recovery job delays the other jobs. ([Record](../server/deferred-recovery-index.md#independent-recovery-jobs))

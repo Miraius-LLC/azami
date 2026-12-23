@@ -302,6 +302,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
         assert_eq!(storage.read_run_events(&run).await.unwrap().len(), 3);
         stop.send(()).unwrap();
     };
+    let worker = Box::pin(worker);
     timeout(Duration::from_secs(30), async {
         let (result, ()) = tokio::join!(worker, check);
         result.unwrap();
@@ -631,6 +632,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         drop(changes);
         stop.send(()).unwrap();
     };
+    let worker = Box::pin(worker);
     timeout(Duration::from_secs(30), async {
         let (result, ()) = tokio::join!(worker, check);
         result.unwrap();

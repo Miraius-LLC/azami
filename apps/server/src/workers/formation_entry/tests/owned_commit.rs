@@ -1832,6 +1832,7 @@ async fn verify_task_list_release(storage: &Arc<Storage>, scenario: &str, loss: 
         assert!(transport.connections.owned_revision(&binding).is_none());
         release.send(()).unwrap();
     };
+    let execute = Box::pin(execute);
     let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(execute, invalidate)
     })

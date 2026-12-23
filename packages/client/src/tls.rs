@@ -1,4 +1,7 @@
-use std::fmt::Write as _;
+use std::{
+    fmt::Write as _,
+    sync::{Arc, OnceLock},
+};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustls::{
@@ -7,6 +10,46 @@ use rustls::{
 };
 
 use crate::ClientError;
+
+#[allow(
+    deprecated,
+    reason = "Use the workspace's Rustls crypto provider explicitly"
+)]
+pub(crate) fn client_config(
+    private_roots: Option<&RootCertStore>,
+) -> Result<rustls::ClientConfig, ClientError> {
+    let builder = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| ClientError::TlsFailed)?;
+
+    #[cfg(target_os = "macos")]
+    if private_roots.is_none()
+        && std::env::var_os("SSL_CERT_FILE").is_none()
+        && std::env::var_os("SSL_CERT_DIR")
+            .is_none_or(|dirs| std::env::split_paths(&dirs).all(|path| path.as_os_str().is_empty()))
+    {
+        use rustls_platform_verifier::BuilderVerifierExt as _;
+
+        let verifier = builder
+            .with_platform_verifier()
+            .map_err(|_| ClientError::TlsFailed)?;
+        return Ok(verifier.with_no_client_auth());
+    }
+
+    static NATIVE_ROOTS: OnceLock<RootCertStore> = OnceLock::new();
+    let roots = private_roots.unwrap_or_else(|| {
+        NATIVE_ROOTS.get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+            roots
+        })
+    });
+    Ok(builder
+        .with_root_certificates(roots.clone())
+        .with_no_client_auth())
+}
 
 /// Public certificates supplied by a deployment as trust anchors.
 pub struct CaCertificates {

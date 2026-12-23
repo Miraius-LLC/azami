@@ -877,12 +877,24 @@ impl Storage {
                     .is_ok_and(|[_, _, value]| value == session)
         };
         let original_session = matches(&offer_session);
-        if offer_node != node
-            || !(original_session
-                || observe_session(&offer_window)
-                    .as_deref()
-                    .is_some_and(matches))
-        {
+        let rejection = if offer_node != node {
+            Some("node_mismatch")
+        } else if original_session {
+            None
+        } else {
+            match observe_session(&offer_window) {
+                Some(observed) if matches(&observed) => None,
+                Some(_) => Some("session_mismatch"),
+                None => Some("current_session_unavailable"),
+            }
+        };
+        if let Some(reason) = rejection {
+            tracing::warn!(
+                event = "delivery_receipt_rejected",
+                stage = "direct_source",
+                reason,
+                delivery_id = %delivery,
+            );
             return Err(MessageError::Source);
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;

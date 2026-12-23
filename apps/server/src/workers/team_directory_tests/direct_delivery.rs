@@ -16,6 +16,281 @@ use futures_util::StreamExt as _;
 use sha2::Sha256;
 
 #[tokio::test]
+async fn closure_does_not_wait_for_a_subscription_on_another_node() {
+    assert_closure_skips_unreachable_recipient(false).await;
+}
+
+#[tokio::test]
+async fn closure_does_not_wait_for_a_generation_only_recipient() {
+    assert_closure_skips_unreachable_recipient(true).await;
+}
+
+async fn assert_closure_skips_unreachable_recipient(generation_only: bool) {
+    Fixture::sqlite(async |fixture| {
+        fixture.seed("a", "owner").await;
+        let transport = &fixture.transport;
+        let team = RunId("a".into());
+        let principal = RunPrincipal::Operator {
+            operator_id: "owner".into(),
+        };
+        transport
+            .lifecycle
+            .rename_team(
+                &principal,
+                &team,
+                "name-unsubscribed-team",
+                2,
+                &azami_formation::TeamName::parse("unsubscribed-team").unwrap(),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        transport
+            .connections
+            .request_disconnect("node", "generation");
+        let _other = if generation_only {
+            transport.connections.connect(
+                "node",
+                "generation-only",
+                WorkerResources::default(),
+                vec![azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY.into()],
+            );
+            None
+        } else {
+            transport.connections.connect(
+                "other-node",
+                "other-generation",
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                ],
+            );
+            Some(
+                transport
+                    .connections
+                    .subscribe("other-node", "other-generation")
+                    .unwrap(),
+            )
+        };
+        let command = azami_application::RunCommand {
+            run: &team,
+            command_id: "close-without-recipient-subscription",
+            occurred_at: 3,
+        };
+        let recipients = transport
+            .lifecycle
+            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recipients.len(), 1);
+        assert_eq!(
+            transport
+                .storage
+                .formation_notice_status(
+                    "team-close:advance:close-without-recipient-subscription",
+                    &recipients[0].member,
+                )
+                .await,
+            "pending",
+        );
+        let unconfirmed = tokio::time::timeout(
+            Duration::from_secs(2),
+            transport.announce_closure(
+                &team,
+                command.command_id,
+                recipients.clone(),
+                tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
+            ),
+        )
+        .await
+        .expect("notice handoff waited without a direct-capable recipient");
+        assert_eq!(unconfirmed, ["lead"]);
+        transport
+            .lifecycle
+            .end_with_entry(&command, &principal, None, Some(&recipients))
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn closure_waits_for_the_recipient_to_resubscribe_after_handshake() {
+    Fixture::sqlite(async |fixture| {
+        fixture.seed("a", "owner").await;
+        let transport = &fixture.transport;
+        let team = RunId("a".into());
+        let principal = RunPrincipal::Operator {
+            operator_id: "owner".into(),
+        };
+        transport
+            .lifecycle
+            .rename_team(
+                &principal,
+                &team,
+                "name-reconnecting-team",
+                2,
+                &azami_formation::TeamName::parse("reconnecting-team").unwrap(),
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+        let connect = |generation| {
+            transport.connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                [
+                    WORKER_OBSERVATIONS_CAPABILITY,
+                    WORKER_DELIVERY_OFFERS_CAPABILITY,
+                    WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                    WORKER_DIRECT_DELIVERY_CAPABILITY,
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            );
+        };
+        connect("old-generation");
+        let old_subscription = transport
+            .connections
+            .subscribe("node", "old-generation")
+            .unwrap();
+        let generation = "replacement-generation";
+        connect(generation);
+        drop(old_subscription);
+        let command = azami_application::RunCommand {
+            run: &team,
+            command_id: "close-during-reconnect",
+            occurred_at: 3,
+        };
+        let recipients = transport
+            .lifecycle
+            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        let notice = "team-close:advance:close-during-reconnect";
+        let handoff = transport.announce_closure(
+            &team,
+            command.command_id,
+            recipients.clone(),
+            tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
+        );
+        let mut handoff = std::pin::pin!(handoff);
+        // Drive Close across the handoff decision while Subscribe is still withheld.
+        assert!(futures_util::poll!(&mut handoff).is_pending());
+
+        let mut deliveries = transport.connections.subscribe("node", generation).unwrap();
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some("reconnected-window".into()),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let offer = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.message.body, "Advance");
+        assert!(futures_util::poll!(&mut handoff).is_pending());
+        assert!(
+            !transport
+                .storage
+                .read_run_events(&team)
+                .await
+                .unwrap()
+                .iter()
+                .any(|row| matches!(row.entry.event.transition, RunTransition::End))
+        );
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id,
+                    connection_generation: generation.into(),
+                    window_id: offer.window_id,
+                    direct_offer_reference: offer.direct_offer_reference,
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::Terminal.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(handoff.await.is_empty());
+        transport
+            .lifecycle
+            .end_with_entry(&command, &principal, None, Some(&recipients))
+            .await
+            .unwrap();
+        assert_eq!(
+            transport
+                .storage
+                .formation_notice_status(notice, &recipients[0].member)
+                .await,
+            "received",
+        );
+        transport.connections.request_disconnect("node", generation);
+        let replayed = transport
+            .announce_closure(
+                &team,
+                command.command_id,
+                recipients,
+                tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
+            )
+            .await;
+        assert!(
+            replayed.is_empty(),
+            "a recorded receipt survives disconnect"
+        );
+        let events = transport.storage.read_run_events(&team).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|row| matches!(row.entry.event.transition, RunTransition::End))
+                .count(),
+            1
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
     Fixture::sqlite(async |fixture| {
         let transport = &fixture.transport;
@@ -2038,7 +2313,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             "node",
             "unrelated",
             true,
-            true,
             &mut std::collections::HashSet::new(),
         )
         .await
@@ -2393,6 +2667,30 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .unwrap()
     };
+    let mut rejections = crate::workers::tests::ReceiptRejectionLog::capture();
+    let reference_digest = Sha256::digest(offered.short_reference.as_bytes()).into();
+    let storage = &fixture.transport.storage;
+    for (node, observed, reason) in [
+        ("different-node", None, "node_mismatch"),
+        ("node", None, "current_session_unavailable"),
+        ("node", Some("other-observed-session"), "session_mismatch"),
+    ] {
+        assert!(matches!(
+            storage
+                .record_direct_start(
+                    &reference_digest,
+                    node,
+                    "another-session",
+                    (&fixture.origin, &digest),
+                    |_| observed.map(str::to_owned),
+                )
+                .await,
+            Err(azami_storage::messages::MessageError::Source)
+        ));
+        rejections.expect("direct_source", reason, Some(&offered.delivery_id));
+    }
+    drop(rejections);
+
     assert!(
         !hook(&offered, "another-session")
             .await

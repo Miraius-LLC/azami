@@ -54,6 +54,7 @@ const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
 const REBOUND_MESSAGE: &str = "Fixture Message for the rebound Codex window.";
 const REOPEN_MESSAGE: &str = "Fixture Message for the reopened Codex window.";
+#[cfg(feature = "bundled-herdr")]
 const REOPEN_REPLY: &str = "The reopened Codex window replied from its Member seat.";
 const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";
@@ -215,8 +216,9 @@ struct Launch {
 impl Launch {
     async fn wait_output(&mut self, expected: &str) {
         let mut output = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
         until(expected, async || {
-            output.extend(self.terminal.read_output());
+            self.terminal.read_output(&mut output, deadline);
             let display = String::from_utf8_lossy(&output);
             assert!(self.process.0.try_wait().unwrap().is_none(), "{display}");
             display.contains(expected).then_some(())
@@ -438,7 +440,12 @@ supports_websockets = false
                 quote(&done)
             ),
         );
-        launch.terminal.read_output();
+        assert!(
+            launch
+                .terminal
+                .read_output(&mut Vec::new(), Instant::now() + TIMEOUT),
+            "PTY output did not drain before {name}"
+        );
         launch.terminal.send(format!("{marker}\r").as_bytes());
         let status = until(name, async || {
             fs::read_to_string(&done).ok().filter(|s| !s.is_empty())

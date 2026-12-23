@@ -1994,8 +1994,11 @@ mod noun_command_tests {
             vec!["node", "update", "https://example.test"],
             vec!["node", "show"],
             vec!["node", "delete"],
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             vec!["server", "node", "list"],
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             vec!["server", "node", "delete", "node:fixture"],
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             vec!["server", "node", "delete", "--all"],
             vec!["worker", "stop"],
             vec!["hooks", "install"],
@@ -2020,6 +2023,12 @@ mod noun_command_tests {
             vec!["server", "--check-ready"],
             vec!["server", "check-ready"],
             vec!["server", "check-config"],
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            vec!["server", "node", "list"],
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            vec!["server", "node", "delete", "node:fixture"],
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            vec!["server", "node", "delete", "--all"],
             vec!["server", "trust-export", "https://example.test"],
             vec!["server", "show", "trust", "https://example.test"],
             vec!["server", "--listen", "127.0.0.1:7420"],

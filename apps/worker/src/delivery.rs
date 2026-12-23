@@ -2755,12 +2755,118 @@ pub mod native_input {
             .find(|path| path.is_file())
             .ok_or(missing)?;
         let mut command = Command::new(&executable);
-        if let Some(directory) = working_directory {
-            command.current_dir(directory);
+        let supported = if let (None, None) = (environment, working_directory) {
+            static CAPABILITY: tokio::sync::Mutex<Option<CodexQueueCapability>> =
+                tokio::sync::Mutex::const_new(None);
+            cached_queue_capability(&CAPABILITY, &executable, command, deadline).await?
+        } else {
+            if let Some(directory) = working_directory {
+                command.current_dir(directory);
+            }
+            if let Some(environment) = environment {
+                command.env_clear().envs(environment);
+            }
+            probe_queue_capability(command, deadline).await?
+        };
+        supported.then_some(executable).ok_or(unavailable)
+    }
+
+    #[derive(PartialEq, Eq)]
+    struct ExecutableIdentity {
+        device: u64,
+        inode: u64,
+        length: u64,
+        modified: (i64, i64),
+        changed: (i64, i64),
+    }
+
+    impl ExecutableIdentity {
+        fn read(path: &std::path::Path) -> Option<Self> {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let metadata = std::fs::metadata(path).ok()?;
+            (metadata.is_file() && metadata.ino() != 0).then(|| Self {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                length: metadata.len(),
+                modified: (metadata.mtime(), metadata.mtime_nsec()),
+                changed: (metadata.ctime(), metadata.ctime_nsec()),
+            })
         }
-        if let Some(environment) = environment {
-            command.env_clear().envs(environment);
+    }
+
+    struct CodexQueueCapability {
+        path: PathBuf,
+        identity: ExecutableIdentity,
+        supported: bool,
+    }
+
+    async fn cached_queue_capability(
+        cache: &tokio::sync::Mutex<Option<CodexQueueCapability>>,
+        executable: &std::path::Path,
+        command: Command,
+        deadline: Instant,
+    ) -> Result<bool, NativeRouteRejection> {
+        let mut cached = until(deadline, cache.lock())
+            .await
+            .ok_or(NativeRouteRejection::DeadlineExpired)?;
+        let identity = ExecutableIdentity::read(executable);
+        if let Some(entry) = cached.as_ref()
+            && entry.path == executable
+            && identity.as_ref() == Some(&entry.identity)
+        {
+            return Ok(entry.supported);
         }
+
+        // A launcher script can select a different binary while the script
+        // itself stays unchanged. Keep probing where that identity is unknown.
+        let Some(identity) = identity.filter(|_| native_executable(executable)) else {
+            drop(cached);
+            return probe_queue_capability(command, deadline).await;
+        };
+        let supported = probe_queue_capability(command, deadline).await?;
+        if ExecutableIdentity::read(executable).as_ref() == Some(&identity) {
+            *cached = Some(CodexQueueCapability {
+                path: executable.to_owned(),
+                identity,
+                supported,
+            });
+        }
+        Ok(supported)
+    }
+
+    fn native_executable(path: &std::path::Path) -> bool {
+        use rustix::fs::{Mode, OFlags, open};
+        use std::io::Read as _;
+
+        let Ok(file) = open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return false;
+        };
+        let mut magic = [0; 4];
+        std::fs::File::from(file).read_exact(&mut magic).is_ok()
+            && matches!(
+                u32::from_be_bytes(magic),
+                0x7f454c46
+                    | 0xfeedface
+                    | 0xcefaedfe
+                    | 0xfeedfacf
+                    | 0xcffaedfe
+                    | 0xcafebabe
+                    | 0xbebafeca
+                    | 0xcafebabf
+                    | 0xbfbafeca
+            )
+    }
+
+    async fn probe_queue_capability(
+        mut command: Command,
+        deadline: Instant,
+    ) -> Result<bool, NativeRouteRejection> {
+        let unavailable = NativeRouteRejection::NoEligibleRoute;
         let output = until(
             deadline,
             command
@@ -2774,9 +2880,10 @@ pub mod native_input {
         .ok_or(NativeRouteRejection::DeadlineExpired)?
         .map_err(|_| unavailable)?;
         let help = std::str::from_utf8(&output.stdout).map_err(|_| unavailable)?;
-        (output.status.success() && help.contains("--thread") && help.contains("--message"))
-            .then_some(executable)
-            .ok_or(unavailable)
+        if !output.status.success() {
+            return Err(unavailable);
+        }
+        Ok(help.contains("--thread") && help.contains("--message"))
     }
 
     pub(crate) fn codex_thread_id(id: &str) -> bool {
@@ -6671,6 +6778,47 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
         }
 
         #[tokio::test]
+        async fn queue_capability_is_shared_and_reprobed_after_replacing_the_image() {
+            let dir = tempfile::tempdir().unwrap();
+            let executable = dir.path().join("codex");
+            std::fs::copy("/bin/echo", &executable).unwrap();
+            let calls = dir.path().join("calls");
+            let cache = tokio::sync::Mutex::new(None);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let probe = |help: &'static str| {
+                let mut command = Command::new("/bin/sh");
+                command
+                    .args([
+                        "-c",
+                        r#"printf 'probe\n' >> "$1"; printf '%s\n' "$2""#,
+                        "sh",
+                    ])
+                    .arg(&calls)
+                    .arg(help);
+                cached_queue_capability(&cache, &executable, command, deadline)
+            };
+            let (first, concurrent) =
+                tokio::join!(probe("--thread --message"), probe("--thread --message"));
+            assert_eq!((first, concurrent), (Ok(true), Ok(true)));
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), "probe\n");
+
+            let replacement = dir.path().join("replacement");
+            std::fs::copy("/bin/echo", &replacement).unwrap();
+            std::fs::rename(replacement, &executable).unwrap();
+            assert_eq!(probe("--thread").await, Ok(false));
+            assert_eq!(probe("--thread --message").await, Ok(false));
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), "probe\nprobe\n");
+
+            std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+            assert_eq!(probe("--thread").await, Ok(false));
+            assert_eq!(probe("--thread --message").await, Ok(true));
+            assert_eq!(
+                std::fs::read_to_string(&calls).unwrap(),
+                "probe\n".repeat(4)
+            );
+        }
+
+        #[tokio::test]
         async fn route_probe_deadline_records_a_deferral_before_input() {
             let catalog = runtime_catalog(Language::English).unwrap();
             let directory = tempfile::tempdir().unwrap();
@@ -8609,7 +8757,6 @@ pub(super) mod tests {
         "worker.delivery-input",
         "worker.delivery-reoffer",
         "worker.delivery_recovery",
-        "worker.coordinator-guide",
     ];
 
     pub(crate) async fn connect_fixture_worker(
@@ -8734,8 +8881,7 @@ pub(super) mod tests {
             azami_client::Credential::Worker("fixture-worker".into()),
         )
         .unwrap()
-        .with_delivery_offers()
-        .with_coordinator_guides();
+        .with_delivery_offers();
         let direct = capabilities.contains(&azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY);
         let client = if direct {
             client.with_direct_delivery()

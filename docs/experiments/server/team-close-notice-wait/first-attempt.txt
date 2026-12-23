@@ -1,0 +1,4 @@
+assertion `left == right` failed
+  left: "suppressed"
+ right: "pending"
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 150 filtered out; finished in 12.55s

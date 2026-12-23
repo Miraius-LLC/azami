@@ -287,7 +287,9 @@ impl WorkerTransport {
             let _ready = self.worker_connection_phase()?;
             self.connections.subscribe(node, generation)?
         };
-        let recovery = self.connections.recover_deliveries(
+        use futures_util::StreamExt as _;
+
+        let mut recovery = self.connections.recover_deliveries(
             Arc::clone(&self.storage),
             Arc::clone(&self.lifecycle),
             node.to_owned(),
@@ -295,13 +297,50 @@ impl WorkerTransport {
             (credential.0.to_owned(), credential.1),
             admission_wait,
         );
-        let stream =
-            futures_util::stream::select_with_strategy(subscription, recovery, |_: &mut ()| {
-                futures_util::stream::PollNext::Left
-            });
+        // A recovery reservation can hold the Ledger writer across an await.
+        // The Worker pauses subscription reads while settling an overflow report,
+        // which also needs the writer. Finish the reservation independently of
+        // the next stream poll so the report can acquire the writer on either backend.
+        // Start on demand and buffer at most one recovery offer.
+        let (offers, receive) = tokio::sync::mpsc::channel(1);
+        let start = Arc::new(tokio::sync::Notify::new());
+        let demand = Arc::clone(&start);
+        tokio::spawn(async move {
+            tokio::select! {
+                () = offers.closed() => return,
+                () = start.notified() => {}
+            }
+            while let Ok(slot) = offers.reserve().await {
+                let next = tokio::select! {
+                    () = offers.closed() => return,
+                    next = recovery.next() => next,
+                };
+                let Some(offer) = next else { return };
+                slot.send(offer);
+            }
+        });
+        let recovery = futures_util::stream::unfold(
+            (receive, Some(demand)),
+            |(mut receive, demand)| async move {
+                if let Some(demand) = demand {
+                    demand.notify_one();
+                }
+                receive.recv().await.map(|offer| (offer, (receive, None)))
+            },
+        );
+        let connections = Arc::clone(&self.connections);
+        let (node, generation) = (node.to_owned(), generation.to_owned());
+        let recovery = recovery.inspect(move |offer| {
+            if let Ok(offer) = offer {
+                connections.finish_task_publication(
+                    &node,
+                    &generation,
+                    &DeliveryId(offer.delivery_id.clone()),
+                );
+            }
+        });
+        let stream = futures_util::stream::select(subscription, Box::pin(recovery));
         if let Some(mut phase) = self.server_phase.clone() {
-            use futures_util::StreamExt as _;
-
             // A normal stream end lets existing Workers reconnect before
             // the HTTP drain deadline can truncate the response body.
             let draining = async move {
@@ -668,7 +707,6 @@ fn worker_peer(
         capabilities.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CANCELLATION_NOTICE_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY.to_owned());
-        capabilities.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY.to_owned());
     }
     PeerCompatibility {
         version: 1,
@@ -1891,11 +1929,24 @@ impl WorkerService for WorkerTransport {
         if admission_event_id.is_some() {
             self.connections.forget_input_admission(&id);
         }
+        let worker_at_capacity = reason == DeliveryDeferralReason::WorkerAtCapacity;
+        if worker_at_capacity {
+            let sequence = self
+                .storage
+                .delivery_registration_sequence(&id)
+                .await
+                .unwrap_or(None);
+            self.connections.remember_worker_capacity_waiter(
+                &node,
+                &request.connection_generation,
+                sequence,
+            );
+        }
         self.connections.delivery_capacity_progress(
             &node,
             &request.connection_generation,
             &id,
-            reason == DeliveryDeferralReason::WorkerAtCapacity,
+            worker_at_capacity,
         );
         drop(_admission);
         if let Some(notice) = notice {
@@ -2009,14 +2060,10 @@ impl WorkerService for WorkerTransport {
             let (DeliveryReceiptEvidence::AgentHook(hook)
             | DeliveryReceiptEvidence::LateAgentHook(hook)) = &evidence
             else {
-                return Err(ConnectError::failed_precondition(
-                    "delivery_receipt_evidence_invalid",
-                ));
+                return Err(reject_receipt_reference("hook_evidence_required"));
             };
             if hook.token_digest != reference_digest {
-                return Err(ConnectError::failed_precondition(
-                    "delivery_receipt_evidence_invalid",
-                ));
+                return Err(reject_receipt_reference("reference_digest_mismatch"));
             }
             match self
                 .storage
@@ -2055,9 +2102,7 @@ impl WorkerService for WorkerTransport {
                 .delivery_for_reference(&reference_digest)
                 .await
                 .map_err(|_| registry_unavailable())?
-                .ok_or_else(|| {
-                    ConnectError::failed_precondition("delivery_receipt_evidence_invalid")
-                })?
+                .ok_or_else(|| reject_receipt_reference("reference_not_registered"))?
         } else {
             DeliveryId(receipt.delivery_id)
         };
@@ -2094,6 +2139,15 @@ impl WorkerService for WorkerTransport {
             ..Default::default()
         })
     }
+}
+
+fn reject_receipt_reference(reason: &'static str) -> ConnectError {
+    tracing::warn!(
+        event = "delivery_receipt_rejected",
+        stage = "short_reference",
+        reason,
+    );
+    ConnectError::failed_precondition("delivery_receipt_evidence_invalid")
 }
 
 fn hook_evidence(

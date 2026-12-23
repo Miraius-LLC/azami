@@ -62,6 +62,10 @@ impl WorkerServiceAdapter for ServiceAdapter {
         env::var("HERDR_PANE_ID").ok()
     }
 
+    fn responds<'a>(&self, endpoint: &'a Path) -> HostFuture<'a, bool> {
+        Box::pin(crate::observation::endpoint_responds(endpoint))
+    }
+
     fn probe<'a>(
         &self,
         endpoint: &'a Path,
