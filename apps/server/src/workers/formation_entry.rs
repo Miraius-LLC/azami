@@ -37,6 +37,7 @@ impl RequestedEntry {
             route,
             Route::TaskClose
                 | Route::TaskCancel
+                | Route::MemberSeating
                 | Route::TeamRename
                 | Route::TeamClose
                 | Route::MemberRebind
@@ -82,7 +83,7 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
-            Route::MemberRebind => permits(RunIntent::Seat),
+            Route::MemberRebind | Route::MemberSeating => permits(RunIntent::Seat),
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
@@ -146,6 +147,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
                 && !request.command_id.is_empty()
                 && (!valid_id(&request.command_id) || request.team_id.is_empty()))
             || message_write != request.message_write.as_option().is_some()
+            || (request.seating_lookup.is_some() && route != Route::MemberSeating)
             || (request.reconcile_only
                 && (!reconcilable || (request.team_name.is_some() && !task_create_id_only)))
         {
@@ -416,6 +418,7 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::MessageRead
         | Route::MessageSent
         | Route::PaneList
+        | Route::MemberSeating
         | Route::TaskCreate
         | Route::TaskWrite
         | Route::TaskWait
@@ -626,7 +629,7 @@ fn operation_authorized(
         }),
         Route::TaskWaitOpen | Route::TaskClose => permits(RunIntent::CloseTask),
         Route::TaskCancel => permits(RunIntent::CancelTask),
-        Route::MemberRebind => permits(RunIntent::Seat),
+        Route::MemberRebind | Route::MemberSeating => permits(RunIntent::Seat),
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
@@ -2533,6 +2536,17 @@ mod tests {
                     ..Default::default()
                 }),
                 Some("invalid_arguments"),
+            ),
+            (
+                Intent::MemberSeating(b"[1,[],[],[]]"),
+                None,
+                WireCommand::from(azami_protocol::azami::v1::ApplySeatingPlanRequest {
+                    run_id: lead.0.clone(),
+                    command_id: "completion-command".into(),
+                    seating_intent: Some(br#"[1,[],["other-member"],[]]"#.to_vec()),
+                    ..Default::default()
+                }),
+                Some("formation_preparation_rejected"),
             ),
             (
                 Intent::TeamClose,

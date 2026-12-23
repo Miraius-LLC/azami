@@ -1394,12 +1394,20 @@ impl WorkerConnections {
         &self,
         targets: &[(SeatBinding, String)],
     ) -> Option<SeatingCommitCheck<'_>> {
+        self.seating_commit(targets, None)
+    }
+
+    pub(crate) fn seating_commit<'a>(
+        &'a self,
+        targets: &[(SeatBinding, String)],
+        source: Option<azami_storage::MemberWriteAdmission<'a>>,
+    ) -> Option<SeatingCommitCheck<'a>> {
         let owned = targets
             .iter()
             .filter(|(binding, _)| !ExternalSession::classify(&binding.session_id).is_native())
             .cloned()
             .collect::<Vec<_>>();
-        if owned.is_empty() {
+        if owned.is_empty() && source.is_none() {
             return None;
         }
         Some(Box::pin(async move {
@@ -1411,6 +1419,11 @@ impl WorkerConnections {
             let nodes = owned
                 .iter()
                 .map(|(binding, _)| binding.node_id.as_str())
+                .chain(
+                    source
+                        .as_ref()
+                        .map(|admission| admission.query.binding.node_id.as_str()),
+                )
                 .collect::<std::collections::BTreeSet<_>>();
             let mut guards = Vec::with_capacity(nodes.len());
             for node in nodes {
@@ -1418,6 +1431,9 @@ impl WorkerConnections {
             }
             self.check_seating_bindings(&owned)
                 .map_err(|_| LedgerError::TargetSessionIneligible)?;
+            if let Some(source) = source {
+                (source.confirm_live)()?;
+            }
 
             #[cfg(test)]
             self.wait_at_seating_point(SeatingCommitPoint::AfterCheck)

@@ -1,0 +1,7 @@
+case	index	exit	ns	load1	load5	load15	reason
+server-node-list	0	0	18358750	-	-	-	-
+server-node-cancel	0	0	16622417	-	-	-	-
+server-node-delete	0	0	14856291	-	-	-	-
+server-show	0	0	11771500	-	-	-	-
+server-show-config	0	0	10792542	-	-	-	-
+server-node-add-scripted	0	0	75593333

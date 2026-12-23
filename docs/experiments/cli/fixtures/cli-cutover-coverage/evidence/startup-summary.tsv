@@ -1,0 +1,2 @@
+case	first_success_ms	warm_success	p50_ms	p95_ms	min_ms	max_ms	all_exit_counts
+server-start-fresh-postgres	56.066	20	53.169	59.493	48.721	60.248	0=21

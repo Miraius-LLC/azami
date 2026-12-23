@@ -447,6 +447,7 @@ async fn start_run(
                             .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                             .is_ok()
                     }),
+                    member: None,
                     confirm_commit: workers.owned_seating_commit(&plan.targets),
                 },
             )
@@ -954,39 +955,10 @@ async fn read_picker_view(
     ) {
         (Some(run), Some(command), Some(intent)) if !command.trim().is_empty() => {
             let run = RunId(run.clone());
-            if let Some(roles) = role_add_intent(intent, &run)? {
-                let confirm_actor = || confirm_role_add_actor(&principal, &context);
-                let found = lifecycle
-                    .read_role_add_intent(&run, command, &principal, roles.digest, confirm_actor)
-                    .await
-                    .map(|found| {
-                        found.map(|run| {
-                            let mut seating = picker_seating(&run);
-                            seating.seats.retain(|seat| {
-                                roles.pairs.iter().any(|pair| pair.role == seat.role_id)
-                            });
-                            for seat in &mut seating.seats {
-                                seat.session_id.clear();
-                            }
-                            seating
-                                .role_ids
-                                .retain(|id| roles.pairs.iter().any(|pair| &pair.role == id));
-                            seating.added_role_ids.clone_from(&seating.role_ids);
-                            seating
-                        })
-                    })
-                    .map_err(command_error)?;
-                if found.is_some() {
-                    confirm_actor().map_err(ledger_error)?;
-                }
-                found
-            } else {
-                lifecycle
-                    .read_seating_intent(&run, command, &principal, seating_intent_digest(intent)?)
-                    .await
-                    .map(|found| found.map(|run| picker_seating(&run)))
-                    .map_err(command_error)?
-            }
+            read_committed_seating(lifecycle, &principal, &run, command, intent, || {
+                confirm_role_add_actor(&principal, &context)
+            })
+            .await?
         }
         (_, None, None) => None,
         _ => {
@@ -1028,7 +1000,79 @@ async fn read_picker_view(
     }))
 }
 
-fn picker_seating(run: &Run) -> PickerSeating {
+pub(crate) async fn read_committed_seating(
+    lifecycle: &RunLifecycle,
+    principal: &RunPrincipal,
+    run: &RunId,
+    command: &str,
+    intent: &[u8],
+    confirm_actor: impl Fn() -> Result<(), LedgerError> + Copy + Send,
+) -> Result<Option<PickerSeating>, ConnectError> {
+    if let Some(roles) = role_add_intent(intent, run)? {
+        let found = lifecycle
+            .read_role_add_intent(run, command, principal, roles.digest, confirm_actor)
+            .await
+            .map(|found| {
+                found.map(|run| {
+                    let mut seating = picker_seating(&run);
+                    seating
+                        .seats
+                        .retain(|seat| roles.pairs.iter().any(|pair| pair.role == seat.role_id));
+                    for seat in &mut seating.seats {
+                        seat.session_id.clear();
+                    }
+                    seating
+                        .role_ids
+                        .retain(|id| roles.pairs.iter().any(|pair| &pair.role == id));
+                    seating.added_role_ids.clone_from(&seating.role_ids);
+                    seating
+                })
+            })
+            .map_err(command_error)?;
+        if found.is_some() {
+            confirm_actor().map_err(ledger_error)?;
+        }
+        Ok(found)
+    } else {
+        lifecycle
+            .read_seating_intent(run, command, principal, seating_intent_digest(intent)?)
+            .await
+            .map(|found| found.map(|run| picker_seating(&run)))
+            .map_err(command_error)
+    }
+}
+
+pub(crate) fn canonical_member_seating_intent(
+    intent: &[u8],
+    team: &RunId,
+    member: &MemberId,
+) -> Result<Vec<u8>, ConnectError> {
+    if intent.len() > 64 * 1024 {
+        return Err(ConnectError::invalid_argument("invalid_arguments"));
+    }
+    if !(intent.starts_with(br#"[2,"member-add","#) || intent.starts_with(b"[3,")) {
+        seating_intent_digest(intent)?;
+        return Ok(intent.to_vec());
+    }
+    let invalid = || ConnectError::invalid_argument("invalid_arguments");
+    let mut parts: Vec<serde_json::Value> =
+        serde_json::from_slice(intent).map_err(|_| invalid())?;
+    match parts.as_mut_slice() {
+        [version, mode, run, _, actor, _]
+            if version.as_u64() == Some(2) && mode == "member-add" =>
+        {
+            run.clone_from(&serde_json::Value::String(team.0.clone()));
+            *actor = serde_json::Value::String(member.0.clone());
+        }
+        [version, mode, run, _] if version.as_u64() == Some(3) && mode == "member-add" => {
+            *run = serde_json::Value::String(team.0.clone());
+        }
+        _ => return Err(invalid()),
+    }
+    serde_json::to_vec(&parts).map_err(|_| invalid())
+}
+
+pub(crate) fn picker_seating(run: &Run) -> PickerSeating {
     let roles = run.effective_roles();
     let seats = roles
         .clone()
@@ -1578,6 +1622,33 @@ async fn apply_seating_plan(
     request: ApplySeatingPlanRequest,
 ) -> ServiceResult<ApplySeatingPlanResponse> {
     let principal = authenticate_run_principal(hashes, &context).await?;
+    apply_seating_with_authority(
+        lifecycle,
+        workers,
+        renderer,
+        &principal,
+        request,
+        crate::workers_for_member(context.extensions()).ok(),
+        None,
+        || confirm_role_add_actor(&principal, &context),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "seating uses distinct caller and destination admission"
+)]
+pub(crate) async fn apply_seating_with_authority(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    renderer: Option<FormationNoticeRenderer>,
+    principal: &RunPrincipal,
+    request: ApplySeatingPlanRequest,
+    transport: Option<&crate::workers::WorkerTransport>,
+    member_admission: Option<azami_storage::MemberWriteAdmission<'_>>,
+    confirm_actor: impl Fn() -> Result<(), LedgerError> + Copy + Send + Sync,
+) -> ServiceResult<ApplySeatingPlanResponse> {
     let run = RunId(request.run_id);
     let role_add = request
         .seating_intent
@@ -1632,15 +1703,15 @@ async fn apply_seating_plan(
     let lifecycle = lifecycle_override.as_ref().unwrap_or(lifecycle);
     let mut confirmed = None;
     let mut new_seating = false;
-    let confirm_actor = || confirm_role_add_actor(&principal, &context);
     let admission = SeatingAdmission {
+        member: member_admission.clone(),
         binding_is_current: Box::new(|_| {
             new_seating = true;
             confirmed
                 .get_or_insert_with(|| workers.check_seating_bindings(&plan.targets))
                 .is_ok()
         }),
-        confirm_commit: workers.owned_seating_commit(&plan.targets),
+        confirm_commit: workers.seating_commit(&plan.targets, member_admission),
     };
     let outcome = if let Some(intent) = &role_add {
         if intent.pairs.len() != plan.changes.len()
@@ -1650,7 +1721,7 @@ async fn apply_seating_plan(
         lifecycle
             .add_roles(
                 &command,
-                &principal,
+                principal,
                 &revision,
                 &plan.changes,
                 intent.digest,
@@ -1667,7 +1738,7 @@ async fn apply_seating_plan(
         lifecycle
             .seat_with_admission(
                 &command,
-                &principal,
+                principal,
                 &revision,
                 &plan.changes,
                 digest,
@@ -1683,7 +1754,6 @@ async fn apply_seating_plan(
         Err(RunCommandError::Ledger(error)) => return Err(seating_ledger_error(error, confirmed)),
         Err(other) => return Err(command_error(other)),
     };
-    let transport = crate::workers_for_member(context.extensions()).ok();
     if new_seating {
         finish_seating(
             (workers, transport),
@@ -1729,13 +1799,7 @@ async fn apply_seating_plan(
             _ => None,
         });
         let receipt = committed_role_add_seats(&outcome.projection, roles, confirm_actor);
-        if role_add.is_some() {
-            receipt?
-        } else {
-            // Older clients treat this response as an acknowledgement. They
-            // cannot classify a lost receipt after the write has committed.
-            receipt.unwrap_or_default()
-        }
+        receipt?
     } else {
         Vec::new()
     };

@@ -1,0 +1,16 @@
+case	first_success_ms	warm_success	p50_ms	p95_ms	min_ms	max_ms	all_exit_counts
+config-show	29.216	20	9.099	32.045	7.730	34.611	0=21
+skills-show	19.003	20	9.053	13.366	7.726	25.699	0=21
+skills-read-all	7.988	20	8.974	10.164	7.702	12.930	0=21
+skills-read-member	29.659	20	8.830	9.836	7.367	12.382	0=21
+skills-read-coordinator	10.310	20	8.526	10.977	7.135	13.820	0=21
+skills-install-codex	43.969	20	38.274	46.360	34.899	49.053	0=21
+skills-uninstall-codex	11.840	20	10.779	14.800	9.684	17.908	0=21
+skills-install-claude	47.544	20	37.166	46.270	33.470	48.914	0=21
+skills-uninstall-claude	22.682	20	11.182	15.238	9.543	27.024	0=21
+hooks-install-codex	19.976	20	14.858	18.875	12.189	20.586	0=21
+hooks-uninstall-codex	14.159	20	14.588	19.233	12.688	21.917	0=21
+hooks-install-claude	15.432	20	14.207	18.308	11.947	19.806	0=21
+hooks-uninstall-claude	18.167	20	14.427	18.071	11.500	21.579	0=21
+plugin-install	137.946	20	118.771	146.162	113.010	163.401	0=21
+plugin-uninstall	102.927	20	97.367	143.422	85.012	162.364	0=21

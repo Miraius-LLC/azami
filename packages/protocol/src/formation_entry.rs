@@ -33,6 +33,7 @@ pub enum Route {
     MemberRebind = 19,
     MemberRestart = 20,
     MessageSent = 21,
+    MemberSeating = 22,
 }
 
 /// How the Server resolves the caller, independently of any target.
@@ -69,6 +70,7 @@ impl Route {
             Self::MemberRebind,
             Self::MemberRestart,
             Self::MessageSent,
+            Self::MemberSeating,
         ]
         .into_iter()
         .find(|route| *route as u8 == code)
@@ -159,6 +161,7 @@ pub enum Intent<'a> {
         member: &'a str,
         target: &'a str,
     },
+    MemberSeating(&'a [u8]),
     MemberRestart {
         member: &'a str,
         fresh: bool,
@@ -197,6 +200,7 @@ impl<'a> Intent<'a> {
             Self::TeamClose => Route::TeamClose,
             Self::MemberRebind { .. } => Route::MemberRebind,
             Self::MemberRestart { .. } => Route::MemberRestart,
+            Self::MemberSeating(_) => Route::MemberSeating,
         }
     }
 
@@ -271,6 +275,7 @@ impl<'a> Intent<'a> {
             Self::TeamRename { name } => hash_field(&mut digest, name.as_bytes()),
             Self::MemberRebind { target, .. } => hash_field(&mut digest, target.as_bytes()),
             Self::MemberRestart { fresh, .. } => digest.update([u8::from(fresh)]),
+            Self::MemberSeating(intent) => hash_field(&mut digest, intent),
             _ => {}
         }
         digest.finalize().into()
@@ -351,7 +356,8 @@ mod tests {
         assert_eq!(Route::from_code(19), Some(Route::MemberRebind));
         assert_eq!(Route::from_code(20), Some(Route::MemberRestart));
         assert_eq!(Route::from_code(21), Some(Route::MessageSent));
-        assert_eq!(Route::from_code(22), None);
+        assert_eq!(Route::from_code(22), Some(Route::MemberSeating));
+        assert_eq!(Route::from_code(23), None);
         assert_eq!(Route::TeamShow.authority(true), Some(Authority::Operator));
         assert_eq!(
             Route::MemberShow.authority(false),
@@ -387,6 +393,7 @@ mod tests {
             (19, FormationEntryRoute::MemberRebind),
             (20, FormationEntryRoute::MemberRestart),
             (21, FormationEntryRoute::MessageSent),
+            (22, FormationEntryRoute::MemberSeating),
         ] {
             assert_eq!(route as i32, number);
         }

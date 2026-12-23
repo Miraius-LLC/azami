@@ -940,6 +940,7 @@ async fn closure_notice_rechecks_placements_and_retracts_pending_input(url: &str
                         &seat.binding.session_id,
                         (ORIGIN, &seat.digest),
                         |_| None,
+                        |_| {},
                     )
                     .await
                     .unwrap(),

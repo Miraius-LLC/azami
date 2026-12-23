@@ -1,6 +1,6 @@
 # Node CLI experiments
 
-[CLI experiments](../README.md)
+[CLI experiments](../README.md) · [Merged release command timings](../startup/cli-cutover-coverage.md#merged-release-baseline)
 
 The [installed CLI baseline](../startup/command-latency-baseline.md#results)
 does not include a standalone Node lookup. Warm p50, p95, connection
