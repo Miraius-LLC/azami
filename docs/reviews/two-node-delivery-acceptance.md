@@ -14,7 +14,9 @@ machine. Each Worker had its own enrollment, XDG directories, and
 Herdr session. Each Claude process had a separate configuration and the
 second used an alternate `CLAUDE_CONFIG_DIR`. A local synthetic model
 produced deterministic turns. The trial used no external model or
-production Server, credentials, or panes.
+production Server, credentials, or panes. The Worker and Claude trials used
+private homes. The Operator control used the normal macOS home with private
+XDG directories and a fresh loopback origin.
 
 The test used Claude's explicit PID socket path in the default macOS
 socket directory. The Receipt hook and the CLI took their runtime
@@ -28,7 +30,7 @@ two-seat Team with Worker authority.
 
 | Scenario | Expected | Observed | Status | Evidence in the private run |
 | --- | --- | --- | --- | --- |
-| First Operator enrollment | The requesting CLI can read back the saved credential after administrator approval | The administrator approved the request. The requesting CLI returned `operator_credential_save_unconfirmed`. The local cause was undetermined. | Failed | `enrollment.log` |
+| First Operator enrollment | The requesting CLI can read back the saved credential after administrator approval | The private-home fixture returned `operator_credential_save_unconfirmed`. A fresh trial with the same build, normal home, and private XDG directories reported registration complete. `config explain` selected `protected_file` at the trial origin; `team list --operator` succeeded. | Passed with the documented isolation | `enrollment.log`, `approval.log`, `source-observed.json`, `team-list.json` |
 | Worker enrollment and Team creation | Two registered Nodes; one Team with a seat on each | Both Workers connected under different Node IDs. The coordinator created a Team containing both Claude panes using the enrolled Worker path. | Passed | `server.log`, `action-create.json`, hook logs from both Nodes |
 | Message in each direction | One native input on the receiving Node for each send | Each body appeared once in its recipient's `UserPromptSubmit`. The Server recorded `direct_delivery_started` for both Delivery IDs. | Passed | `action-message.json`, `action-reverse.json`, `hooks.jsonl`, `server.log` |
 | Task and Result | Task body reaches the second Node; Result body returns to the first | The Task and matching Result each appeared once in the intended Claude prompt stream. Each write returned exit 0. | Passed | `action-task.json`, `action-report.json`, `hooks.jsonl` on both Nodes |
@@ -39,10 +41,12 @@ two-seat Team with Worker authority.
 
 The driver waited on process exit, hook log changes, and terminal output
 with fixed deadlines. Concurrent sends used one batch of sixteen.
-After shutdown, `operator forget` for the disposable origin confirmed
-protected-file cleanup and returned `operator_keyring_removal_unconfirmed`
-for the macOS Keychain. The disposable Server and its database were
-removed. The Keychain outcome remains unverified.
+The private-home run had no default macOS keychain available, and
+`operator forget` in that environment could only confirm protected-file
+cleanup. In the normal-home control, `operator forget` returned exit 0
+with both removal statuses cleared, and `config explain` showed no selected
+credential at the trial origin. Both disposable Servers and databases were
+removed.
 
 The tested revision predates the later changes to Claude Picker socket
 recognition and same-origin Worker re-enrollment. The observations apply
