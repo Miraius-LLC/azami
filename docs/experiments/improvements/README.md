@@ -237,7 +237,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | cli | Measure previously unmeasured CLI cutover commands | In progress | Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. Remaining isolated cohorts await a gap between workspace jobs. | [Record](../cli/startup/cli-cutover-coverage.md) |
+| 2026-12-24 | cli | Measure previously unmeasured CLI cutover commands | In progress | Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. An aged Worker restarted in a 297 ms median. Other command cohorts are pending. | [Record](../cli/startup/cli-cutover-coverage.md) |
 | 2026-12-21 | storage | Shrink Ledger Event slots on a mixed Team history | In progress | Compare variant layout and isolated Linux memory under the observed mix of legacy delivery, Message and Task Events. | [Record](../storage/ledger-event-slot-real-mix.md) |
 | 2026-12-15 | server | Screen client recovery during a development Server handoff | In progress | Check the first client-only change against the previous 66-operation replacement screen. | [Record](../server/develop-server-swap-stage-one.md) |
 

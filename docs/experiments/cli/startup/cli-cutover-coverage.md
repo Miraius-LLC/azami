@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "latency"
 title = "Measure previously unmeasured CLI cutover commands"
 status = "In progress"
-reason = "Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. Remaining isolated cohorts await a gap between workspace jobs."
+reason = "Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. An aged Worker restarted in a 297 ms median. Other command cohorts are pending."
 +++
 
 # Measure previously unmeasured CLI cutover commands
@@ -86,3 +86,35 @@ for the first sample and 20 steady samples. Retry recovery coverage
 when the private-CA fixture can start a disposable PostgreSQL registry
 in recovery mode. Use a dedicated provider login profile for a genuine
 Agent launch.
+
+## Worker restart follow-up
+
+Compare restart after 11 seconds of Ready service with a restart
+immediately after the replacement is Ready. Use the same isolated
+registered Node, PostgreSQL Ledger and launchd service. Keep the
+11-second aging interval outside the timed command. Capture each
+launchctl invocation from spawn through return with a disposable build
+that adds timestamps and uses the dedicated service label.
+
+The three pairs all completed successfully and produced a different
+Ready Worker PID after each restart. The shared host was running other
+workloads. Its one-minute load fell from 24.89 to 18.69 during the run.
+The results are a diagnostic comparison on the same running service.
+
+| Cohort | Samples | Command median (min–max) | launchctl kickstart median (min–max) |
+| --- | ---: | ---: | ---: |
+| Ready for at least 11 s | 3 | 297.0 ms (292.2–318.1) | 24.6 ms (23.8–25.8) |
+| Restart immediately after the replacement is Ready | 3 | 10.286 s (9.325–10.301) | 10.009 s (9.023–10.022) |
+
+The rapid restart spent 96.8–97.3% of its command time in the
+`launchctl kickstart` invocation. The rest of the CLI and service
+operations took 0.277–0.302 seconds. The age split is consistent with
+the launchd spawn throttle documented in
+[`Launchctl::output`](../../../../apps/azami/src/worker_service.rs#L167).
+Use only the aged cohort in the command latency map. Leave the rapid
+samples linked as a separate diagnostic. The uninstrumented cohort
+also uses the 11-second wait outside the timed invocation.
+
+- [Elapsed samples](../fixtures/cli-cutover-coverage/evidence/restart-age.tsv)
+- [Manager phases](../fixtures/cli-cutover-coverage/evidence/restart-launchctl.tsv)
+- [Host load](../fixtures/cli-cutover-coverage/evidence/restart-load.tsv)

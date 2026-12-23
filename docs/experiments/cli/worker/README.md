@@ -28,6 +28,13 @@ managed Worker with an enabled adapter. The two control p95 values were
 restores detailed launchd inspection. The measured result with that
 inspection is 69.507 ms p50 and 76.541 ms p95.
 
+## Cutover restart diagnosis
+
+`worker restart` after at least 11 seconds of Ready service had a
+297.0 ms median across three isolated macOS diagnostic samples. The
+[restart record](../startup/cli-cutover-coverage.md#worker-restart-follow-up)
+includes the host load and phase timings.
+
 ## Earlier records
 
 | Operation | p50 / p95 (ms) | RPCs | Evidence |

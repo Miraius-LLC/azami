@@ -74,7 +74,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Latency | Measure previously unmeasured CLI cutover commands | In progress | Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. Remaining isolated cohorts await a gap between workspace jobs. | [Record](../cli/startup/cli-cutover-coverage.md) |
+| 2026-12-24 | Latency | Measure previously unmeasured CLI cutover commands | In progress | Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. An aged Worker restarted in a 297 ms median. Other command cohorts are pending. | [Record](../cli/startup/cli-cutover-coverage.md) |
 
 ## Stopped
 

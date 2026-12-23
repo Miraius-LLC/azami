@@ -76,3 +76,29 @@ bun "$fixture/summarize.ts" "$RESULTS/local.tsv" \
   "$RESULTS/formation/formation.tsv" "$RESULTS/admin/admin.tsv" \
   "$RESULTS/startup/startup.tsv" "$RESULTS/node/node.tsv"
 ```
+
+## Attribute a slow Worker restart
+
+From a clean copy of the pinned product source, apply
+`instrument-restart.ts` in place of the label-only substitution. Build
+and copy the release executable exactly as above. Restore the service
+source before compiling the test overlay.
+
+```sh
+bun "$fixture/instrument-restart.ts"
+run-heavy-check -- cargo build --locked --release -p azami
+cp "$CARGO_TARGET_DIR/release/azami" "$RESULTS/azami-restart-profile"
+git restore -- apps/azami/src/worker_service.rs
+run-heavy-check -- env AZAMI_CUTOVER_RESTART=1 \
+  AZAMI_CUTOVER_SERVICE_CLI="$RESULTS/azami-restart-profile" \
+  sh "$fixture/run-postgres.sh" "$RESULTS/azami" "$probe" "$DOCKER_CONTEXT" \
+  2 "$RESULTS/restart" node
+awk -F '\t' '$1=="phase" && NF==6' "$RESULTS/restart/node.private"
+```
+
+Use the probe compiled with the current overlay. Each round starts a
+fresh registered Worker, waits 11 seconds after readiness, measures
+restart, checks the new Ready PID, and immediately restarts again.
+Check Ready and a distinct PID after each restart. The phase rows carry
+case, round, launchctl verb, exit and elapsed nanoseconds. Keep these
+diagnostic samples separate from the uninstrumented command baseline.

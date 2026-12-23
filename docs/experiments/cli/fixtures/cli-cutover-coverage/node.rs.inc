@@ -12,6 +12,7 @@
                 .args(["bootout", &target]).output();
         });
         let rounds = std::env::var("AZAMI_CUTOVER_ROUNDS").unwrap().parse::<u32>().unwrap();
+        let trace_restart = std::env::var_os("AZAMI_CUTOVER_RESTART").is_some();
         println!("case\tindex\texit\tns\tload1\tload5\tload15\treason");
         for round in 0..=rounds {
             let temp = tempfile::tempdir_in("/tmp").unwrap();
@@ -41,6 +42,9 @@
                     .env("PATH", "/usr/bin:/bin").current_dir(&home)
                     .args(["--lang", "en", "--json"]).args(args)
                     .kill_on_drop(true).stdin(Stdio::null());
+                if trace_restart && args == ["worker", "restart"] {
+                    command.env("AZAMI_RESTART_PHASES", "1");
+                }
                 let start = std::time::Instant::now();
                 let result = tokio::time::timeout(Duration::from_secs(32), command.output())
                     .await.unwrap().unwrap();
@@ -48,10 +52,15 @@
                 let body: serde_json::Value = serde_json::from_slice(
                     if result.status.success() { &result.stdout } else { &result.stderr },
                 ).unwrap_or_default();
-                (result.status.code().unwrap_or(-1), elapsed, body)
+                (result.status.code().unwrap_or(-1), elapsed, body, result.stderr)
             };
             let sample = async |label: &str, args: &[&str]| {
-                let (status, elapsed, body) = output(args).await;
+                let (status, elapsed, body, stderr) = output(args).await;
+                for line in String::from_utf8_lossy(&stderr).lines() {
+                    if let Some(phase) = line.strip_prefix("restart_phase\t") {
+                        println!("phase\t{label}\t{round}\t{phase}");
+                    }
+                }
                 println!("{label}\t{round}\t{status}\t{}\t\t\t\t{}",
                     elapsed.as_nanos(), body["code"].as_str().unwrap_or(""));
                 assert_eq!(status, 0, "{label}: {:?}", body["code"]);
@@ -62,20 +71,32 @@
                 tokio::time::timeout_at(deadline, async {
                     loop {
                         interval.tick().await;
-                        let (status, _, body) = output(&["node", "show"]).await;
+                        let (status, _, body, _) = output(&["node", "show"]).await;
                         if status == 0 && body["result"]["managed"]["delivery_ready"] == true {
-                            break;
+                            break body["result"]["pid"].as_u64().expect("fixture Worker PID");
                         }
                     }
-                }).await.expect("disposable service did not become ready");
+                }).await.expect("disposable service did not become ready")
             };
             let origin = &fixture.origin;
             sample("node-add-registered", &["node", "add", origin]).await;
             assert!(inspect(), "fixture LaunchAgent was not loaded");
-            ready().await;
+            let original_pid = ready().await;
             sample("node-add-current", &["node", "add", origin]).await;
-            sample("worker-restart", &["worker", "restart"]).await;
-            ready().await;
+            let aged_at = tokio::time::Instant::now() + Duration::from_secs(11);
+            tokio::time::sleep_until(aged_at).await;
+            if trace_restart {
+                sample("worker-restart-aged", &["worker", "restart"]).await;
+                let new_ready = std::time::Instant::now();
+                let aged_pid = ready().await;
+                assert_ne!(aged_pid, original_pid);
+                assert!(new_ready.elapsed() < Duration::from_secs(2));
+                sample("worker-restart-rapid", &["worker", "restart"]).await;
+                assert_ne!(ready().await, aged_pid);
+            } else {
+                sample("worker-restart", &["worker", "restart"]).await;
+                assert_ne!(ready().await, original_pid);
+            }
             sample("worker-stop", &["worker", "stop"]).await;
             sample("node-delete-stopped", &["node", "delete"]).await;
             assert!(!inspect(), "fixture LaunchAgent remained loaded after deletion");
