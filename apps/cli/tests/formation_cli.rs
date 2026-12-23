@@ -132,21 +132,14 @@ struct FormationCli {
 
 #[test]
 fn parses_run_end_and_derives_its_help() {
-    let invocation =
-        FormationCli::try_parse_from(["azami team", "close", "--team", "run-1"]).unwrap();
+    let invocation = FormationCli::try_parse_from(["azami team", "close", "run-1"]).unwrap();
     assert!(matches!(
         invocation.command,
         RunSubcommand::End { run, command_id: None, .. } if run.as_deref() == Some("run-1")
     ));
-    let retry = FormationCli::try_parse_from([
-        "azami team",
-        "close",
-        "--team",
-        "run-1",
-        "--command-id",
-        "end-1",
-    ])
-    .unwrap();
+    let retry =
+        FormationCli::try_parse_from(["azami team", "close", "run-1", "--command-id", "end-1"])
+            .unwrap();
     assert!(matches!(
         retry.command,
         RunSubcommand::End { run, command_id: Some(command_id), .. }
@@ -154,7 +147,7 @@ fn parses_run_end_and_derives_its_help() {
     ));
     let help = FormationCli::try_parse_from(["azami team", "close", "--help"]).unwrap_err();
     assert_eq!(help.kind(), ErrorKind::DisplayHelp);
-    assert!(help.to_string().contains("--team"));
+    assert!(help.to_string().contains("TEAM-ID"));
     FormationCli::command().debug_assert();
 }
 

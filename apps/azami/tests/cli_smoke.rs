@@ -40,7 +40,7 @@ fn skills_install_skips_disabled_legacy_role_from_linked_codex_config() {
             .args(["--lang", "en", "--json", "skills"]);
         command
     };
-    let status = azami().arg("status").output().unwrap();
+    let status = azami().arg("show").output().unwrap();
     assert!(status.status.success(), "{status:?}");
     let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert!(status["result"].as_array().unwrap().iter().any(|entry| {
@@ -224,7 +224,7 @@ fn message_write_explains_a_command_id_conflicting_with_send_input() {
         for destination in [
             &[][..],
             &["run:private-destination"][..],
-            &["member", "--member", "private-member"][..],
+            &["member", "private-member"][..],
         ] {
             let mut input = std::fs::File::open(fixture.0.join("body.txt")).unwrap();
             let mut command = fixture.azami();
@@ -557,7 +557,7 @@ fn executable_and_server_help_are_available() {
         ),
         (
             &["server", "--help"][..],
-            &["start", "check-ready", "--config", "migrate"][..],
+            &["start", "show", "--config", "migrate"][..],
         ),
         (&["server", "migrate", "--help"][..], &["--config"][..]),
     ] {
@@ -1007,7 +1007,10 @@ fn executable_localizes_team_help_from_the_command_tree() {
         let create = help("team", "create");
         assert!(create.contains("ROLE=MEMBER@LABEL"), "{create}");
         let show = help("team", "show");
-        assert!(show.contains("--team") && show.contains("Team"), "{show}");
+        assert!(
+            show.contains("NAME-OR-ID") && show.contains("Team"),
+            "{show}"
+        );
         let add = help("member", "add");
         for text in [
             "Formation",
@@ -1024,7 +1027,7 @@ fn executable_localizes_team_help_from_the_command_tree() {
         for text in [&delete, &moving] {
             assert!(text.contains("Task"), "{text}");
         }
-        assert!(help("team", "close").contains("--team"));
+        assert!(help("team", "close").contains("TEAM-ID"));
         for text in [create, add, delete, moving] {
             for raw in [
                 "--node-id",
@@ -1727,7 +1730,7 @@ async fn renewal_expiry_keeps_typed_exit_when_reader_retirement_fails() {
         .unwrap();
     timeout(Duration::from_secs(8), async {
         let storage = loop {
-            let check = command().arg("check-ready").output().await.unwrap();
+            let check = command().arg("show").output().await.unwrap();
             if check.status.success() {
                 break azami_storage::Storage::connect(&database_url)
                     .await
@@ -6811,15 +6814,7 @@ mod worker_connection {
                 .unwrap();
             assert!(!foreign.status.success(), "{foreign:?}");
             assert!(foreign.stdout.is_empty(), "{foreign:?}");
-            let missing = [
-                "message",
-                "write",
-                "member",
-                "--team",
-                run,
-                "--member",
-                "missing-peer",
-            ];
+            let missing = ["message", "write", "member", "--team", run, "missing-peer"];
             let next = format!("azami member list '{run}'");
             let rejection = invoke("review-pane", &missing, Some("Fixture message"))
                 .await
@@ -7931,7 +7926,7 @@ mod worker_connection {
             assert_eq!(history().await, before);
 
             let mut missing_args = args("unrecorded-task");
-            missing_args[8] = "-c";
+            missing_args[7] = "-c";
             let missing = invoke("lead-pane", &missing_args, None).await.unwrap();
             assert_eq!(missing.status.code(), Some(9), "{missing:?}");
             let diagnostic: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
@@ -8740,7 +8735,7 @@ mod worker_connection {
         if addition == Addition::Vacant {
             let before = source_history().await;
             let mut without_seat = assign;
-            without_seat[5] = "missing-member";
+            without_seat[4] = "missing-member";
             *without_seat.last_mut().unwrap() = "missing-target-assignment";
             let denied = invoke("review-pane", &without_seat, None).await.unwrap();
             assert!(!denied.status.success(), "{denied:?}");
@@ -13710,7 +13705,6 @@ async fn irreversible_team_names_dispatch_inspection_only() {
     );
     for args in [
         &["close", "reused"][..],
-        &["rename", "--team", "reused", "--name", "proposed"],
         &["rename", "reused", "--name", "proposed"],
         &[
             "abandon-input",
@@ -13748,13 +13742,13 @@ async fn irreversible_team_names_dispatch_inspection_only() {
             "/azami.v1.HandshakeService/Handshake",
             "/azami.v1.FormationService/ReadRunStatus"
         ]
-        .repeat(4)
+        .repeat(3)
     );
     peer.abort();
 }
 
 #[test]
-fn team_selectors_explain_invalid_input_and_conflicting_spellings() {
+fn team_selectors_explain_invalid_input_and_reject_old_flags() {
     let fixture = ServerConfigFixture::new("team-selector-diagnostics");
     for (args, code, help) in [
         (
@@ -13764,7 +13758,7 @@ fn team_selectors_explain_invalid_input_and_conflicting_spellings() {
         ),
         (
             &["show", "first", "--team", "second"][..],
-            "conflicting_target",
+            "invalid_arguments",
             "azami team show --help",
         ),
         (
@@ -13778,7 +13772,7 @@ fn team_selectors_explain_invalid_input_and_conflicting_spellings() {
                 "--command-id",
                 "command",
             ][..],
-            "conflicting_target",
+            "invalid_arguments",
             "azami team rename --help",
         ),
     ] {

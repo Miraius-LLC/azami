@@ -1942,7 +1942,12 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
         ),
         (&["member", "show", "self"][..], "azami member show"),
     ] {
-        let args = [command, &["--team", "run:other-team"]].concat();
+        let selector: &[&str] = if command[0] == "team" {
+            &["run:other-team"]
+        } else {
+            &["--team", "run:other-team"]
+        };
+        let args = [command, selector].concat();
         for (pane, unseated) in [(REVIEW_PANE, true), (PANE, false)] {
             let (status, report) = fixture.invoke_from(binary, pane, &args, None, false).await;
             assert_eq!(status.code(), Some(2), "{report}");
@@ -3509,8 +3514,8 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             let mut create = CREATE.to_vec();
             *create.last_mut().unwrap() = &id;
             let mut write = WRITE.to_vec();
-            write[5] = &task_id;
-            write[7] = kind;
+            write[4] = &task_id;
+            write[6] = kind;
             *write.last_mut().unwrap() = &write_id;
             let (pane, args, body, command_id) = if kind == "create" {
                 (PANE, create, None, id.as_str())
@@ -3886,7 +3891,7 @@ async fn task_completion_samples(
             successful_member(&fixture, server, PANE, &create, None).await;
             if operation == "close" {
                 let mut write = WRITE.to_vec();
-                write[5] = &task;
+                write[4] = &task;
                 let report_id = format!("report-{seed}");
                 *write.last_mut().unwrap() = &report_id;
                 successful_member(&fixture, server, REVIEW_PANE, &write, Some(REPORT)).await;
@@ -4378,7 +4383,7 @@ async fn team_mutations_render_member_context_on_the_terminal() {
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let expected = format!("Member: leader | Team: {TEAM}\n");
     for operation in ["rename", "close"] {
-        let mut args = vec!["team", operation, "--team", TEAM, "--command-id", operation];
+        let mut args = vec!["team", operation, TEAM, "--command-id", operation];
         if operation == "rename" {
             args.extend(["--name", "fixture-renamed"]);
         }
@@ -4415,7 +4420,7 @@ async fn team_mutations_reject_a_transferred_coordinator_before_and_after_prepar
             .unwrap();
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
-        let mut args = vec!["team", operation, "--team", TEAM, "--command-id", operation];
+        let mut args = vec!["team", operation, TEAM, "--command-id", operation];
         if operation == "rename" {
             args.extend(["--name", "fixture-renamed"]);
         }
@@ -4529,7 +4534,11 @@ async fn team_mutation_samples(
             ("close", "FormationService/EndRun"),
         ] {
             let id = format!("team-mutation-{operation}-{sample}");
-            let mut args = vec!["team", operation, "--team", &team.0, "--command-id", &id];
+            let mut args = vec!["team", operation];
+            if arm != "new" {
+                args.push("--team");
+            }
+            args.extend([team.0.as_str(), "--command-id", &id]);
             if operation == "rename" {
                 args.extend(["--name", &name]);
             }
@@ -5872,7 +5881,7 @@ async fn check_wait_replacement(all_open: bool) {
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let cursor = if all_open {
         let mut progress = WRITE.to_vec();
-        progress[7] = "progress";
+        progress[6] = "progress";
         *progress.last_mut().unwrap() = "before-replacement";
         successful_member(
             &fixture,
@@ -6216,8 +6225,8 @@ async fn check_open_task_wait(database: Option<&str>) {
         // The first snapshot was empty and the held read has not subscribed yet.
         successful_member(&fixture, binary, PANE, CREATE, None).await;
         let mut progress = WRITE.to_vec();
-        progress[7] = "progress";
-        progress[9] = "matrix-progress";
+        progress[6] = "progress";
+        progress[8] = "matrix-progress";
         successful_member(
             &fixture,
             binary,
@@ -6325,7 +6334,7 @@ async fn check_open_task_wait(database: Option<&str>) {
     *create.last_mut().unwrap() = "other-task";
     successful_member(&fixture, binary, PANE, &create, None).await;
     let mut report = WRITE.to_vec();
-    report[5] = "task:other-task";
+    report[4] = "task:other-task";
     *report.last_mut().unwrap() = "other-report";
     successful_member(
         &fixture,
@@ -10465,7 +10474,7 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let mut create = CREATE.to_vec();
     let command = format!("assign-1234abcd{}", "a".repeat(24));
-    create[5] = "leader";
+    create[4] = "leader";
     *create.last_mut().unwrap() = &command;
     successful_member(&fixture, binary, PANE, &create, None).await;
 
@@ -10567,11 +10576,11 @@ async fn task_read_denial_gives_an_authorized_seat_the_first_page_command() {
     assert_eq!(own["result"]["reports"][0]["body"], REPORT);
 
     let mut create = CREATE.to_vec();
-    create[5] = "leader";
+    create[4] = "leader";
     *create.last_mut().unwrap() = "lead-task-read";
     successful_member(&fixture, binary, PANE, &create, None).await;
     let mut write = WRITE.to_vec();
-    write[5] = "task:lead-task-read";
+    write[4] = "task:lead-task-read";
     *write.last_mut().unwrap() = "lead-result-read";
     successful_member(&fixture, binary, PANE, &write, Some(REPORT)).await;
 
@@ -11834,8 +11843,8 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
     wait_visibility(false).await;
     let progress = format!("fixture progress\n{}", "p".repeat(1100));
     let mut write_progress = WRITE.to_vec();
-    write_progress[7] = "progress";
-    write_progress[9] = "fixture-progress";
+    write_progress[6] = "progress";
+    write_progress[8] = "fixture-progress";
     successful_member(
         &fixture,
         binary,
