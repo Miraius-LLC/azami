@@ -3471,7 +3471,7 @@ mod pairing_terminal;
 #[tokio::test]
 async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
     use pairing_terminal::Terminal;
-    use std::process::Stdio;
+    use std::{process::Stdio, time::Duration};
     use tokio::{
         io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
         sync::oneshot,
