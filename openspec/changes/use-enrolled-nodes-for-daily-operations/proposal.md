@@ -9,19 +9,22 @@ credential can also approve or revoke a Worker remotely.
 
 ## What Changes
 
-- Use the enrolled Worker for first Team creation and for read-only
-  inspection from a verified unseated window. Keep seated Team operations
+- Use the enrolled Worker for first Team creation and read-only
+  inspection from a verified unseated window on Linux, macOS, and native
+  Windows. Keep seated Team operations
   under their existing Member and coordinator authority.
 - Scope the unseated view to the requesting Node's windows and Teams whose
   original creation is attributable to that Node. Use the same reads in the
   CLI and Picker.
-- Make one Worker enrollment the ordinary machine setup. Move approval and
-  revocation exclusively to the existing protected Server administration
+- Have setup request one Node registration. Both existing login spellings
+  use the same Node-only operation.
+- Keep approval, revocation, reset, deployment-wide announcements, and
+  explicit coordinator recovery on the protected Server administration
   entry point.
 - **BREAKING** Retire the deployment-wide Operator mode for daily commands,
   along with CLI and remote paths that use that credential to approve
   enrollment or revoke credentials. Keep authorized reads of retained
-  Ledger data and explicit, bounded recovery paths.
+  Ledger data, Member announcements, and same-seat reconnect.
 
 ## Capabilities
 
@@ -41,7 +44,6 @@ credential can also approve or revoke a Worker remotely.
 
 ## Impact
 
-CLI commands, setup and configuration diagnostics, Picker, enrollment
-administration, Formation admission, and storage queries for Team
-provenance. Deployment-wide Operator announcements and recovery need a
-replacement or an explicit retirement decision before rollout.
+CLI commands, setup and configuration diagnostics, Picker, the native
+Windows Worker and CLI caller boundary, local administration, Formation
+admission, and storage queries for Team provenance.

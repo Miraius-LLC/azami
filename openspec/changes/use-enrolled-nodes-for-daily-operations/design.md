@@ -30,14 +30,15 @@ would leave that authority available to older clients.
 
 ### Registration and administration
 
-Use the existing Worker code enrollment and protected storage. Make
-`azami login SERVER` take the Worker-only path as the ordinary entry.
-Route the previous `login --with-worker` spelling to the same path
-during transition. Keep `worker join --replace` for an intentional
-replacement. An already enrolled Worker needs no new approval. Setup
-offers registration only for a missing or explicitly replaced Worker.
-Change Picker settings and config explain to show Node registration
-without requiring an enrolled Client.
+Use the existing Worker code enrollment and protected storage. Interactive
+setup needs one code exchange for an unenrolled Node. Use the same Node-only
+operation for `azami login SERVER` and its compatibility spelling
+`azami login SERVER --with-worker`; both resolve and reuse an existing
+Worker credential for the selected origin. Do not request or save a Client
+credential. Noninteractive setup keeps printing the single registration
+command without starting a request. Keep `worker join --replace` as the
+explicit replacement operation. Picker settings and config explain show
+Node registration without resolving a Client credential.
 
 Keep `server admin approve`, `cancel`, `revoke-worker`,
 `revoke-client`, `client-status`, and `reset` on the existing
@@ -64,18 +65,44 @@ status and Member reads can show the Team's ordinary summary and roles
 without disclosing other Nodes' window bindings, private Messages,
 Reports, or using the Node as an acting Member.
 
-A Team created through enrolled first-create already has a persisted
-Node ID. Never infer creation from the current coordinator, a Team name,
-or the first seat. For new follow-on creation, use the authenticated
-coordinator binding at commit to retain immutable creation provenance.
-Check whether the existing start event envelope can carry it and be
-queried without changing an old event. If a versioned event or migration
-is needed, review that separately before implementation. Previously
+Use `EnrolledCreate.node_id` as the persisted source of Node-scoped
+Team ownership. Never infer creation from the current coordinator, a
+Team name, or the first seat. For a new follow-on Team, establish the
+creator from the authenticated coordinator binding at commit and record
+it with the same immutable provenance semantics. Verify how the existing
+start event can carry that provenance while preserving its shape and the
+recorded Member actor. If it requires a new event version or migration,
+review that separately before implementation. Until that provenance
+exists, a follow-on Team is available through its verified seats. Previously
 recorded Teams without demonstrable origin keep their seated routes and
 are excluded from the unseated Node view. No historical attribution or
 implicit claim is part of this change.
 
-### Writes and recovery
+### Native Windows first Team creation
+
+Use a foreground Azami-owned Codex launch in the supported Windows native
+terminal path as the first coordinator. Extend the existing protected
+owned-launch pipe and its Worker-side process and terminal checks to
+resolve the invoking CLI to the vacant launch. The current Windows
+Worker already checks peer image and process identity; the CLI Caller
+exchange in `owned_mcp.rs` and `owned_worker.rs` is Unix-only. A matching
+image, environment variable, pane number, or label alone is insufficient.
+Bind the local caller and launch to the current Worker generation and send
+the same opaque source target and session that the Worker publishes.
+
+Expose the exact verified target through the existing CLI target read.
+The first-create path must accept that target even when the terminal
+provider has no label for it. Reuse enrolled-create read, commit, and
+Command ID lookup at the Server. Recheck that the caller's own target is
+current and vacant at commit. The new coordinator uses the same verified
+CLI route for daily management; the Member MCP tool scope stays in place.
+Coordinate with the existing terminal-boundary and owned-session changes
+so they share the same contract. Qualify from a native Windows CLI and
+Worker over HTTPS using disposable storage, without a Unix coordinator.
+Automatic delivery capability is determined by the existing provider
+qualification.
+
+### Writes and seat continuity
 
 An unseated window creates its Team through the enrolled-create
 transaction with its own verified coordinator target and initial
@@ -88,20 +115,43 @@ comes from the seat and grants no general visibility into another
 Node or Team.
 
 Retain the existing continuation/reconnect operation with exact
-placement and identity proof. A missing coordinator, where continuity
-cannot be established, needs a separately approved Team-specific
-recovery path before retiring the existing Operator rebind route. Do
-not substitute authority for any window on the same Node. Keep Member
-announcements with their existing authorized recipients. Retire
-deployment-wide Operator announcements unless an explicitly approved
-Server-local replacement is required.
+placement and identity proof. Keep Member announcements with their
+existing authorized recipients.
+
+### Local administrative announcements and coordinator recovery
+
+Add the two exceptional operations to the existing protected
+`server admin` socket, sharing the established deployment, peer UID,
+origin and live instance checks. These requests authorize their own
+operations only. They issue no public Operator token or generic
+Ledger-write capability.
+
+- **Deployment-wide announcement**. Use a dedicated `server admin announce`
+  entry that requires an explicit all-coordinators audience and Command
+  ID. Review the active coordinator recipients and any skipped unseated
+  Teams before confirming the body. Reuse the existing audience and
+  Message transaction and native delivery. Bind confirmation to the
+  reviewed recipient placements and body. If the audience changes before
+  commit, show a fresh review instead of expanding the send. A lookup by
+  the original Command ID is read-only and reports the recorded outcome.
+- **Recover a lost coordinator**. Use `server admin recover-coordinator`
+  with one immutable Team ID and the exact replacement target. Preview the
+  existing coordinator and replacement session, and bind confirmation to
+  the old placement and new binding revisions. Reuse the existing owner
+  rebind rules in the writer, including the same Node and target, current
+  replacement and evidence that the previous session is stale. Preserve
+  the Member ID, Role, Tasks, Messages and existing delivery fences.
+  A changed placement or missing proof requires fresh review. Lookup by
+  the original Command ID is read-only. An ordinary Node cannot request
+  this administrative substitution.
 
 ### Compatibility and delivery order
 
 First make Worker-only enrollment and Node reads work with an isolated
 new checkout, preserving the existing behavior of authorized seats.
-Remove the retired flags and ambient Client selection only as the
-supported routes are covered. At the authority cutover, the new Server
+Qualify the Windows Node-only path and the two local administrative
+replacements before retiring the public Operator paths and removing
+ambient Client selection. At the authority cutover, the new Server
 must reject old Client-only daily writes, remote approval, and
 revocation without a change to the Ledger. Preserve the order and
 semantics of retained Events. Verify older clients against the new
@@ -116,7 +166,6 @@ Two Nodes under the same OS or enrollment origin are still separate
 registrations. Test names, IDs, cursors, and current observations against
 both. A retained Operator-created Team lacks the same provenance as an
 enrolled create. Preserve access from its actual seats rather than
-exposing it to every Node. Qualify the currently supported Windows
-terminal path separately from Unix paths. Unavailable observation
-should remain diagnosable without claiming a native path has been
-qualified on a platform where the existing local proof is unavailable.
+exposing it to every Node. Windows acceptance must distinguish a missing
+local caller proof, stale Worker observation, and an occupied target.
+A window label is useful for display but is not authorization.
