@@ -67,6 +67,98 @@ flag spellings are removed. Existing selected Team, audience authority,
 body, and lookup rules apply. No new wire shape is required for these
 spellings.
 
+### Naming review for service, enrollment, and seat operations
+
+The following tables propose spellings for review. The
+[shared operational verbs](../../../docs/adr/0009-object-first-cli.md#shared-operational-verbs)
+also apply to Server and Server-local administration. Select the verb
+by what changes. A read-only inspection uses `show` or `list`; a recorded
+outcome uses `read`; reassigning an existing identity uses `move`; adding
+or removing a registration uses `add` or `delete` while preserving history.
+The commands below omit the `azami` prefix. Selectors and flags show how
+to disambiguate intents. Their final spelling also needs review.
+
+#### Server and Server-local administration
+
+| Current | Proposed | Reason |
+| --- | --- | --- |
+| `server start` | `server start` (exception below) | Runs a foreground process using the selected deployment. The deployment is already defined. |
+| `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
+| `server check-ready` | `server show` | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
+| `server trust-export ORIGIN` | `server show trust ORIGIN` | Inspect a public CA and its exact HTTPS origin. Preserve the same machine-readable trust artifact and the explicit origin. |
+| `server migrate` | `server migrate` (exception below) | Applies pending Ledger schema versions under the existing migration rules. |
+| `server admin` | `server admin` | Keep the protected local administration group. Entering the group performs no action. |
+| `server admin approve` | `server admin add worker` | Approving a live request authorizes a Worker registration. Keep preview, verification phrase, and confirmation. |
+| `server admin client-status ORIGIN ID` | Remove with Client credentials | This reconciles a retired Client credential. The Client retirement owns the status query and its removal. |
+| `server admin revoke-client ID` | Remove with Client credentials | The object is retired by the same enrollment change. |
+| `server admin revoke-worker NODE` | `server admin delete worker NODE` | Remove that Node's active registration. Keep the revocation and audit record. |
+| `server admin cancel ATTEMPT` | `server admin cancel ATTEMPT` | Ends one pending or approved attempt without completing enrollment. |
+| `server admin reset` | `server admin delete enrollments` | Revoke the restored set of registrations and end pending approvals in backup recovery mode. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
+| `server admin announce` (planned) | `server admin write message` | Record a Message for the reviewed coordinator audience. Keep audience confirmation and read-only lookup by Command ID under `server admin read message COMMAND`. |
+| `server admin recover-coordinator` (planned) | `server admin move member TEAM-ID` | Move the existing coordinator Member to the verified same-window replacement. Keep the immutable Team selector, old-session proof, explicit confirmation, and Command ID lookup under `server admin read member COMMAND`. |
+
+All Server administration proposals use the same protected local
+authority. In particular, the administrator's coordinator move and
+ordinary Member moves do not share an authorization entry point.
+
+#### Worker and local enrollment
+
+| Current | Proposed | Reason |
+| --- | --- | --- |
+| `worker start` | `worker start` (exception below) | Run the enrolled Worker in the foreground using its existing credential. |
+| `worker install` | `worker add service` | Register or refresh the login service. Keep executable and working-directory selections and platform availability. |
+| `worker status` | `worker show` | Inspect the local service or process and its reported readiness. The presence of a process alone does not confirm connectivity. |
+| `worker restart` | `worker restart` (exception below) | Gracefully cycle the existing managed process, retaining the service and Node. |
+| `worker uninstall` | `worker delete service` | Remove the login service while retaining enrollment and logs. |
+| `worker join SERVER` (including code and replace forms) | `node add SERVER` and `node add SERVER --replace` | Add enrollment to the selected deployment. The replacement mode rotates the credential of the same Node. Proposed sole registration entry in coordination with the enrolled-Node change. |
+| `worker recover SERVER` | `worker write origin SERVER` | Record the origin locally after verifying the existing saved Worker credential. This keeps the Node identity. |
+| `worker forget SERVER` | `worker delete credential SERVER` | Remove the local protected credential for that origin. This keeps the distinction from remote Node revocation. |
+| `worker trust-import FILE` | `worker add trust FILE` | Store the CA and exact origin from the verified artifact displayed by `server show trust`. |
+| `worker revoke SERVER NODE` | Remove; use `server admin delete worker NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
+| `login SERVER`, including the combined Worker form | Remove; use `node add SERVER` for enrollment | Daily use relies on the enrolled Node. Do not add a second Client login flow. |
+| `approve` (remote) | Remove; use `server admin add worker` at the Server | Approval resides at the protected local socket. |
+| `operator forget`, `operator revoke-self` | Remove with Client credentials | Their local and remote Client stores or routes are retired by the enrolled-Node change. |
+| `setup --server SERVER` (planned) | `node add SERVER` | Share the one approved enrollment flow. Move the enrollment entry and its guidance together if this spelling is accepted. |
+| `setup` (local preparation) | `setup` (exception below) | Prepare skills, hooks and service together. Show the single enrollment command when needed and preserve deferred setup after approval. |
+
+#### Seats, delivery outcomes, and related commands
+
+| Current | Proposed | Reason |
+| --- | --- | --- |
+| `team abandon-input` | `delivery write DELIVERY --unknown --team TEAM-ID` | Records an unknown input outcome after the lease and grace period while the Task stays open. `task cancel` would cancel the Task. Preserve explicit immutable Team, Delivery reference, reason, Command ID, and existing authority. |
+| `member rebind MEMBER TARGET` | `member move MEMBER TARGET` | Move the same Member to a verified target while retaining work and Role. Keep the existing distinct Role-move syntax and require an unambiguous target. |
+| `member rebind MEMBER` (preview) | `pane list --for MEMBER` | Enumerate the authorized replacement targets for that Member. Preserve Team selection and the current preview's authorization and evidence. |
+| `member rebind` (reconciliation) | `member read COMMAND` | Read the recorded move outcome using its original Team, Member and target as required. Keep explicit reconciliation and its scope. |
+| `member reconnect` | `member move --here` | Move the same Member's binding to the verified current pane and session. Keep the same-window and stale-source checks and immutable Team selection. Use `member read COMMAND` for lookup. |
+| `member restart MEMBER --fresh` | `member add --fresh --replace MEMBER` | Seat a new Member in the same Role through the existing confirmed fresh-conversation flow. A Member move preserves identity. Use `member read COMMAND` for the original outcome. |
+| `agent run PROVIDER` | `agent start PROVIDER` (exception below) | Launch the foreground agent process, with the existing attach and resume inputs. Use the same process verb as Server and Worker. |
+| `config explain` | `config show` | Inspect effective settings and their sources, with current redaction. |
+| `config plugin enable ID`, `config plugin disable ID` | `config plugin write ID --enabled=true\|false` | Record the explicit desired state and retain the registration. Preserve the existing enable/repair behavior. |
+| `config plugin remove ID` | `config plugin delete ID` | Remove the managed integration registration. |
+| `hooks install`, `hooks uninstall` | `hooks add`, `hooks delete` | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
+| `skills install`, `skills uninstall` | `skills add`, `skills delete` | Add or remove owned skill registrations, preserving user edits. |
+| `skills status` | `skills show --installed` | Inspect installation metadata. The existing `skills show ROLE` remains the offline bundled-content view. |
+
+#### Proposed exceptions
+
+- `start` launches a process in the foreground. `create` would imply a
+  new deployment, Node, or conversation in every case. Help groups these
+  process entry points separately from the twelve operational verbs.
+- `worker restart` stops and starts the same managed process in one
+  operation. `worker delete service` followed by `worker add service`
+  changes the persistent service definition and can leave it removed.
+- `server migrate` advances an existing Ledger schema under its migration
+  policy. `write` would suggest recording ordinary content and `move`
+  would suggest relocating the Ledger.
+- `setup` applies several local preparations in one guided invocation.
+  An object-specific `add` refers to one of its changes. Enrollment
+  still has a single explicit command.
+
+The earlier Worker and Team spellings in this design describe the
+separate alias-removal proposal. Apply the naming table only after
+review, and reconcile overlaps with enrollment and service changes at
+the same time. The review does not select an implementation order.
+
 ### Move discovery without widening scope
 
 Adapt `pane list` at the existing CLI entry point. Seated and authorized
