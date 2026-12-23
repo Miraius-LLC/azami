@@ -31,16 +31,7 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_PATH -Value $gitUtilities
       - name: Run native Windows workspace checks
-        env:
-          AZAMI_TEST_WINDOWS_PROTECTED_LOG: ${{ runner.temp }}/azami-protected-storage.log
         run: mise exec -- cargo xtask check
-      - name: Report protected storage failures
-        if: failure()
-        run: |
-          $log = Join-Path $env:RUNNER_TEMP 'azami-protected-storage.log'
-          if (Test-Path -LiteralPath $log) {
-            Get-Content -LiteralPath $log | Sort-Object -Unique
-          }
 
   check:
     name: Rust checks
