@@ -145,13 +145,18 @@ impl Fixture {
     }
 
     async fn seed(&self, id: &str, owner: &str) {
-        self.seed_team(id, owner, None).await;
+        self.seed_at_session(id, owner, id).await;
+    }
+
+    async fn seed_at_session(&self, id: &str, owner: &str, session: &str) {
+        self.seed_team(id, owner, session, None).await;
     }
 
     async fn seed_node_team(&self, id: &str) {
         self.seed_team(
             id,
             "operator",
+            id,
             Some(azami_formation::EnrolledCreate {
                 node_id: "node".into(),
                 pane_id: id.into(),
@@ -165,6 +170,7 @@ impl Fixture {
         &self,
         id: &str,
         owner: &str,
+        session: &str,
         enrolled_create: Option<azami_formation::EnrolledCreate>,
     ) {
         let run = RunId(id.into());
@@ -176,7 +182,7 @@ impl Fixture {
             InitialSeating {
                 start: RunStart { definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n").unwrap(), definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create },
                 operator_id: owner.into(), communication_tag: None, source_run: None,
-                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { window_id: None, node_id: "node".into(), pane_id: id.into(), session_id: id.into() } }],
+                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { window_id: None, node_id: "node".into(), pane_id: id.into(), session_id: session.into() } }],
             }, |_| true,
         ).await.unwrap();
     }

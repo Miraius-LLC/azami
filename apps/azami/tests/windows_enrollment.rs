@@ -212,7 +212,7 @@ impl Fixture {
             .current_dir(root)
             .args(["--lang", "en"])
             .kill_on_drop(true);
-        assert!(azami_config::TEST_FIXTURES_ENABLED);
+        const { assert!(azami_config::TEST_FIXTURES_ENABLED) };
         fs::write(root.join(".azami-service-fixture"), "").unwrap();
         command
     }
