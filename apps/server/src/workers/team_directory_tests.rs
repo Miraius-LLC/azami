@@ -43,7 +43,8 @@ impl Fixture {
     async fn run(mut self, check: impl AsyncFnOnce(&mut Self)) {
         use futures_util::FutureExt as _;
 
-        let result = std::panic::AssertUnwindSafe(check(&mut self))
+        // Keep large scenario futures off the native test thread's stack.
+        let result = std::panic::AssertUnwindSafe(Box::pin(check(&mut self)))
             .catch_unwind()
             .await;
         if self.server.is_some() {
