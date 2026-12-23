@@ -1140,13 +1140,9 @@ impl Failure {
                 error: ClientError::OutcomeUnknown,
                 subcommand: "assign",
                 command_id: Some(id),
-                inspect_command,
+                ..
             } => Some((
-                if inspect_command.is_some() {
-                    "cli-error-task-create-reconcile"
-                } else {
-                    "cli-error-task-create-reconcile-unscoped"
-                },
+                "cli-error-task-create-reconcile",
                 vec![("command", MessageValue::Text(id))],
             )),
             Self::ExplicitTeamSeatUnavailable { inspect } => Some((

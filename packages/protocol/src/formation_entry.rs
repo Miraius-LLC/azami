@@ -117,6 +117,7 @@ pub enum Intent<'a> {
         editable_paths: &'a [String],
         acceptance: &'a [String],
     },
+    TaskCreateLookup,
     TaskWrite {
         task: Option<&'a str>,
         kind: ReportKind,
@@ -169,7 +170,7 @@ impl<'a> Intent<'a> {
     #[must_use]
     pub const fn route(self) -> Route {
         match self {
-            Self::TaskCreate { .. } => Route::TaskCreate,
+            Self::TaskCreate { .. } | Self::TaskCreateLookup => Route::TaskCreate,
             Self::TaskWrite { .. } => Route::TaskWrite,
             Self::TaskRead { .. } => Route::TaskRead,
             Self::TaskWait { .. } => Route::TaskWait,

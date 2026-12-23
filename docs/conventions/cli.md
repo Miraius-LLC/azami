@@ -555,7 +555,7 @@ commands have no compatibility redirect or special migration hint.
 
 ### Selectors and authority
 
-The shared selectors are `--team`, `--member`, `--task`, `--machine` and
+The shared selectors are `--team`, `--member`, `--task`, `--node` and
 `--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
 Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
@@ -579,7 +579,7 @@ The primary target may be positional where the table permits it; matching
 positional/flag inputs agree, conflicting ones fail before mutation.
 
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
-`--machine` filters by immutable Node ID. Team list is limited to active Teams
+`--node` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
 same-Team only. `member show coordinator` reads the current seat.
 From a seated pane, `member list TEAM` lists each Message recipient's
@@ -590,7 +590,7 @@ Member ID, Role ID, and current window label when available. The JSON retains
 Authorized seat details show any configured Worker display name beside the
 Node ID. In JSON, `seat.node_id` stays the same and `seat.node_display_name`
 appears when a name is available. Duplicate names are allowed, and
-`--machine` still takes a Node ID. See [Worker display name configuration](../configuration.md#set-a-worker-display-name).
+`--node` still takes a Node ID. See [Worker display name configuration](../configuration.md#set-a-worker-display-name).
 
 A coordinator can use `azami team list` from their verified seat to record
 another Team's immutable ID. The listed coordinator Node ID identifies a
@@ -611,8 +611,11 @@ current evidence. The same Command ID and inputs identify the same Task and
 can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
 and adds `delivery` and `next_commands` to the result.
 
-For `azami task create`, supplying `-c` (`--command-id`) without `--team`
-only looks up the original command. It creates no Task.
+For `azami task create`, pass the original `--command-id` with no recipient,
+summary, acceptance criteria, or editable paths for a read-only lookup. Use
+`--team` only to select the Team. With the full creation inputs, the same
+Command ID and verified actor identify the same write whether the Team is
+selected explicitly or from the current seat.
 
 ### Team Messages
 

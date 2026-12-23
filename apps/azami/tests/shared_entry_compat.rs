@@ -2348,6 +2348,48 @@ async fn check_seated_lists(database: Option<&str>) {
     let directory = successful_member(&fixture, binary, PANE, &["team", "list"], None).await;
     assert_eq!(directory["result"]["teams"].as_array().unwrap().len(), 1);
     assert_eq!(directory["result"]["teams"][0]["team_id"], NEXT);
+    let other_node = format!(
+        "node:{}",
+        if pane.node_id.ends_with('a') {
+            "b".repeat(32)
+        } else {
+            "a".repeat(32)
+        }
+    );
+    for (node, matches) in [(pane.node_id.as_str(), true), (other_node.as_str(), false)] {
+        let teams = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["team", "list", "--node", node],
+            None,
+        )
+        .await;
+        let teams = teams["result"]["teams"].as_array().unwrap();
+        if matches {
+            assert_eq!(teams.len(), 1);
+            assert_eq!(teams[0]["team_id"], NEXT);
+        } else {
+            assert!(teams.is_empty());
+        }
+        let panes = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["pane", "list", "--node", node],
+            None,
+        )
+        .await;
+        let panes = panes["result"]["contexts"][0]["result"]["panes"]
+            .as_array()
+            .unwrap();
+        if matches {
+            assert!(panes.iter().any(|row| row["pane_id"] == PANE));
+            assert!(panes.iter().all(|row| row["node_id"] == node));
+        } else {
+            assert!(panes.is_empty());
+        }
+    }
     let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, NEXT).await;
     assert!(
         store
@@ -2569,7 +2611,14 @@ async fn check_recipient_roles(database: Option<&str>) {
     assert_eq!(status.code(), Some(5), "{error}");
     assert_eq!(error["code"], "message_destination_unavailable", "{error}");
     assert!(!error.to_string().contains("reviewer | review"), "{error}");
-    let recovered = successful_member(&fixture, binary, PANE, &task_args, None).await;
+    let recovered = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "create", "--command-id", "role-recipient-task"],
+        None,
+    )
+    .await;
     assert_eq!(recovered["result"]["task_id"], task["result"]["task_id"]);
     let retried = successful_member(&fixture, binary, PANE, &scoped, None).await;
     assert_eq!(retried["result"]["task_id"], task["result"]["task_id"]);
@@ -3534,6 +3583,87 @@ async fn task_close_settles_a_lost_response_and_records_once() {
             })
             .count(),
         1,
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn task_create_uses_input_not_team_selection_to_choose_lookup() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let lookup = ["task", "create", "--command-id", "matrix-task"];
+    let before = history(&storage).await;
+    let (rc, missing) = fixture
+        .invoke_from(binary, PANE, &lookup, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(9), "{missing}");
+    assert_eq!(missing["code"], "client_outcome_unknown");
+    assert_eq!(missing["retry_safe"], false);
+    assert!(
+        missing["next_commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|next| next.as_str().unwrap().contains("task create --command-id"))
+    );
+    assert_eq!(trace.take(), [PREPARE_ENTRY]);
+    assert_eq!(history(&storage).await.len(), before.len());
+
+    let no_team: Vec<_> = CREATE[..2].iter().chain(&CREATE[4..]).copied().collect();
+    let created = successful_member(&fixture, binary, PANE, &no_team, None).await;
+    assert_eq!(created["result"]["task_id"], "task:matrix-task");
+    let replay = successful_member(&fixture, binary, PANE, CREATE, None).await;
+    assert_eq!(replay["result"]["task_id"], created["result"]["task_id"]);
+
+    for team in [None, Some(TEAM), Some("entry-compat")] {
+        let mut args = lookup.to_vec();
+        if let Some(team) = team {
+            args.extend(["--team", team]);
+        }
+        let found = successful_member(&fixture, binary, PANE, &args, None).await;
+        assert_eq!(found["result"]["command_id"], "matrix-task");
+        assert_eq!(found["result"]["task_id"], "task:matrix-task");
+    }
+    for (pane, team) in [(REVIEW_PANE, TEAM), (PANE, "run:elsewhere")] {
+        let mut args = lookup.to_vec();
+        args.extend(["--team", team]);
+        let (rc, error) = fixture.invoke_from(binary, pane, &args, None, false).await;
+        assert_eq!(rc.code(), Some(9), "{error}");
+        assert_eq!(error["code"], "client_outcome_unknown");
+    }
+
+    let mut changed = no_team.clone();
+    let summary = changed.iter().position(|arg| *arg == "--summary").unwrap();
+    changed[summary + 1] = "Different work";
+    let (rc, conflict) = fixture
+        .invoke_from(binary, PANE, &changed, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(5), "{conflict}");
+    assert_eq!(conflict["code"], "ledger_command_conflict");
+
+    let mut partial = lookup.to_vec();
+    partial.extend(["--member", "reviewer"]);
+    let (rc, error) = fixture
+        .invoke_from(binary, PANE, &partial, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(2), "{error}");
+    let rows = history(&storage).await;
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                azami_formation::RunTransition::IssueTask { .. }
+            ))
+            .count(),
+        1
     );
     stop(&mut worker).await;
     stop(&mut fixture.server).await;

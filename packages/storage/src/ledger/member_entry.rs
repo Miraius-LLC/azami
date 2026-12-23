@@ -1161,6 +1161,12 @@ async fn committed_member_command(
             .collect::<Vec<_>>(),
     )
     .map_err(|_| LedgerError::InvalidEvent)?;
+    if query
+        .team_name
+        .is_some_and(|name| projection.name() != Some(name))
+    {
+        return Ok(None);
+    }
     let row = &rows[index];
     let (Some(member), Some(role)) = (&row.entry.actor.member, &row.entry.actor.role) else {
         return Ok(None);

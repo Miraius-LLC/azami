@@ -203,7 +203,7 @@ cli-option-reseat = 現在の Member とセッションを別の Role に移し�
 cli-option-run = Team を不変の ID で選びます。
 -cli-command-id-recovery = 結果が不明な場合は、まず記録済みの状態を確認してください。再試行できる場合は、同じ ID と入力で実行してください。
 cli-option-command-id = コマンド ID を指定します。例は --command-id review-1 です。{ -cli-command-id-recovery }
-cli-option-task-create-command-id = { cli-option-command-id } --team を省くと照合だけを行い、Task は作成しません。
+cli-option-task-create-command-id = { cli-option-command-id } 照合だけ行う場合は元の Command ID を指定し、作成用の入力は省いてください。 --team は Team の選択にだけ使います。
 cli-heading-usage = 使い方
 cli-heading-commands = コマンド
 cli-heading-arguments = 引数
@@ -335,8 +335,7 @@ cli-error-formation-file = Formation の TOML ファイルを読み込めませ�
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。着席済みの窓では azami pane list でラベルを確認できます。席がない場合は、Operator に azami pane list --operator での確認を頼んでください。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
-cli-error-task-create-reconcile = サーバーがコマンド { $command } を記録した可能性があります。元の入力と Command ID で --team を省くと照合だけを行い、Task は作成しません。
-cli-error-task-create-reconcile-unscoped = { cli-error-task-create-reconcile } 同じ宛先・件名の Task が複数あるときは、azami --json task list --all の command_id で照合してください。next_after があれば、該当する Team を --team で指定し、カーソルを --after に渡して次のページを確認してください。
+cli-error-task-create-reconcile = サーバーがコマンド { $command } を記録した可能性があります。azami task create --command-id に元の ID を渡し、作成用の入力を省くと、Task を作成せずに照合できます。 必要なら azami --json task list --all の command_id で照合してください。next_after があれば --team と --after で次のページを確認できます。
 cli-run-ended = Team { $run } を終了しました（コマンド ID: { $command }）。
 cli-error-run-end-outcome-unknown = サーバーが Team を終了した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
 cli-error-run-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
@@ -756,7 +755,7 @@ cli-option-move-entry = ROLE=MEMBER の形で Member を移動先の Role に移
 cli-error-reserved-member-id = Member ID の self と coordinator は大文字と小文字にかかわらず予約されています。別の ID を指定してください。
 
 cli-option-operator = Operator の権限を明示して実行します。
-cli-option-machine = 不変の機械 ID で絞り込みます。
+cli-option-node = 不変の Node ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
@@ -769,7 +768,7 @@ cli-details-task =
       azami task list --team TEAM
       azami task read TASK --team TEAM
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
-cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
+cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--node で Node ID を選べます。管理者として見るには --operator を使います。
 cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。

@@ -796,12 +796,18 @@ fn preserve_report_retry(
 }
 
 fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
+    let mut lookup = format!(
+        "azami task create --command-id={}",
+        azami_cli::quote_shell_word(command_id)
+    );
+    if let Some(team) = team {
+        lookup.push_str(&format!(" --team={}", azami_cli::quote_shell_word(team)));
+    }
     Failure::RunWrite {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some(command_id.to_owned()),
-        inspect_command: team
-            .map(|team| format!("azami team show {}", azami_cli::quote_shell_word(team))),
+        inspect_command: Some(lookup),
     }
 }
 
@@ -905,6 +911,7 @@ pub(super) async fn dispatch_team_mutation(
             name, command_id, ..
         } => {
             action.validate_proposed_name()?;
+            let command_id = azami_cli::team_rename_command_id(command_id.as_deref());
             (
                 Intent::TeamRename { name },
                 command_id.clone(),
@@ -1081,16 +1088,27 @@ pub(super) async fn dispatch_single_task(
         }
         Command::Task(TaskCommand::Create(args)) => {
             let deadline = deadline().await?;
-            let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();
+            let reconcile_only = args.reconcile_only();
             let mut request = args.prepare_request();
+            let selected_team = (!args.actor.run.is_empty()).then_some(args.actor.run.as_str());
+            fn intent(
+                request: &azami_client::CreateAssignmentRequest,
+                reconcile_only: bool,
+            ) -> Intent<'_> {
+                if reconcile_only {
+                    Intent::TaskCreateLookup
+                } else {
+                    Intent::TaskCreate {
+                        recipient: &request.member_id,
+                        summary: &request.summary,
+                        editable_paths: &request.editable_paths,
+                        acceptance: &request.acceptance_criteria,
+                    }
+                }
+            }
             let Some(prepared) = prepare(
                 &args.actor,
-                Intent::TaskCreate {
-                    recipient: &request.member_id,
-                    summary: &request.summary,
-                    editable_paths: &request.editable_paths,
-                    acceptance: &request.acceptance_criteria,
-                },
+                intent(&request, reconcile_only),
                 Some(&request.command_id),
                 reconcile_only,
                 binding,
@@ -1099,19 +1117,19 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|failure| match failure {
                 Failure::MemberConnection(ClientError::OutcomeUnknown) => {
-                    create_outcome_unknown(&request.command_id, None)
+                    create_outcome_unknown(&request.command_id, selected_team)
                 }
                 Failure::MemberConnection(error) if reconcile_only && error.retry_safe() => {
-                    create_outcome_unknown(&request.command_id, None)
+                    create_outcome_unknown(&request.command_id, selected_team)
                 }
                 Failure::MemberPreparationTimedOut { .. } if reconcile_only => {
-                    create_outcome_unknown(&request.command_id, None)
+                    create_outcome_unknown(&request.command_id, selected_team)
                 }
                 _ => failure,
             })?
             else {
                 if reconcile_only {
-                    return Err(create_outcome_unknown(&request.command_id, None));
+                    return Err(create_outcome_unknown(&request.command_id, selected_team));
                 }
                 return Ok(false);
             };
@@ -1121,12 +1139,7 @@ pub(super) async fn dispatch_single_task(
             let outcome = execute_write(
                 prepared,
                 WireCommand::from(request.clone()),
-                Intent::TaskCreate {
-                    recipient: &request.member_id,
-                    summary: &request.summary,
-                    editable_paths: &request.editable_paths,
-                    acceptance: &request.acceptance_criteria,
-                },
+                intent(&request, reconcile_only),
                 &id,
                 reconcile_only,
                 binding,

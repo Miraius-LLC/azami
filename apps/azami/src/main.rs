@@ -1580,13 +1580,11 @@ async fn run_command(
             .await
         }
         Command::Pane {
-            action: azami_cli::PaneCommand::List { machine, operator },
-        } => write_pane_contexts(machine.as_deref(), operator, &mut *output, json, language).await,
+            action: azami_cli::PaneCommand::List { node, operator },
+        } => write_pane_contexts(node.as_deref(), operator, &mut *output, json, language).await,
         Command::Target {
-            action: azami_cli::PaneCommand::List { machine, operator },
-        } => {
-            write_target_contexts(machine.as_deref(), operator, &mut *output, json, language).await
-        }
+            action: azami_cli::PaneCommand::List { node, operator },
+        } => write_target_contexts(node.as_deref(), operator, &mut *output, json, language).await,
         Command::Run {
             action: azami_cli::RunSubcommand::List(args),
         } => {
@@ -2334,7 +2332,7 @@ async fn write_member_contexts(
 }
 
 async fn write_target_contexts(
-    machine: Option<&str>,
+    node: Option<&str>,
     operator: bool,
     output: &mut dyn io::Write,
     json: bool,
@@ -2366,7 +2364,7 @@ async fn write_target_contexts(
             pane.freshness == azami_client::ObservationFreshness::Current
                 && pane.binding_revision.as_deref().is_some_and(|revision| !revision.is_empty())
                 && pane.seating_issue.as_option().is_none()
-                && machine.is_none_or(|machine| pane.node_id == machine)
+                && node.is_none_or(|node| pane.node_id == node)
                 && (pane.pane.pane_id.starts_with("tty:")
                     || (cfg!(windows) && azami_client::ExternalSession::classify(
                         &pane.pane.session.session_id,
@@ -2396,7 +2394,7 @@ async fn write_target_contexts(
         return Ok(());
     }
     let mut bytes = Vec::new();
-    write_pane_contexts(machine, operator, &mut bytes, true, language).await?;
+    write_pane_contexts(node, operator, &mut bytes, true, language).await?;
     let inventory = serde_json::from_slice(&bytes)
         .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
     write_eligible_target_inventory(inventory, output, json)
@@ -2489,7 +2487,7 @@ fn target_inventory_filters_ineligible_operator_and_member_panes() {
 
 /// Buffer every authorized context before exposing any inventory.
 async fn write_pane_contexts(
-    machine: Option<&str>,
+    node: Option<&str>,
     operator: bool,
     output: &mut dyn io::Write,
     json: bool,
@@ -2502,7 +2500,7 @@ async fn write_pane_contexts(
             error: Box::new(error),
         })?;
         let mut bytes = Vec::new();
-        azami_cli::list_panes(&client, &mut bytes, machine, json, language)
+        azami_cli::list_panes(&client, &mut bytes, node, json, language)
             .await
             .map_err(|error| Failure::SelectedActor {
                 mode: "operator",
@@ -2537,7 +2535,7 @@ async fn write_pane_contexts(
                 &prepared,
                 Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
             ) {
-                return write_enrolled_panes(&mut binding, output, machine, json, language).await;
+                return write_enrolled_panes(&mut binding, output, node, json, language).await;
             }
             let prepared = prepared
                 .map_err(classify)?
@@ -2547,7 +2545,7 @@ async fn write_pane_contexts(
             };
             for actor in prepared.actors {
                 let mut bytes = Vec::new();
-                azami_cli::write_member_panes(&view, &mut bytes, machine, json, language)
+                azami_cli::write_member_panes(&view, &mut bytes, node, json, language)
                     .map_err(|error| error.for_member(&actor))?;
                 append_scoped_context(&actor, bytes, json, &mut contexts, &mut terminal)?;
             }
@@ -2560,7 +2558,7 @@ async fn write_pane_contexts(
             }
         }
         #[cfg(windows)]
-        return write_enrolled_panes(&mut None, output, machine, json, language).await;
+        return write_enrolled_panes(&mut None, output, node, json, language).await;
         #[cfg(not(any(unix, windows)))]
         return Err(classify(unsupported_seated_list()));
     }
@@ -2571,7 +2569,7 @@ async fn write_pane_contexts(
 async fn write_enrolled_panes(
     binding: &mut Option<MemberConnectionBinding>,
     output: &mut dyn io::Write,
-    machine: Option<&str>,
+    node: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -2599,7 +2597,7 @@ async fn write_enrolled_panes(
             .collect(),
         ..Default::default()
     };
-    azami_cli::write_member_panes(&view, output, machine, json, language)
+    azami_cli::write_member_panes(&view, output, node, json, language)
 }
 
 #[cfg(unix)]

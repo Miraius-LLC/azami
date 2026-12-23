@@ -65,7 +65,7 @@ argument for the new Team name.
 - **AND** --delivery remains a local recovery input, not a global sixth selector
 
 ### Requirement: Authorized listings and lookup-only coordinator
-team list SHALL include all active same-owner Teams across Nodes visible to an Operator or current coordinator. pane list SHALL retain its existing visibility. Both SHALL reject --team and apply optional --machine only as an authorized Node filter. member show coordinator SHALL be lookup-only in Stage 1; cross-Team contact and message operations are deferred.
+team list SHALL include all active same-owner Teams across Nodes visible to an Operator or current coordinator. pane list SHALL retain its existing visibility. Both SHALL reject --team and apply optional --node only as an authorized Node filter. member show coordinator SHALL be lookup-only in Stage 1; cross-Team contact and message operations are deferred.
 
 #### Scenario: Machine filter
 - **WHEN** team list filters by an immutable Node ID

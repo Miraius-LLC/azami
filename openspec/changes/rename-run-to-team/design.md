@@ -5,10 +5,10 @@
 This table is the sole command/argument contract for this change and its help and
 contact dependencies. Stage 1 is the syntax/default/help cutover; Stage 2 is not
 advertised or implemented by it. Other designs must reference this table rather
-than maintain a competing copy. `T` and `N` mean --team and --machine. Stage 1 accepts immutable IDs, not the future readable names. O means
+than maintain a competing copy. `T` and `N` mean --team and --node. Stage 1 accepts immutable IDs, not the future readable names. O means
 --operator is supported; otherwise authority is the verified Member seat.
 
-| Command | Team | Member | Task | Machine | Positional form | O / omission and operation inputs |
+| Command | Team | Member | Task | Node | Positional form | O / omission and operation inputs |
 | --- | --- | --- | --- | --- | --- | --- |
 | team create | Optional source T | — | — | — | None in Stage 1; new name reserved for Stage 2 | O; --formation and explicit --seat plan; Member source defaults to own Team |
 | team show | — | — | — | — | Team | O; own Team default; ambiguous reads require an explicit Team |
@@ -86,7 +86,7 @@ but must not advertise obsolete forms as accepted commands.
 | Deferred feature | Preserved decision, not Stage 1 help |
 | --- | --- |
 | [Team names](../archive/2026-12-17-name-teams/design.md) | Required positional name in team create NAME; exact name or ID for T; active name unique per Operator |
-| [Irreversible Team operations](../archive/2026-12-17-name-teams/design.md#confirm-irreversible-team-targets-before-writing) | Close, rename, abandon-input and future irreversible Team writes require an explicit immutable Team ID. Names locate the Team for inspection. Rename additionally requires --name and --command-id, with current coordinator or owning Operator authority. |
+| [Irreversible Team operations](../archive/2026-12-17-name-teams/design.md#confirm-irreversible-team-targets-before-writing) | Close, rename, abandon-input and future irreversible Team writes require an explicit immutable Team ID. Names locate the Team for inspection. Rename additionally requires --name, with current coordinator or owning Operator authority. It generates a Command ID if omitted. |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
 | Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |
@@ -204,7 +204,7 @@ conflicts. Finish in-flight legacy seating recovery with the old CLI before upgr
 
 Only meaningful options in the table are accepted. Positional Member and Task
 arguments target objects. They do not select who acts.
---machine narrows authorized list rows by immutable Node ID in Stage 1, never
+--node narrows authorized list rows by immutable Node ID in Stage 1, never
 selects a credential. Exact names and naming persistence wait for Stage 2.
 
 The actor comes from verified local seats. Explicit --team may narrow those seats
@@ -255,7 +255,7 @@ not their concatenation. In Stage 2, create requires a positional new name.
 The source Team keeps its separate --team selector.
 
 --delivery on team abandon-input is an explicit administrative evidence reference,
-not a sixth shared actor/Team/Member/Task/machine selector. Keep it local to that
+not a sixth shared actor/Team/Member/Task/Node selector. Keep it local to that
 Operator-only recovery verb, require it with the explicit Team, and verify that
 its Delivery belongs to that Team. Do not infer “the latest” unresolved input or
 move the evidence ID into an unrelated --task. This exception is documented in
@@ -296,7 +296,7 @@ team list contains active Teams of the same stored Operator owner across every
 Node of the configured server. Operator sees owned Teams; current coordinators
 see same-owner Teams; ordinary Members are denied. Foreign/unknown targets are
 indistinguishable. Filter before pagination; unknown owner fails closed. No server
-federation or local-repository restriction. --machine filters by the coordinator's
+federation or local-repository restriction. --node filters by the coordinator's
 Node, not another Member. pane list applies N after its existing authorization.
 Omitted N includes all authorized Nodes. Unseated Teams do not match N; disconnected
 but seated coordinators do. Team lifecycle, not connectivity, defines active.
