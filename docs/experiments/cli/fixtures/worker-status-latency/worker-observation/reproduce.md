@@ -1,8 +1,8 @@
 # Reproduce Worker-backed status on an isolated LaunchAgent
 
 Build the control from `2c234ee6f` and the candidate from the change
-that added this record (`6f9f6c3f`). In separate disposable checkouts, use this one
-build-time substitution in both revisions. It changes only the service
+that added this record (`6f9f6c3f`). In separate disposable checkouts, use
+this one build-time substitution in both revisions. It changes only the service
 label used by the two release binaries for this trial.
 
 ```sh
@@ -42,3 +42,15 @@ first sample and 1–20 are warm. Phase fields are round, phase name and
 elapsed nanoseconds. Phase controls run after the whole-command pairs
 and time the same local operations separately. Use an arithmetic
 midpoint median, nearest-rank p95 and absolute A/A differences.
+
+## Ownership repeat
+
+Use the earlier `candidate-final` binary as the control and build
+`dca690f04` as the candidate with the same label substitution. Run the
+same command from `dca690f04` with the original label. The candidate
+runs the verified LaunchAgent inspection. The same Ready Worker and
+Ledger serve both arms.
+
+- [Whole-command rows](ownership-wall.tsv)
+- [Phase rows](ownership-phases.tsv)
+- [Binary digests](ownership-build-sha256.txt)

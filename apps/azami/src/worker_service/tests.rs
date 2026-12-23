@@ -337,6 +337,7 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
 async fn status_rejects_a_different_loaded_definition_or_worker_environment() {
     let (_temp, mut paths, plan) = fixture();
     paths.platform = Platform::Mac;
+    paths.plist = paths.home.join("agents/worker.plist");
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
     let manager = FakeManager::default();

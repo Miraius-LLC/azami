@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "diagnosis"
 title = "Attribute live Worker status latency"
 status = "Adopted"
-reason = "Reuse live Worker observations and build identity. Keep detailed launchd inspection because its domain summary cannot verify the loaded service definition."
+reason = "Reuse live Worker observations and build identity. With verified launchd ownership, isolated macOS status had p50 70 ms and p95 77 ms."
 +++
 
 # Attribute live Worker status latency
@@ -653,3 +653,21 @@ observed. The managed host checks the child protocol before asking the
 current child to retire. A changed greeting requires a new protocol
 version, while builds implementing the same version can replace each
 other.
+
+The [ownership repeat](../fixtures/worker-status-latency/worker-observation/reproduce.md#ownership-repeat)
+used the same isolated Mac LaunchAgent and alternating A1/A2/B order.
+A1 and A2 used the earlier shortcut release. B used the reviewed
+implementation at `dca690f04`. All 63 invocations exited successfully,
+kept the same Worker PID and matched in JSON after command spelling
+normalization and removal of the observation timestamp.
+
+| Arm | First (ms) | Warm n | p50 (ms) | p95 (ms) | Min–max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1, earlier shortcut | 39.779 | 20 | 18.653 | 20.351 | 17.543–28.236 |
+| A2, earlier shortcut | 20.413 | 20 | 18.878 | 19.554 | 17.891–29.173 |
+| B, verified ownership | 61.354 | 20 | 69.507 | 76.541 | 57.051–76.832 |
+
+The p95 absolute A/A difference was 0.937 ms. In separate phase samples
+the loaded-job query took 28.843 ms p50 and enablement took 30.470 ms
+p50. Worker IPC took 0.188 ms p50. The extra launchd query keeps the
+tested p95 below 100 ms and moves the median above the 50 ms goal.
