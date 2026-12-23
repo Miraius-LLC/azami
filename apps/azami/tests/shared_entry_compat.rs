@@ -5364,10 +5364,12 @@ async fn check_seating_refusal(
     assert_eq!(attempts, expected);
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn credential_fixture() -> (Fixture, Child, tokio::task::JoinHandle<()>) {
     credential_fixture_with_lifetime(None).await
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn credential_fixture_with_lifetime(
     reader_lifetime_ms: Option<u64>,
 ) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
