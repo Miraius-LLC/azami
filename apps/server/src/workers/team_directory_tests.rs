@@ -70,6 +70,14 @@ impl Fixture {
         url: &str,
         renderer: Option<crate::WindowTaskNoticeRenderer>,
     ) -> Self {
+        Self::with_renderers(url, renderer, None).await
+    }
+
+    async fn with_renderers(
+        url: &str,
+        renderer: Option<crate::WindowTaskNoticeRenderer>,
+        formation: Option<crate::FormationNoticeRenderer>,
+    ) -> Self {
         let storage = Arc::new(Storage::connect(url).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
@@ -97,7 +105,8 @@ impl Fixture {
                 ServerCredentialLifetimes::resolve(None).unwrap(),
                 hashes,
             )
-            .with_window_task_notice_renderer(renderer),
+            .with_window_task_notice_renderer(renderer)
+            .with_formation_notice_renderer(formation),
         );
         transport.connections.connect(
             "node",
