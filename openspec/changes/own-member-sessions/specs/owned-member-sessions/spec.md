@@ -74,3 +74,10 @@ existing authorization at Execute. The MCP tool list is unchanged.
 - **THEN** the Worker SHALL verify the caller's ancestry and current foreground owner before resolving the seat
 - **AND** the Server SHALL use the current owned observation and placement to authorize the Message as the seated Member
 - **AND** a stale launch, a previous placement or a process outside the verified owner chain SHALL confer no Member write authority
+
+#### Scenario: An owned Message races with withdrawal
+
+- **WHEN** an owned Member Message reaches its final authorization check
+- **THEN** the Server SHALL acquire the Node gate after the Ledger writer and recheck generation and revision while holding the gate through COMMIT
+- **AND** withdrawal ordered first SHALL leave no Message body, Event or Delivery row
+- **AND** commit ordered first SHALL record at most one effect under the original Command ID

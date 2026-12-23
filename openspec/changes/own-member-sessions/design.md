@@ -163,14 +163,17 @@ Use the existing protected owner and tool rendezvous for reattachment. The
 owner and MCP adapter reconnect for the same launch after the new Worker
 negotiates its generation. A planned handoff carries a short-lived,
 single-use record from the verified old Worker with the Node, pane, window,
-launch ID, original process instances and executable identities. Keep it in
-the existing protected local Worker handoff/recovery area when the service
-itself restarts. The old Worker closes admission before handing off. The
+launch ID, original process instances and executable identities. Initially
+write these records only for planned restarts. Reuse existing protected
+recovery directory validation. The launch record owns its expiration and
+single consumption. The old Worker closes admission before handing off. The
 replacement checks live kernel peers, process start identity, provider and
 tool ancestry, terminal foreground and the original window, and consumes the
-record only for those peers and the intended successor generation. Use
-executable evidence pinned by the old Worker and recheck the live kernel
-process instances. Looking up the current installed path after replacement
+record once in its new generation for those peers. The predecessor does
+not need to know the new Server generation. Before implementing reattachment,
+test in isolation which kernel process and executable evidence remains
+usable on macOS after replacing the installed binary. Looking up the current
+installed path after replacement
 cannot identify an already running process. Owner-supplied paths, old
 launch IDs, saved records alone and a repeated provider thread ID do not
 qualify a launch. Expire unused records. Offer reattachment only when the
@@ -237,8 +240,11 @@ For roles in the approved retirement scope, use the same Server
 predicate at picker and Member discovery, explicit
 seating, rebind, replacement and placement recovery. The retired seat
 may remain valid as an authorized recovery source for the coordinator or
-Operator. The destination needs new verified ownership and explicit
-placement. Refuse to issue legacy Member credentials for stock or
+Operator. The destination needs new verified ownership and authorized
+placement. Observed-window rebind can authorize a verified successor only
+for a seat whose exact previous owned launch was confirmed ended in that
+same recorded window. Other moves require explicit seating. Refuse to
+issue legacy Member credentials for stock or
 ineligible Codex and refuse use of ones already issued at every
 affected Member operation. Apply the check to Prepare and Execute as
 well as the direct legacy paths, to new Delivery offers, Bind and input
@@ -306,7 +312,7 @@ observation and placement before preparing the existing Message send or
 its outcome lookup, and rechecks authority at Execute. Keep the existing
 MCP surface and role checks.
 
-### Order revocation and Result commit on the Server
+### Order revocation and Member write commit on the Server
 
 Use one ordered authorization gate per enrolled Node in the authoritative
 Server, shared by the qualified owned and Claude attachment routes.
@@ -314,6 +320,8 @@ The providers supply different evidence. They share the gate that orders
 withdrawal, observation replacement or disconnect and the final decision
 for the captured attachment. This implements the final-authorization
 boundary of the proposed `fence-claude-conversation-attachments` design.
+Owned CLI Message Execute uses the same writer-then-Node-gate order and
+checks generation and revision under the gate through Message COMMIT.
 Neither route needs a separate commit guard. Qualifying Claude's provider
 evidence is outside this change. The shared gate does not make an
 unqualified attachment eligible.

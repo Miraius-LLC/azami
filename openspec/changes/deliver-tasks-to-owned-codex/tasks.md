@@ -105,7 +105,12 @@ and Windows stays manual.
   change, one Message body, one Receipt, and a reply with the existing
   Member CLI. Use focused regressions for another window, a live previous
   owner, stale caller authority and uncertain input across replacement.
-  Run the workspace check against the resulting candidate.
+  With two seats in the same window, end only B and verify only B follows C.
+  Exercise both Message commit orders against withdrawal. Verify no body,
+  Event or Delivery row when withdrawal wins and one original Command ID
+  when commit wins. Check macOS evidence after replacing the executable
+  before choosing the reattachment check. Run the workspace check against
+  the resulting candidate.
 - [ ] 3.4 Obtain the coordinator migration decision and qualify the
   approved workflow from Team creation and seating to Task, Messages,
   cancellation, read and close. Document the installed console mode and
