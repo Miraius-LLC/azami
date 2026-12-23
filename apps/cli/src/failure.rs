@@ -906,7 +906,7 @@ impl Failure {
                     vec![next_command, "azami worker recover --help"]
                 }
                 Self::WorkerSavedCredentialRejected => {
-                    vec!["azami worker forget --help", next_command]
+                    vec![next_command, "azami worker forget --help"]
                 }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]

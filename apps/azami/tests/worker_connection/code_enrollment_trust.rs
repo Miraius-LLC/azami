@@ -782,7 +782,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             assert_eq!(json["retry_safe"], false);
             assert_eq!(
                 json["next_commands"],
-                serde_json::json!(["azami worker forget --help", "azami worker join --help"]),
+                serde_json::json!(["azami worker join --help", "azami worker forget --help"]),
             );
             json["message"].as_str().unwrap()
         } else {
