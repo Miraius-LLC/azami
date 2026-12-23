@@ -18,7 +18,7 @@ against disposable databases. Use the same Team, coordinator, and Task
 state on each side. Seed a current Result before close and use a separate
 open Task for cancellation. Exclude fixture setup from the counts.
 The measurement entry point is
-[`task_completion_samples`](../../../apps/azami/tests/shared_entry_compat.rs)
+[`task_completion_samples`](../../../../apps/azami/tests/shared_entry_compat.rs)
 at line 1671. The fixture invokes `task close TASK --team TEAM
 --command-id ID` and `task cancel TASK --team TEAM --command-id ID
 --reason "The fixture is complete"` from a verified coordinator pane.
@@ -85,7 +85,7 @@ same connection. These counts reflect the RPC sequence under successful
 local fixture conditions and do not depend on the processor or database
 speed.
 
-The [original sample rows](fixtures/seated-task-completion-entry/samples.csv)
+The [original sample rows](../fixtures/seated-task-completion-entry/samples.csv)
 have SHA-256
 `530022e68f873c0839b53aa086f3c9e3af7c3946c41929a16a957d9b33417a75`.
 All four focused tests passed. The shell wrapper exited 127 after Nextest

@@ -31,8 +31,8 @@ and the Formation hot-path Report wait fixture (research commits
 `b76a0eda` and `1642d535`). The factor is replacing paced short reads with
 a Team-local commit wake for at most 16 Tasks and returning the exact Report
 body in the same invocation. Compare `1b0e5177` with `5ed9b393`, using the
-same [instrumentation](held-task-wait-fixture/instrument.ts) and
-[scenario](held-task-wait-fixture/scenario.rs) in disposable source copies.
+same [instrumentation](../held-task-wait-fixture/instrument.ts) and
+[scenario](../held-task-wait-fixture/scenario.rs) in disposable source copies.
 The candidate and baseline are built independently in Cargo's test profile
 and each runs with its own matching CLI and Server code.
 
@@ -55,7 +55,7 @@ This includes the Server, fixture scheduling and tracing. It excludes
 PostgreSQL and CLI child CPU. Use its quantization and A/A spread when
 interpreting CPU and retain the timing as descriptive.
 
-The [runner](held-task-wait-fixture/run.sh) records platform, load,
+The [runner](../held-task-wait-fixture/run.sh) records platform, load,
 binary hashes, exit status and boundary marks. Run one warm-up per arm and
 cohort, then ten A/A and ten alternate-order A/B pairs. Retain incomplete
 samples with the reason. Run the first pair for every cohort as a screen,
@@ -177,10 +177,10 @@ Result took 2880.3 versus 7.0 ms in this same pair.
 
 | Journal | SHA-256 | Disposition |
 | --- | --- | --- |
-| [Uninstrumented setup](held-task-wait-fixture/setup-no-probes.txt) | `81c21873f69cd28014e3f8905d271f87b5e3f31918694993fbd651849cc5f15d` | The temporary checkout did not apply the instrumentation under the original tool invocation. All 60 cases entered the contract fixture without its other database URLs. No elapsed sample was used. |
-| [Short unary setting](held-task-wait-fixture/short-unary-stopped.txt) | `4b3264c7efe55f82a48afab4928d973192d11c32c34bb5f0d85e7c8867d233ba` | Stopped with the inherited 1,200 ms unary budget. The one-target pair completed. The baseline eight-target fixture deadline expired before the final poll in two attempts. |
-| [Idle screen](held-task-wait-fixture/idle-screen.txt) | `50daadc00689d353415829e43014cd850098c414375cc713ac8ce4ea1c483c4b` | Completed all six idle samples. Stopped the next warm-up after the idle count gate failed. |
-| [Diagnostic matrix](held-task-wait-fixture/diagnostic.txt) | `72bdac743230f8da5c697c57e24c1dd4a716c828fd65e7d63c72b8f5771890c4` | One A/B pair per cohort after the stop decision. |
+| [Uninstrumented setup](../held-task-wait-fixture/setup-no-probes.txt) | `81c21873f69cd28014e3f8905d271f87b5e3f31918694993fbd651849cc5f15d` | The temporary checkout did not apply the instrumentation under the original tool invocation. All 60 cases entered the contract fixture without its other database URLs. No elapsed sample was used. |
+| [Short unary setting](../held-task-wait-fixture/short-unary-stopped.txt) | `4b3264c7efe55f82a48afab4928d973192d11c32c34bb5f0d85e7c8867d233ba` | Stopped with the inherited 1,200 ms unary budget. The one-target pair completed. The baseline eight-target fixture deadline expired before the final poll in two attempts. |
+| [Idle screen](../held-task-wait-fixture/idle-screen.txt) | `50daadc00689d353415829e43014cd850098c414375cc713ac8ce4ea1c483c4b` | Completed all six idle samples. Stopped the next warm-up after the idle count gate failed. |
+| [Diagnostic matrix](../held-task-wait-fixture/diagnostic.txt) | `72bdac743230f8da5c697c57e24c1dd4a716c828fd65e7d63c72b8f5771890c4` | One A/B pair per cohort after the stop decision. |
 
 The first instrumented build also caught a missing qualifier on the
 fixture's asynchronous sleep. The setup compiler log is retained locally
@@ -237,7 +237,7 @@ point observations. They cannot satisfy the original tail gate.
 
 ### Fixed-hold conditions and result
 
-The stopped candidate's [timestamped screen](held-task-wait-fixture/pacing-original.txt)
+The stopped candidate's [timestamped screen](../held-task-wait-fixture/pacing-original.txt)
 repeated 9 batch RPCs and 47 SQL exchanges. It prepared its reader once.
 At approximately 22 and 25 ms it sent two snapshots, the first with
 no hold and the second with a 250 ms hold. It kept the previous 500,
@@ -258,7 +258,7 @@ at about 14, 5,019 and 10,022 ms.
 Use base `1b0e5177` and candidate `f58d6f5d` with the same local
 PostgreSQL and two-pane fixture. For the fixed arm add `--fixed-hold`
 to the instrumentation command and set `AZAMI_FIXED_HOLD=1`. Apply
-[pacing telemetry](held-task-wait-fixture/pacing.ts) to both source
+[pacing telemetry](../held-task-wait-fixture/pacing.ts) to both source
 copies, passing `--candidate` on the candidate. Its timing starts
 after the second full-duration batch begins. For the race, the gate
 holds that second batch before subscription. The first diagnostic
@@ -279,9 +279,9 @@ unrelated Progress writes, the Server fixture process used 160 versus
 comparison. Timing and CPU results are diagnostic and machine-dependent. The
 RPC and SQL counts are measured for these fixed inputs.
 
-[Original pacing journal](held-task-wait-fixture/pacing-original.txt)
+[Original pacing journal](../held-task-wait-fixture/pacing-original.txt)
 SHA-256 `0b0ae677a5b460c9db6e0ba9b7ace6d7f834b42df1f8d0f889e33f4cd32ad862`.
-[Fixed pacing journal](held-task-wait-fixture/pacing-fixed.txt)
+[Fixed pacing journal](../held-task-wait-fixture/pacing-fixed.txt)
 SHA-256 `7ccf3e261d030300c58d72210d92f00b646d587e626bcd54325dd7f1b77753da`.
 The journals include binary hashes, host shape, load and original numeric events. Both disposable PostgreSQL
 clusters were stopped.

@@ -134,5 +134,5 @@ original timeout. The CLI can renew an expired credential once for the same
 verified seat. If the seat changes or the server refuses the seat or the new
 credential, the wait ends.
 
-See the [controlled-clock backoff record](experiments/cli/task-wait-backoff.md)
+See the [controlled-clock backoff record](experiments/cli/task/task-wait-backoff.md)
 for the regression fixture and limits of the timing claim.

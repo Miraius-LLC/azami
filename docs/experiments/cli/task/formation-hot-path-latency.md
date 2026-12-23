@@ -101,11 +101,11 @@ Report. It may not enable a failed A/A comparison or change product code.
 ## Conditions
 
 The exact Task/Team inputs, fixture markers and expected statuses are in
-[`cli_smoke.rs:5160`](../../../apps/azami/tests/cli_smoke.rs#L5160): a single active
+[`cli_smoke.rs:5160`](../../../../apps/azami/tests/cli_smoke.rs#L5160): a single active
 Team selector by name, an open reported Task, an already-present Result for
 wait, and a first page. The same test reruns its many-history and three-active-
 Team cohorts for the SQL guard. The table below times only the first cohort.
-The Message fixture at [`cli_smoke.rs:5077`](../../../apps/azami/tests/cli_smoke.rs#L5077)
+The Message fixture at [`cli_smoke.rs:5077`](../../../../apps/azami/tests/cli_smoke.rs#L5077)
 sends a fixed short body to a second Node by Team name and reads its immutable
 ID as the recipient. It restarts the Server after submission and refuses the
 first native socket resolution. Task/Team CLI output is JSON; Message output
@@ -125,17 +125,17 @@ workload. There was no optimization build and no product A/B. The HTTP/HTTPS
 control uses the same local endpoint logic and Curl HTTP/1.1. It avoids remote
 DNS, pooling, or the Azami Rustls client.
 
-The [instrumentation](hot-path-fixture/instrument.ts) applies only to a fresh
+The [instrumentation](../hot-path-fixture/instrument.ts) applies only to a fresh
 export of the pinned revision. Compile with
 `mise exec -- cargo test --locked -p azami --test cli_smoke --no-run`.
 Set `HOT_TEST_BINARY` to Cargo's printed test executable and
 `HOT_CLI_BINARY` to the matching `target/debug/azami`. Supply PostgreSQL
 server and client binary directories and a new short temporary
-`HOT_DATA_DIR` to [run.sh](hot-path-fixture/run.sh), under the shared
+`HOT_DATA_DIR` to [run.sh](../hot-path-fixture/run.sh), under the shared
 heavy-check admission tool where available. The first series uses the
 instrumentation before the final Task-read render and SQL-kind additions.
-[The summarizer](hot-path-fixture/summarize.ts) computes the tables from
-the recorded boundaries. The [separate connect probe](hot-path-fixture/connect.ts)
+[The summarizer](../hot-path-fixture/summarize.ts) computes the tables from
+the recorded boundaries. The [separate connect probe](../hot-path-fixture/connect.ts)
 uses a self-signed temporary certificate and verifies it with Curl's
 `--cacert`. The original fixture checks output content with its existing
 assertions; new timing markers are kept out of stdout.
@@ -153,9 +153,9 @@ evidence or unvisited/unread pages reset the delay. Multiple targets
 share a five-second idle **sweep** budget (RPC and SQL time excluded);
 the per-visit ceiling is `5000 / target_count` ms. Up to eight targets
 fit one RPC, with per-Task positions and the existing 1 MiB response
-bound. See [poll loop](../../../apps/azami/src/main.rs#L3180),
-[idle intervals](../../../apps/azami/src/main.rs#L3352), and
-[authorization and metadata scan](../../../packages/application/src/run_reads.rs#L590).
+bound. See [poll loop](../../../../apps/azami/src/main.rs#L3180),
+[idle intervals](../../../../apps/azami/src/main.rs#L3352), and
+[authorization and metadata scan](../../../../packages/application/src/run_reads.rs#L590).
 
 | Step | Current actions and excess work while idle |
 | --- | --- |
@@ -165,8 +165,8 @@ bound. See [poll loop](../../../apps/azami/src/main.rs#L3180),
 | Result / progress returned | Default waits for Result; text may show fresh Progress on stderr while still waiting. `--progress` also returns on fresh Progress. `--after` suppresses consumed Progress for the same actor and retains Result matching. JSON exits with identity, kind and cursor. |
 | Body available to the coordinator | Run `task read` for the matched Task and use the returned Report identity to select the entry. Wait gets metadata only. The first nonempty report page uses 2 RPCs and 20 SQL exchanges; later pages may be needed in long histories. Expired text can remain unavailable although the Result still matches. |
 
-Timing uses [the supplemental overlay](hot-path-fixture/watch.ts) and
-[runner](hot-path-fixture/watch-run.sh) with the same disposable DB setup,
+Timing uses [the supplemental overlay](../hot-path-fixture/watch.ts) and
+[runner](../hot-path-fixture/watch-run.sh) with the same disposable DB setup,
 test-profile build and public machine role as above. One warm-up and six
 measured arms across three A/A pairs **per row**. All completed the expected
 Report identity and body checks. One-minute shared load 27.14–28.92.
@@ -188,9 +188,9 @@ SQL counts use the already verified four-exchange batch and preceding
 The separate read took about 28–30 ms at p50. The extra idle sleep
 dominates these selected arrival phases. Nominal five-second idle cap is
 not a deadline for discovery: remote RTT, SQL and provider delays are
-additional. [Wait originals](hot-path-fixture/watch-samples.txt), SHA-256
+additional. [Wait originals](../hot-path-fixture/watch-samples.txt), SHA-256
 `1358263cd355869f13ab42e3f2b7707498ea797b90d1e136a4a34608493debd3`.
-[The summarizer](hot-path-fixture/watch-summary.ts) uses nearest-rank
+[The summarizer](../hot-path-fixture/watch-summary.ts) uses nearest-rank
 percentiles. The disposable cluster shut down on completion.
 
 **Separate machines and replacement.** The waiter verifies its own seat
@@ -198,9 +198,9 @@ and uses its own client/server connection. The writer's Worker does not
 relay the wait or push report changes. The remote cost is one client/server
 round trip for each subsequent batch, plus database placement, and the
 same polling interval. An independent off-host writer-exit-to-wait sample
-was not run here. The [previous direct-TLS replacement evidence](../server/develop-server-swap-stage-one.md#late-reconnect-and-readiness-gates)
+was not run here. The [previous direct-TLS replacement evidence](../../server/develop-server-swap-stage-one.md#late-reconnect-and-readiness-gates)
 has 13 successful warm wait CLI invocations with an existing Result. In
-[the trace](../server/develop-server-swap-drain-gaps-tls.jsonl),
+[the trace](../../server/develop-server-swap-drain-gaps-tls.jsonl),
 one invocation started 1.832 ms after the stop signal, ended after the new
 Server was ready, and took 654.615 ms. That fixture exercises warm command
 entry through replacement, with results already present.
@@ -216,9 +216,9 @@ a matching poll. A diagnostic observer then recorded the waiter exiting
 the rejection, followed by the same exit. A new seated `task read`
 returned the retained Report body. The guarded renewal expects
 `formation_preparation_rejected` and a changed authenticated issuer
-([client classifier](../../../packages/client/src/formation_entry.rs#L426),
-[server rejection](../../../apps/server/src/workers/formation_entry.rs#L686),
-[wait retry](../../../apps/azami/src/main.rs#L3379)). The observed reply
+([client classifier](../../../../packages/client/src/formation_entry.rs#L426),
+[server rejection](../../../../apps/server/src/workers/formation_entry.rs#L686),
+[wait retry](../../../../apps/azami/src/main.rs#L3379)). The observed reply
 did not meet that trigger. The probe has no evidence that the placement
 changed or the write disappeared. It did not attribute precisely which
 wire/handler path lost the expected rejection facts. Stop the timing cohort
@@ -226,9 +226,9 @@ and track the failure independently from optimizing the poll interval.
 
 | Stopped replacement original | Outcome | SHA-256 |
 | --- | --- | --- |
-| [First warm-up](hot-path-fixture/watch-swap-stopped.txt) | Observer waited 12 seconds for a matching poll, then stopped. | `65882be6e36e8d248c26df19dd567871e29a332223cf11ed2c4a19ebe91b1cb1` |
-| [Early exit captured](hot-path-fixture/watch-swap-exit.txt) | CLI exit 6 before a match. | `21f1aece5e4eaed0eca9671bcc2d4607b6b886d543db43fe83339f6f18559313` |
-| [Unary diagnostic](hot-path-fixture/watch-swap-wire.txt) | Unexpected refusal, no issuer header recognized, fresh read succeeded. | `5004f7b2b630caf303cb97c02028683bfe54f84c4199a02ec9dc3bc3f78599da` |
+| [First warm-up](../hot-path-fixture/watch-swap-stopped.txt) | Observer waited 12 seconds for a matching poll, then stopped. | `65882be6e36e8d248c26df19dd567871e29a332223cf11ed2c4a19ebe91b1cb1` |
+| [Early exit captured](../hot-path-fixture/watch-swap-exit.txt) | CLI exit 6 before a match. | `21f1aece5e4eaed0eca9671bcc2d4607b6b886d543db43fe83339f6f18559313` |
+| [Unary diagnostic](../hot-path-fixture/watch-swap-wire.txt) | Unexpected refusal, no issuer header recognized, fresh read succeeded. | `5004f7b2b630caf303cb97c02028683bfe54f84c4199a02ec9dc3bc3f78599da` |
 
 These are three warm-up/diagnostic attempts, zero completed timing pairs.
 Load was 24.38–31.13. The same runner is used with
@@ -246,16 +246,16 @@ three disposable DBs were stopped.
 | Team Message | One `message write`; zero additional CLI commands for automatic notice when eligible. Discovering an unknown Team can add one `team list`. | Two total on the normal path: the sender's write and the recipient's scoped `message read MESSAGE_ID --team=TEAM_ID` printed in the notice. If no notice arrives, the recipient can use `message read` to list and read the inbox page. |
 
 The Task can be dispatched to the live stream after commit
-([`run_commands.rs:808`](../../../apps/server/src/run_commands.rs#L808)).
+([`run_commands.rs:808`](../../../../apps/server/src/run_commands.rs#L808)).
 Message submission commits its notice with the body; the Worker gets a
 body-free ID from the independent periodic scan
-([`messages.rs:6`](../../../apps/server/src/workers/registry/messages.rs#L6),
-[`delivery.rs:1390`](../../../apps/worker/src/delivery.rs#L1390)).
+([`messages.rs:6`](../../../../apps/server/src/workers/registry/messages.rs#L6),
+[`delivery.rs:1390`](../../../../apps/worker/src/delivery.rs#L1390)).
 Worker authorization, session binding, input admission, native transport,
 and Receipt are internal stages. Codex can spawn one `queue --help`
 probe and one `queue --thread` submission in the native path
-([`delivery.rs:1549`](../../../apps/worker/src/delivery.rs#L1549),
-[`delivery.rs:1622`](../../../apps/worker/src/delivery.rs#L1622)).
+([`delivery.rs:1549`](../../../../apps/worker/src/delivery.rs#L1549),
+[`delivery.rs:1622`](../../../../apps/worker/src/delivery.rs#L1622)).
 The Claude socket fixture has no native child executable. It validates native
 write and scopes the reader. The actual app noticing or consuming the input
 and the person or agent understanding the body are separate boundaries.
@@ -276,21 +276,21 @@ establish any of those outcomes.
 | Task accepted → Worker starts handling | The Server commits Task and offer before dispatch. A Worker connection handles one active offer, holds one next work offer and has one separate optional Message slot. Three work offers can fill active + next and defer the third with `worker_at_capacity` before input. This is a bound on Worker input processing, independent of how many model turns are running. It keeps one next work item ready and limits speculative custody and admissions. No measured optimal depth is established. | `task create` confirms recording and reports its current delivery outcome. Later scoped `team show` and Task list expose pending/deferred/recovery details. The initial CLI response is not a subscriber to later transitions. |
 | Capacity deferral → retry | A new recoverable deferral first becomes due after 1 s from discovery, then readiness checks back off by 2, 4, 8, 16, 32 and 60 s. An existing recorded recovery outcome discovered after restart starts at 60 s. These are due times, not a delivery SLA: cadence, another check, local route eligibility, admission and read load may delay them. A positive check leads to a fenced successor only with proven non-submission. | `team show` separates pending state, deferred reason and recovery status. Historical deferral and the current attempt are distinct. |
 | Message accepted → notice handed off | The private body is already readable. A one-second discovery cadence offers the body-free notice when eligible. One pending notice slot has lower priority than queued work. Durable pending caps are 256 across the Server and 8 per recipient, with a five-minute deadline. Verified pre-input retry uses 1, 2, 4, 8, 16, then up to 30 s backoff. An overflowed optional notice can remain pending for a later generation; unknown input is not a reason to repeat. | A same-Command-ID Message write lookup reports recorded state and the current notice disposition. The sender obtains evidence about notice handling, not a recipient read confirmation. |
-| Worker selects Codex or Claude → agent accepts input | On a direct Codex route one explicit PATH scan searches for the executable, then both children use that absolute path. A launcher resolving its interpreter through PATH may search again in both children. Herdr and the Claude native socket route use sockets and do not search for a Herdr executable on the offer path. At the reported ~11 ms per visited missing entry this suggests ~11 ms per affected direct Codex attempt, up to ~33 ms for one reached entry in the known interpreter-launcher searches. A recovery readiness probe may repeat the first portion. | The sender cannot see the path probes or the native consumer queue. Enrollment-time filtering would help fresh registrations and could remove temporarily unavailable directories. Retained plans do not update merely because the calling shell's PATH changes. See [PATH lookup diagnosis](../worker/managed-worker-path-lookup.md). |
+| Worker selects Codex or Claude → agent accepts input | On a direct Codex route one explicit PATH scan searches for the executable, then both children use that absolute path. A launcher resolving its interpreter through PATH may search again in both children. Herdr and the Claude native socket route use sockets and do not search for a Herdr executable on the offer path. At the reported ~11 ms per visited missing entry this suggests ~11 ms per affected direct Codex attempt, up to ~33 ms for one reached entry in the known interpreter-launcher searches. A recovery readiness probe may repeat the first portion. | The sender cannot see the path probes or the native consumer queue. Enrollment-time filtering would help fresh registrations and could remove temporarily unavailable directories. Retained plans do not update merely because the calling shell's PATH changes. See [PATH lookup diagnosis](../../worker/managed-worker-path-lookup.md). |
 | Native acceptance → visible turn and receipt | Codex can queue input until the thread is ready. A turn-start hook and persisted receipt occur separately from submission and pane display. The author reported normal observations of 4–10 s and one ~54 s report without deferral/retry evidence. The recipient was possibly in a different turn; stage attribution and frequency are unverified. | An available activity observation in `team show` is a point-in-time snapshot. It can suggest that the pane is busy, but cannot attribute a particular delay to that pane or reveal queue position, remaining turn time, or a scheduled start. A pending delivery or missing Receipt does not diagnose why. |
 
-Source: [Worker queue and overflow](../../../apps/worker/src/connection.rs#L1119),
-[pre-input capacity report](../../../apps/worker/src/delivery.rs#L63),
-[Task recovery scheduler](../../../apps/server/src/workers/registry/recovery.rs#L237),
-[Message notice admission](../../../packages/storage/src/ledger/message_notices.rs#L108)
-and [retry](../../../packages/storage/src/ledger/message_notices.rs#L501),
-[sender Team status](../../../apps/cli/src/formation.rs#L991),
-and [observed activity fields](../../../apps/cli/src/run_member_status.rs#L55).
+Source: [Worker queue and overflow](../../../../apps/worker/src/connection.rs#L1119),
+[pre-input capacity report](../../../../apps/worker/src/delivery.rs#L63),
+[Task recovery scheduler](../../../../apps/server/src/workers/registry/recovery.rs#L237),
+[Message notice admission](../../../../packages/storage/src/ledger/message_notices.rs#L108)
+and [retry](../../../../packages/storage/src/ledger/message_notices.rs#L501),
+[sender Team status](../../../../apps/cli/src/formation.rs#L991),
+and [observed activity fields](../../../../apps/cli/src/run_member_status.rs#L55).
 The existing bounded server fixture
-[`deferred_capacity_burst_recovers_once_on_the_same_connection`](../../../apps/server/src/workers/tests.rs#L3792)
+[`deferred_capacity_burst_recovers_once_on_the_same_connection`](../../../../apps/server/src/workers/tests.rs#L3792)
 passed on disposable SQLite in this checkout. This is a correctness check,
 with no trial of native turn duration. Historical [cross-machine delivery
-timings](../formation/cross-machine-delivery-latency.md#results) are useful
+timings](../../formation/cross-machine-delivery-latency.md#results) are useful
 for Receipt stage ranges and have a separately documented gap between
 queue insertion and the visible turn. No new authenticated native turn or
 off-host latency sample was run.
@@ -319,9 +319,9 @@ driver-reported rows returned; they are a fixture cardinality only.
 | Team show, seated | 2 / 4 | 2 | 1 | 6 + 9 = 15 | 9 / 0 / 0 | 3 / 27 |
 
 The structural counts were identical in all six measured arms and agree with
-the prior [shared-entry counts](../storage/shared-command-entry-counts.md),
-[Message SQL counts](../storage/team-message-sql-counts.md), and
-[batched wait counts](../storage/task-wait-batch-counts.md). The latter
+the prior [shared-entry counts](../../storage/shared-command-entry-counts.md),
+[Message SQL counts](../../storage/team-message-sql-counts.md), and
+[batched wait counts](../../storage/task-wait-batch-counts.md). The latter
 explains why eight empty targets still use 15 exchanges for the first batch.
 The scoped guard also observed 19 for a wait requiring a continuation page
 and 3 for an Operator Team show. Neither is an authority-equivalent comparison
@@ -330,18 +330,18 @@ with the ready seated path.
 The prepared Task/Team route uses `PrepareFormationEntry` and
 `ExecuteFormationEntry` on the same transport. Wait opens the reader and
 then issues the first batch as a separate execute, with one additional local
-check. See [CLI Prepare](../../../apps/azami/src/formation_entry.rs#L13),
-[wait reader](../../../apps/azami/src/formation_entry.rs#L762),
-[client reader](../../../packages/client/src/formation_entry.rs#L237), and
-[Herdr subscribe and snapshot](../../../plugins/herdr/src/observation.rs#L46).
+check. See [CLI Prepare](../../../../apps/azami/src/formation_entry.rs#L13),
+[wait reader](../../../../apps/azami/src/formation_entry.rs#L762),
+[client reader](../../../../packages/client/src/formation_entry.rs#L237), and
+[Herdr subscribe and snapshot](../../../../plugins/herdr/src/observation.rs#L46).
 Message performs two negotiations, seat discovery, and Prepare/Exchange of
 the Member credential before one read or two write requests. These are its
 five entry RPCs and six or seven total. The body RPCs additionally verify
 Worker authority, current placement and observation in storage. See
-[CLI setup](../../../apps/azami/src/team_messages.rs#L52),
-[member channel](../../../packages/client/src/lib.rs#L1538),
-[Message client](../../../packages/client/src/team_messages.rs#L61), and
-[Message storage authority](../../../packages/storage/src/ledger/messages.rs#L351).
+[CLI setup](../../../../apps/azami/src/team_messages.rs#L52),
+[member channel](../../../../packages/client/src/lib.rs#L1538),
+[Message client](../../../../packages/client/src/team_messages.rs#L61), and
+[Message storage authority](../../../../packages/storage/src/ledger/messages.rs#L351).
 
 ### Timing at measured boundaries
 
@@ -384,7 +384,7 @@ with this sample.
   `28764ad3880b2f18a42db21f55320ea7713ada2d4cd64a52128c090d125873c5`.
 - Amended A/A series (large sample journal, summarized in Results), SHA-256
   `4577a5e093681bde93dacb8606c832c3897aaac951a7a57f6a960359dfcc6d69`.
-- [TCP/TLS control](hot-path-fixture/connect.csv), SHA-256
+- [TCP/TLS control](../hot-path-fixture/connect.csv), SHA-256
   `f47e0d0ed66907989269815ad277175db307dfefbc53d08b8781997942a5fde7`.
 
 The first two lines after the platform and PostgreSQL version in each journal
@@ -399,13 +399,13 @@ and synthetic fixture procedure are committed.
 
 ### Checksums for accompanying artifacts
 
-- [instrument.ts](hot-path-fixture/instrument.ts) — SHA-256 `7cd73e34a4589aaef86e8f4d43b9bde643d4bffc43f4313ea8eea7a36c0d7607`.
-- [run.sh](hot-path-fixture/run.sh) — SHA-256 `ec3b510e0311b8793ca61213ecc9f7475a4868f9fc30758620c0af80a212cb33`.
-- [summarize.ts](hot-path-fixture/summarize.ts) — SHA-256 `1d6cdaeb03b58f73d5ab3c0032602a4e8bf8899022eb4dab7ba33d2da0831b9c`.
-- [connect.ts](hot-path-fixture/connect.ts) — SHA-256 `3876369520f0a925ca9eab344740f3a8d3ca6baa777ac92ffc9c0e4b8c0bfe55`.
-- [watch.ts](hot-path-fixture/watch.ts) — SHA-256 `822cf83787a7df29cfc728837a5cdf4fa27b1bb5edfca1259f1331335667282e`.
-- [watch-run.sh](hot-path-fixture/watch-run.sh) — SHA-256 `26695230fa94e84a8d3007f53157d0f42eb2d0870faa5a725eb0672ff8037c9f`.
-- [watch-summary.ts](hot-path-fixture/watch-summary.ts) — SHA-256 `1c4b53dd9185ed87a9b9b27fd33e8f669e74c5bb5674a10c8ad40ad13fd5e7eb`.
+- [instrument.ts](../hot-path-fixture/instrument.ts) — SHA-256 `7cd73e34a4589aaef86e8f4d43b9bde643d4bffc43f4313ea8eea7a36c0d7607`.
+- [run.sh](../hot-path-fixture/run.sh) — SHA-256 `ec3b510e0311b8793ca61213ecc9f7475a4868f9fc30758620c0af80a212cb33`.
+- [summarize.ts](../hot-path-fixture/summarize.ts) — SHA-256 `1d6cdaeb03b58f73d5ab3c0032602a4e8bf8899022eb4dab7ba33d2da0831b9c`.
+- [connect.ts](../hot-path-fixture/connect.ts) — SHA-256 `3876369520f0a925ca9eab344740f3a8d3ca6baa777ac92ffc9c0e4b8c0bfe55`.
+- [watch.ts](../hot-path-fixture/watch.ts) — SHA-256 `822cf83787a7df29cfc728837a5cdf4fa27b1bb5edfca1259f1331335667282e`.
+- [watch-run.sh](../hot-path-fixture/watch-run.sh) — SHA-256 `26695230fa94e84a8d3007f53157d0f42eb2d0870faa5a725eb0672ff8037c9f`.
+- [watch-summary.ts](../hot-path-fixture/watch-summary.ts) — SHA-256 `1c4b53dd9185ed87a9b9b27fd33e8f669e74c5bb5674a10c8ad40ad13fd5e7eb`.
 
 ## Decision
 
@@ -422,10 +422,10 @@ before tests. No candidate was implemented or timed.
 | 3 | Evaluate fetching a Task report page and its authorized bodies in the same storage snapshot. | On a nonempty report page, potentially 20 → 16 exchanges by removing one BEGIN/COMMIT, one Worker-registration read and one history read. Keep the body lookup and current observation check. No RPC savings. Approximately ~1 ms at local statement scale; off-host the estimate includes four avoided database exchanges and the eliminated replay of one history. | Roughly 35–70 lines and moderate authority risk. Separate body lookup currently rechecks permission in a later snapshot. Agree on the concurrent revocation/placement contract first, verify retained-body expiry and page positions, and preserve the pre-output live check. |
 
 No case for fresh work on runtime startup or root-store replacement from
-these data. The prior [startup exploration](../cli/cli-runtime-startup.md)
-and [standalone client decision](../decisions/cli-runtime-startup.md#trial-standalone-client)
-did not establish a first-output improvement. [Direct stubs](../client/connect-latency.md)
-were within A/A variation. [Wait batching](../storage/task-wait-batch-counts.md)
+these data. The prior [startup exploration](../startup/cli-runtime-startup.md)
+and [standalone client decision](../../decisions/cli-runtime-startup.md#trial-standalone-client)
+did not establish a first-output improvement. [Direct stubs](../../client/connect-latency.md)
+were within A/A variation. [Wait batching](../../storage/task-wait-batch-counts.md)
 already removed the multi-target RPC multiplier. The poll is idle work by
 design; reducing its interval globally would increase work for every waiting
 agent. Replacing Message's scoped read/write entry, adding a daemon, moving
@@ -509,7 +509,7 @@ shows a meaningful wait between commit and first offer. Compare
 separate monotonic commit/offer/native timestamps against A/A spread with a
 preregistered arrival phase, then require one input, identical Message ID
 and working reconnect/poll fallback. Measure actual pane attention separately
-using the [native acceptance boundaries](../decisions/defer-codex-delivery-stage-measurement.md).
+using the [native acceptance boundaries](../../decisions/defer-codex-delivery-stage-measurement.md).
 For connection reuse, compare exact Message read and named write under
 matched TLS and check TCP connections as well as unchanged auth RPCs, SQL
 counts and CLI outputs. For single-snapshot report reads, use nonempty

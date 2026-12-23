@@ -66,8 +66,8 @@ passed all workspace checks and reproduced all four counts. The rerun
 executable SHA-256 was
 `187d21291221ee8b659ed2e36f8065592c67e4aa026ac587978b4aacbf0f4c2e`.
 
-[Raw count records](fixtures/coordinator-announcement-entry/counts.csv) ·
-[SHA-256](fixtures/coordinator-announcement-entry/SHA256SUMS)
+[Raw count records](../fixtures/coordinator-announcement-entry/counts.csv) ·
+[SHA-256](../fixtures/coordinator-announcement-entry/SHA256SUMS)
 
 ## Decision
 

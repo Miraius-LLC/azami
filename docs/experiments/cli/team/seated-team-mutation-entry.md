@@ -49,7 +49,7 @@ the candidate revision recorded for this trial. After retirement,
 ## Conditions
 
 The fixture entry point is
-[`team_mutation_samples`](../../../apps/azami/tests/shared_entry_compat.rs).
+[`team_mutation_samples`](../../../../apps/azami/tests/shared_entry_compat.rs).
 Both arms used Rust 1.100.1 development builds on arm64
 macOS 27.3 with 18 logical CPUs. PostgreSQL 19.0 and the TCP proxy ran on
 the same machine as the CLI, Server, and Worker. SQLite used disposable
@@ -94,7 +94,7 @@ credential preparation and exchange, and the mutation. Candidate traces
 contained only `PrepareFormationEntry` and `ExecuteFormationEntry` on
 one connection. The counts describe the successful RPC sequence.
 
-The [original sample rows](fixtures/seated-team-mutation-entry/samples.csv)
+The [original sample rows](../fixtures/seated-team-mutation-entry/samples.csv)
 have SHA-256
 `749d835c5ec537ef865732377f3c9ff1a218d0f5d2b44d95e5a1689ac3359234`.
 The focused Server and CLI checks passed on both backends.
@@ -128,7 +128,7 @@ fixture checked the Member and Team line in terminal output.
 Adopt shared entry for the seated operations on immutable Team IDs.
 Keep legacy Member authentication callable for these RPCs through the
 migration release. Remove that authentication path in the following
-release under [ADR 0003](../../adr/0003-protocol-transport-and-auth.md).
+release under [ADR 0003](../../../adr/0003-protocol-transport-and-auth.md).
 Explicit Operator calls retain the existing RPCs.
 
 ## Revisit conditions
