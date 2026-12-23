@@ -4385,10 +4385,7 @@ mod worker_connection {
         }
         if localized_pending
             || disband
-            || matches!(
-                popup,
-                Some(picker::Scenario::Create("en", picker::Guide::Supported))
-            )
+            || matches!(popup, Some(picker::Scenario::Create { language: "en", .. }))
         {
             fixture.directory.write(
                 ".azami.toml",
@@ -4436,17 +4433,6 @@ mod worker_connection {
         let worker_client = fixture.worker_client();
         let worker = if popup.is_some() {
             let client = worker_client.clone().with_delivery_offers();
-            let client = if matches!(
-                popup,
-                Some(picker::Scenario::Create(
-                    _,
-                    picker::Guide::Supported | picker::Guide::Downgrade
-                ))
-            ) {
-                client.with_coordinator_guides()
-            } else {
-                client
-            };
             let client = if localized_pending || disband {
                 client.with_direct_delivery().with_seating_notices()
             } else {
@@ -4513,8 +4499,10 @@ mod worker_connection {
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let proxy = if matches!(
             popup,
-            Some(picker::Scenario::Create("ja", _))
-                | Some(picker::Scenario::Create("en", picker::Guide::Supported))
+            Some(picker::Scenario::Create {
+                notice_capacity: false,
+                ..
+            })
         ) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
@@ -4614,12 +4602,15 @@ mod worker_connection {
         });
         if let Some(scenario) = popup {
             match scenario {
-                picker::Scenario::Create(language, guide) => {
+                picker::Scenario::Create {
+                    language,
+                    notice_capacity,
+                } => {
                     picker::exercise(
                         &fixture,
                         &socket,
                         &operator,
-                        (language, guide),
+                        (language, notice_capacity),
                         &worker,
                         proxy.as_ref(),
                         (

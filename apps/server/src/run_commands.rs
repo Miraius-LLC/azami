@@ -405,7 +405,7 @@ async fn start_run(
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
                     let guide = source.coordinator_guide
                         && azami_protocol::valid_coordinator_guide_team_id(&run.0)
-                        && workers.supports_coordinator_guide(&identity.node_id);
+                        && workers.supports_native_recovery(&identity.node_id);
                     let observation = workers.observed_create_source(
                         &identity.node_id,
                         &identity.pane_id,

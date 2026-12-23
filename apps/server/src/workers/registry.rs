@@ -1181,18 +1181,13 @@ impl WorkerConnections {
             .clone())
     }
 
-    /// Check the guide capability while the caller holds the create observation guard.
-    pub(crate) fn supports_coordinator_guide(&self, node_id: &str) -> bool {
+    /// Check native recovery support while the caller holds the create observation guard.
+    pub(crate) fn supports_native_recovery(&self, node_id: &str) -> bool {
         self.nodes()
             .get(node_id)
             .and_then(|node| node.connection.as_ref())
             .is_some_and(|connection| {
-                connection.is_live(Instant::now())
-                    && connection.supports_delivery_recovery()
-                    && connection
-                        .capabilities
-                        .iter()
-                        .any(|id| id == azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY)
+                connection.is_live(Instant::now()) && connection.supports_delivery_recovery()
             })
     }
 

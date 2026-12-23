@@ -2037,7 +2037,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             "node",
             "unrelated",
             true,
-            true,
             &mut std::collections::HashSet::new(),
         )
         .await
