@@ -8604,7 +8604,7 @@ mod worker_connection {
             );
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert_eq!(
-                value["result"]["contexts"][0]["result"]["panes"]
+                value["result"]["contexts"][0]["result"]["targets"]
                     .as_array()
                     .unwrap()
                     .len(),

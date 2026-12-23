@@ -332,7 +332,6 @@ async fn run_invocation(
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
-                | Command::Target { .. }
                 | Command::Task(_)
                 | Command::Message(_)
                 | Command::Worker {
@@ -405,7 +404,6 @@ async fn run_invocation(
                         | Command::Member(_)
                         | Command::Task(_)
                         | Command::Pane { .. }
-                        | Command::Target { .. }
                 );
             let waiting_for_reports = matches!(&command, Command::Task(TaskCommand::Wait(_)));
             let language = invocation.language;
@@ -713,7 +711,6 @@ fn formation_invocation_deadline(
             | Command::Member(_)
             | Command::Task(_)
             | Command::Pane { .. }
-            | Command::Target { .. }
             | Command::Message(_)
     ) {
         return Ok(None);
@@ -736,7 +733,6 @@ fn formation_invocation_deadline(
                     | azami_cli::RunSubcommand::List(_)
             }
             | Command::Pane { .. }
-            | Command::Target { .. }
     ) {
         settings.unary_deadline_ms.value
     } else {
@@ -1562,9 +1558,6 @@ async fn run_command(
         }
         Command::Pane {
             action: azami_cli::PaneCommand::List { machine, operator },
-        } => write_pane_contexts(machine.as_deref(), operator, &mut *output, json, language).await,
-        Command::Target {
-            action: azami_cli::PaneCommand::List { machine, operator },
         } => {
             write_target_contexts(machine.as_deref(), operator, &mut *output, json, language).await
         }
@@ -2298,14 +2291,12 @@ async fn write_target_contexts(
             .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
         }
         for row in targets {
-            let current = row["is_self"] == true;
-            writeln!(
+            write_target_line(
                 output,
-                "{}{}",
                 row["target_id"].as_str().unwrap_or_default(),
-                if current { " (current launch)" } else { "" }
-            )
-            .map_err(Failure::OutputFailed)?;
+                row["label"].as_str(),
+                row["is_self"] == true,
+            )?;
         }
         return Ok(());
     }
@@ -2359,13 +2350,33 @@ fn relabel_target_inventory(
             .ok_or(Failure::InvalidArguments)?
             .remove("pane_id");
         if !json {
-            writeln!(output, "{}", id.as_str().unwrap_or_default().escape_debug())
-                .map_err(Failure::OutputFailed)?;
+            write_target_line(
+                output,
+                id.as_str().unwrap_or_default(),
+                pane["label"].as_str(),
+                false,
+            )?;
         }
         pane["target_id"] = id;
     }
     result["targets"] = panes;
     Ok(())
+}
+
+fn write_target_line(
+    output: &mut dyn io::Write,
+    id: &str,
+    label: Option<&str>,
+    is_self: bool,
+) -> Result<(), Failure> {
+    write!(output, "{}", id.escape_debug()).map_err(Failure::OutputFailed)?;
+    if let Some(label) = label.filter(|label| !label.is_empty()) {
+        write!(output, "\t{}", label.escape_debug()).map_err(Failure::OutputFailed)?;
+    }
+    if is_self {
+        write!(output, " (current launch)").map_err(Failure::OutputFailed)?;
+    }
+    writeln!(output).map_err(Failure::OutputFailed)
 }
 
 #[cfg(test)]
@@ -2374,12 +2385,12 @@ fn target_inventory_filters_ineligible_operator_and_member_panes() {
     use serde_json::json;
 
     let operator = json!({"actor":{"mode":"operator"},"result":{"panes":[
-        {"pane_id":"eligible","freshness":"current","binding_revision":"revision","seating":{"status":"ready"}},
+        {"pane_id":"eligible","label":"ready window","freshness":"current","binding_revision":"revision","seating":{"status":"ready"}},
         {"pane_id":"expired","freshness":"stale","binding_revision":null,"seating":{"status":"stale"}},
         {"pane_id":"no-revision","freshness":"current","binding_revision":null,"seating":{"status":"unknown"}}
     ]}});
     let member = json!({"result":{"contexts":[{"actor":{"mode":"member"},"result":{"panes":[
-        {"pane_id":"eligible","freshness":"current","eligible":true,"seating":{"status":"ready"}},
+        {"pane_id":"eligible","label":"ready window","freshness":"current","eligible":true,"seating":{"status":"ready"}},
         {"pane_id":"expired","freshness":"stale","eligible":false,"seating":{"status":"stale"}},
         {"pane_id":"occupied","freshness":"current","eligible":false,"seating":{"status":"unknown"}}
     ]}}]}});
@@ -2389,7 +2400,7 @@ fn target_inventory_filters_ineligible_operator_and_member_panes() {
     ] {
         let mut output = Vec::new();
         write_eligible_target_inventory(input.clone(), &mut output, false).unwrap();
-        assert_eq!(output, b"eligible\n");
+        assert_eq!(output, b"eligible\tready window\n");
         output.clear();
         write_eligible_target_inventory(input, &mut output, true).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();

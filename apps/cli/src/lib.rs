@@ -156,13 +156,8 @@ pub enum Command {
         #[command(subcommand)]
         action: AgentCommand,
     },
-    /// Inspect observed panes.
-    Pane {
-        #[command(subcommand)]
-        action: PaneCommand,
-    },
     /// Inspect verified seating targets.
-    Target {
+    Pane {
         #[command(subcommand)]
         action: PaneCommand,
     },
@@ -280,9 +275,9 @@ pub enum HooksCommand {
 
 #[derive(Subcommand)]
 pub enum PaneCommand {
-    /// List observed panes before choosing seats.
+    /// List verified targets before choosing seats.
     List {
-        /// Limit panes to this immutable machine ID.
+        /// Limit targets to this immutable machine ID.
         #[arg(long, value_parser = parse_machine_id)]
         machine: Option<String>,
         /// Use Operator credentials instead of verified local seats.
@@ -851,11 +846,12 @@ mod tests {
             let parsed = Cli::try_parse_from(args).unwrap();
             assert!(matches!(parsed.command, Command::Pane { .. }));
         }
+        assert!(Cli::try_parse_from(["azami", "target", "list"]).is_err());
         let id = "a".repeat(64);
         assert!(matches!(
-            Cli::try_parse_from(["azami", "target", "list", "--operator", "--machine", &id])
+            Cli::try_parse_from(["azami", "pane", "list", "--operator", "--machine", &id])
                 .unwrap().command,
-            Command::Target { action: PaneCommand::List { machine: Some(value), operator: true } }
+            Command::Pane { action: PaneCommand::List { machine: Some(value), operator: true } }
                 if value == id
         ));
         let parsed = Cli::try_parse_from(["azami", "pane", "list", "--machine", &id]).unwrap();

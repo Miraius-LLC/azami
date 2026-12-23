@@ -637,7 +637,7 @@ tool=$!
 (
     while IFS= read -r operation <&3; do
         case "$operation" in
-            targets) set -- target list ;;
+            targets) set -- pane list ;;
             create)
                 IFS= read -r target < target
                 set -- team create relay-fixture --formation formation.toml --seat "lead=leader@$target"

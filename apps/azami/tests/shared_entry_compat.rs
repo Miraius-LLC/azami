@@ -2122,10 +2122,10 @@ async fn check_seated_lists(database: Option<&str>) {
                     context["actor"],
                     serde_json::json!({"mode":"member","team_id":TEAM,"member_id":"leader"})
                 );
-                let panes = context["result"]["panes"].as_array().unwrap();
+                let panes = context["result"]["targets"].as_array().unwrap();
                 let mut pane_ids: Vec<_> = panes
                     .iter()
-                    .map(|pane| pane["pane_id"].as_str().unwrap())
+                    .map(|pane| pane["target_id"].as_str().unwrap())
                     .collect();
                 pane_ids.sort_unstable();
                 assert_eq!(pane_ids, [PANE, REVIEW_PANE, SUCCESSOR_PANE]);

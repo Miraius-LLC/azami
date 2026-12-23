@@ -12,9 +12,10 @@ with `azami server start` and the Worker on a Node with
 [application boundaries](../adr/0002-layout-and-boundaries.md#one-executable)
 describe the planned Web UI and Model Context Protocol (MCP) surfaces.
 
-## Member pane inventory API
+## Seating target inventory
 
-Seated `azami pane list` uses shared Formation Prepare and Execute. The
+For seats attached to a terminal adapter, `azami pane list` uses shared
+Formation Prepare and Execute. The
 Server verifies the caller's current seats in active Teams before returning
 the inventory. Ordinary Members and coordinators may see Node
 and pane IDs, labels, freshness, observation eligibility and bounded seating
@@ -23,7 +24,10 @@ are intentionally shared within this deployment; this is not tenant isolation.
 Treat pane labels (window names) as visible to everyone in the deployment.
 Do not put secrets or names of work that should remain private in labels.
 Azami does not automatically hide or redact them.
-The response excludes raw sessions, binding revisions, activity, credentials,
+The CLI displays eligible targets and uses `targets` and `target_id` in JSON.
+A verified owned launch can list through its enrolled Worker before it has a
+seat. Its own target is marked `is_self: true` when present in that view.
+The Member inventory excludes raw sessions, binding revisions, activity, credentials,
 other Teams' seating and Task contents. Eligibility is observation
 readiness, not permission to seat a pane.
 
@@ -33,8 +37,7 @@ as `StartRun.source_run_id`. Start, seating and end retain their existing
 transaction-time authority checks, actor attribution and retry contracts.
 The shared client rejects an old server without the inventory capability using
 `client_protocol_incompatible`; compare versions and update through the original
-installation channel. It never retries with Operator credentials. Stage 1 exposes authorized pane inventory through `azami pane list` with
-Member authority by default; `--operator` selects the Operator explicitly.
+installation channel. The Operator view requires explicit `--operator`.
 
 ## Provider usage limits
 
@@ -325,8 +328,8 @@ On Linux and macOS, the Worker compares the Claude process's own PID
 registration with the seated session and socket before routing and
 again before writing input. After restarting Claude in a reused pane,
 a stale Herdr session or missing registration can cause a deferral.
-Use `azami pane list --json` to inspect the current pane and its binding
-before selecting the intended session. macOS also rechecks process start
+Use `azami pane list --json` to inspect currently eligible targets before
+selecting one. macOS also rechecks process start
 time and socket peer identity before writing input.
 
 ## Claude conversation branches and seats

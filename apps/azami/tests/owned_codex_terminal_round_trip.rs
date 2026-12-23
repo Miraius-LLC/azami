@@ -833,18 +833,18 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                 .await;
             assert!(output.status.success(), "{output:?}");
             let listing: Value = serde_json::from_slice(&output.stdout).ok()?;
-            let panes = listing["result"]["panes"].as_array()?;
+            let panes = listing["result"]["targets"].as_array()?;
             panes
                 .iter()
-                .any(|pane| pane["pane_id"] == reviewer && pane["binding_revision"].is_string())
+                .any(|pane| pane["target_id"] == reviewer && pane["binding_revision"].is_string())
                 .then(|| {
                     panes.iter().find(|pane| {
-                        pane["pane_id"]
+                        pane["target_id"]
                             .as_str()
                             .is_some_and(|id| id.starts_with("tty:"))
                             && pane["seating"]["status"] == "ready"
                     })
-                })??["pane_id"]
+                })??["target_id"]
                 .as_str()
                 .map(str::to_owned)
         })
@@ -859,7 +859,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         Some(targets) => targets,
         None => {
             let first = fixture
-                .step(&mut lead, "LEAD-TARGET", &["target", "list"], None)
+                .step(&mut lead, "LEAD-TARGET", &["pane", "list"], None)
                 .await;
             let targets = first["result"]["targets"].as_array().unwrap();
             let target = |is_self| {
@@ -877,7 +877,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     assert_ne!(lead_target, reviewer_target);
     if let Some(reviewer) = &mut reviewer {
         let reviewer_inventory = fixture
-            .step(reviewer, "REVIEWER-TARGET", &["target", "list"], None)
+            .step(reviewer, "REVIEWER-TARGET", &["pane", "list"], None)
             .await;
         let [own_target] = reviewer_inventory["result"]["targets"]
             .as_array()
@@ -923,18 +923,11 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     let team = fixture.step(&mut lead, "TEAM", &create, None).await;
     let team_id = RunId(team["result"]["team_id"].as_str().unwrap().to_owned());
     check_seat(&fixture, &mut lead, "lead", &lead_target).await;
-    let pane_inventory = fixture
-        .step(&mut lead, "LEGACY-PANES", &["pane", "list"], None)
+    let target_inventory = fixture
+        .step(&mut lead, "SEATED-TARGETS", &["pane", "list"], None)
         .await;
-    let [context] = pane_inventory["result"]["contexts"]
-        .as_array()
-        .unwrap()
-        .as_slice()
-    else {
-        panic!("Expected one current pane inventory: {pane_inventory}");
-    };
-    assert!(context["result"]["panes"].is_array());
-    assert!(context["result"].get("targets").is_none());
+    assert!(target_inventory["result"]["targets"].is_array());
+    assert!(target_inventory["result"].get("panes").is_none());
 
     let inbox = fixture.root.join("first-task-inbox.json");
     fixture.steps.lock().unwrap().insert(
@@ -1120,10 +1113,12 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                 .cli_from(operator, &["pane", "list", "--operator"], None)
                 .await;
             let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
-            let panes = rows["result"]["panes"].as_array()?;
-            (!panes.iter().any(|pane| pane["pane_id"] == reviewer_target)
+            let panes = rows["result"]["targets"].as_array()?;
+            (!panes
+                .iter()
+                .any(|pane| pane["target_id"] == reviewer_target)
                 && panes.iter().any(|pane| {
-                    pane["pane_id"] == replacement && pane["binding_revision"].is_string()
+                    pane["target_id"] == replacement && pane["binding_revision"].is_string()
                 }))
             .then_some(())
         })
@@ -1229,12 +1224,12 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                     .cli_from(operator, &["pane", "list", "--operator"], None)
                     .await;
                 let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
-                let panes = rows["result"]["panes"].as_array()?;
+                let panes = rows["result"]["targets"].as_array()?;
                 [lead_target.as_str(), replacement.as_str()]
                     .into_iter()
                     .all(|target| {
                         panes.iter().any(|pane| {
-                            pane["pane_id"] == target && pane["seating"]["status"] == "ready"
+                            pane["target_id"] == target && pane["seating"]["status"] == "ready"
                         })
                     })
                     .then_some(())
