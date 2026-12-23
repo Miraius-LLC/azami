@@ -343,6 +343,7 @@ impl WorkerTransport {
                 let [placement] = placements.as_slice() else {
                     return Ok(Err(EntryError::InvalidScope.rpc_error()));
                 };
+                scope.team = Some(placement.seat.run.0.clone());
                 let Some(seating) = seating
                     .lock()
                     .expect("picker seating")
