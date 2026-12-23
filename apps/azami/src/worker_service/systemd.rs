@@ -556,12 +556,12 @@ mod tests {
             assert!(report.message.contains("saved Worker service"));
             assert!(report.message.contains("leaves the saved setting in place"));
             assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
-            assert!(report.message.contains("azami worker delete service"));
-            assert!(report.message.contains("azami worker add"));
+            assert!(report.message.contains("azami worker uninstall"));
+            assert!(report.message.contains("azami worker install"));
             let japanese = failure.terminal_report(Language::Japanese);
             assert!(japanese.message.contains("保存済み設定はそのまま"));
-            assert!(japanese.message.contains("azami worker delete service"));
-            assert!(japanese.message.contains("azami worker add"));
+            assert!(japanese.message.contains("azami worker uninstall"));
+            assert!(japanese.message.contains("azami worker install"));
         }
         assert!(manager.actions.borrow().is_empty());
         assert!(running.actions.borrow().is_empty());
@@ -597,8 +597,8 @@ mod tests {
         ));
         for language in [Language::English, Language::Japanese] {
             let report = Failure::Service(Error::DefinitionConflict).terminal_report(language);
-            assert!(report.message.contains("azami worker delete service"));
-            assert!(report.message.contains("azami worker add"));
+            assert!(report.message.contains("azami worker uninstall"));
+            assert!(report.message.contains("azami worker install"));
         }
         assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
         assert_eq!(fs::read(paths.manifest()).unwrap(), record);

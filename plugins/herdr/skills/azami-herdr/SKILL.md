@@ -23,6 +23,6 @@ disable-model-invocation: true
 - Run `azami worker status` and compare the saved adapter socket with the
   socket of the Herdr session containing the pane. For a first installation,
   set `AZAMI_WORKER_PROVIDER_SOCKET` to the intended socket when running
-  `azami worker add`. To change the socket saved by an existing service,
-  run `azami worker delete service` first, then install with the new socket.
+  `azami worker install`. To change the socket saved by an existing service,
+  run `azami worker uninstall` first, then install with the new socket.
   Enrollment and receipts are retained.

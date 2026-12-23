@@ -52,7 +52,7 @@ replacement. Keep old deployment settings and backups private.
 
 If the old Worker is installed as a login service, record its
 executable, configuration, working directory and Herdr socket. Use the
-old executable to run `azami worker delete service` and `azami worker status`.
+old executable to run `azami worker uninstall` and `azami worker status`.
 Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
 ### Back up the Ledger for every cutover or replacement

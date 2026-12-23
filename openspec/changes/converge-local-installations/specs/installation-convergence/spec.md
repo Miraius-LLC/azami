@@ -8,7 +8,7 @@ Keep local Worker and hook installations aligned with the selected installed exe
 
 ### Requirement: Preserve saved Worker installation intent
 
-Repeated `worker add` SHALL use the owned saved configuration, preserving executable entry, configuration path, working directory, Herdr socket, and the rest of the environment. Refreshing PATH follows the service-autostart contract. It SHALL reject conflicting explicit overrides and foreign or edited service definitions without changing them.
+Repeated `worker install` SHALL use the owned saved configuration, preserving executable entry, configuration path, working directory, Herdr socket, and the rest of the environment. Refreshing PATH follows the service-autostart contract. It SHALL reject conflicting explicit overrides and foreign or edited service definitions without changing them.
 
 #### Scenario: Ambient environment changes
 - **WHEN** installation is repeated with no explicit overrides and a different shell PATH or Herdr environment
@@ -77,7 +77,7 @@ Worker and hook installation SHALL NOT implicitly replace skills. `skills instal
 - **AND** an explicit `skills install` retains its existing conflict behavior
 ### Requirement: Converge the installed executable identity
 
-In stage 2, repeated `worker add` SHALL activate a changed executable only at a verified safe point. It SHALL compare startup identity with the selected executable and leave an identical running build untouched. A stopped delivery child SHALL start through convergence only under the same live managed host when verified evidence attributes its stop to an unfinished committed activation and rules out a superseding action. Convergence SHALL NOT start a stopped host.
+In stage 2, repeated `worker install` SHALL activate a changed executable only at a verified safe point. It SHALL compare startup identity with the selected executable and leave an identical running build untouched. A stopped delivery child SHALL start through convergence only under the same live managed host when verified evidence attributes its stop to an unfinished committed activation and rules out a superseding action. Convergence SHALL NOT start a stopped host.
 
 #### Scenario: Resume a verified interrupted activation
 - **WHEN** the installer exits after the live host commits an activation
@@ -112,7 +112,7 @@ In stage 2, activation SHALL prevent new delivery admission atomically before co
 
 #### Scenario: Busy Worker exceeds the wait budget
 - **WHEN** accepted work cannot reach a safe point within the installation wait budget
-- **THEN** installation reports busy, leaves the Worker running, and permits retrying `worker add`
+- **THEN** installation reports busy, leaves the Worker running, and permits retrying `worker install`
 - **AND** elapsed time is not evidence that an input was never submitted
 
 #### Scenario: Receipt or caller failure during transition

@@ -84,7 +84,7 @@ uses a private CA, first [import its trusted export](#register-with-a-live-appro
 
 ```powershell
 azami worker join https://server.example:8443 --code
-azami worker add
+azami worker install
 azami worker status
 ```
 
@@ -94,7 +94,7 @@ installing the login task. Install uses the current account and starts the
 Worker at each interactive sign-in. Keep the installed executable at its
 recorded path. The default working directory is your Windows user profile.
 For a separate Worker deployment file, pass its path with
-`azami worker --config <file> add`.
+`azami worker --config <file> install`.
 
 Status shows the Task Scheduler login task state. The Worker PID and
 connection state come from the live Worker in the same Windows logon. When
@@ -105,7 +105,7 @@ a Member.
 
 ```powershell
 azami worker restart
-azami worker delete service
+azami worker uninstall
 ```
 
 Restart stops the running Worker and starts it again. Uninstall removes login

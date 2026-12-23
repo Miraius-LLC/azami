@@ -24,7 +24,7 @@ current work and stop that Worker yourself. In the same logged-in user's
 HOME, configuration and XDG runtime context, run:
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker add
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker install
 azami worker status
 ```
 
@@ -67,7 +67,7 @@ and verify that the new build can reuse the existing Ledger.
 
 `--executable /absolute/path/azami` at install supports a stable Homebrew
 entry or a development build. `--working-directory` and the existing
-`azami worker --config /absolute/worker.toml add` placement are supported.
+`azami worker --config /absolute/worker.toml install` placement are supported.
 Selected version comes from the file's `--version`; running version comes
 from the host startup record validated against the actual PID and process
 start time. Status also reports the Worker delivery process when the service
@@ -136,8 +136,8 @@ cannot create those missing session resources.
 
 A unit installed before the explicit `azami worker start` command contains
 an incompatible invocation. Use the previous binary to run
-`azami worker delete service` before replacing it, then use the new binary for
-`azami worker add` with the recorded socket. If the executable was already
+`azami worker uninstall` before replacing it, then use the new binary for
+`azami worker install` with the recorded socket. If the executable was already
 replaced, status reports a definition conflict with the same guidance as
 macOS. Keep the previous binary available to remove that registration.
 Do not edit the unit or manifest to bypass ownership checks. Retired files,
@@ -170,7 +170,7 @@ saved = status()
 plan = saved.get("plan")
 if not saved["installed"] or plan is None:
     raise SystemExit("No installed Worker plan; leave the current state unchanged")
-subprocess.run([cli, "worker", "delete", "service"], check=True)
+subprocess.run([cli, "worker", "uninstall"], check=True)
 stopped = status()
 if stopped["installed"] or stopped["loaded"] or stopped["pid"] is not None:
     raise SystemExit("Worker stop/removal is not confirmed; do not start another Worker")

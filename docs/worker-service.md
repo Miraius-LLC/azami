@@ -23,13 +23,13 @@ After finishing current work, stop that Worker yourself with Ctrl+C. Then
 install with the same socket (replace this example with your recorded value):
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker add
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker install
 azami worker status
 ```
 
 The installer detects an existing receipt lock and never stops a foreground
 Worker. If you used only the documented default selection, plain
-`azami worker add` preserves that selection.
+`azami worker install` preserves that selection.
 
 Install shows the executable, configuration, working directory, and selected
 Herdr socket before saving the service. Selection uses, in order,
@@ -41,7 +41,7 @@ explicit endpoint never falls back to another session. No socket flag is
 needed. A deployment file uses the existing placement:
 
 ```sh
-azami worker --config /absolute/path/worker.toml add
+azami worker --config /absolute/path/worker.toml install
 ```
 
 Relative sockets in that file remain relative to its directory. Relative
@@ -55,7 +55,7 @@ Install preserves the invoked executable entry, including a Homebrew
 symlink. To choose a different executable explicitly:
 
 ```sh
-azami worker add --executable /opt/homebrew/opt/azami/bin/azami
+azami worker install --executable /opt/homebrew/opt/azami/bin/azami
 ```
 
 A source build can instead select the absolute path to `target/debug/azami`.
@@ -155,7 +155,7 @@ paths and its private service-state path. Enrollment stays in the existing
 protected credential store.
 
 ```sh
-azami worker delete service
+azami worker uninstall
 ```
 
 Uninstall gracefully stops the owned Worker and moves its LaunchAgent and
@@ -176,7 +176,7 @@ definitions are never silently adopted. In particular, a definition that starts
 `azami worker` must be removed with the previous binary before switching to
 `azami worker start`. If the binary was already replaced, `worker status`
 reports a definition conflict and directs you to use the previous binary
-for `worker delete service`, then the new binary for `worker add`. Do not
+for `worker uninstall`, then the new binary for `worker install`. Do not
 edit the owned plist or manifest to bypass the check.
 
 ## Return to a foreground Worker
@@ -185,7 +185,7 @@ Before uninstalling, record the saved socket, config and runtime context
 from status. Keep that socket value for the foreground invocation, then run:
 
 ```sh
-azami worker delete service
+azami worker uninstall
 azami worker status
 ```
 
@@ -219,7 +219,7 @@ Paths and PIDs below are illustrative. `--lang ja` selects Japanese;
 preview goes to stderr and the final result goes to stdout.
 
 ```text
-$ azami --lang en worker add
+$ azami --lang en worker install
 Worker login service plan:
   executable: /absolute/bin/azami
   Herdr: /absolute/herdr.sock (HERDR_SOCKET_PATH)
@@ -261,7 +261,7 @@ Running build: unknown
 No login service is installed. Enrollment and logs are retained.
 Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
 tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
-Next: azami worker add
+Next: azami worker install
 ```
 
 <a id="manual-loginreboot-acceptance"></a>

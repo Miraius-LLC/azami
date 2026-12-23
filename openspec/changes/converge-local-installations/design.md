@@ -39,7 +39,7 @@ When a marked hook names a different prior executable, stage 1 can verify the ex
 
 The separate `preserve-codex-hook-routing` change owns the saved-route evidence and publication recovery. It binds the saved socket and Codex home to the generated command so a later install can reuse omitted routing values across shell environments while preserving ambiguous or edited entries. Worker activation does not depend on it.
 
-`worker add`, `hooks install`, and `skills install` remain separate intents. Skills retain their existing revision hash, backup, and edit-conflict rules. No Homebrew formula `post_install`, personal LaunchAgent mutation by Homebrew, or `brew services` ownership transfer is introduced. `brew update` refreshes package metadata; `brew upgrade` may replace the package; repeating azami's install operations reconciles the user-owned integrations afterward. Acquisition stays with the package manager.
+`worker install`, `hooks install`, and `skills install` remain separate intents. Skills retain their existing revision hash, backup, and edit-conflict rules. No Homebrew formula `post_install`, personal LaunchAgent mutation by Homebrew, or `brew services` ownership transfer is introduced. `brew update` refreshes package metadata; `brew upgrade` may replace the package; repeating azami's install operations reconciles the user-owned integrations afterward. Acquisition stays with the package manager.
 
 ## Stage 2: Worker activation
 
@@ -297,7 +297,7 @@ Use typed failures and existing output conventions. Report no-op, busy,
 unsupported host or receipt path, target changed, replacement failed or
 ambiguous, and verified activation. Distinguish managed host PID from the
 delivery child PID and report retained receipt evidence separately from
-server-confirmed delivery. Offer retry with `worker add` only when
+server-confirmed delivery. Offer retry with `worker install` only when
 the live host can reconcile safely. Offer explicit restart for a deliberate
 stop or an unsupported bootstrap, with its receipt limitation clear.
 

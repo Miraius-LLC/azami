@@ -57,7 +57,7 @@ impl Component {
             Self::Skills(agent) => format!("azami skills install --agent {}", agent.name()),
             Self::Hooks(agent) => format!("azami hooks install --agent {}", agent.name()),
             Self::Plugin => "azami setup".into(),
-            Self::WorkerService => "azami worker add".into(),
+            Self::WorkerService => "azami worker install".into(),
         }
     }
 

@@ -1862,7 +1862,7 @@ async fn describe_registration(
         plan: plan.clone(),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
-            vec!["azami worker add".into()]
+            vec!["azami worker install".into()]
         } else {
             Vec::new()
         },
@@ -1895,7 +1895,7 @@ async fn describe_registration(
             }
             commands
         } else {
-            vec!["azami worker add".into()]
+            vec!["azami worker install".into()]
         },
     })
 }
@@ -2469,7 +2469,7 @@ async fn apply_action_with_adapter(
         WorkerCommand::Restart => restart_with_approved_adapter(paths, manager)
             .await
             .map_err(Failure::Service)?,
-        WorkerCommand::Uninstall { .. } => {
+        WorkerCommand::Uninstall => {
             retained_files = uninstall(paths, manager).await.map_err(Failure::Service)?;
         }
         _ => return Err(Failure::InvalidArguments),
