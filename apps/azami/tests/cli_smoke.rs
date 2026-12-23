@@ -8520,17 +8520,7 @@ mod worker_connection {
             if additional_teams == 0 {
                 let missing = invoke(
                     "lead-pane",
-                    &[
-                        "task",
-                        "create",
-                        "reviewer",
-                        "--summary",
-                        "Never create a replacement",
-                        "--acceptance",
-                        "Check the original Team",
-                        "--command-id",
-                        "missing-create-command",
-                    ],
+                    &["task", "create", "--command-id", "missing-create-command"],
                     None,
                 )
                 .await
