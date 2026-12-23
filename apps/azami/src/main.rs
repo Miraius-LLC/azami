@@ -3188,7 +3188,7 @@ async fn run_worker(
     json: bool,
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
-    #[cfg(windows)] managed: Option<&windows_worker_service::Managed>,
+    #[cfg(windows)] managed: Option<(&windows_worker_service::Managed, &str)>,
 ) -> Result<(), Failure> {
     match &action {
         WorkerCommand::Join { .. } if !cfg!(windows) => {
@@ -3216,7 +3216,7 @@ async fn run_worker(
     if let action @ (WorkerCommand::Status | WorkerCommand::Restart | WorkerCommand::Uninstall) =
         &action
     {
-        return windows_worker_service::run(deployment, action, json, language).await;
+        return windows_worker_service::run(deployment, action, json, language, None).await;
     }
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
@@ -3235,14 +3235,16 @@ async fn run_worker(
     let local =
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
+    #[cfg(windows)]
+    let (managed, login_origin) = managed.unzip();
     let invocation = Invocation {
         server_url: match &action {
             #[cfg(windows)]
-            WorkerCommand::Install { .. } | WorkerCommand::Start
-                if managed.is_some() || matches!(&action, WorkerCommand::Install { .. }) =>
-            {
-                // The interactive CLI and Task Scheduler can have different
-                // environments. Both must use the saved enrollment.
+            WorkerCommand::Start if login_origin.is_some() => login_origin.map(str::to_owned),
+            #[cfg(windows)]
+            WorkerCommand::Install { .. } => {
+                // Select the same enrolled origin when the scheduler starts
+                // the Worker in a later login session.
                 Some(load_worker_origin(saved_origin_path()?).map_err(|error| {
                     if error.kind() == io::ErrorKind::NotFound {
                         Failure::WorkerEnrollmentMissing
@@ -3308,7 +3310,14 @@ async fn run_worker(
             .as_ref()
             .ok_or(Failure::WorkerEnrollmentMissing)?;
         enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
-        return windows_worker_service::run(deployment, action, json, language).await;
+        return windows_worker_service::run(
+            deployment,
+            action,
+            json,
+            language,
+            Some(origin.value.as_str()),
+        )
+        .await;
     }
     match action {
         WorkerCommand::TrustImport { .. } => Err(Failure::InvalidArguments),

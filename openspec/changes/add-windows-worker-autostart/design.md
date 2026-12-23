@@ -35,6 +35,8 @@ executable, configuration and working directory as data. Launch the selected
 Azami executable with an absolute path and configuration path. Resolve the
 working directory at install time. Keep credentials in the existing
 Credential Manager path and private CA material in the existing trust path.
+Store the enrolled Server origin at installation so later changes to the
+interactive CLI's selection do not redirect the installed Worker.
 
 Keep service metadata and logs in protected per-user storage. Before starting,
 changing or deleting a task, check the recorded ownership and the registered

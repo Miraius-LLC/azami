@@ -108,7 +108,9 @@ azami worker uninstall
 ```
 
 Restart stops the running Worker and starts it again. Uninstall removes login
-startup and keeps enrollment, trust, configuration and logs.
+startup and keeps enrollment, trust, configuration and logs. The login task
+uses the Server selected at installation. To change that Server, uninstall
+the login task and install it again after enrollment.
 
 ## Try a local SQLite server
 

@@ -28,6 +28,7 @@ type Result<T> = std::result::Result<T, ServiceFailure>;
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Registration {
+    origin: String,
     executable: PathBuf,
     working_directory: PathBuf,
     deployment: Option<PathBuf>,
@@ -35,6 +36,7 @@ struct Registration {
 
 impl Registration {
     fn new(
+        origin: &str,
         executable: Option<&Path>,
         working_directory: Option<&Path>,
         deployment: Option<&Path>,
@@ -60,6 +62,7 @@ impl Registration {
             .transpose()
             .map_err(|_| ServiceFailure::ConfigurationInvalid)?;
         Ok(Self {
+            origin: origin.into(),
             executable,
             working_directory,
             deployment,
@@ -105,9 +108,10 @@ pub(crate) async fn run(
     action: &WorkerCommand,
     json: bool,
     language: Language,
+    install_origin: Option<&str>,
 ) -> std::result::Result<(), Failure> {
     let deadline = Instant::now() + OPERATION_BUDGET;
-    let status = manage(deployment, action, deadline)
+    let status = manage(deployment, action, install_origin, deadline)
         .await
         .map_err(Failure::Service)?;
     if json {
@@ -121,6 +125,7 @@ pub(crate) async fn run(
 async fn manage(
     deployment: Option<&Path>,
     action: &WorkerCommand,
+    install_origin: Option<&str>,
     deadline: Instant,
 ) -> Result<Status> {
     let sid = current_user_sid().map_err(|_| ServiceFailure::ManagerUnavailable)?;
@@ -143,6 +148,7 @@ async fn manage(
         } => {
             let state = state.as_ref().ok_or(ServiceFailure::ConfigurationInvalid)?;
             let requested = Registration::new(
+                install_origin.ok_or(ServiceFailure::ConfigurationInvalid)?,
                 executable.as_deref(),
                 working_directory.as_deref(),
                 deployment,
@@ -331,7 +337,7 @@ fn managed_start() -> u8 {
             false,
             Language::English,
             &mut output,
-            Some(&managed),
+            Some((&managed, &registration.origin)),
         )
         .await;
         if output.deadline.is_some() {
@@ -355,8 +361,9 @@ mod tests {
     #[test]
     fn registration_uses_the_windows_profile_as_its_default_directory() {
         let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
-        let default = Registration::new(None, None, None).unwrap();
-        let explicit = Registration::new(None, Some(&profile), None).unwrap();
+        let default = Registration::new("https://example.test", None, None, None).unwrap();
+        let explicit =
+            Registration::new("https://example.test", None, Some(&profile), None).unwrap();
         assert_eq!(default, explicit);
     }
 }
