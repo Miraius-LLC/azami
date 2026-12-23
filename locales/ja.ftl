@@ -1462,6 +1462,7 @@ cli-error-setup-plugin-exit = 連携先が { $detail } で終了しました。
 cli-error-setup-plugin-connection = 連携先のサービスに接続できませんでした（{ $detail }）。
 cli-error-setup-plugin-status = 連携先が返したプラグイン状態の JSON が正しくありません（{ $detail }）。
 cli-error-setup-plugin-io = 連携先が対象にアクセスできませんでした（{ $detail }）。
+cli-error-plugin-worker-stop-unconfirmed = Worker の停止を確認できませんでした。Worker を起動した端末で停止してから、同じ plugin uninstall コマンドをもう一度実行してください。
 cli-error-unknown-plugin = この ID の同梱プラグインはありません。
 cli-error-plugin-unavailable = プラグインの実行ファイルまたは同梱ファイルを利用できません。
 cli-error-plugin-worker-config-mismatch = 管理 Worker とこのコマンドが使う設定ファイルが異なります。先に表示した Worker の設定を使ってください。

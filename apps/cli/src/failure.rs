@@ -424,6 +424,12 @@ pub enum Failure {
         expected: std::path::PathBuf,
         next: String,
     },
+    #[error("Could not confirm that the Worker stopped before uninstalling the plugin.")]
+    PluginWorkerStopUnconfirmed {
+        next: String,
+        #[source]
+        source: ServiceFailure,
+    },
     #[error("Some setup components could not be checked or installed.")]
     SetupIncomplete {
         setup: Box<serde_json::Value>,

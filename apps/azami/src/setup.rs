@@ -434,8 +434,15 @@ async fn apply_plugin(
 ) -> Result<(), Failure> {
     use azami_plugin::setup::Applied;
 
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let (home, xdg) = (
+        azami_config::user_home_from(|name| std::env::var_os(name)),
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+    );
+    // The login task and an interactive uninstall read the same profile
+    // registration even when the invoking shell sets another XDG directory.
+    #[cfg(windows)]
+    let (home, xdg): (_, Option<PathBuf>) = (super::composition::plugin_home(), None);
     let config =
         azami_config::user_config_path(xdg.as_deref(), home.as_deref()).ok_or_else(|| {
             Failure::SetupPluginConfig {
@@ -516,6 +523,19 @@ async fn apply_plugin(
         None
     };
 
+    #[cfg(windows)]
+    let paused = if !action.enables() {
+        Some(
+            super::windows_worker_service::stop_for_plugin_uninstall()
+                .await
+                .map_err(|source| Failure::PluginWorkerStopUnconfirmed {
+                    next: plugin_command(action, plugin.name()),
+                    source,
+                })?,
+        )
+    } else {
+        None
+    };
     let offer = step.offer.as_ref().expect("selected plugin is declared");
     let applied = offer
         .registration
@@ -566,7 +586,16 @@ async fn apply_plugin(
         }
     }
     if let Some(publish) = publish {
-        publish().map_err(config_error)?;
+        let published = publish().map_err(config_error);
+        #[cfg(windows)]
+        let restarted = if let Some(paused) = paused {
+            paused.restart().await.map_err(Failure::Service)
+        } else {
+            Ok(())
+        };
+        published?;
+        #[cfg(windows)]
+        restarted?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if super::worker_service::setup_adapter_pending().await {
@@ -669,6 +698,9 @@ pub(super) async fn manage_plugin(
     }
     .await;
     if let Err(error) = result {
+        if matches!(error, Failure::PluginWorkerStopUnconfirmed { .. }) {
+            return Err(error);
+        }
         let retry = match &error {
             Failure::PluginWorkerConfigMismatch { next, .. } => next.clone(),
             _ => plugin_command(action, plugin.name()),

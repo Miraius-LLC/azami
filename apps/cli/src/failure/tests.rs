@@ -304,6 +304,23 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
 }
 
 #[test]
+fn unconfirmed_plugin_worker_stop_guides_the_user_to_repeat_uninstall() {
+    let failure = Failure::PluginWorkerStopUnconfirmed {
+        next: "azami plugin uninstall herdr".into(),
+        source: ServiceFailure::StopTimeout,
+    };
+    for (language, instruction) in [
+        (Language::English, "from the terminal where it was started"),
+        (Language::Japanese, "Worker を起動した端末で停止"),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "plugin_worker_stop_unconfirmed");
+        assert_eq!(report.next_commands, ["azami plugin uninstall herdr"]);
+        assert!(report.message.contains(instruction));
+    }
+}
+
+#[test]
 fn member_verification_has_localized_value_free_guidance_and_parseable_commands() {
     use MemberBindingFailure as Stage;
     use clap::Parser as _;

@@ -52,7 +52,48 @@ impl Plugin for HerdrPlugin {
         Box::pin(setup::discover(selection))
     }
 
+    #[cfg(windows)]
+    fn setup(
+        &self,
+        selection: azami_plugin::setup::Selection,
+    ) -> azami_plugin::HostFuture<'_, Option<azami_plugin::setup::Offer>> {
+        use azami_plugin::setup::{Offer, Selection};
+
+        // Windows installs only the Worker integration. The Herdr popup
+        // manifest is packaged for Unix.
+        Box::pin(std::future::ready(
+            matches!(selection, Selection::Explicit).then(|| Offer {
+                label: "Herdr",
+                guide: concat!(
+                    env!("CARGO_PKG_REPOSITORY"),
+                    "/blob/develop/plugins/herdr/skills/azami-herdr/SKILL.md"
+                ),
+                selected: true,
+                registration: Box::new(WindowsRegistration),
+            }),
+        ))
+    }
+
     fn register(&self, _: &mut dyn HookRegistry) {}
+}
+
+#[cfg(windows)]
+struct WindowsRegistration;
+
+#[cfg(windows)]
+impl azami_plugin::setup::Registration for WindowsRegistration {
+    fn apply(
+        &self,
+        _: azami_plugin::setup::Action,
+        _: bool,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<azami_plugin::setup::Applied, azami_plugin::setup::Failure>,
+    > {
+        Box::pin(std::future::ready(Ok(
+            azami_plugin::setup::Applied::Managed,
+        )))
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -1,5 +1,23 @@
 //! Composition of the executable's optional host adapter.
 
+#[cfg(windows)]
+pub(super) fn plugin_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE").map(std::path::PathBuf::from)
+}
+
+#[cfg(all(windows, feature = "bundled-herdr"))]
+pub(super) fn registered_terminal()
+-> Result<Option<azami_config::WorkerAdapterConfig>, azami_config::ConfigError> {
+    let id = azami_plugin::Plugin::name(&azami_plugin_herdr::HerdrPlugin);
+    Ok(
+        azami_config::load_user_config(None, plugin_home().as_deref())?
+            .and_then(|mut user| user.settings.plugins.remove(id))
+            .and_then(|plugin| plugin.worker)
+            .filter(|registration| registration.enabled),
+    )
+}
+
+#[cfg(unix)]
 pub(super) fn hook_target() -> Option<String> {
     #[cfg(feature = "bundled-herdr")]
     {

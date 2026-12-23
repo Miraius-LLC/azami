@@ -4,7 +4,7 @@
 pub mod brand_logo;
 mod build_identity;
 mod code_enrollment;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod composition;
 mod formation_copy;
 #[cfg(unix)]
@@ -3285,6 +3285,12 @@ async fn run_worker(
     {
         return windows_worker_service::run(deployment, action, json, language, None).await;
     }
+    #[cfg(windows)]
+    let _manual_instance = if managed.is_none() && matches!(action, WorkerCommand::Start) {
+        Some(windows_worker_service::manual_instance().map_err(Failure::Service)?)
+    } else {
+        None
+    };
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
         if origin_path.is_none()
@@ -3441,13 +3447,24 @@ async fn run_worker(
 
             let timing = timing()?;
             #[cfg(feature = "bundled-herdr")]
-            let explicit = settings.worker_provider_socket.as_ref();
+            let registration = composition::registered_terminal().map_err(worker_config_failure)?;
             #[cfg(feature = "bundled-herdr")]
-            let herdr_socket = explicit
-                .map(|setting| setting.value.clone())
-                .or_else(|| std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from));
+            let herdr_socket = registration.as_ref().and_then(|registration| {
+                socket_environment
+                    .as_ref()
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| registration.socket.clone())
+                    .or_else(|| {
+                        settings
+                            .worker_provider_socket
+                            .as_ref()
+                            .map(|value| value.value.clone())
+                    })
+                    .or_else(|| std::env::var_os("HERDR_SOCKET_PATH").map(PathBuf::from))
+            });
             #[cfg(feature = "bundled-herdr")]
-            let host = herdr_socket.and_then(|socket| {
+            let host = herdr_socket.as_ref().and_then(|socket| {
                 let executable = std::env::var_os("HERDR_BIN_PATH")
                     .map(PathBuf::from)
                     .or_else(|| azami_cli::skills::executable_on_path("herdr.exe"))?;
@@ -3455,7 +3472,7 @@ async fn run_worker(
                     FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
                 };
                 let terminal =
-                    std::sync::Arc::new(WindowsTerminalHost::new(&socket, &executable).ok()?);
+                    std::sync::Arc::new(WindowsTerminalHost::new(socket, &executable).ok()?);
                 let labels = terminal.clone();
                 owned_worker::windows::WindowsOwnedHost::new(
                     move |pane| {
@@ -3480,8 +3497,13 @@ async fn run_worker(
             #[cfg(not(feature = "bundled-herdr"))]
             let host: Option<std::sync::Arc<owned_worker::windows::WindowsOwnedHost>> = None;
             #[cfg(feature = "bundled-herdr")]
-            if explicit.is_some() && host.is_none() {
+            if herdr_socket.is_some() && host.is_none() {
                 return Err(worker_failure(ClientError::InvalidConfiguration));
+            }
+            if let Some(managed) = managed {
+                #[cfg(not(feature = "bundled-herdr"))]
+                let herdr_socket = None;
+                managed.report_adapter(herdr_socket);
             }
             apply_saved_worker_origin(&mut settings, Some(saved_origin_path()?))?;
             let origin = settings

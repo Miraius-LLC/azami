@@ -38,6 +38,92 @@ async fn diagnostic(mut command: Command) -> (Option<i32>, Value) {
     (output.status.code(), report)
 }
 
+#[cfg(feature = "bundled-herdr")]
+#[tokio::test]
+async fn plugin_uninstall_preserves_registration_until_manual_worker_exits() {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    const CHILD: &str = "AZAMI_TEST_HOLD_WINDOWS_WORKER_INSTANCE";
+    if std::env::var_os(CHILD).is_some() {
+        let state = azami_config::WindowsWorkerServiceState::open(true)
+            .unwrap()
+            .unwrap();
+        let _instance = state.lock_instance().unwrap();
+        println!("Worker instance locked");
+        let mut release = String::new();
+        std::io::stdin().read_line(&mut release).unwrap();
+        return;
+    }
+
+    let profile = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+    let root = profile.path();
+    let config = root.join(".config/azami/config.toml");
+    let installed = "version = 1\n[plugins.herdr.worker]\nenabled = true\n";
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, installed).unwrap();
+
+    let mut holder = Command::new(std::env::current_exe().unwrap());
+    holder
+        .args([
+            "--exact",
+            "plugin_uninstall_preserves_registration_until_manual_worker_exits",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("LOCALAPPDATA", root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    let mut holder = holder.spawn().unwrap();
+    let mut lines = BufReader::new(holder.stdout.take().unwrap()).lines();
+    timeout(Duration::from_secs(5), async {
+        while lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("the fixture exited before taking the instance lock")
+            != "Worker instance locked"
+        {}
+    })
+    .await
+    .unwrap();
+
+    let uninstall = || {
+        let mut process = command(root, "https://example.test");
+        process
+            .env("USERPROFILE", root)
+            .env("HOME", root)
+            .env("CODEX_HOME", root.join(".codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
+            .args(["plugin", "uninstall", "herdr"]);
+        process
+    };
+    let (exit, report) = diagnostic(uninstall()).await;
+    assert_eq!(exit, Some(5), "{report}");
+    assert_eq!(report["code"], "plugin_worker_stop_unconfirmed");
+    assert_eq!(
+        report["next_commands"],
+        serde_json::json!(["azami plugin uninstall herdr"])
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), installed);
+
+    drop(holder.stdin.take());
+    assert!(
+        timeout(Duration::from_secs(5), holder.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    let output = uninstall().output().await.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        fs::read_to_string(config)
+            .unwrap()
+            .contains("enabled = false")
+    );
+}
+
 #[tokio::test]
 async fn protected_commands_refuse_before_reading_input_or_connecting() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
