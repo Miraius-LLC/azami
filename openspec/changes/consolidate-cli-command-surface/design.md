@@ -98,11 +98,8 @@ to disambiguate intents. Approval is recorded in the relevant rows.
 | `server admin cancel ATTEMPT` | `server node cancel ATTEMPT` (approved) | End one pending or approved attempt without completing enrollment. |
 | `server admin reset` | `server node delete --all` (approved) | Revoke restored registrations and close pending approvals in backup recovery mode only. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
 | `server admin announce` (planned) | `server admin write message` | Record a Message for the reviewed coordinator audience. Keep audience confirmation and read-only lookup by Command ID under `server admin read message COMMAND`. |
-| `server admin recover-coordinator` (planned) | `server member move TEAM MEMBER --node NODE --pane PANE` (approved) | Recover the selected coordinator Member through the private Server socket. Verify the old placement and the exact current destination, which may be on a different enrolled Node. Keep explicit confirmation and reconciliation by the original Command ID. |
 
-All Server administration proposals use the same protected local
-authority. In particular, the administrator's coordinator move and
-ordinary Member moves do not share an authorization entry point.
+Server administration uses the protected local authority.
 
 Keep the offline configuration check and the live readiness probe
 separate from schema changes. A readiness retry continues to probe the
@@ -179,6 +176,7 @@ operation.
 | `member rebind MEMBER` (preview) | `pane list --for MEMBER` | Enumerate the authorized replacement targets for that Member. Preserve Team selection and the current preview's authorization and evidence. |
 | `member rebind` (reconciliation) | `member read COMMAND` | Read the recorded move outcome using its original Team, Member and target as required. Keep explicit reconciliation and its scope. |
 | `member reconnect` | `member move --here` | Move the same Member's binding to the verified current pane and session. Keep the same-window and stale-source checks and immutable Team selection. Use `member read COMMAND` for lookup. |
+| Coordinator seat recovery | `member move` from the replacement window (approved) | Use the enrolled Node's credential and verify the current destination. The writer rechecks the original binding and permits the move only after confirming that the original conversation has ended. An observable original conversation prevents the move. |
 | `member restart MEMBER --fresh` | `member move MEMBER --fresh` (approved) | Move the seat to a fresh conversation in the same Role. The explicit fresh mode retains the existing confirmation and seats a new Member. Use `member read COMMAND` for the original outcome. |
 | `agent run PROVIDER` | `agent create PROVIDER` | Create a foreground Azami agent launch. Preserve the existing attach and resume inputs for the provider conversation. |
 | `config explain` | `config show` (approved) | Inspect effective settings and their sources, including hook status and its source, with current redaction. This is the only action under `config`. |

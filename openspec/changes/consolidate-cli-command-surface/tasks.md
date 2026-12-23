@@ -17,8 +17,10 @@ a read-only inventory of pending and registered Nodes. Retire standalone
 migration and verify that startup, recovery guidance, and the deployment
 runbook use the existing startup migration path. Verify that bulk Node
 deletion rejects normal mode and closes pending approvals in recovery
-mode. Coordinate the approved Server-local coordinator recovery spelling
-with the enrollment change that owns the implementation.
+mode. Coordinate coordinator recovery through the existing `member move`
+with the enrollment change that owns the implementation. Verify that the
+writer refuses an observable original conversation and requires confirmed
+termination before the move.
 Move plugin installation and removal to the top-level `plugin` object.
 Verify that `config` exposes only `show` and refuses the old plugin routes.
 Verify that `config show` presents hook status and its source with the
