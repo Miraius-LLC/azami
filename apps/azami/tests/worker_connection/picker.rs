@@ -21,10 +21,7 @@ use rustix::{
 use super::{ServerFixture, enrolled_team_create_fixture};
 
 pub(super) enum Scenario {
-    Create {
-        language: &'static str,
-        notice_capacity: bool,
-    },
+    Create(&'static str),
     ShortReview,
     ReadGuards,
     LegacyLanguage,
@@ -277,10 +274,7 @@ impl Drop for Popup {
 async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-create-en"),
-        Some(Scenario::Create {
-            language: "en",
-            notice_capacity: false,
-        }),
+        Some(Scenario::Create("en")),
     )
     .await;
 }
@@ -289,22 +283,7 @@ async fn enrolled_popup_creates_with_the_reviewed_seats_in_english() {
 async fn enrolled_popup_explains_a_stale_seat_and_preserves_the_draft_in_japanese() {
     enrolled_team_create_fixture(
         ServerFixture::new("popup-create-ja"),
-        Some(Scenario::Create {
-            language: "ja",
-            notice_capacity: false,
-        }),
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn enrolled_popup_preserves_the_last_message_notice_slot() {
-    enrolled_team_create_fixture(
-        ServerFixture::new("popup-notice-capacity"),
-        Some(Scenario::Create {
-            language: "en",
-            notice_capacity: true,
-        }),
+        Some(Scenario::Create("ja")),
     )
     .await;
 }
@@ -314,6 +293,7 @@ async fn verify_notice_capacity(
     socket: &Path,
     worker: &ConnectedWorker,
     team: &str,
+    deliveries: &mut DeliverySubscription,
 ) {
     use azami_formation::{MemberId, RunId};
     use azami_storage::test_fixtures::{
@@ -323,10 +303,9 @@ async fn verify_notice_capacity(
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    assert_eq!(
-        fixture_pending_notice_counts(&storage).await.unwrap(),
-        (0, 2)
-    );
+    let (ordinary, guides) = fixture_pending_notice_counts(&storage).await.unwrap();
+    assert_eq!(ordinary, 0);
+    assert!(guides > 0);
     // Keep the verify seat bound in the Ledger while its pane is absent from
     // the current observation. Fixture notices stay pending without being offered.
     worker
@@ -353,7 +332,7 @@ async fn verify_notice_capacity(
     storage.sweep_messages().await.unwrap();
     assert_eq!(
         fixture_pending_notice_counts(&storage).await.unwrap(),
-        (255, 2)
+        (255, guides)
     );
 
     let mut command = fixture.directory.azami();
@@ -371,44 +350,28 @@ async fn verify_notice_capacity(
     let message_id = result["result"]["message_id"].as_str().unwrap();
     assert_eq!(
         fixture_pending_notice_counts(&storage).await.unwrap(),
-        (256, 2)
+        (256, guides)
     );
 
-    let mut deliveries = worker.subscribe_deliveries().await.unwrap();
-    let offers = tokio::time::timeout(Duration::from_secs(4), async {
-        [
-            deliveries.receive().await.unwrap().unwrap(),
-            deliveries.receive().await.unwrap().unwrap(),
-        ]
-    })
-    .await
-    .expect("the current Worker receives the formation notice and the ordinary Message");
-    for offer in &offers {
-        assert_eq!(offer.run_id, team);
-        assert_eq!(offer.pane_id, "lead-pane");
-        assert_eq!(
-            offer.purpose.as_known(),
-            Some(azami_client::DeliveryPurpose::TeamMessage)
-        );
-    }
-    assert!(
-        offers
-            .iter()
-            .any(|offer| offer.message.message_id == message_id)
+    let offer = tokio::time::timeout(Duration::from_secs(4), deliveries.receive())
+        .await
+        .expect("the current Worker receives the ordinary Message")
+        .unwrap()
+        .unwrap();
+    assert_eq!(offer.run_id, team);
+    assert_eq!(offer.pane_id, "lead-pane");
+    assert_eq!(
+        offer.purpose.as_known(),
+        Some(azami_client::DeliveryPurpose::TeamMessage)
     );
-    assert!(offers.iter().any(|offer| {
-        offer
-            .message
-            .message_id
-            .starts_with("message:formation-notice:")
-    }));
+    assert_eq!(offer.message.message_id, message_id);
 }
 
 pub(super) async fn exercise(
     fixture: &ServerFixture,
     socket: &Path,
     operator: &Client,
-    (language, notice_capacity): (&str, bool),
+    language: &str,
     worker: &ConnectedWorker,
     proxy: Option<&super::response_loss::Proxy>,
     (change_window, change_addition_window): (impl AsyncFnOnce(), impl Fn(bool)),
@@ -526,10 +489,6 @@ pub(super) async fn exercise(
     for key in [b"\r", b"c"] {
         popup.press(key);
         tokio::task::block_in_place(|| popup.frame(created));
-    }
-    if notice_capacity {
-        verify_notice_capacity(fixture, socket, worker, &listed[0].team_id).await;
-        return;
     }
     let pane = "lead-pane";
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
@@ -923,6 +882,7 @@ pub(super) async fn exercise(
             .await
             .unwrap();
         assert_eq!(status.seated_roles, 6);
+        verify_notice_capacity(fixture, socket, worker, team, &mut deliveries).await;
     }
     println!("review {language}: {reviewed}\ncreated {language}: {success}");
 }

@@ -4383,10 +4383,7 @@ mod worker_connection {
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
-        if localized_pending
-            || disband
-            || matches!(popup, Some(picker::Scenario::Create { language: "en", .. }))
-        {
+        if localized_pending || disband || matches!(popup, Some(picker::Scenario::Create("en"))) {
             fixture.directory.write(
                 ".azami.toml",
                 "version = 1\n[language]\ncommunication = 'ja'\n",
@@ -4497,13 +4494,7 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let proxy = if matches!(
-            popup,
-            Some(picker::Scenario::Create {
-                notice_capacity: false,
-                ..
-            })
-        ) {
+        let proxy = if matches!(popup, Some(picker::Scenario::Create(_))) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
                     .await;
@@ -4602,15 +4593,12 @@ mod worker_connection {
         });
         if let Some(scenario) = popup {
             match scenario {
-                picker::Scenario::Create {
-                    language,
-                    notice_capacity,
-                } => {
+                picker::Scenario::Create(language) => {
                     picker::exercise(
                         &fixture,
                         &socket,
                         &operator,
-                        (language, notice_capacity),
+                        language,
                         &worker,
                         proxy.as_ref(),
                         (
