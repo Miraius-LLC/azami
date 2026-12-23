@@ -459,21 +459,28 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 
         let migration = migrate(&pool, deadline);
         tokio::pin!(migration);
-        let early_result = tokio::select! {
-            biased;
-            result = &mut migration => Some(result),
-            () = rollback_entered.notified() => {
-                poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
-                    Poll::Ready(result) => Some(result),
-                    Poll::Pending => None,
-                })).await
+        let rollback_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let early_result = tokio::time::timeout_at(rollback_deadline, async {
+            tokio::select! {
+                biased;
+                result = &mut migration => Some(result),
+                () = rollback_entered.notified() => {
+                    poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
+                        Poll::Ready(result) => Some(result),
+                        Poll::Pending => None,
+                    })).await
+                }
             }
-        };
+        })
+        .await
+        .expect("timed out waiting for the incomplete-schema rollback hook");
         release_rollback.send(()).unwrap();
         let returned_before_rollback = early_result.is_some();
         let result = match early_result {
             Some(result) => result,
-            None => migration.await,
+            None => tokio::time::timeout_at(rollback_deadline, migration)
+                .await
+                .expect("timed out waiting for the incomplete-schema rollback to finish"),
         };
         let failure = result.expect_err("an applied ledger migration must have its table");
         assert_eq!(failure.code(), "ledger_schema_incomplete");
