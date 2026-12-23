@@ -2,14 +2,11 @@
 
 ### Requirement: Skip the closure notice wait without live direct-capable recipient connections
 
-After recording advance notices and before attempting handoff, the Server
-SHALL check whether at least one of the captured recipient Nodes has a live
-Worker connection whose current generation advertises direct delivery.
-If none do, it SHALL check the recorded receipt state once and proceed to the
-existing final Close checks without waiting. It SHALL report the Roles whose
-notice state is neither received nor turn started. If at least one such
-connection exists, it SHALL use the existing bounded handoff and correction
-procedure, including when the Worker has yet to subscribe or report observations.
+After recording advance notices, the Server SHALL check the current Worker
+generation for each captured recipient Node. If none is live and advertises
+direct delivery, it SHALL check recorded receipts once and proceed to Close
+without waiting, reporting only Roles without confirmation. Otherwise it
+SHALL use the existing bounded handoff before the final Close checks.
 
 #### Scenario: No notice recipient has a live connection
 
