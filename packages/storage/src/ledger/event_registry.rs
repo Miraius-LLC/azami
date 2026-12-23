@@ -609,7 +609,7 @@ impl LedgerReaderLease {
                 return Err(LedgerError::ReaderLeaseExpired);
             }
             attempt.stage = RenewalStage::ActivateVersions;
-            activate(transaction.connection(), now).await
+            activate(transaction.connection(), now, ReaderChange::Renewed).await
         }
         .await;
         attempt.finish(transaction, outcome, finish).await
@@ -639,7 +639,7 @@ impl LedgerReaderLease {
                 .await
                 .map_err(|_| LedgerError::Write)?;
             let now = database_time_ms(&mut transaction).await?;
-            activate(transaction.connection(), now).await
+            activate(transaction.connection(), now, ReaderChange::Membership).await
         }
         .await;
         transaction.finish(outcome).await
@@ -670,7 +670,12 @@ async fn retire_postgres(pool: &PgPool, id: &str) -> Result<(), LedgerError> {
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(|_| LedgerError::Read)?;
-            activate(LedgerConnection::Postgres(&mut transaction), now).await?;
+            activate(
+                LedgerConnection::Postgres(&mut transaction),
+                now,
+                ReaderChange::Membership,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -761,7 +766,7 @@ async fn advertise(
         }
         .map_err(|_| LedgerError::Write)?;
         progress("activate_event_versions");
-        activate(transaction.connection(), now).await?;
+        activate(transaction.connection(), now, ReaderChange::Membership).await?;
         progress("commit");
         Ok(id)
     }
@@ -785,18 +790,32 @@ async fn advertise(
     })
 }
 
-async fn activate(connection: LedgerConnection<'_>, now: i64) -> Result<(), LedgerError> {
+enum ReaderChange {
+    Membership,
+    Renewed,
+}
+
+async fn activate(
+    connection: LedgerConnection<'_>,
+    now: i64,
+    change: ReaderChange,
+) -> Result<(), LedgerError> {
     const PRUNE: &str = "DELETE FROM azami_ledger_readers WHERE expires_at <= $1";
 
     // Activate only the intersection of live reader advertisements.
     // Persisted activations are monotonic even after all readers retire.
     match connection {
         LedgerConnection::Sqlite(connection) => {
-            sqlx::query(PRUNE)
+            let pruned = sqlx::query(PRUNE)
                 .bind(now)
                 .execute(&mut *connection)
                 .await
                 .map_err(|_| LedgerError::Write)?;
+            // Renewal changes only the expiry. SQLite registration and
+            // retirement already recompute activation in their transaction.
+            if matches!(change, ReaderChange::Renewed) && pruned.rows_affected() == 0 {
+                return Ok(());
+            }
             sqlx::query(
                 "INSERT OR IGNORE INTO azami_ledger_active_events (event_type, schema_version)
                  SELECT json_extract(supported.value, '$[0]'), json_extract(supported.value, '$[1]')
@@ -809,6 +828,8 @@ async fn activate(connection: LedgerConnection<'_>, now: i64) -> Result<(), Ledg
             .map_err(|_| LedgerError::Write)?;
         }
         LedgerConnection::Postgres(connection) => {
+            // A PostgreSQL retirement may have deleted a reader without
+            // the writer lock, leaving activation for a later renewal.
             sqlx::query(PRUNE)
                 .bind(now)
                 .execute(&mut *connection)
@@ -1523,11 +1544,10 @@ mod tests {
         expired.finish(Ok(())).await.unwrap();
         assert_eq!(older.renew().await, Err(LedgerError::ReaderLeaseExpired));
         newer.renew().await.unwrap();
-        newer.retire().await.unwrap();
-
         let mut transaction = storage.begin_ledger_write().await.unwrap();
         assert_eq!(require_gate(&mut transaction, kind, 2).await, Ok(()));
         transaction.finish(Ok(())).await.unwrap();
+        newer.retire().await.unwrap();
         assert!(matches!(
             advertise(storage, &[(kind, 1)], |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
