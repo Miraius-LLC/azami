@@ -303,7 +303,7 @@ pub(super) struct CurrentSeat {
     pub(super) placement_event_id: String,
     pub(super) team_name: Option<String>,
     #[sqlx(skip)]
-    placement: Option<EventRow>,
+    placement: Option<Box<EventRow>>,
 }
 
 struct SeatWithPlacement(CurrentSeat);
@@ -316,7 +316,7 @@ macro_rules! seat_with_placement_row {
 
                 let mut seat = CurrentSeat::from_row(row)?;
                 if row.try_get::<Option<i64>, _>(0)?.is_some() {
-                    seat.placement = Some(EventRow::from_row(row)?);
+                    seat.placement = Some(Box::new(EventRow::from_row(row)?));
                 }
                 Ok(Self(seat))
             }
@@ -366,7 +366,7 @@ impl CurrentSeat {
         let mut before = None;
         let member = MemberId(self.member_id.clone());
         let mut row = match self.placement.take() {
-            Some(row) => row,
+            Some(row) => *row,
             None => self.read_placement(tx, &self.placement_event_id).await?,
         };
         loop {
