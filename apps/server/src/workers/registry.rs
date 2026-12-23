@@ -2127,13 +2127,13 @@ fn projectable_pane(
         {
             return Err(invalid());
         }
-        projection.owned_launch = Some(OwnedLaunch {
+        projection.owned_launch = Some(Box::new(OwnedLaunch {
             id: launch.launch_id,
             provider,
             task_delivery_supported: launch.task_delivery_supported,
             message_delivery_supported: launch.message_delivery_supported,
             ended_launch_id: launch.ended_launch_id,
-        });
+        }));
     } else {
         if !ExternalSession::classify(&session.session_id).is_native() {
             return Err(invalid());
@@ -3668,13 +3668,13 @@ mod tests {
             };
             assert_eq!(
                 pane.observation.owned_launch,
-                Some(OwnedLaunch {
+                Some(Box::new(OwnedLaunch {
                     id: launch_id.into(),
                     provider: OwnedProvider::Codex,
                     task_delivery_supported: false,
                     message_delivery_supported: false,
                     ended_launch_id: None,
-                }),
+                })),
             );
             assert!(pane.observation.session.is_none());
             assert!(

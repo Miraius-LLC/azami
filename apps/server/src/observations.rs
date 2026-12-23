@@ -34,7 +34,7 @@ pub struct PaneObservation {
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
     // Keep owned evidence out of legacy Member credentials and Delivery.
-    pub owned_launch: Option<OwnedLaunch>,
+    pub owned_launch: Option<Box<OwnedLaunch>>,
 }
 
 pub(crate) use azami_protocol::owned_session::OwnedSessionProvider as OwnedProvider;
@@ -61,7 +61,7 @@ impl OwnedLaunch {
 impl PaneObservation {
     pub(crate) fn owned_codex(&self) -> Option<&OwnedLaunch> {
         self.owned_launch
-            .as_ref()
+            .as_deref()
             .filter(|launch| launch.provider == OwnedProvider::Codex)
     }
 
@@ -712,7 +712,7 @@ mod tests {
         let pane = PaneObservation {
             pane_id,
             session: None,
-            owned_launch: Some(launch),
+            owned_launch: Some(Box::new(launch)),
             ..observed_pane(SESSION)
         };
 
