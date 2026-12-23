@@ -12465,12 +12465,57 @@ mod worker_connection {
             drop(subscription);
         }
 
-        // Unlink the old address before replacing it with an endpoint that
-        // refuses connections, even if a child still holds the old listener.
-        std::fs::remove_file(&socket).unwrap();
-        let _unnamed_not_listening = crate::socket_fixture::bind_without_listening(&socket);
         let main = socket_directory.join("herdr/sessions/main/herdr.sock");
         std::fs::create_dir_all(main.parent().unwrap()).unwrap();
+        fixture
+            .directory
+            .write("worker.toml", "[worker]\nreconnect_initial_delay_ms = 10\n");
+        let mut command = tokio::process::Command::from(fixture.directory.azami());
+        command
+            .args(["worker", "start", "--config", "worker.toml"])
+            .env("XDG_CONFIG_HOME", socket_directory)
+            .env("XDG_DATA_HOME", &data_home)
+            .env("XDG_RUNTIME_DIR", socket_directory)
+            .kill_on_drop(true);
+        let mut worker = command.spawn().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let initial = tokio::time::timeout_at(deadline, subscribe(&default_listener))
+            .await
+            .expect("Worker must subscribe to the unnamed terminal");
+        assert_eq!(
+            azami_worker::hook_receipts::active_provider_socket(&receipt)
+                .unwrap()
+                .as_deref(),
+            Some(socket.as_path())
+        );
+
+        // Keep the same Worker and replace only the observed Herdr listener.
+        std::fs::remove_file(&socket).unwrap();
+        let main_listener = UnixListener::bind(&main).unwrap();
+        drop(initial);
+        drop(default_listener);
+        let main_subscription = tokio::time::timeout_at(deadline, subscribe(&main_listener))
+            .await
+            .expect("the same Worker must resubscribe to main");
+        tokio::time::timeout_at(deadline, async {
+            let mut inspect = tokio::time::interval(Duration::from_millis(10));
+            while azami_worker::hook_receipts::active_provider_socket(&receipt)
+                .unwrap()
+                .as_deref()
+                != Some(main.as_path())
+            {
+                inspect.tick().await;
+            }
+        })
+        .await
+        .expect("Worker must publish the endpoint it now observes");
+        assert_member_socket(&main_listener, Some(&socket), Some(&socket)).await;
+        worker.kill().await.unwrap();
+        drop(main_subscription);
+        drop(main_listener);
+        std::fs::remove_file(&main).unwrap();
+
+        let _unnamed_not_listening = crate::socket_fixture::bind_without_listening(&socket);
         let _main_not_listening = crate::socket_fixture::bind_without_listening(&main);
         let named = socket_directory.join("herdr/sessions/work/herdr.sock");
         std::fs::create_dir_all(named.parent().unwrap()).unwrap();

@@ -4064,7 +4064,13 @@ async fn run_worker(
             let native_host = adapter_endpoint
                 .as_ref()
                 .map(|endpoint| {
-                    azami_plugin_herdr::HerdrWorkerProvider::new(endpoint.path.clone())
+                    // Implicit selection can change when the observation reconnects.
+                    let provider = if endpoint.source == "default" {
+                        azami_plugin_herdr::HerdrWorkerProvider::default()
+                    } else {
+                        azami_plugin_herdr::HerdrWorkerProvider::new(endpoint.path.clone())
+                    };
+                    provider
                         .host(None)
                         .map(configure_herdr_host)
                         .map(std::sync::Arc::new)
@@ -4449,8 +4455,9 @@ async fn run_worker(
             let client = client.with_owned_task_delivery(_owned_relay.is_some());
             let result = worker_output
                 .run(&notices, async {
-                    run_connection(
-                        &with_display_name(client),
+                    let client = with_display_name(client);
+                    let connection = run_connection(
+                        &client,
                         #[cfg(unix)]
                         receipt_store,
                         timing,
@@ -4483,8 +4490,20 @@ async fn run_worker(
                         (shutdown, |event| notices.observe(event)),
                         deliver,
                         receive_receipt,
-                    )
-                    .await
+                    );
+                    #[cfg(all(
+                        feature = "bundled-herdr",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
+                    if let Some((host, endpoint)) = native_host.as_ref().zip(adapter_endpoint.as_ref())
+                        && endpoint.source == "default"
+                    {
+                        return tokio::select! {
+                            result = connection => result,
+                            result = publish_terminal_changes(&hook_listener, host, &endpoint.path) => result,
+                        };
+                    }
+                    connection.await
                 })
                 .await;
             result.map_err(|error| {
@@ -4492,6 +4511,37 @@ async fn run_worker(
             })
         }
     }
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+async fn publish_terminal_changes(
+    listener: &azami_worker::hook_receipts::Listener,
+    host: &azami_plugin_herdr::HerdrWorkerHost,
+    initial: &Path,
+) -> Result<(), ClientError> {
+    let mut observations = host.observation_status();
+    let mut published = initial.to_owned();
+    while let Ok(observation) = observations
+        .wait_for(|observation| {
+            observation.as_ref().is_some_and(|observation| {
+                observation.available && observation.endpoint != published
+            })
+        })
+        .await
+    {
+        let endpoint = &observation
+            .as_ref()
+            .expect("available terminal observation")
+            .endpoint;
+        listener
+            .publish_provider_socket(endpoint)
+            .map_err(hook_accept_error)?;
+        published.clone_from(endpoint);
+    }
+    std::future::pending().await
 }
 
 #[cfg(unix)]
