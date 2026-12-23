@@ -1,0 +1,63 @@
+agent run
+approve
+config explain
+config plugin disable
+config plugin enable
+config plugin remove
+help
+hooks install
+hooks uninstall
+login
+member add
+member delete
+member list
+member move
+member rebind
+member reconnect
+member restart
+member show
+message list
+message read
+message write
+operator forget
+operator revoke-self
+pane list
+server admin approve
+server admin cancel
+server admin client-status
+server admin reset
+server admin revoke-client
+server admin revoke-worker
+server check-config
+server check-ready
+server migrate
+server start
+server trust-export
+setup
+skills install
+skills show
+skills status
+skills uninstall
+task cancel
+task close
+task create
+task list
+task read
+task wait
+task write
+team abandon-input
+team close
+team create
+team list
+team rename
+team show
+worker forget
+worker install
+worker join
+worker recover
+worker restart
+worker revoke
+worker start
+worker status
+worker trust-import
+worker uninstall

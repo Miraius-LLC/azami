@@ -34,7 +34,7 @@
 ## 2. Compare latency and resource cost
 
 - [x] 2.1 Extend the existing Formation hot-path experiment
-  (`docs/experiments/cli/formation-hot-path-latency.md` in the research
+  (`docs/experiments/cli/task/formation-hot-path-latency.md` in the research
   record, commit `b76a0eda`). Preregister pinned baseline/candidate and
   fixture hashes, one warm-up plus at least 10 alternating A/A pairs
   and 10 A/B pairs per timed cohort. Match database placement,
@@ -66,9 +66,9 @@
 
 ## Candidate decision
 
-The [first held wait trial](../../../docs/experiments/cli/held-task-wait.md)
+The [first held wait trial](../../../docs/experiments/cli/task/held-task-wait.md)
 stopped at the idle cost gate. The
-[second trial](../../../docs/experiments/cli/held-task-wait-qualification.md)
+[second trial](../../../docs/experiments/cli/task/held-task-wait-qualification.md)
 passed the registered loopback gates and the fixed-hold candidate
 `f58d6f5d` was approved. With 1, 8, 9 and 12 Tasks, the 15-second idle
 checks used three batch RPCs and 23 PostgreSQL exchanges. The
@@ -104,7 +104,7 @@ The committed Report stays readable on the next wait.
 Candidate `f58d6f5d` passes the repeated 15-second idle count checks in
 all four target counts. The fixed-hold diagnostic and remaining tail
 and CPU qualification are recorded in the
-[follow-up](../../../docs/experiments/cli/held-task-wait.md#fixed-hold-follow-up).
+[follow-up](../../../docs/experiments/cli/task/held-task-wait.md#fixed-hold-follow-up).
 The new paused-clock regression failed before the pacing fix. After it,
 17 focused Nextest checks passed, including the pending wait replacement
 and closed-Team body refusal. The disposable PostgreSQL count fixture,

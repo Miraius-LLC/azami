@@ -1,7 +1,7 @@
 # PostgreSQL command census fixture
 
 Use the revision and conditions in the
-[experiment record](../../postgres-command-round-trips.md). The
+[experiment record](../../startup/postgres-command-round-trips.md). The
 fixture instruments a disposable checkout and a copy of the exact
 SQLx PostgreSQL crate. Keep the copies outside product development
 branches. All measured SQL goes through a loopback proxy to a fresh
