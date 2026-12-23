@@ -51,7 +51,7 @@ sample() {
 }
 case "$cohort" in
     node) sample node worker_connection::postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --ignored ;;
-    formation) sample formation worker_connection::postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --ignored ;;
+    formation) unset AZAMI_CUTOVER_SERVICE_CLI; sample formation worker_connection::postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --ignored ;;
     admin) sample admin worker_connection::private_ca::code_enrollment::cutover_latency_server_commands ;;
     startup)
         round=0

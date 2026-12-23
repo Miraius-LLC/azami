@@ -3,8 +3,9 @@ date = "2026-12-24"
 topic = "cli"
 trial_kind = "latency"
 title = "Measure previously unmeasured CLI cutover commands"
-status = "In progress"
-reason = "Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. An aged Worker restarted in a 297 ms median. Other command cohorts are pending."
+status = "On hold"
+revisit_when = "Repeat with a disposable provider login profile or isolated native trust for first-time Node registration."
+reason = "On the merged release, 31 isolated command paths had no red timings and six yellow timings. Agent launch and fresh Node registration remain unmeasured."
 +++
 
 # Measure previously unmeasured CLI cutover commands
@@ -118,3 +119,89 @@ also uses the 11-second wait outside the timed invocation.
 - [Elapsed samples](../fixtures/cli-cutover-coverage/evidence/restart-age.tsv)
 - [Manager phases](../fixtures/cli-cutover-coverage/evidence/restart-launchctl.tsv)
 - [Host load](../fixtures/cli-cutover-coverage/evidence/restart-load.tsv)
+
+
+## Merged release baseline
+
+Product source was the clean release build at
+`547fc2b167a39cfd0c9814bf98992698d36cf853`, the measurement branch
+merge of `abc10251e`. The dedicated LaunchAgent build used the
+same product source, with the test label and opt-in timing spans.
+The spans were disabled for this cohort. The PostgreSQL fixtures
+used PostgreSQL 19.0. Team and Worker traffic used HTTP on loopback.
+Server administration used a private-CA HTTPS Server with the local
+management socket. Startup measured a new PostgreSQL Ledger by HTTP
+readiness. A loopback HTTP Team timing cannot establish how the
+macOS HTTPS certificate change affects this workload.
+
+The shared runner was idle before collection and the one-minute
+load was 4.87. It ended at 1.14. The separate Formation cohort
+ran at 1.21. Each case had 21 successful invocations, for 651 in
+total. Sample zero is displayed separately. Warm statistics use
+samples 1–20. No independent A/A or A/B was measured.
+
+| Fixture case | First (ms) | Warm p50 (ms) | Warm p95 (ms) | Threshold |
+| --- | ---: | ---: | ---: | --- |
+| `config-show` | 20.559 | 7.247 | 8.229 | Below yellow |
+| `skills-show` | 5.008 | 6.283 | 6.723 | Below yellow |
+| `skills-read-all` | 4.237 | 5.536 | 6.046 | Below yellow |
+| `skills-read-member` | 4.602 | 5.201 | 5.498 | Below yellow |
+| `skills-read-coordinator` | 4.237 | 4.832 | 5.088 | Below yellow |
+| `skills-install-codex` | 27.986 | 29.622 | 30.155 | Below yellow |
+| `skills-uninstall-codex` | 5.865 | 6.089 | 6.437 | Below yellow |
+| `skills-install-claude` | 27.987 | 29.003 | 29.836 | Below yellow |
+| `skills-uninstall-claude` | 5.659 | 6.238 | 6.773 | Below yellow |
+| `hooks-install-codex` | 9.362 | 8.848 | 9.392 | Below yellow |
+| `hooks-uninstall-codex` | 7.459 | 9.025 | 9.249 | Below yellow |
+| `hooks-install-claude` | 8.105 | 8.791 | 8.914 | Below yellow |
+| `hooks-uninstall-claude` | 8.019 | 9.048 | 9.227 | Below yellow |
+| `plugin-install` | 103.731 | 97.511 | 102.995 | Yellow |
+| `plugin-uninstall` | 74.275 | 80.743 | 83.243 | Below yellow |
+| `node-add-registered` | 325.548 | 302.265 | 318.132 | Yellow |
+| `node-add-current` | 171.681 | 189.510 | 200.150 | Yellow |
+| `worker-restart` | 327.359 | 330.897 | 351.696 | Yellow |
+| `worker-stop` | 185.698 | 179.031 | 187.551 | Yellow |
+| `node-delete-stopped` | 229.714 | 235.684 | 248.498 | Yellow |
+| `server-node-list` | 17.386 | 8.489 | 8.589 | Below yellow |
+| `server-node-cancel` | 9.929 | 10.152 | 10.402 | Below yellow |
+| `server-node-delete` | 9.383 | 9.033 | 9.445 | Below yellow |
+| `server-show` | 9.150 | 6.185 | 6.436 | Below yellow |
+| `server-show-config` | 7.897 | 5.249 | 5.501 | Below yellow |
+| `server-node-add-scripted` | 61.134 | 60.851 | 61.329 | Below yellow |
+| `server-node-delete-all` | 14.382 | 14.350 | 14.574 | Below yellow |
+| `server-start-fresh-postgres` | 52.957 | 48.946 | 49.886 | Below yellow |
+| `team-list` | 12.526 | 8.406 | 9.822 | Below yellow |
+| `team-rename` | 11.346 | 9.759 | 11.107 | Below yellow |
+| `member-move-role` | 46.430 | 22.675 | 28.276 | Below yellow |
+
+Six cases cross the yellow threshold, and no case crosses red.
+Worker restart uses the aged condition only. Node add uses an
+existing enrolled credential. The two paths are initial service
+creation and a repeat add with the current service running.
+Node delete removes the fixture registration after the worker stops.
+Server Node add uses scripted PTY approval without human decision
+time. Server Node delete with `--all` uses a separate Server in
+recovery mode with the disposable Ledger from the current round
+and a new bootstrap authority. The fixture confirms pending approval
+is cleared.
+
+Agent create remains unmeasured because this environment has no
+disposable provider profile for a genuine interactive launch.
+First-time Node add remains unmeasured because an isolated private
+CA is available to the requester, while launchd starts the enrolled
+Worker with its own environment. Measuring the complete command
+requires isolated native trust that also reaches that service.
+
+The first collection passed the service flag into the Formation
+cohort. That process collected exactly one complete Node and Worker
+cohort. The duplicate service run was skipped, and the Formation
+cohort ran separately with the flag removed. Updating the runner
+while the initial collection still had it open also emitted a shell
+parse diagnostic. All four distinct PostgreSQL cohorts produced
+their full successful rows and the owned LaunchAgent was unloaded.
+The reproduction runner now clears the service selector for Formation.
+
+[Raw samples, binary digests and SHA-256](../fixtures/cli-cutover-coverage/evidence/develop)
+support the table. Keep these numbers as the isolated baseline for
+this revision. Revisit the two open cases when equivalent isolated
+fixtures are available.

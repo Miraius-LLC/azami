@@ -31,7 +31,7 @@ async fn cutover_latency_server_commands() {
         let scratch = tempfile::tempdir_in("/tmp").unwrap();
         let home = scratch.path().canonicalize().unwrap();
         let database = azami_storage::PostgresDatabase::create().await.unwrap();
-        let server = Server::start_with_database(&home.join("server"), &ca, false, Some(database.url()))
+        let mut server = Server::start_with_database(&home.join("server"), &ca, false, Some(database.url()), false)
             .await;
         let config = server.config.to_str().unwrap();
         let client = CodeEnrollmentClient::new(&server.origin, 4_000).unwrap()
@@ -101,5 +101,19 @@ async fn cutover_latency_server_commands() {
         };
         assert!(inventory.entries.iter().any(|entry| entry.id == approve.attempt.attempt_id && entry.state == "approved"));
         server.task.abort();
+        assert!((&mut server.task).await.unwrap_err().is_cancelled());
+        let mut restored = Server::start_with_database(
+            &home.join("restored"), &ca, false, Some(database.url()), true,
+        ).await;
+        let reset = sample(&home, round, "server-node-delete-all",
+            &["server", "node", "delete", "--all", "--config", restored.config.to_str().unwrap()]).await;
+        assert_eq!(reset["result"]["status"], "confirmed");
+        let settings = azami_server::Config::load(Some(&restored.config), None, None).unwrap();
+        let Response::Nodes(after_reset) =
+            enrollment_admin::request(&settings, Request::ListNodes { after: String::new() })
+                .await.unwrap() else { panic!("expected inventory after reset") };
+        assert!(!after_reset.entries.iter().any(|entry| entry.state == "approved"));
+        restored.task.abort();
+        assert!((&mut restored.task).await.unwrap_err().is_cancelled());
     }
 }

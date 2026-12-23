@@ -16,7 +16,7 @@
 ## CLI cutover coverage
 
 [Cutover command timings](cli-cutover-coverage.md) record the pinned
-release, PostgreSQL startup baseline and isolated command qualification.
+release, PostgreSQL startup and 31 isolated command timings.
 
 ## PostgreSQL exchange baseline
 
