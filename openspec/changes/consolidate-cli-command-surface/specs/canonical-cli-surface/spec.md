@@ -42,11 +42,11 @@ existing explicit target and immutable-ID requirements.
 
 #### Scenario: Accept the approved installation aliases
 
-- **WHEN** a caller uses `install` or `update` for hooks, skills, or a configured plugin
-- **THEN** parsing and execution use the corresponding `add` action with the same arguments and checks
-- **AND** `uninstall` uses the corresponding `delete` action with the same arguments and checks
-- **AND** each action has one help row, with its aliases shown beside its canonical spelling
-- **AND** help prose and generated next commands use the canonical `add` and `delete` spellings
+- **WHEN** a caller uses `add` or `update` for hooks, skills, or a configured plugin
+- **THEN** parsing and execution use the corresponding `install` action with the same arguments and checks
+- **AND** `delete` uses the corresponding `uninstall` action with the same arguments and checks
+- **AND** help shows one row per action as `install (add, update)` and `uninstall (delete)`
+- **AND** help prose and generated next commands use the canonical `install` and `uninstall` spellings
 
 #### Scenario: Accept the hidden Node update alias
 
@@ -70,7 +70,7 @@ existing explicit target and immutable-ID requirements.
 
 #### Scenario: Remove the inactive plugin registration mode
 
-- **WHEN** a caller removes an integration with `config plugin delete` or adds it again with `config plugin add`
+- **WHEN** a caller uninstalls a plugin integration or installs it again
 - **THEN** the CLI uses the active integration lifecycle
 - **AND** the parser refuses `config plugin disable` and a request to keep the registration on deletion
 
