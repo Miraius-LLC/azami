@@ -146,6 +146,9 @@ trait Manager {
     fn inspect_update(&self, paths: &Paths) -> Result<Option<Job>, Error> {
         self.inspect(paths)
     }
+    async fn running_status(&self, _paths: &Paths, _plan: &Plan) -> Option<(Job, bool)> {
+        None
+    }
     fn action(&self, args: &[String]) -> Result<(), Error>;
     fn linger(&self, _paths: &Paths) -> Result<Option<bool>, Error> {
         Ok(None)
@@ -206,6 +209,52 @@ impl Launchctl {
 }
 
 impl Manager for Launchctl {
+    async fn running_status(&self, paths: &Paths, plan: &Plan) -> Option<(Job, bool)> {
+        let mut output = tempfile::tempfile().ok()?;
+        let mut command = tokio::process::Command::new("/bin/launchctl");
+        let status = tokio::time::timeout(
+            Duration::from_secs(10),
+            command
+                .args(["print", &paths.domain()])
+                .stdin(Stdio::null())
+                .stdout(output.try_clone().ok()?)
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .status(),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !status.success() || output.metadata().ok()?.len() > MAX_RECORD {
+            return None;
+        }
+        use std::io::{Seek, SeekFrom};
+        output.seek(SeekFrom::Start(0)).ok()?;
+        let mut text = String::new();
+        output.take(MAX_RECORD).read_to_string(&mut text).ok()?;
+        let (pid, enabled) = running_launchd_job(&text, &paths.label)?;
+        azami_plugin::claude_process::process_stamp(pid, paths.uid)?;
+        let args = arguments(paths, plan).ok()?;
+        // launchd invokes /usr/bin/env, which execs the saved command.
+        let running = azami_plugin::claude_process::process_arguments(pid)?;
+        if !running.iter().map(OsString::as_os_str).eq(args
+            .get(3 + plan.environment.len()..)?
+            .iter()
+            .map(OsStr::new))
+        {
+            return None;
+        }
+        Some((
+            Job {
+                path: paths.plist.clone(),
+                arguments: args,
+                pid: Some(pid),
+                state: "running".into(),
+            },
+            enabled,
+        ))
+    }
+
     fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
         let (ok, code, text) = self.output(&["print".into(), paths.target()])?;
         if !ok {
@@ -222,13 +271,7 @@ impl Manager for Launchctl {
         if !ok {
             return Err(Error::ManagerUnavailable);
         }
-        let prefix = format!("\"{}\" => ", paths.label);
-        Ok(Some(
-            !text
-                .lines()
-                .map(str::trim)
-                .any(|line| line.strip_prefix(&prefix) == Some("true")),
-        ))
+        Ok(launchd_enabled(&text, &paths.label))
     }
     fn action(&self, args: &[String]) -> Result<(), Error> {
         if self.output(args)?.0 {
@@ -236,6 +279,39 @@ impl Manager for Launchctl {
         } else {
             Err(Error::OperationFailed)
         }
+    }
+}
+
+fn running_launchd_job(text: &str, label: &str) -> Option<(u32, bool)> {
+    let services = text
+        .split_once("\n\tservices = {\n")?
+        .1
+        .split_once("\n\t}")?
+        .0;
+    let disabled = text
+        .split_once("\n\tdisabled services = {\n")?
+        .1
+        .split_once("\n\t}")?
+        .0;
+    let pid = services.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next()?.parse::<u32>().ok()?;
+        // launchd uses a dash while a job has no exit status yet.
+        fields.next()?;
+        (pid != 0 && fields.next() == Some(label) && fields.next().is_none()).then_some(pid)
+    })?;
+    Some((pid, launchd_enabled(disabled, label)?))
+}
+
+fn launchd_enabled(text: &str, label: &str) -> Option<bool> {
+    let prefix = format!("\"{label}\" => ");
+    match text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix))
+    {
+        Some("disabled") => Some(false),
+        Some("enabled") | None => Some(true),
+        Some(_) => None,
     }
 }
 
@@ -513,6 +589,14 @@ fn validate_paths(paths: &Paths) -> Result<(), Error> {
 }
 
 fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Option<Job>), Error> {
+    owned_with_job(paths, manager, None)
+}
+
+fn owned_with_job(
+    paths: &Paths,
+    manager: &impl Manager,
+    job: Option<Job>,
+) -> Result<(Option<Manifest>, Option<Job>), Error> {
     validate_paths(paths)?;
     // Read-only status never creates files. Validate ancestors before opening.
     if paths.state.exists() {
@@ -526,7 +610,10 @@ fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Opt
         systemd::check_link_ownership(paths, manifest.is_some())?;
     }
     let saved = read_private(&paths.plist, paths.uid)?;
-    let job = manager.inspect(paths)?;
+    let job = match job {
+        Some(job) => Some(job),
+        None => manager.inspect(paths)?,
+    };
     match manifest.as_ref() {
         None if saved.is_some() || job.is_some() => return Err(Error::DefinitionConflict),
         Some(manifest) => {
@@ -1683,6 +1770,8 @@ pub(super) struct Status {
     pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider_availability: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_observed_at_unix_ms: Option<u64>,
     adapter_settings: Option<AdapterSettings>,
     server_connection: &'static str,
     server_connection_log_events: [&'static str; 2],
@@ -1768,6 +1857,7 @@ async fn describe_registration(
 ) -> Result<Status, Error> {
     validate_paths(paths)?;
     let update = read_update(paths)?;
+    let mut enabled_hint = None;
     let (manifest, job) = if let Some(update) = &update {
         let (_, job) = validate_update(paths, manager, update)?;
         let manifest = if update.starting && job.as_ref().is_some_and(|job| job.pid.is_some()) {
@@ -1777,7 +1867,19 @@ async fn describe_registration(
         };
         (Some(manifest.clone()), job)
     } else {
-        owned(paths, manager)?
+        let running = if matches!(view, RegistrationView::Status) {
+            match read_manifest(paths)? {
+                Some(manifest) => manager.running_status(paths, &manifest.plan).await,
+                None => None,
+            }
+        } else {
+            None
+        };
+        let job = running.map(|(job, enabled)| {
+            enabled_hint = Some(enabled);
+            job
+        });
+        owned_with_job(paths, manager, job)?
     };
     let linger = if paths.platform == Platform::Linux {
         manager.linger(paths)?
@@ -1785,7 +1887,10 @@ async fn describe_registration(
         None
     };
     let enabled = if manifest.is_some() && paths.plist.exists() {
-        manager.enabled(paths)?
+        match enabled_hint {
+            Some(enabled) => Some(enabled),
+            None => manager.enabled(paths)?,
+        }
     } else {
         Some(false)
     };
@@ -1823,14 +1928,32 @@ async fn describe_registration(
     let endpoint = plan
         .as_ref()
         .and_then(|plan| plan.provider_socket.as_deref());
+    let mut provider_observed_at_unix_ms = None;
     let provider_availability = match view {
-        RegistrationView::Status if adapter_enabled => {
-            Some(match (crate::worker_service_adapter(), endpoint) {
-                (Some(adapter), Some(endpoint)) if adapter.responds(endpoint).await => "available",
-                (_, Some(_)) => "unavailable",
-                (_, None) => "absent",
-            })
-        }
+        RegistrationView::Status if adapter_enabled => Some(match endpoint {
+            None => "absent",
+            Some(endpoint) if job.as_ref().and_then(|job| job.pid).is_some() => {
+                match managed
+                    .as_ref()
+                    .and_then(|status| status.adapter_observation.as_ref())
+                    .filter(|observation| observation.endpoint == endpoint)
+                {
+                    Some(observation) => {
+                        provider_observed_at_unix_ms = Some(observation.observed_at_unix_ms);
+                        if observation.available {
+                            "available"
+                        } else {
+                            "unavailable"
+                        }
+                    }
+                    None => "unknown",
+                }
+            }
+            Some(endpoint) => match crate::worker_service_adapter() {
+                Some(adapter) if adapter.responds(endpoint).await => "available",
+                _ => "unavailable",
+            },
+        }),
         RegistrationView::Status => {
             if let Some(plan) = &mut plan {
                 plan.provider_socket = None;
@@ -1840,6 +1963,7 @@ async fn describe_registration(
             }
             if let Some(managed) = &mut managed {
                 managed.adapter = None;
+                managed.adapter_observation = None;
             }
             None
         }
@@ -1850,6 +1974,32 @@ async fn describe_registration(
         }),
         RegistrationView::Action | RegistrationView::Inspect => Some("unknown"),
     };
+    let delivery_version = match view {
+        RegistrationView::Status => managed
+            .as_ref()
+            .and_then(|status| status.delivery_build.as_deref())
+            .filter(|build| identity_text(build))
+            .map(str::to_owned),
+        _ => job
+            .as_ref()
+            .and_then(|job| job.pid)
+            .zip(managed.as_ref())
+            .and_then(|(parent, managed)| delivery_build(paths, parent, managed)),
+    };
+    let selected_version = plan.as_ref().and_then(|plan| {
+        if matches!(view, RegistrationView::Status)
+            && let Some(stamp) = managed.as_ref().and_then(|status| status.selected_image)
+            && Some(stamp) == crate::managed_worker::ImageStamp::read(&plan.executable)
+        {
+            return delivery_version.clone();
+        }
+        selected_build(plan)
+    });
+    if let Some(managed) = &mut managed {
+        managed.adapter_observation = None;
+        managed.delivery_build = None;
+        managed.selected_image = None;
+    }
     Ok(Status {
         component: "worker",
         install_outcome: None,
@@ -1866,16 +2016,12 @@ async fn describe_registration(
         executable_entry: manifest
             .as_ref()
             .map(|manifest| manifest.plan.executable.clone()),
-        selected_build: plan.as_ref().and_then(selected_build),
+        selected_build: selected_version,
         running_build: job
             .as_ref()
             .and_then(|job| job.pid)
             .and_then(|pid| running_build(paths, pid)),
-        delivery_build: job
-            .as_ref()
-            .and_then(|job| job.pid)
-            .zip(managed.as_ref())
-            .and_then(|(parent, managed)| delivery_build(paths, parent, managed)),
+        delivery_build: delivery_version,
         managed,
         startup_mode: "login",
         boot_start: if paths.platform == Platform::Linux {
@@ -1894,6 +2040,7 @@ async fn describe_registration(
             .into(),
         pid: job.and_then(|job| job.pid),
         provider_availability,
+        provider_observed_at_unix_ms,
         adapter_settings,
         server_connection: "unknown",
         server_connection_log_events: ["worker_connection_lost", "worker_reconnected"],
@@ -2708,3 +2855,5 @@ mod path_tests;
 
 #[cfg(all(test, feature = "bundled-herdr"))]
 mod adapter_tests;
+#[cfg(all(test, target_os = "macos", feature = "bundled-herdr"))]
+mod status_trial;

@@ -1,4 +1,31 @@
 use super::*;
+
+#[test]
+fn launchd_status_uses_the_exact_running_label_and_enablement() {
+    let text = concat!(
+        "gui/501 = {\n",
+        "\tservices = {\n\t\t111\t0\torg.azami.worker.extra\n",
+        "\t\t321\t-\torg.azami.worker\n\t\t0\t0\torg.azami.stopped\n\t}\n",
+        "\tdisabled services = {\n\t\t\"org.azami.worker\" => disabled\n\t}\n}"
+    );
+    assert_eq!(
+        running_launchd_job(text, "org.azami.worker"),
+        Some((321, false))
+    );
+    assert_eq!(
+        running_launchd_job(text, "org.azami.worker.extra"),
+        Some((111, true))
+    );
+    assert_eq!(running_launchd_job(text, "org.azami.stopped"), None);
+    assert_eq!(running_launchd_job(text, "org.azami.unknown"), None);
+    assert_eq!(
+        running_launchd_job(
+            text.split("disabled services").next().unwrap(),
+            "org.azami.worker"
+        ),
+        None
+    );
+}
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]

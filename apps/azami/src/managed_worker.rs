@@ -139,6 +139,7 @@ struct Hello {
     version: u32,
     token: String,
     fingerprint: String,
+    build: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,6 +176,9 @@ enum ToChild {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum FromChild {
+    AdapterObservation {
+        observation: Option<azami_plugin::worker::AdapterObservation>,
+    },
     Admission {
         progress: AdmissionProgress,
     },
@@ -248,7 +252,34 @@ pub(crate) struct Status {
     pub admission: Option<Admission>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter: Option<AdapterReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adapter_observation: Option<azami_plugin::worker::AdapterObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_build: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_image: Option<ImageStamp>,
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct ImageStamp(u64, u64, u64, i64, i64, i64, i64);
+
+impl ImageStamp {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let file = std::fs::metadata(path).ok()?;
+        Some(Self(
+            file.dev(),
+            file.ino(),
+            file.len(),
+            file.mtime(),
+            file.mtime_nsec(),
+            file.ctime(),
+            file.ctime_nsec(),
+        ))
+    }
+}
+
+type AdapterObservation = Arc<Mutex<Option<azami_plugin::worker::AdapterObservation>>>;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -388,6 +419,9 @@ impl AdmissionStatus {
 struct HostStatus {
     delivery: Option<(u32, String)>,
     adapter: Option<AdapterReport>,
+    adapter_observation: AdapterObservation,
+    delivery_build: Option<String>,
+    selected_image: Option<ImageStamp>,
     admission: AdmissionStatus,
     recovery_pending: bool,
     stopping: Option<Admission>,
@@ -398,6 +432,9 @@ impl HostStatus {
         Self {
             delivery: None,
             adapter: None,
+            adapter_observation: Arc::default(),
+            delivery_build: None,
+            selected_image: None,
             admission: AdmissionStatus::new(),
             recovery_pending: false,
             stopping: None,
@@ -411,6 +448,9 @@ impl HostStatus {
             .map(|pid| (pid, child.fingerprint.clone()));
         self.admission = child.admission.clone();
         self.adapter = child.adapter.clone();
+        self.adapter_observation = child.adapter_observation.clone();
+        self.delivery_build = Some(child.build.clone());
+        self.selected_image = child.selected_image;
     }
 
     fn snapshot(&self, intake_fault: &AtomicBool) -> Status {
@@ -429,6 +469,16 @@ impl HostStatus {
             receipt_intake_fault: intake_fault.load(Ordering::Acquire),
             admission: Some(admission),
             adapter: self.adapter.clone().filter(|_| delivery_ready),
+            adapter_observation: delivery_ready
+                .then(|| {
+                    self.adapter_observation
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone()
+                })
+                .flatten(),
+            delivery_build: self.delivery.as_ref().and(self.delivery_build.clone()),
+            selected_image: self.delivery.as_ref().and(self.selected_image),
         }
     }
 }
@@ -770,6 +820,9 @@ struct DeliveryChild {
     link: Link<FromChild>,
     identity: Option<ReceiptChild>,
     adapter: Option<AdapterReport>,
+    adapter_observation: AdapterObservation,
+    build: String,
+    selected_image: Option<ImageStamp>,
     opened: bool,
     admission: AdmissionStatus,
     instance: String,
@@ -781,11 +834,13 @@ struct PinnedImage {
     protocol_version: u32,
     directory: tempfile::TempDir,
     executable: PathBuf,
+    selected_image: Option<ImageStamp>,
 }
 
 async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error> {
     let directory = tempfile::tempdir_in(&plan.state)?;
     let executable = directory.path().join("azami");
+    let selected_image = ImageStamp::read(&plan.executable);
     // The supervisor orders pinning and process creation. Provider commands
     // run in the delivery child, which cannot inherit this writer.
     std::fs::copy(&plan.executable, &executable)?;
@@ -793,6 +848,8 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     if fingerprint(&executable)? != selected {
         return Err(Error::TargetChanged);
     }
+    let selected_image =
+        selected_image.filter(|stamp| Some(*stamp) == ImageStamp::read(&plan.executable));
     let mut supported = None;
     for offered in [
         SESSION_START_CHILD_VERSION,
@@ -812,6 +869,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
         protocol_version,
         directory,
         executable,
+        selected_image,
     })
 }
 
@@ -854,8 +912,15 @@ fn host_child_link(
     stream: UnixStream,
     observed: AdmissionStatus,
     incoming_reconnects: Arc<Mutex<ReconnectReplies>>,
+    adapter_observation: AdapterObservation,
 ) -> Link<FromChild> {
     Link::new_filtered(stream, move |message| match message {
+        FromChild::AdapterObservation { observation } => {
+            *adapter_observation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = observation;
+            None
+        }
         FromChild::Admission { progress } => {
             observed.observe(progress);
             None
@@ -912,11 +977,11 @@ async fn spawn_child(
         {
             return Err(Error::Protocol);
         }
-        Ok(stream)
+        Ok((stream, hello.build))
     })
     .await;
-    let stream = match greeting {
-        Ok(Ok(stream)) => stream,
+    let (stream, build) = match greeting {
+        Ok(Ok(greeting)) => greeting,
         result => {
             // No Open was sent. This child could not have submitted input.
             let _ = process.kill().await;
@@ -930,14 +995,23 @@ async fn spawn_child(
     let observed = admission.clone();
     let reconnects = Arc::<Mutex<ReconnectReplies>>::default();
     let incoming_reconnects = Arc::clone(&reconnects);
+    let adapter_observation = Arc::default();
     Ok(DeliveryChild {
         reconnects,
         process,
         protocol_version: image.protocol_version,
         _image: image.directory,
-        link: host_child_link(stream, observed, incoming_reconnects),
+        link: host_child_link(
+            stream,
+            observed,
+            incoming_reconnects,
+            Arc::clone(&adapter_observation),
+        ),
         identity: None,
         adapter: None,
+        adapter_observation,
+        build,
+        selected_image: image.selected_image,
         opened: false,
         admission,
         instance: token,
@@ -1957,14 +2031,19 @@ async fn serve_host(
     Ok(())
 }
 
+pub(crate) struct AdapterSource {
+    pub endpoint: Option<PathBuf>,
+    pub observations: Option<watch::Receiver<Option<azami_plugin::worker::AdapterObservation>>>,
+}
+
 pub(crate) async fn run_child(
     token: String,
     receipt_data_directory: PathBuf,
     client: &Client,
     timing: WorkerTiming,
-    (provider, endpoint, start_owned): (
+    (provider, adapter, start_owned): (
         Arc<azami_worker::claude::ClaudeHost>,
-        Option<PathBuf>,
+        AdapterSource,
         impl FnOnce(
             &Path,
             &std::fs::File,
@@ -1995,6 +2074,7 @@ pub(crate) async fn run_child(
             version,
             token,
             fingerprint: image.clone(),
+            build: format!("azami {}", azami_cli::build_identity::DISPLAY_VERSION),
         },
     )
     .await?;
@@ -2068,7 +2148,7 @@ pub(crate) async fn run_child(
             (
                 version,
                 std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
-                AdapterReport { endpoint },
+                adapter,
             ),
             (provider, &active),
         )
@@ -2086,12 +2166,17 @@ async fn child_bridge(
     retirements: mpsc::Sender<Retirement>,
     origin: String,
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
-    (version, replacing, adapter): (u32, bool, AdapterReport),
+    (version, replacing, source): (u32, bool, AdapterSource),
     (provider, active): (
         Arc<azami_worker::claude::ClaudeHost>,
         &watch::Sender<Option<azami_client::ConnectedWorker>>,
     ),
 ) -> Result<(), Error> {
+    let AdapterSource {
+        endpoint,
+        mut observations,
+    } = source;
+    let adapter = AdapterReport { endpoint };
     let hints = azami_worker::continuation::SessionStartHints::default();
     let mut uses = tokio::task::JoinSet::new();
     let mut worker: Option<azami_client::ConnectedWorker> = None;
@@ -2106,6 +2191,16 @@ async fn child_bridge(
     loop {
         tokio::select! {
             biased;
+            update = async {
+                let Some(observations) = &mut observations else {
+                    return std::future::pending().await;
+                };
+                observations.changed().await.ok()?;
+                Some(observations.borrow_and_update().clone())
+            } => match update {
+                Some(observation) => link.send(&FromChild::AdapterObservation { observation }).await?,
+                None => observations = None,
+            },
             report = async {
                 let Some(progress) = &mut progress else {
                     return std::future::pending().await;

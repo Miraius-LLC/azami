@@ -240,6 +240,18 @@ pub trait WorkerServiceAdapter: Send + Sync {
     ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
 }
 
+/// Last observation of a local adapter endpoint by the Worker.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct AdapterObservation {
+    /// Endpoint that supplied the observation.
+    pub endpoint: std::path::PathBuf,
+    /// Whether an observation was available.
+    pub available: bool,
+    /// Time of the completed observation or detected disconnection.
+    pub observed_at_unix_ms: u64,
+}
+
 /// A direct Message for the verified owner of a live conversation.
 pub struct OwnedMessageSubmission<'a> {
     pub target: &'a TargetId,

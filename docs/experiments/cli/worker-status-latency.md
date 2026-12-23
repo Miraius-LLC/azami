@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "diagnosis"
 title = "Attribute live Worker status latency"
 status = "Adopted"
-reason = "Skip a disabled terminal adapter and use one availability read for an enabled adapter. On the live Mac with the adapter disabled, final warm status p95 was 161 ms, down from 954 and 752 ms in the paired controls."
+reason = "Reuse live Worker observations and build identity with one launchd query. On an isolated managed Mac Worker with an enabled adapter, warm status p95 fell from 130–131 ms to 22 ms."
 +++
 
 # Attribute live Worker status latency
@@ -559,3 +559,80 @@ p95 described above. To reproduce the run, build A and B with
 `cargo build --locked --release -p azami` on the same Mac, use the
 same loaded registration with the adapter disabled, and time process
 launch through exit in the [paired reproduction](fixtures/worker-status-latency/implementation/reproduce.md).
+
+## Reuse observations and build identity from the managed Worker
+
+Compare two release builds on the same disposable LaunchAgent with a
+ready Worker and an enabled fixture adapter. Run the real
+`worker status --json` entry from a fresh process with A1/A2/B and
+B/A2/A1 alternating, one first observation and 20 warm rounds. Compare
+the stable JSON, live PID, and availability. B adds the timestamp and
+uses the existing local response for both observation and build. Verify
+that the one-query launchd route matches the fixture's current PID.
+Measure the whole invocation and record the individual local calls.
+The targets are a median below 50 ms and p95 below 100 ms on that fixture.
+
+### Worker-backed status results
+
+The macOS trial used the same release command and order as the
+[previous comparison](#status-only-implementation-comparison), with a
+disposable LaunchAgent label, loopback Server and SQLite Ledger. Both
+arms inspected the same ready candidate Worker and enabled fixture
+adapter. The fixture served valid empty snapshots. No windows, model
+invocations, or operations against the daily deployment were needed.
+All 63 CLI invocations exited 0. The same Worker and stable JSON
+matched throughout. The candidate added the observation timestamp.
+
+| Release arm | First (ms) | Warm n | p50 (ms) | p95 (ms) | Warm min–max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 | 146.506 | 20 | 125.167 | 130.027 | 111.210–130.453 |
+| A2 | 126.657 | 20 | 121.905 | 130.520 | 117.422–134.670 |
+| B | 22.431 | 20 | 20.402 | 21.790 | 19.503–24.073 |
+
+The median paired difference was −102.586 ms. The median and p95
+absolute A/A differences were 4.871 and 16.918 ms. This measures
+the ready and enabled path in the isolated fixture. Earlier
+measurements on the daily Worker had larger load variation.
+
+| Local operation | p50 (ms) | p95 (ms) | Calls A → B |
+| --- | ---: | ---: | ---: |
+| launchd job read | 28.333 | 30.725 | 1 → 0 |
+| launchd enablement read | 29.235 | 30.797 | 1 → 0 |
+| Combined launchd status | 4.576 | 5.604 | 0 → 1 |
+| Managed Worker status | 0.182 | 0.207 | 1 → 1 |
+| Selected executable version | 28.998 | 30.539 | 1 → 0 |
+| Running child version | 30.643 | 30.882 | 1 → 0 |
+| Codex capability | 11.944 | 12.797 | 1 → 1 |
+| Adapter availability snapshot | 0.152 | 0.215 | 1 → 0 |
+| Server connections, RPCs, database round trips | — | — | 0 / 0 / 0 |
+
+The local operations were timed separately in the same fixture after
+the paired command run. The snapshot median describes the local
+empty fixture, while the earlier 108.134 ms control used a loaded
+Herdr session.
+
+**Decision.** Adopt Worker-backed status. The plugin reports its
+latest observation and timestamp on successful snapshots, failed
+subscriptions, and disconnections. A running Worker with no matching
+observation shows unknown. A stopped Worker can use the short adapter
+read. Status reads launchd's domain once on the verified running path
+and checks that its PID executes the saved command. The existing
+detailed inspection remains the fallback when the running path
+cannot be verified. The reply uses the child's reported version for
+the selected build only while the installed file identity matches.
+A replaced or stopped selection can still require a selected-image
+version read. Status JSON includes the observation result and time.
+The internal file stamp stays in the local Worker reply.
+
+The first isolated trial stopped before sampling because its SQLite
+URL was missing the URL separator. The next attempt exposed that
+launchd uses a dash for a running job without an exit status. After
+correcting the aggregate parser, the fixture verified that the
+single launchd query and the selected-image reuse paths were active.
+A later argument grouping satisfied Clippy without changing the
+calls or behavior measured by the two release binaries.
+
+The [paired reproduction and raw samples](fixtures/worker-status-latency/worker-observation)
+include the digest of each release binary. The local child greeting
+includes build identity, so deploy the managed host and child from
+the same build.

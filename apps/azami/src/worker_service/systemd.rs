@@ -5,6 +5,12 @@ use std::sync::OnceLock;
 
 pub(super) struct NativeManager(pub(super) Platform);
 impl Manager for NativeManager {
+    async fn running_status(&self, paths: &Paths, plan: &Plan) -> Option<(Job, bool)> {
+        match self.0 {
+            Platform::Mac => Launchctl.running_status(paths, plan).await,
+            Platform::Linux => None,
+        }
+    }
     fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
         match self.0 {
             Platform::Mac => Launchctl.inspect(paths),

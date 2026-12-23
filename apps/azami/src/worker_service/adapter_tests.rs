@@ -129,7 +129,7 @@ fn approve(paths: &Paths, plan: &Plan, setting: &str) {
     .unwrap();
 }
 
-fn endpoint_fixture(path: &Path) -> tokio::task::JoinHandle<()> {
+pub(super) fn endpoint_fixture(path: &Path) -> tokio::task::JoinHandle<()> {
     let socket = UnixListener::bind(path).unwrap();
     tokio::spawn(async move {
         loop {
@@ -162,6 +162,15 @@ fn endpoint_fixture(path: &Path) -> tokio::task::JoinHandle<()> {
 }
 
 async fn reply_status(socket: &UnixListener, endpoint: Option<&Path>) {
+    reply_observation(socket, endpoint, true, None).await;
+}
+
+async fn reply_observation(
+    socket: &UnixListener,
+    endpoint: Option<&Path>,
+    available: bool,
+    image: Option<crate::managed_worker::ImageStamp>,
+) {
     let (mut peer, _) = tokio::time::timeout(Duration::from_secs(10), socket.accept())
         .await
         .expect("service did not query the managed Worker")
@@ -178,13 +187,63 @@ async fn reply_status(socket: &UnixListener, endpoint: Option<&Path>) {
         "delivery_ready": true,
         "recovery_pending": false,
         "receipt_intake_fault": false,
-        "adapter": {"endpoint": endpoint}
+        "adapter": {"endpoint": endpoint},
+        "adapter_observation": endpoint.map(|endpoint| json!({
+            "endpoint": endpoint,
+            "available": available,
+            "observed_at_unix_ms": 17
+        })),
+        "delivery_build": "azami fixture",
+        "selected_image": image,
     }))
     .unwrap();
     peer.write_u32(reply.len().try_into().unwrap())
         .await
         .unwrap();
     peer.write_all(&reply).await.unwrap();
+}
+
+#[tokio::test]
+async fn running_status_reuses_observation_and_build_for_the_verified_image() {
+    let (_home, paths, plan) = fixture(Platform::Mac);
+    let endpoint = plan.provider_socket.as_deref().unwrap();
+    let manager = FakeManager {
+        paths: &paths,
+        job: RefCell::new(None),
+        actions: RefCell::new(Vec::new()),
+        fail_bootstrap: Cell::new(false),
+        needs_reload: Cell::new(false),
+    };
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    start(&paths, &manager).await.unwrap();
+    approve(&paths, &plan, "enabled = true");
+    let provider = std::os::unix::net::UnixListener::bind(endpoint).unwrap();
+    provider.set_nonblocking(true).unwrap();
+    let receipt = saved_receipt_socket(&plan).unwrap();
+    directory(receipt.parent().unwrap(), paths.uid, true).unwrap();
+    let control = UnixListener::bind(crate::managed_worker::installer_socket(&receipt)).unwrap();
+    let stamp = crate::managed_worker::ImageStamp::read(&plan.executable).unwrap();
+    for (observed, available, expected, timestamp) in [
+        (Some(endpoint), true, "available", Some(17)),
+        (Some(endpoint), false, "unavailable", Some(17)),
+        (Some(Path::new("/other")), true, "unknown", None),
+        (None, true, "unknown", None),
+    ] {
+        let (status, ()) = tokio::join!(
+            status(&paths, &manager),
+            reply_observation(&control, observed, available, Some(stamp))
+        );
+        let status = status.unwrap();
+        assert_eq!(status.provider_availability, Some(expected));
+        assert_eq!(status.provider_observed_at_unix_ms, timestamp);
+        assert_eq!(status.delivery_build.as_deref(), Some("azami fixture"));
+        assert_eq!(status.selected_build, status.delivery_build);
+        assert_eq!(
+            provider.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }
 
 #[tokio::test]

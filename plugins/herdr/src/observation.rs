@@ -113,6 +113,8 @@ pub(crate) async fn observe_terminal(
         refresh,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         (None, None, None),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        None,
     )
     .await
     .map(Updates::into_subscription)
@@ -132,10 +134,30 @@ pub(crate) async fn observe_qualified(
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     sources: ObservationSources,
+    observation: ObservationSender,
 ) -> Result<ObservationSubscription, HostUnavailable> {
-    subscribe(socket, refresh, sources)
-        .await
-        .map(Updates::into_subscription)
+    let updates = subscribe(socket.clone(), refresh, sources, Some(observation.clone())).await;
+    publish_observation(&observation, &socket, updates.is_ok());
+    updates.map(Updates::into_subscription)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type ObservationSender =
+    tokio::sync::watch::Sender<Option<azami_plugin::worker::AdapterObservation>>;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn publish_observation(status: &ObservationSender, endpoint: &Path, available: bool) {
+    let observed_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|time| time.as_millis().try_into().ok());
+    status.send_replace(observed_at_unix_ms.map(|observed_at_unix_ms| {
+        azami_plugin::worker::AdapterObservation {
+            endpoint: endpoint.to_owned(),
+            available,
+            observed_at_unix_ms,
+        }
+    }));
 }
 
 async fn subscribe(
@@ -143,6 +165,7 @@ async fn subscribe(
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     (mut qualifier, mut owned, codex_thread): ObservationSources,
+    #[cfg(any(target_os = "linux", target_os = "macos"))] observation: Option<ObservationSender>,
 ) -> Result<Updates, HostUnavailable> {
     let deadline = Instant::now() + OBSERVATION_SNAPSHOT_BUDGET;
     let (stream, mut current) = tokio::time::timeout_at(deadline, async {
@@ -185,6 +208,8 @@ async fn subscribe(
     Ok(Updates {
         socket,
         refresh,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        observation,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         qualifier,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -575,6 +600,8 @@ struct Updates {
     socket: Arc<PathBuf>,
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    observation: Option<ObservationSender>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     qualifier: Option<Box<dyn PaneQualifier>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     codex_thread: Option<CodexThreadProbe>,
@@ -599,6 +626,13 @@ struct Updates {
 }
 
 impl Updates {
+    fn record_observation(&self, _available: bool) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(status) = &self.observation {
+            publish_observation(status, &self.socket, _available);
+        }
+    }
+
     fn into_subscription(self) -> ObservationSubscription {
         ObservationSubscription {
             initial: ObservationSnapshot {
@@ -624,6 +658,7 @@ impl Updates {
             Ok(refreshed) => refreshed,
             Err(lost) => {
                 self.ended = Some(lost);
+                self.record_observation(false);
                 return Err(lost);
             }
         };
@@ -677,6 +712,7 @@ impl Updates {
         self.current = refreshed;
         self.needs_refresh = false;
         self.reconcile_at = Instant::now() + QUIET_RECONCILIATION_INTERVAL;
+        self.record_observation(true);
         Ok(())
     }
 
@@ -800,6 +836,7 @@ impl ObservationUpdates for Updates {
                     };
                     if let Err(lost) = result {
                         self.ended = Some(lost);
+                        self.record_observation(false);
                         return Err(lost);
                     }
                 }
@@ -2403,6 +2440,50 @@ mod tests {
     ) -> (ObservationSubscription, Wire) {
         let (observed, subscription) = tokio::join!(observe(path), subscribe(listener, label));
         (observed.unwrap(), subscription)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn health_tracks_empty_snapshots_and_disconnect_without_pane_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = Arc::new(directory.path().join("herdr.sock"));
+        let listener = UnixListener::bind(path.as_ref()).unwrap();
+        let refresh = Arc::<tokio::sync::Notify>::default();
+        let (status, mut changes) = tokio::sync::watch::channel(None);
+        let open = async {
+            let stream = accept_subscription(&listener).await;
+            let (mut wire, request) = accept_snapshot(&listener).await;
+            reply_snapshot(&mut wire, &request, Vec::new()).await;
+            stream
+        };
+        let (subscription, stream) = tokio::join!(
+            observe_qualified(path.clone(), refresh.clone(), (None, None, None), status),
+            open
+        );
+        let mut subscription = subscription.unwrap();
+        assert!(subscription.initial.panes.is_empty());
+        let first = changes.borrow_and_update().clone().unwrap();
+        assert_eq!(&first.endpoint, path.as_ref());
+        assert!(first.available);
+        refresh.notify_one();
+        timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                change = subscription.updates.next() => panic!("unexpected pane change: {change:?}"),
+                () = async {
+                    let (mut wire, request) = accept_snapshot(&listener).await;
+                    reply_snapshot(&mut wire, &request, Vec::new()).await;
+                    changes.changed().await.unwrap();
+                } => {}
+            }
+        }).await.unwrap();
+        let refreshed = changes.borrow_and_update().clone().unwrap();
+        assert!(refreshed.available);
+        assert!(refreshed.observed_at_unix_ms >= first.observed_at_unix_ms);
+        drop(stream);
+        assert!(subscription.updates.next().await.is_err());
+        let lost = changes.borrow().clone().unwrap();
+        assert!(!lost.available);
+        assert!(lost.observed_at_unix_ms >= refreshed.observed_at_unix_ms);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

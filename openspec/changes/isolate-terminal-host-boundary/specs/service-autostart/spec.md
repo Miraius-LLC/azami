@@ -88,6 +88,17 @@ explicitly enabled in the managed Worker's local configuration. An
 availability check SHALL establish whether the endpoint responds without
 subscribing or verifying windows or conversations.
 
+#### Scenario: Managed Worker is running
+
+- **WHEN** Worker status has a saved enabled endpoint and a running managed Worker
+- **THEN** it reports the latest observation result and time for that endpoint from the existing local Worker reply
+- **AND** it reports unknown when the Worker has no matching observation without contacting the adapter directly
+
+#### Scenario: Selected executable changes while the Worker is running
+
+- **WHEN** the running Worker reports the build of its delivery child
+- **THEN** status uses that build for the running child and reuses it for the selected executable only while the selected file identity matches
+
 #### Scenario: Bundled adapter without approval or with disabled approval
 
 - **WHEN** Worker status is read before an adapter is enabled, or after it is disabled while the saved service still points to its former endpoint

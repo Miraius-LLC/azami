@@ -538,14 +538,18 @@ impl Fixture {
         self.receipts.attach(identity.clone()).unwrap();
         let reconnects = Arc::default();
         let admission = AdmissionStatus::new();
+        let adapter_observation = Arc::default();
         (
             DeliveryChild {
                 adapter: None,
+                adapter_observation: Arc::clone(&adapter_observation),
+                build: "azami fixture".into(),
+                selected_image: None,
                 reconnects: Arc::clone(&reconnects),
                 process,
                 protocol_version: CHILD_VERSION,
                 _image: tempfile::tempdir_in(&self.plan.state).unwrap(),
-                link: host_child_link(local, admission.clone(), reconnects),
+                link: host_child_link(local, admission.clone(), reconnects, adapter_observation),
                 instance: identity.instance.clone(),
                 identity: Some(identity),
                 opened: true,
