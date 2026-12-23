@@ -554,6 +554,7 @@ mod local {
                         let mut stream =
                             connect(Path::new(&endpoint), Hello::Tool { key: &key }).await?;
                         acknowledged(&mut stream).await?;
+                        stream.write_u8(1).await?;
                         Ok(stream)
                     })
                     .await?
@@ -766,7 +767,10 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<WorkerEpoch> {
             tasks: task_delivery,
             messages: message_delivery,
             #[cfg(unix)]
-            reattach: support(&mut stream).await?,
+            reattach: stream
+                .read_u8()
+                .await
+                .is_ok_and(|version| version == crate::owned_worker::REATTACH_VERSION),
         })
     })
     .await
@@ -912,38 +916,32 @@ impl Launch {
         id: &[u8; 16],
         provider_pid: u32,
         task_delivery_supported: bool,
-        previous_epoch: &mut String,
     ) -> std::io::Result<Stream> {
         use std::time::Duration;
         use tokio::{io::AsyncWriteExt as _, time::timeout};
 
-        let next = retry_reconnect(|| async {
+        retry_reconnect(|| async {
             let capabilities = supported_epoch(&self.endpoint)
                 .await
-                .filter(|epoch| epoch.reattach && epoch.generation != *previous_epoch)
+                .filter(|epoch| epoch.reattach && epoch.generation != self.epoch)
                 .ok_or(std::io::ErrorKind::NotConnected)?;
-            let mut stream = timeout(
-                Duration::from_secs(2),
-                self.register_checked(
-                    id,
-                    provider_pid,
-                    task_delivery_supported,
-                    Some(&capabilities),
-                ),
-            )
-            .await??;
-            stream.write_u8(1).await?;
-            acknowledged(&mut stream).await?;
-            Ok((stream, capabilities.generation))
+            timeout(Duration::from_secs(2), async {
+                let mut stream = self
+                    .register_checked(
+                        id,
+                        provider_pid,
+                        task_delivery_supported,
+                        Some(&capabilities),
+                    )
+                    .await?;
+                stream.write_u8(1).await?;
+                acknowledged(&mut stream).await?;
+                stream.write_u8(1).await?;
+                Ok(stream)
+            })
+            .await?
         })
-        .await?;
-        *previous_epoch = next.1;
-        Ok(next.0)
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn epoch(&self) -> &str {
-        &self.epoch
+        .await
     }
 
     pub(crate) fn message_delivery_supported(&self) -> bool {
@@ -1094,7 +1092,13 @@ mod tests {
         let endpoint = root.path().join("owned.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
         let worker = tokio::spawn(async move {
-            for flags in [None, Some(&[][..]), Some(&[1][..]), Some(&[1, 0, 1][..])] {
+            for flags in [
+                None,
+                Some(&[][..]),
+                Some(&[1][..]),
+                Some(&[1, 0, 1][..]),
+                Some(&[1, 0, 2][..]),
+            ] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let len = stream.read_u16().await.unwrap();
                 let mut hello = vec![0; usize::from(len)];
@@ -1113,7 +1117,7 @@ mod tests {
             }
         });
         assert!(supported_epoch(&endpoint).await.is_none());
-        for (tasks, reattach) in [(false, false), (true, false), (true, true)] {
+        for (tasks, reattach) in [(false, false), (true, false), (true, false), (true, true)] {
             let epoch = supported_epoch(&endpoint).await.unwrap();
             assert_eq!(epoch.generation, "negotiated-epoch");
             assert_eq!(epoch.tasks, tasks);

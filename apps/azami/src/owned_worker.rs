@@ -31,6 +31,7 @@ use tokio::{
 
 const FRAME_LIMIT: u16 = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+pub(super) const REATTACH_VERSION: u8 = 2;
 // A submitted attempt can still return correlated turn evidence after its permit expires.
 const OWNED_SUBMISSION_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -709,7 +710,11 @@ async fn attach(
                 // The first flag is unchanged for older owners.
                 if cfg!(unix) {
                     stream
-                        .write_all(&[u8::from(task_delivery), u8::from(messages), 1])
+                        .write_all(&[
+                            u8::from(task_delivery),
+                            u8::from(messages),
+                            REATTACH_VERSION,
+                        ])
                         .await?;
                 } else if task_delivery || messages {
                     stream.write_u8(u8::from(task_delivery)).await?;

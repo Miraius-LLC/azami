@@ -16,7 +16,7 @@ use azami_plugin::{
 };
 use rustix::process::{Pid, getsid};
 use tokio::{
-    io::AsyncWriteExt as _,
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::UnixStream,
     sync::watch,
     time::{sleep, timeout},
@@ -37,8 +37,8 @@ pub(super) struct Launches {
     foreground: Foreground,
     windows: Arc<dyn WorkerHost>,
     panes: watch::Sender<PaneLaunches>,
-    // One registration per live launcher. A disconnected owner cannot return
-    // with the same process, even if it still knows the old launch ID.
+    // A successful registration uses the PID for the rest of this generation.
+    // An incomplete handshake reserves the PID only until that attempt ends.
     used: Mutex<HashMap<u32, NonZeroU64>>,
     callers: Mutex<HashMap<TargetId, (OwnedLaunch, OwnedLaunchVerifier)>>,
     previous: Mutex<VecDeque<WindowOwner>>,
@@ -68,10 +68,14 @@ struct RestartRecord {
 
 impl RestartRecord {
     fn pending(&self) -> bool {
-        sysinfo::System::boot_time().is_ok_and(|boot| self.boot == boot)
-            && azami_client::suspend_aware_now()
-                .and_then(|now| now.as_secs().checked_sub(self.issued))
-                .is_some_and(|age| age < 60)
+        sysinfo::System::boot_time().is_ok_and(|boot| {
+            azami_client::suspend_aware_now()
+                .is_some_and(|now| self.pending_at(boot, now.as_secs()))
+        })
+    }
+
+    fn pending_at(&self, boot: u64, now: u64) -> bool {
+        self.boot == boot && now.checked_sub(self.issued).is_some_and(|age| age < 60)
     }
 }
 
@@ -180,11 +184,8 @@ impl Launches {
         window: Option<String>,
     ) -> Result<Registration<'_>, HostUnavailable> {
         let Peers { owner, uid, .. } = peers;
-        let mut used = self.used.lock().expect("owned launch registration");
-        used.retain(|&pid, generation| {
-            process_stamp(pid, uid).is_some_and(|(current, _)| current == *generation)
-        });
-        if used.contains_key(&owner.pid) || self.panes.borrow().contains_key(&pane.0) {
+        let _used = self.used.lock().expect("owned launch registration");
+        if self.panes.borrow().contains_key(&pane.0) {
             return Err(HostUnavailable);
         }
         if let Some(window) = window {
@@ -209,13 +210,50 @@ impl Launches {
         if !inserted {
             return Err(HostUnavailable);
         }
-        used.insert(owner.pid, owner.birth);
         Ok(Registration {
             launches: self,
             pane: pane.clone(),
             launch,
             live: watch::channel(true).0,
         })
+    }
+
+    fn reserve_pid(&self, owner: Process, uid: u32) -> Result<PidReservation<'_>, HostUnavailable> {
+        let mut used = self.used.lock().expect("owned launch registration");
+        used.retain(|&pid, &mut birth| !process_ended(pid, birth, uid));
+        let std::collections::hash_map::Entry::Vacant(entry) = used.entry(owner.pid) else {
+            return Err(HostUnavailable);
+        };
+        entry.insert(owner.birth);
+        Ok(PidReservation {
+            launches: self,
+            owner,
+            published: false,
+        })
+    }
+
+    async fn complete_registration<'a>(
+        &'a self,
+        pane: &TargetId,
+        launch: OwnedLaunch,
+        (peers, window): (Peers, Option<String>),
+        (owner, tool): (&mut UnixStream, &mut UnixStream),
+        mut restart: Option<RestartReservation<'a>>,
+    ) -> Result<Registration<'a>, HostUnavailable> {
+        let mut pid = self.reserve_pid(peers.owner, peers.uid)?;
+        acknowledge_registration(owner, tool, restart.is_some()).await?;
+        if restart
+            .as_ref()
+            .is_some_and(|reserved| !reserved.record.as_ref().is_some_and(RestartRecord::pending))
+        {
+            return Err(HostUnavailable);
+        }
+        let registration = self.publish(pane, launch, peers, window)?;
+        pid.published = true;
+        if let Some(reserved) = &mut restart {
+            reserved.record = None;
+        }
+        Ok(registration)
     }
 
     fn remember_owner(&self, current: WindowOwner, uid: u32) -> Option<[u8; 16]> {
@@ -237,6 +275,79 @@ impl Launches {
         previous.push_back(current);
         ended
     }
+}
+
+struct PidReservation<'a> {
+    launches: &'a Launches,
+    owner: Process,
+    published: bool,
+}
+
+impl Drop for PidReservation<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let mut used = self
+                .launches
+                .used
+                .lock()
+                .expect("owned launch registration");
+            if used.get(&self.owner.pid) == Some(&self.owner.birth) {
+                used.remove(&self.owner.pid);
+            }
+        }
+    }
+}
+
+struct RestartReservation<'a> {
+    records: &'a Mutex<Vec<RestartRecord>>,
+    record: Option<RestartRecord>,
+}
+
+impl<'a> RestartReservation<'a> {
+    fn take(
+        records: &'a Mutex<Vec<RestartRecord>>,
+        entries: &mut Vec<RestartRecord>,
+        matches: impl FnMut(&RestartRecord) -> bool,
+    ) -> Option<Self> {
+        let index = entries.iter().position(matches)?;
+        Some(Self {
+            records,
+            record: Some(entries.swap_remove(index)),
+        })
+    }
+}
+
+impl Drop for RestartReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(record) = self.record.take() {
+            self.records
+                .lock()
+                .expect("owned restart records")
+                .push(record);
+        }
+    }
+}
+
+async fn acknowledge_registration(
+    owner: &mut UnixStream,
+    tool: &mut UnixStream,
+    resumed: bool,
+) -> Result<(), HostUnavailable> {
+    timeout(CHECK_BUDGET, async {
+        tokio::try_join!(owner.write_all(&[1]), tool.write_all(&[1]))?;
+        if resumed {
+            // An offer or a tool call cannot reach the attachment until both
+            // peers have read the provisional ACK and confirmed it.
+            let (owner, tool) = tokio::try_join!(owner.read_u8(), tool.read_u8())?;
+            if owner != 1 || tool != 1 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|_| HostUnavailable)?
+    .map_err(|_| HostUnavailable)
 }
 
 struct Registration<'a> {
@@ -286,13 +397,7 @@ impl Process {
     }
 
     fn ended(self, uid: u32) -> bool {
-        if let Some((birth, _)) = process_stamp(self.pid, uid) {
-            return birth != self.birth;
-        }
-        i32::try_from(self.pid).is_ok_and(|pid| {
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
-                == Err(nix::errno::Errno::ESRCH)
-        })
+        process_ended(self.pid, self.birth, uid)
     }
 
     fn session(self) -> Option<Pid> {
@@ -319,6 +424,16 @@ impl Process {
         }
         false
     }
+}
+
+fn process_ended(pid: u32, expected: NonZeroU64, uid: u32) -> bool {
+    if let Some((birth, _)) = process_stamp(pid, uid) {
+        return birth != expected;
+    }
+    i32::try_from(pid).is_ok_and(|pid| {
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
+            == Err(nix::errno::Errno::ESRCH)
+    })
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -557,16 +672,16 @@ impl Launches {
                 *records = serde_json::from_slice(&bytes).unwrap_or_default();
             }
             Some(
-                records
-                    .iter()
-                    .find(|record| matches(record))
-                    .cloned()
+                RestartReservation::take(&self.restarts, &mut records, matches)
                     .ok_or(HostUnavailable)?,
             )
         } else {
             None
         };
-        let peers = match &restart {
+        let record = restart
+            .as_ref()
+            .and_then(|reserved| reserved.record.as_ref());
+        let peers = match record {
             Some(record) => record.peers,
             None => Peers::read(&owner, provider_pid, &tool, self.executable, provider_image)
                 .ok_or(HostUnavailable)?,
@@ -581,9 +696,7 @@ impl Launches {
             launch_window: None,
         };
         let window = verifier.window_id().await;
-        if restart
-            .as_ref()
-            .is_some_and(|record| window.as_deref() != Some(record.window.as_str()))
+        if record.is_some_and(|record| window.as_deref() != Some(record.window.as_str()))
             || !verifier.verify().await
             || [&owner, &tool].into_iter().any(|socket| {
                 !socket
@@ -594,26 +707,19 @@ impl Launches {
             return Err(HostUnavailable);
         }
         verifier.launch_window.clone_from(&window);
-        if let Some(record) = restart {
-            let mut records = self.restarts.lock().expect("owned restart records");
-            let index = records
-                .iter()
-                .position(|candidate| candidate.launch == record.launch && candidate.pending())
-                .ok_or(HostUnavailable)?;
-            records.swap_remove(index);
-        }
-        let registration = self.publish(pane, launch, peers, window)?;
+        let registration = self
+            .complete_registration(
+                pane,
+                launch,
+                (peers, window),
+                (&mut owner, &mut tool),
+                restart,
+            )
+            .await?;
         self.callers.lock().expect("owned terminal callers").insert(
             pane.clone(),
             (registration.launch.clone(), verifier.clone()),
         );
-        timeout(CHECK_BUDGET, async {
-            owner.write_all(&[1]).await?;
-            tool.write_all(&[1]).await
-        })
-        .await
-        .map_err(|_| HostUnavailable)?
-        .map_err(|_| HostUnavailable)?;
         let dispatch = dispatch(owner, tool, registration.live.subscribe(), verifier.clone());
         tokio::pin!(dispatch);
         loop {
@@ -642,7 +748,7 @@ mod tests {
     };
 
     use tokio::{
-        io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader},
+        io::{AsyncBufReadExt as _, BufReader},
         net::UnixListener,
         process::{Child, Command},
     };
@@ -707,6 +813,107 @@ mod tests {
             NonZeroU64::new(2).unwrap()
         } else {
             NonZeroU64::MIN
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupted_restart_handshake_releases_the_launch_until_both_peers_confirm() {
+        let launches = Launches::new(
+            &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
+            Arc::new(|_, _| unreachable!("the fixture starts after foreground verification")),
+            Arc::new(azami_worker::claude::ClaudeHost::new(None)),
+        )
+        .unwrap();
+        let uid = worker_effective_uid().unwrap();
+        let owner = Process::read(std::process::id(), uid).unwrap();
+        // The fixture exercises the boundary after kernel peer verification.
+        let peers = Peers {
+            uid,
+            owner,
+            provider: owner,
+            tool: owner,
+            executable: launches.executable,
+            provider_image: launches.executable,
+            #[cfg(target_os = "macos")]
+            pinned: None,
+        };
+        let launch = OwnedLaunch {
+            provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+            id: [11; 16],
+            connection_generation: "replacement".into(),
+            task_delivery_supported: false,
+            message_delivery_supported: true,
+            ended_launch_id: None,
+        };
+        let pane = TargetId("pane".into());
+        let record = RestartRecord {
+            node: "node".into(),
+            origin: "example".into(),
+            pane: pane.0.clone(),
+            window: "window".into(),
+            launch: launch.id,
+            generation: "retired".into(),
+            boot: sysinfo::System::boot_time().unwrap(),
+            issued: azami_client::suspend_aware_now().unwrap().as_secs(),
+            peers,
+        };
+        let boot = record.boot;
+        let issued = record.issued;
+        launches.restarts.lock().unwrap().push(record);
+        let reserve = |now| {
+            RestartReservation::take(
+                &launches.restarts,
+                &mut launches.restarts.lock().unwrap(),
+                |record| record.pending_at(boot, now),
+            )
+        };
+        assert!(
+            reserve(issued + 60).is_none(),
+            "expired records cannot be reserved"
+        );
+        for disconnected in [true, false] {
+            let reservation = reserve(issued + 59).expect("unexpired record is available");
+            assert!(reserve(issued).is_none(), "the reservation is exclusive");
+            let (mut owner, mut owner_peer) = UnixStream::pair().unwrap();
+            let (mut tool, mut tool_peer) = UnixStream::pair().unwrap();
+            let (registration, ()) = tokio::join!(
+                launches.complete_registration(
+                    &pane,
+                    launch.clone(),
+                    (peers, Some("window".into())),
+                    (&mut owner, &mut tool),
+                    Some(reservation),
+                ),
+                async {
+                    assert_eq!(tool_peer.read_u8().await.unwrap(), 1);
+                    assert_eq!(owner_peer.read_u8().await.unwrap(), 1);
+                    assert!(
+                        launches.panes.borrow().is_empty(),
+                        "ACKs alone cannot publish"
+                    );
+                    owner_peer.write_u8(1).await.unwrap();
+                    if disconnected {
+                        drop(tool_peer);
+                    } else {
+                        tool_peer.write_u8(1).await.unwrap();
+                    }
+                },
+            );
+            if disconnected {
+                assert!(registration.is_err());
+                assert!(launches.panes.borrow().is_empty());
+                assert!(!launches.used.lock().unwrap().contains_key(&peers.owner.pid));
+            } else {
+                let registration = registration.unwrap();
+                assert_eq!(launches.panes.borrow()[&pane.0], launch);
+                assert!(
+                    reserve(issued).is_none(),
+                    "the confirmed record cannot be reused"
+                );
+                drop(registration);
+                assert!(launches.panes.borrow().is_empty());
+                assert!(launches.reserve_pid(peers.owner, uid).is_err());
+            }
         }
     }
 
