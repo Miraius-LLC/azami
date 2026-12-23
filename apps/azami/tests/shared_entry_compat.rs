@@ -12005,3 +12005,103 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
 #[cfg(unix)]
 #[path = "../../../tests/support/executable.rs"]
 mod executable_fixture;
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+#[ignore = "requires explicitly selected baseline and fixture executables and disposable PostgreSQL"]
+async fn measure_codex_queue_capability() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let current = Path::new(CURRENT);
+    let baseline = PathBuf::from(std::env::var_os("AZAMI_CODEX_PROBE_BASELINE").unwrap());
+    let codex = PathBuf::from(std::env::var_os("AZAMI_CODEX_PROBE_FIXTURE").unwrap());
+    println!(
+        "codex_probe,cohort,sample,exit_us,input_us,help_children,app_server_children,codex_pairs,entry_rpcs"
+    );
+    for (cohort, binary) in [
+        ("aa-left", baseline.as_path()),
+        ("aa-right", baseline.as_path()),
+        ("ab-left", baseline.as_path()),
+        ("ab-right", current),
+        ("ba-left", current),
+        ("ba-right", baseline.as_path()),
+    ] {
+        let database = azami_storage::PostgresDatabase::create().await.unwrap();
+        let fixture =
+            Fixture::start_with_database(current, false, Some(database.url()), true).await;
+        let root = fixture.directory.path();
+        std::fs::write(root.join("native-delivery-windows"), "").unwrap();
+        std::fs::write(
+            root.join("fixture-leader-session"),
+            "b7f50e36-032b-4f94-ac73-5fafe2712690",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("native-bin")).unwrap();
+        std::os::unix::fs::symlink(&codex, root.join("native-bin/codex")).unwrap();
+        let children = root.join("home/codex-children");
+        let inbox = tokio::net::UnixDatagram::bind(root.join("home/input.sock")).unwrap();
+        let herdr = start_fake_herdr_with_reviewer_and_process(
+            &fixture.socket,
+            None,
+            "fixture",
+            REVIEW_SESSION,
+            None,
+        );
+        let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+        let trace = fixture.trace.as_ref().unwrap();
+        let mut accounted_children = 0;
+        for sample in 0..=20 {
+            let body = format!("Synthetic busy-window Message {cohort} {sample:02}.");
+            trace.take_all();
+            let start = SystemTime::now();
+            let sent = send_fixture_direct_message(&fixture, current, &body).await;
+            let exit = start.elapsed().unwrap().as_micros();
+            let mut bytes = [0; 4096];
+            let count = timeout(Duration::from_secs(5), inbox.recv(&mut bytes))
+                .await
+                .expect("Codex fixture did not receive the Message")
+                .unwrap();
+            let (stamp, input) = std::str::from_utf8(&bytes[..count])
+                .unwrap()
+                .split_once('\n')
+                .unwrap();
+            let input_elapsed = stamp.parse::<u128>().unwrap()
+                - start.duration_since(UNIX_EPOCH).unwrap().as_micros();
+            let input: serde_json::Value = serde_json::from_str(input).unwrap();
+            assert_eq!(input["method"], "turn/steer");
+            assert_eq!(input["params"]["threadId"], REVIEW_SESSION);
+            let message_id = format!(
+                "delivery:message:{}",
+                sent["result"]["command_id"].as_str().unwrap()
+            );
+            assert_eq!(input["params"]["clientUserMessageId"], message_id);
+            let text = input["params"]["input"][0]["text"].as_str().unwrap();
+            assert_eq!(text.matches(&body).count(), 1);
+            let counts = std::fs::read_to_string(&children).unwrap();
+            let new: Vec<_> = counts.lines().skip(accounted_children).collect();
+            accounted_children += new.len();
+            let help = new.iter().filter(|&&entry| entry == "help").count();
+            let app_servers = new.iter().filter(|&&entry| entry == "app-server").count();
+            assert_eq!(app_servers, 1);
+            assert_eq!(new.len(), help + app_servers);
+            let rpc = trace
+                .take_all()
+                .into_iter()
+                .filter(|path| [PREPARE_ENTRY, EXECUTE_ENTRY].contains(path))
+                .count();
+            assert_eq!(rpc, 2);
+            println!(
+                "codex_probe,{cohort},{sample},{exit},{input_elapsed},{help},{app_servers},3,{rpc}"
+            );
+        }
+        stop(&mut worker).await;
+        stop(&mut fixture.server).await;
+        herdr.abort();
+        assert!(
+            matches!(
+                inbox.try_recv(&mut [0; 4096]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+            ),
+            "fixture received an extra input"
+        );
+    }
+}

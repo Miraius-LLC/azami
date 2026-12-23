@@ -29,6 +29,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Reuse the Codex queue capability in a running Worker | Adopted | Warm delivery started one instead of two Codex children with matched inputs and counted RPCs. Wall time stayed within A/A variation. | [Record](../cli/worker/codex-queue-capability.md) |
 | 2026-12-24 | Diagnosis | Attribute live Worker status latency | Adopted | Reuse live Worker observations and build identity. With verified launchd ownership, isolated macOS status had p50 70 ms and p95 77 ms. | [Record](../cli/worker/worker-status-latency.md) |
 | 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/pane/picker-overlay-opening.md) |
 | 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/pane/picker-staged-opening.md) |
