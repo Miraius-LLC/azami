@@ -2237,7 +2237,9 @@ impl Client {
             optional.push(WORKER_OBSERVATIONS_CAPABILITY);
             optional.push(azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY);
         }
-        if self.delivery_offers && suspend_aware_now().is_some() {
+        // The shared clock is also available for owned Messages on Windows.
+        // Fenced Task input and retirement still require the Unix Worker path.
+        if cfg!(unix) && self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
             if self.coordinator_guides {
                 optional.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY);
