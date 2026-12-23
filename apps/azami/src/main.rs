@@ -307,7 +307,9 @@ async fn run_invocation(
         Ok(Some(
             Command::Member(_)
                 | Command::Server {
-                    action: ServerCommand::CheckReady | ServerCommand::TrustExport { .. },
+                    action: ServerCommand::CheckConfig { .. }
+                        | ServerCommand::CheckReady
+                        | ServerCommand::TrustExport { .. },
                     ..
                 }
                 | Command::Config { .. }
@@ -1368,6 +1370,10 @@ async fn run_command(
                 ServerCommand::Start {
                     listen,
                     bind_address,
+                }
+                | ServerCommand::CheckConfig {
+                    listen,
+                    bind_address,
                 } => (listen.clone(), *bind_address),
                 _ => (None, None),
             };
@@ -1378,11 +1384,44 @@ async fn run_command(
                 .with_span_list(false)
                 .log_internal_errors(!json)
                 .init();
-            let config = server_copy::configure_server(
-                azami_server::Config::load(config.as_deref(), listen.clone(), bind_address)
-                    .map_err(|error| log_server_failure(error, None, None))?,
-            );
+            let load = if matches!(
+                action,
+                ServerCommand::Start { .. } | ServerCommand::CheckConfig { .. }
+            ) {
+                azami_server::Config::load_for_startup
+            } else {
+                azami_server::Config::load
+            };
+            let config = load(config.as_deref(), listen.clone(), bind_address)
+                .map_err(|error| log_server_failure(error, None, None, None))?;
             let config_path = config.deployment_file();
+            let configuration_command = server_retry_command(
+                "azami server check-config",
+                config_path,
+                listen.as_deref(),
+                bind_address,
+            );
+            if matches!(action, ServerCommand::CheckConfig { .. }) {
+                azami_server::check_config(config).await.map_err(|error| {
+                    log_server_failure(error, None, None, configuration_command)
+                })?;
+                return if json {
+                    write_json(
+                        output,
+                        &SuccessReport {
+                            result: serde_json::json!({"configuration": "valid"}),
+                        },
+                    )
+                    .map_err(Failure::OutputFailed)
+                } else {
+                    writeln!(
+                        output,
+                        "{}",
+                        azami_cli::service_message(language, "server-configuration-valid")
+                    )
+                    .map_err(Failure::OutputFailed)
+                };
+            }
             let command = if config.database_url_from_environment() {
                 // Pass the original override through the shell without printing its value.
                 r#"AZAMI_DATABASE_URL="${AZAMI_DATABASE_URL:?Restore the original AZAMI_DATABASE_URL}" azami server"#
@@ -1398,9 +1437,9 @@ async fn run_command(
             let migration_command =
                 server_retry_command(&format!("{command} migrate"), config_path, None, None);
             if let ServerCommand::Migrate = action {
-                azami_server::migrate(config)
-                    .await
-                    .map_err(|error| log_server_failure(error, migration_command, None))?;
+                azami_server::migrate(config).await.map_err(|error| {
+                    log_server_failure(error, migration_command, None, configuration_command)
+                })?;
                 tracing::info!("Ledger migrations are complete");
                 return Ok(());
             }
@@ -1430,6 +1469,7 @@ async fn run_command(
             }
 
             let check_command = readiness_retry_command(config_path);
+            let config = server_copy::configure_server(config);
             build_identity::log("server");
             let hooks = azami_core::Hooks::with_plugins(PLUGINS);
             azami_server::serve(config, &hooks).await.map_err(|error| {
@@ -1443,7 +1483,12 @@ async fn run_command(
                         check_command,
                     };
                 }
-                log_server_failure(error, retry_command, migration_command)
+                log_server_failure(
+                    error,
+                    retry_command,
+                    migration_command,
+                    configuration_command,
+                )
             })
         }
         Command::Config {
@@ -4206,6 +4251,7 @@ fn log_server_failure(
     error: io::Error,
     retry_command: Option<String>,
     migration_command: Option<String>,
+    configuration_command: Option<String>,
 ) -> Failure {
     let cause = error.get_ref();
     let failure = if let Some(timeout) =
@@ -4215,6 +4261,14 @@ fn log_server_failure(
             stage: timeout.stage(),
             budget_seconds: timeout.budget_seconds().to_string(),
             retry_command,
+        }
+    } else if let Some(error) =
+        cause.and_then(|cause| cause.downcast_ref::<azami_server::ServerConfigurationError>())
+    {
+        Failure::ServerConfiguration {
+            diagnostic: error.to_string(),
+            check_command: configuration_command
+                .unwrap_or_else(|| "azami server check-config --help".to_owned()),
         }
     } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
         classify_storage_failure(error, retry_command, migration_command)
@@ -4298,7 +4352,7 @@ mod config_environment_tests {
             ListenerConfigError::PortConflict,
         ] {
             let code = error.code();
-            let failure = log_server_failure(io::Error::from(error), None, None);
+            let failure = log_server_failure(io::Error::from(error), None, None, None);
             let report = failure.report();
             assert_eq!(report.log_code(), code);
             assert_eq!(report.code, "server_failed");

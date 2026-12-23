@@ -234,6 +234,12 @@ impl Failure {
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config explain", 78)
             }
+            Self::ServerConfiguration { check_command, .. } => (
+                "server_configuration_invalid",
+                false,
+                check_command.as_str(),
+                78,
+            ),
             Self::OperatorCreateOriginRequired { command } => {
                 ("invalid_configuration", false, command.as_str(), 78)
             }

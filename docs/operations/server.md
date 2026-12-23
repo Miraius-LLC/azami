@@ -834,9 +834,34 @@ docker exec "$container_name" azami server check-ready
 
 ### Replace a container or switch to a published image
 
-1. Stage the replacement while the current Server is running. Verify the
-   local archive or pull the release tag and digest. Choose the applicable
-   procedure:
+1. Before stopping the current Server, validate the staged configuration
+   with the new image. Verify the local archive or pull the release tag and
+   digest first. Use the candidate's deployment file, TLS and runtime
+   mounts, environment, service account, and API listener overrides.
+
+   For the [local image](#build-and-run-from-source), use:
+
+   ```sh
+   run_local_image --rm "$image_id" check-config --bind-address 0.0.0.0
+   ```
+
+   For Compose, use the release service with the candidate image and
+   deployment inputs selected in `deployment.env`:
+
+   ```sh
+   compose_server run --rm --no-deps --pull never -T server check-config --bind-address 0.0.0.0
+   ```
+
+   Correct every reported issue before stopping the old Server. A remote
+   deployment uses TLS and the [local enrollment settings](#local-enrollment-administration)
+   `enrollment_admin.runtime_directory`, `enrollment_admin.https_origin`,
+   and `enrollment_admin.bootstrap_sha256`. Set the default container
+   runtime directory to `/run/azami/admin` and mount it as a private tmpfs
+   with `uid=10001,gid=10001,mode=0700`. The check reads the settings and
+   validates local files without starting listeners or opening the Ledger.
+   Run `check-ready` after starting the replacement to check the live Server.
+
+   Choose the applicable replacement procedure:
    - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client
      shutdown, archive, and fresh Ledger steps.
    - For [approved development Ledger reuse](#replace-the-server),

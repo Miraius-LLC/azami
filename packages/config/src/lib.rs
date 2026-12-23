@@ -41,9 +41,9 @@ pub use resolve::{
 };
 pub use schema::{
     CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, DeliveryInputTiming,
-    FormationSelection, Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig,
-    RepositoryShipping, ReviewPolicy, ServerConfig, ServerCredentialLifetimes, ServerFileConfig,
-    ShippingDefaults, SystemConfig, UserConfig, WorkerAdapterConfig,
+    EnrollmentAdminConfig, FormationSelection, Guidance, LanguagePolicy, LocalPolicy,
+    RepositoryConfig, RepositoryShipping, ReviewPolicy, ServerConfig, ServerCredentialLifetimes,
+    ServerFileConfig, ShippingDefaults, SystemConfig, UserConfig, WorkerAdapterConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
