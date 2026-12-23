@@ -694,6 +694,52 @@ async fn read_picker_view(
         }
         let (origin, digest) = crate::workers::request_credential(&context)?;
         let identity = enrolled_create_source(lifecycle, origin, &digest, &source).await?;
+        if let Some(directory) = request.enrolled_team_directory.take() {
+            if request.worker_create_command_id.is_some() {
+                return Err(worker_create_denied());
+            }
+            let limit = crate::formation_reads::team_directory_limit(&directory)?;
+            let binding = SeatBinding {
+                node_id: identity.node_id,
+                pane_id: identity.pane_id,
+                session_id: source.session_id,
+                window_id: None,
+            };
+            let observed = workers
+                .enrolled_directory_binding(&binding)
+                .ok_or_else(|| ledger_error(LedgerError::MemberObservationUnavailable))?;
+            let scope = vec![
+                "enrolled_node".into(),
+                origin.into(),
+                binding.node_id.clone(),
+                binding.pane_id.clone(),
+                binding.session_id.clone(),
+            ];
+            let view = lifecycle
+                .read_enrolled_team_directory(
+                    &binding.node_id,
+                    (origin, &digest),
+                    directory.machine_id.as_deref(),
+                    scope,
+                    || {
+                        if workers.enrolled_directory_binding(&binding).as_ref() == Some(&observed)
+                        {
+                            Ok(())
+                        } else {
+                            Err(LedgerError::MemberObservationUnavailable)
+                        }
+                    },
+                )
+                .await
+                .map_err(ledger_error)?;
+            return Ok(Response::new(ReadPickerViewResponse {
+                enrolled_team_directory: Some(crate::formation_reads::team_directory_response(
+                    view, &directory, limit,
+                )?)
+                .into(),
+                ..Default::default()
+            }));
+        }
         if let Some(command) = request.worker_create_command_id {
             let run = RunId(start_run_id(&command));
             let result = lifecycle
@@ -766,7 +812,7 @@ async fn read_picker_view(
             ..Default::default()
         }));
     }
-    if request.worker_create_command_id.is_some() {
+    if request.worker_create_command_id.is_some() || request.enrolled_team_directory.is_set() {
         return Err(worker_create_denied());
     }
     let principal = authenticate_run_principal(hashes, &context).await?;

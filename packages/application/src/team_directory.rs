@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::{LoadRunError, RunAuthorizationError, RunIntent, RunLifecycle, RunPrincipal};
 use azami_formation::{RoleId, Run};
+use azami_storage::LedgerError;
 
 /// Check the owner requirement for a matching directory seat and return the
 /// owner and whether this seat is the Team's coordinator.
@@ -38,6 +39,40 @@ pub struct TeamDirectory {
 }
 
 impl RunLifecycle {
+    /// Read the enrolled Node's own Teams using the original creation record.
+    ///
+    /// # Errors
+    /// Returns a credential, observation or Ledger failure.
+    pub async fn read_enrolled_team_directory(
+        &self,
+        node: &str,
+        credential: (&str, &[u8; 32]),
+        machine: Option<&str>,
+        context: Vec<String>,
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<TeamDirectory, LedgerError> {
+        let teams = self
+            .storage
+            .read_enrolled_team_directory(node, credential, confirm)
+            .await?;
+        let mut entries = Vec::new();
+        for team in teams {
+            let coordinator_node_id = team
+                .occupant(&team.start_facts().definition.coordinator)
+                .and_then(|member| team.seat_binding(member))
+                .filter(|binding| binding.node_id == node)
+                .map(|binding| binding.node_id.clone());
+            if machine.is_none_or(|machine| coordinator_node_id.as_deref() == Some(machine)) {
+                entries.push(TeamDirectoryEntry {
+                    team_id: team.id().0.clone(),
+                    team_name: team.name().map(|name| name.as_str().to_owned()),
+                    coordinator_node_id,
+                });
+            }
+        }
+        Ok(TeamDirectory { entries, context })
+    }
+
     /// Read all active Teams visible to the verified context set, optionally on one Node.
     ///
     /// # Errors

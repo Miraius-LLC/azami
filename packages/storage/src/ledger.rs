@@ -1845,6 +1845,62 @@ impl Storage {
         transaction.finish(result).await
     }
 
+    /// Read active Teams created by the authenticated Node in one snapshot.
+    ///
+    /// # Errors
+    /// Returns a credential, observation or replay failure.
+    pub async fn read_enrolled_team_directory(
+        &self,
+        node: &str,
+        credential: (&str, &[u8; 32]),
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Vec<Run>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = async {
+            crate::workers::require_worker_on_connection(
+                transaction.connection(),
+                node,
+                credential.0,
+                credential.1,
+            )
+            .await?;
+            let mut rows = match transaction.connection() {
+                LedgerConnection::Sqlite(conn) => {
+                    sqlx::query_as::<_, EventRow>(READ_ENROLLED_DIRECTORY_HISTORIES)
+                        .bind(node)
+                        .fetch(conn)
+                }
+                LedgerConnection::Postgres(conn) => {
+                    sqlx::query_as::<_, EventRow>(READ_ENROLLED_DIRECTORY_HISTORIES)
+                        .bind(node)
+                        .fetch(conn)
+                }
+            };
+            let mut teams = Vec::new();
+            visit_team_histories(
+                |cx| rows.as_mut().poll_next(cx),
+                |rows| {
+                    let history: Vec<_> = rows.drain(..).map(|event| event.entry.event).collect();
+                    let team = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+                    if team
+                        .start_facts()
+                        .enrolled_create
+                        .as_ref()
+                        .is_some_and(|source| source.node_id == node)
+                    {
+                        teams.push(team);
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+            confirm()?;
+            Ok(teams)
+        }
+        .await;
+        transaction.finish(result).await
+    }
+
     /// Verify all prepared seats and read the Team directory in one snapshot.
     ///
     /// # Errors
@@ -5522,6 +5578,12 @@ const READ_MESSAGE_TEAM_START: &str = concat!(
 // directory scan instead of probing a Team's history for every Event row.
 const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
     "run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
+);
+
+const READ_ENROLLED_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
+    "run_id IN (SELECT run_id FROM azami_ledger_events
+        WHERE node_id = $1 AND actor_kind = 'enrolled_worker_create')
+     AND run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
 );
 
 async fn visit_active_directory_histories(

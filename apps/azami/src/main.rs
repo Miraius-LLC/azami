@@ -2446,18 +2446,42 @@ async fn write_seated_team_list(
         azami_client::formation_entry::Intent::TeamList(&request),
         binding,
     )
-    .await
-    .map_err(|error| match error {
-        Failure::MemberConnection(ref client)
-            if client.code() == "invalid_team_directory_cursor" =>
-        {
-            Failure::TeamDirectoryCursor {
-                restart: args.first_page_command(),
-            }
-        }
-        error => seated_list_failure(error, OperatorRead::TeamList),
-    })?
-    .ok_or_else(formation_entry::incompatible)?;
+    .await;
+    if matches!(
+        &prepared,
+        Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
+    ) {
+        let configuration = MemberConfiguration::capture().await?;
+        let settings = configuration.resolve()?;
+        let (_, caller) = configured_member_binding(&configuration, &settings, binding).await?;
+        let client =
+            enrolled_worker_client(&caller.origin, settings.unary_deadline_ms.value.get())?;
+        let source = azami_cli::enrolled_create_source((&caller.pane.0, &caller.session.0), &())?;
+        let mut view = client
+            .read_picker_view(azami_client::ReadPickerViewRequest {
+                worker_create: Some(source).into(),
+                enrolled_team_directory: Some(request).into(),
+                ..Default::default()
+            })
+            .await
+            .map_err(Failure::MemberConnection)
+            .map_err(|error| team_directory_failure(error, &args))?;
+        let (_, observed) = observe_member_connection(&configuration, &settings).await?;
+        verify_selected_binding(Some(&caller), &observed)?;
+        let directory = view
+            .enrolled_team_directory
+            .take()
+            .ok_or_else(formation_entry::incompatible)?;
+        return azami_cli::team_directory::render(
+            directory,
+            output,
+            json,
+            serde_json::json!({"mode": "enrolled_node"}),
+        );
+    }
+    let prepared = prepared
+        .map_err(|error| team_directory_failure(error, &args))?
+        .ok_or_else(formation_entry::incompatible)?;
     let formation_entry::ContextViews::Teams(directory) = prepared.views else {
         return Err(formation_entry::incompatible());
     };
@@ -2472,6 +2496,20 @@ async fn write_seated_team_list(
         json,
         serde_json::json!({"mode":"member","contexts":contexts}),
     )
+}
+
+#[cfg(unix)]
+fn team_directory_failure(error: Failure, args: &azami_cli::team_directory::ListArgs) -> Failure {
+    match error {
+        Failure::MemberConnection(ref client)
+            if client.code() == "invalid_team_directory_cursor" =>
+        {
+            Failure::TeamDirectoryCursor {
+                restart: args.first_page_command(),
+            }
+        }
+        error => seated_list_failure(error, OperatorRead::TeamList),
+    }
 }
 
 #[cfg(not(unix))]

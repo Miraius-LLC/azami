@@ -1597,6 +1597,8 @@ message ReadPickerViewRequest {
   optional string team_name = 4;
   WorkerCreateSource worker_create = 5;
   optional string worker_create_command_id = 6;
+  // Requires worker_create with a current source and no seating command.
+  ListActiveTeamsRequest enrolled_team_directory = 7;
 }
 
 message ReadPickerViewResponse {
@@ -1610,6 +1612,8 @@ message ReadPickerViewResponse {
   // Present only when the caller's seating command was already committed.
   optional string committed_seating_run_id = 3;
   StartRunResponse committed_worker_create = 4;
+  // Present even for an empty authorized directory.
+  ListActiveTeamsResponse enrolled_team_directory = 5;
 }
 
 message PickerPaneObservation {

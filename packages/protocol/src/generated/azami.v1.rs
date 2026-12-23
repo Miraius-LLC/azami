@@ -25670,6 +25670,13 @@ pub struct ReadPickerViewRequest {
     >,
     /// Field 6: `worker_create_command_id`
     pub worker_create_command_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Requires worker_create with a current source and no seating command.
+    ///
+    /// Field 7: `enrolled_team_directory`
+    pub enrolled_team_directory: ::buffa::MessageField<
+        ListActiveTeamsRequest,
+        ::buffa::Inline<ListActiveTeamsRequest>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -25682,6 +25689,7 @@ impl ::core::fmt::Debug for ReadPickerViewRequest {
             .field("team_name", &self.team_name)
             .field("worker_create", &self.worker_create)
             .field("worker_create_command_id", &self.worker_create_command_id)
+            .field("enrolled_team_directory", &self.enrolled_team_directory)
             .finish()
     }
 }
@@ -25787,6 +25795,14 @@ impl ::buffa::Message for ReadPickerViewRequest {
         if let Some(ref v) = self.worker_create_command_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if self.enrolled_team_directory.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.enrolled_team_directory.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -25819,6 +25835,14 @@ impl ::buffa::Message for ReadPickerViewRequest {
         }
         if let Some(ref v) = self.worker_create_command_id {
             ::buffa::types::put_string_field(6u32, v, buf);
+        }
+        if self.enrolled_team_directory.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                7u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.enrolled_team_directory.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -25902,6 +25926,17 @@ impl ::buffa::Message for ReadPickerViewRequest {
                     buf,
                 )?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.enrolled_team_directory.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -25916,6 +25951,7 @@ impl ::buffa::Message for ReadPickerViewRequest {
         self.team_name = ::core::option::Option::None;
         self.worker_create = ::buffa::MessageField::none();
         self.worker_create_command_id = ::core::option::Option::None;
+        self.enrolled_team_directory = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -25948,6 +25984,13 @@ pub struct ReadPickerViewResponse {
         StartRunResponse,
         ::buffa::Inline<StartRunResponse>,
     >,
+    /// Present even for an empty authorized directory.
+    ///
+    /// Field 5: `enrolled_team_directory`
+    pub enrolled_team_directory: ::buffa::MessageField<
+        ListActiveTeamsResponse,
+        ::buffa::Inline<ListActiveTeamsResponse>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -25958,6 +26001,7 @@ impl ::core::fmt::Debug for ReadPickerViewResponse {
             .field("seating", &self.seating)
             .field("committed_seating_run_id", &self.committed_seating_run_id)
             .field("committed_worker_create", &self.committed_worker_create)
+            .field("enrolled_team_directory", &self.enrolled_team_directory)
             .finish()
     }
 }
@@ -26027,6 +26071,14 @@ impl ::buffa::Message for ReadPickerViewResponse {
                 += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
                     + inner_size as u64;
         }
+        if self.enrolled_team_directory.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.enrolled_team_directory.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -26063,6 +26115,14 @@ impl ::buffa::Message for ReadPickerViewResponse {
                 buf,
             );
             self.committed_worker_create.write_to(__cache, buf);
+        }
+        if self.enrolled_team_directory.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                5u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.enrolled_team_directory.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -26123,6 +26183,17 @@ impl ::buffa::Message for ReadPickerViewResponse {
                     ctx,
                 )?;
             }
+            5u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.enrolled_team_directory.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -26135,6 +26206,7 @@ impl ::buffa::Message for ReadPickerViewResponse {
         self.seating = ::buffa::MessageField::none();
         self.committed_seating_run_id = ::core::option::Option::None;
         self.committed_worker_create = ::buffa::MessageField::none();
+        self.enrolled_team_directory = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -80842,6 +80914,12 @@ pub mod __buffa {
             >,
             /// Field 6: `worker_create_command_id`
             pub worker_create_command_id: ::core::option::Option<&'a str>,
+            /// Requires worker_create with a current source and no seating command.
+            ///
+            /// Field 7: `enrolled_team_directory`
+            pub enrolled_team_directory: ::buffa::MessageFieldView<
+                super::super::__buffa::view::ListActiveTeamsRequestView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReadPickerViewRequestView<'a> {
@@ -80946,6 +81024,31 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.enrolled_team_directory.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.enrolled_team_directory = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::ListActiveTeamsRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -80991,6 +81094,18 @@ pub mod __buffa {
                     worker_create_command_id: self
                         .worker_create_command_id
                         .map(|s| s.to_string()),
+                    enrolled_team_directory: match self
+                        .enrolled_team_directory
+                        .as_option()
+                    {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::ListActiveTeamsRequest,
+                                ::buffa::Inline<super::super::ListActiveTeamsRequest>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -81028,6 +81143,14 @@ pub mod __buffa {
                 if let Some(ref v) = self.worker_create_command_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if self.enrolled_team_directory.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.enrolled_team_directory.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -81061,6 +81184,14 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.worker_create_command_id {
                     ::buffa::types::put_string_field(6u32, v, buf);
+                }
+                if self.enrolled_team_directory.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        7u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.enrolled_team_directory.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -81195,6 +81326,17 @@ pub mod __buffa {
             pub fn worker_create_command_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().worker_create_command_id
             }
+            /// Requires worker_create with a current source and no seating command.
+            ///
+            /// Field 7: `enrolled_team_directory`
+            #[must_use]
+            pub fn enrolled_team_directory(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::ListActiveTeamsRequestView<'_>,
+            > {
+                &self.0.reborrow().enrolled_team_directory
+            }
         }
         impl ::core::convert::From<
             ::buffa::OwnedView<ReadPickerViewRequestView<'static>>,
@@ -81245,6 +81387,12 @@ pub mod __buffa {
             /// Field 4: `committed_worker_create`
             pub committed_worker_create: ::buffa::MessageFieldView<
                 super::super::__buffa::view::StartRunResponseView<'a>,
+            >,
+            /// Present even for an empty authorized directory.
+            ///
+            /// Field 5: `enrolled_team_directory`
+            pub enrolled_team_directory: ::buffa::MessageFieldView<
+                super::super::__buffa::view::ListActiveTeamsResponseView<'a>,
             >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
@@ -81343,6 +81491,31 @@ pub mod __buffa {
                             }
                         }
                     }
+                    5u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.enrolled_team_directory.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.enrolled_team_directory = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::ListActiveTeamsResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
+                    }
                     1u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -81421,6 +81594,18 @@ pub mod __buffa {
                         }
                         None => ::buffa::MessageField::none(),
                     },
+                    enrolled_team_directory: match self
+                        .enrolled_team_directory
+                        .as_option()
+                    {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::ListActiveTeamsResponse,
+                                ::buffa::Inline<super::super::ListActiveTeamsResponse>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -81457,6 +81642,14 @@ pub mod __buffa {
                 if self.committed_worker_create.is_set() {
                     let __slot = __cache.reserve();
                     let inner_size = self.committed_worker_create.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
+                if self.enrolled_team_directory.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.enrolled_team_directory.compute_size(__cache);
                     __cache.set(__slot, inner_size);
                     size
                         += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
@@ -81499,6 +81692,14 @@ pub mod __buffa {
                         buf,
                     );
                     self.committed_worker_create.write_to(__cache, buf);
+                }
+                if self.enrolled_team_directory.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        5u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.enrolled_team_directory.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -81634,6 +81835,17 @@ pub mod __buffa {
                 super::super::__buffa::view::StartRunResponseView<'_>,
             > {
                 &self.0.reborrow().committed_worker_create
+            }
+            /// Present even for an empty authorized directory.
+            ///
+            /// Field 5: `enrolled_team_directory`
+            #[must_use]
+            pub fn enrolled_team_directory(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::ListActiveTeamsResponseView<'_>,
+            > {
+                &self.0.reborrow().enrolled_team_directory
             }
         }
         impl ::core::convert::From<

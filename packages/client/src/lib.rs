@@ -3013,7 +3013,13 @@ impl Client {
                     {
                         member_verification_rpc_error(error)
                     } else {
-                        self.classify_run_rpc_error(error)
+                        RunRejection::exact(
+                            &error,
+                            ErrorCode::InvalidArgument,
+                            RunRejection::TEAM_DIRECTORY_CURSOR,
+                            2,
+                        )
+                        .unwrap_or_else(|| self.classify_run_rpc_error(error))
                     }
                 },
                 async |client, options| {
@@ -3039,6 +3045,7 @@ impl Client {
         };
         if !target_matches
             || seating.is_some_and(|seating| seating.seating_plan_revision.is_empty())
+            || view.enrolled_team_directory.is_set() != request.enrolled_team_directory.is_set()
         {
             return Err(ClientError::ProtocolIncompatible);
         }

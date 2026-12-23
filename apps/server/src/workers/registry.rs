@@ -1652,6 +1652,17 @@ impl WorkerConnections {
         .flatten()
     }
 
+    pub(crate) fn enrolled_directory_binding(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<(String, String)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let revision = projection.current_seating_binding_revision(binding)?;
+            Some((generation.to_owned(), revision.opaque_token()))
+        })
+        .flatten()
+    }
+
     pub(super) fn check_rebind(
         &self,
         old: &SeatBinding,

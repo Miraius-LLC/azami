@@ -4801,15 +4801,16 @@ mod worker_connection {
         );
         let remote_registration =
             super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
-        let remote = Client::new(
+        let remote_client = Client::new(
             &fixture.origin,
             4_000,
             Credential::Worker(remote_registration.credential),
         )
-        .unwrap()
-        .connect_observing_worker(report())
-        .await
         .unwrap();
+        let remote = remote_client
+            .connect_observing_worker(report())
+            .await
+            .unwrap();
         let _remote_deliveries = remote.subscribe_deliveries().await.unwrap();
         assert_eq!(
             remote
@@ -5060,7 +5061,6 @@ mod worker_connection {
         assert_eq!(status.team_name.as_deref(), Some("enrolled-team"));
         assert_eq!(status.seated_roles, 1);
         assert_eq!(status.ledger_sequence, before.ledger_sequence);
-
         let add_pending = || {
             let mut command = fixture.directory.azami();
             command
@@ -5104,6 +5104,37 @@ mod worker_connection {
             .unwrap();
         assert_eq!(unchanged.ledger_sequence, status.ledger_sequence);
         report_panes(4, Some("verify-session"), false).await;
+        let mut own_directory = fixture.directory.azami();
+        own_directory
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "verify-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .args(["--json", "team", "list"]);
+        let directory = tokio::task::spawn_blocking(move || own_directory.output().unwrap())
+            .await
+            .unwrap();
+        assert!(directory.status.success(), "{directory:?}");
+        let directory: serde_json::Value = serde_json::from_slice(&directory.stdout).unwrap();
+        assert_eq!(directory["actor"]["mode"], "enrolled_node");
+        assert_eq!(directory["result"]["teams"].as_array().unwrap().len(), 1);
+        assert_eq!(directory["result"]["teams"][0]["team_id"], status.run_id);
+        let remote_source = azami_cli::enrolled_create_source(
+            ("remote-pane", r#"["fixture","codex","remote-session"]"#),
+            &(),
+        )
+        .unwrap();
+        let remote_directory = remote_client
+            .read_picker_view(azami_client::ReadPickerViewRequest {
+                worker_create: Some(remote_source).into(),
+                enrolled_team_directory: Some(azami_client::ListActiveTeamsRequest::default())
+                    .into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(remote_directory.enrolled_team_directory.teams.is_empty());
+
         let mut add_remote = fixture.directory.azami();
         add_remote
             .env_remove("AZAMI_SERVER_URL")
