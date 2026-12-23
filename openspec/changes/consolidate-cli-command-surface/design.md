@@ -107,9 +107,9 @@ ordinary Member moves do not share an authorization entry point.
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `worker start` | `worker start` (approved exception) | Run the enrolled Worker in the foreground using its existing credential. |
-| `worker install` | `worker add service` | Register or refresh the login service. Keep executable and working-directory selections and platform availability. |
+| `worker install` | `worker add` (approved) | Register the login service or bring it up to the selected executable version. Repeating the command restarts an existing Worker only when the executable has changed. Keep executable and working-directory selections and platform availability. |
 | `worker status` | `worker show` | Inspect the local service or process and its reported readiness. The presence of a process alone does not confirm connectivity. |
-| `worker restart` | `worker restart` (exception below) | Gracefully cycle the existing managed process, retaining the service and Node. |
+| `worker restart` | Remove; use `worker add` to apply an executable change (approved) | Executable replacement belongs to service registration and refresh. Keep the service and Node when starting the updated process. |
 | `worker uninstall` | `worker delete service` | Remove the login service while retaining enrollment and logs. |
 | `worker join SERVER` (including code and replace forms) | `node add SERVER` and `node add SERVER --replace` | Add enrollment to the selected deployment. The replacement mode rotates the credential of the same Node. Proposed sole registration entry in coordination with the enrolled-Node change. |
 | `worker recover SERVER` | `worker write origin SERVER` | Record the origin locally after verifying the existing saved Worker credential. This keeps the Node identity. |
@@ -154,9 +154,6 @@ ordinary Member moves do not share an authorization entry point.
 
 - `agent start` would use the same foreground process verb for agent
   launches. The agent spelling still needs review.
-- `worker restart` stops and starts the same managed process in one
-  operation. `worker delete service` followed by `worker add service`
-  changes the persistent service definition and can leave it removed.
 - `server migrate` advances an existing Ledger schema under its migration
   policy. `write` would suggest recording ordinary content and `move`
   would suggest relocating the Ledger.
@@ -165,6 +162,7 @@ The earlier Worker and Team spellings in this design describe the
 separate alias-removal proposal. Apply the naming table only after
 review, and reconcile overlaps with enrollment and service changes at
 the same time. The review does not select an implementation order.
+The enrollment command's name is a separate decision from `worker add`.
 
 ### Move discovery without widening scope
 
