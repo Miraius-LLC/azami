@@ -3470,92 +3470,127 @@ mod pairing_terminal;
 #[cfg(unix)]
 #[tokio::test]
 async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
-    use pairing_terminal::{Terminal, finish};
-    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    use pairing_terminal::Terminal;
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
+        sync::oneshot,
+        time::{Instant, timeout_at},
+    };
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let mut request = BufReader::new(stream);
-            let mut line = String::new();
-            let mut length = 0;
-            while request.read_line(&mut line).await.unwrap() != 0 && line != "\r\n" {
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap();
-                }
-                line.clear();
-            }
-            request.read_exact(&mut vec![0; length]).await.unwrap();
-            let payload = r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#;
-            let response = format!(
-                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                payload.len()
-            );
-            request
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
-        }
-    });
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("config/azami");
-    std::fs::create_dir_all(&config).unwrap();
-    let _saved = fixture_operator::FixtureOperator::save(
-        root.path(),
-        &format!("http://{address}"),
-        "formation-notice-fixture",
-    );
     let notice = "Waiting for the Azami server to respond.";
     for (json, budget, expected_notices) in [(false, 250, 0), (false, 1_600, 1), (true, 1_600, 0)] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (started, serving) = oneshot::channel();
+        let (first_response, response_written) = oneshot::channel();
+        let server = async move {
+            let mut first_response = Some(first_response);
+            started.send(()).unwrap();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut request = BufReader::new(stream);
+                let mut line = String::new();
+                let mut length = 0;
+                while request.read_line(&mut line).await.unwrap() != 0 && line != "\r\n" {
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                request.read_exact(&mut vec![0; length]).await.unwrap();
+                let payload = r#"{"code":"unavailable","message":"ledger_reader_unavailable"}"#;
+                let response = format!(
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                request
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+                if let Some(first_response) = first_response.take() {
+                    first_response.send(()).unwrap();
+                }
+            }
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config/azami");
+        std::fs::create_dir_all(&config).unwrap();
+        let _saved = fixture_operator::FixtureOperator::save(
+            root.path(),
+            &format!("http://{address}"),
+            "formation-notice-fixture",
+        );
         std::fs::write(
             config.join("config.toml"),
             format!("version = 1\nserver_url = 'http://{address}'\n[client]\nunary_deadline_ms = {budget}\n"),
         )
         .unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
         command
             .current_dir(root.path())
             .env_clear()
             .env("HOME", root.path())
             .env("XDG_CONFIG_HOME", root.path().join("config"))
             .env("XDG_DATA_HOME", root.path().join("data"))
-            .args(["--lang", "en", "team", "show", "--operator", "run:fixture"]);
-        if json {
-            command.arg("--json");
-            let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .args(["--lang", "en", "team", "show", "--operator", "run:fixture"])
+            .kill_on_drop(true);
+
+        // The fixture watchdog is independent of the CLI budget under test.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let check = async {
+            timeout_at(deadline, serving)
                 .await
+                .expect("the reader-gate fixture did not start")
                 .unwrap();
-            assert_eq!(output.status.code(), Some(7), "{output:?}");
-            assert!(output.stdout.is_empty());
-            let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-            assert_eq!(diagnostic["code"], "client_ledger_reader_deadline_exceeded");
-            assert!(!String::from_utf8_lossy(&output.stderr).contains(notice));
-        } else {
-            let (status, text) = tokio::task::spawn_blocking(move || {
-                let mut terminal = Terminal::new();
-                let child = command
+            let terminal = if json {
+                command
+                    .arg("--json")
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                None
+            } else {
+                let terminal = Terminal::new();
+                command
                     .stdin(terminal.slave.try_clone().unwrap())
                     .stdout(terminal.slave.try_clone().unwrap())
-                    .stderr(terminal.slave.try_clone().unwrap())
-                    .spawn()
-                    .unwrap();
-                (finish(child).status, terminal.output())
-            })
-            .await
-            .unwrap();
-            assert_eq!(status.code(), Some(7), "{text}");
-            assert_eq!(text.matches(notice).count(), expected_notices, "{text}");
-            assert!(
-                text.contains("could not confirm Ledger read access"),
-                "{text}"
-            );
+                    .stderr(terminal.slave.try_clone().unwrap());
+                Some(terminal)
+            };
+            let child = command.spawn().unwrap();
+            timeout_at(deadline, response_written)
+                .await
+                .expect("the reader-gate fixture did not write its first 503")
+                .unwrap();
+            let output = timeout_at(deadline, child.wait_with_output())
+                .await
+                .expect("the CLI did not finish after the first reader-gate 503")
+                .unwrap();
+            if let Some(mut terminal) = terminal {
+                let text = terminal.output();
+                assert_eq!(output.status.code(), Some(7), "{text}");
+                assert_eq!(text.matches(notice).count(), expected_notices, "{text}");
+                assert!(
+                    text.contains("could not confirm Ledger read access"),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(output.status.code(), Some(7), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+                assert_eq!(diagnostic["code"], "client_ledger_reader_deadline_exceeded");
+                assert!(!String::from_utf8_lossy(&output.stderr).contains(notice));
+            }
+        };
+        tokio::select! {
+            () = check => {}
+            () = server => unreachable!("the reader-gate fixture serves until the CLI exits"),
         }
     }
-    server.abort();
 }
 
 mod worker_connection {
