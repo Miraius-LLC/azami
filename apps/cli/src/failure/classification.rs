@@ -367,7 +367,7 @@ impl Failure {
                 78,
             ),
             Self::WorkerEnrollmentBusy => {
-                ("worker_enrollment_busy", true, "azami setup --help", 75)
+                ("worker_enrollment_busy", true, "azami node add --help", 75)
             }
             Self::OperatorTokenInputCancelled { next_command } => {
                 ("worker_input_cancelled", true, *next_command, 130)
@@ -376,9 +376,9 @@ impl Failure {
                 ("worker_input_failed", true, *next_command, 74)
             }
             Self::WorkerInputCancelled => {
-                ("worker_input_cancelled", true, "azami setup --help", 130)
+                ("worker_input_cancelled", true, "azami node add --help", 130)
             }
-            Self::WorkerInputFailed => ("worker_input_failed", true, "azami setup --help", 74),
+            Self::WorkerInputFailed => ("worker_input_failed", true, "azami node add --help", 74),
             Self::SetupLanguageSave { .. } => {
                 ("setup_language_save", false, "azami config show", 78)
             }
