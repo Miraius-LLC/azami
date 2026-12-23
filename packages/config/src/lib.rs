@@ -295,9 +295,30 @@ fn parse_legacy_global(source: &str) -> Option<ServerFileConfig> {
         .filter(|file| !file.has_deployment_settings())
 }
 
+/// A removed Server field was present in a deployment or shared Server table.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "Remove the retired setting tls_ca from the Server TOML. Configure private CA trust in the operating system."
+)]
+pub struct RetiredServerTlsCa;
+
+fn retired_server_tls_ca(source: &str, shared: bool) -> Option<io::Error> {
+    let file: toml::Table = toml::from_str(source).ok()?;
+    let present = file.contains_key("tls_ca")
+        || shared
+            && file
+                .get("server")
+                .and_then(toml::Value::as_table)
+                .is_some_and(|server| server.contains_key("tls_ca"));
+    present.then(|| io::Error::new(io::ErrorKind::InvalidInput, RetiredServerTlsCa))
+}
+
 impl ServerFileConfig {
     fn decode_deployment(source: &str) -> io::Result<Self> {
         toml::from_str(source).map_err(|error: toml::de::Error| {
+            if let Some(retired) = retired_server_tls_ca(source, false) {
+                return retired;
+            }
             let message = error.span().map_or_else(
                 || "Invalid server TOML settings".to_owned(),
                 |span| format!("Invalid server TOML settings at byte {}", span.start),
@@ -312,9 +333,10 @@ impl ServerFileConfig {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(server_file_read_error(error)),
         };
-        match parse_global_server_config(path, &source, layer)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?
-        {
+        match parse_global_server_config(path, &source, layer).map_err(|error| {
+            retired_server_tls_ca(&source, true)
+                .unwrap_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, error))
+        })? {
             GlobalServerConfig::Legacy(file) => Ok(file),
             GlobalServerConfig::Versioned(None) => Ok(Self::default()),
             GlobalServerConfig::Versioned(Some(server)) => Ok(Self {
