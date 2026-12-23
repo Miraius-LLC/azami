@@ -560,6 +560,10 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
     CredentialStore::new(Some(root.join(".local/share/azami/credentials")), OsKeyring)
         .save_enrollment(&target, Ok(enrollment.credential))
         .unwrap();
+    // Start the enrolled Worker directly. This fixture exercises a foreground
+    // relay and has no managed user service.
+    let origin_path = azami_config::worker_origin_path(None, Some(root)).unwrap();
+    azami_config::save_worker_origin(&origin_path, &origin).unwrap();
     let cli = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
@@ -570,14 +574,6 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
             .kill_on_drop(true);
         command
     };
-    let joined = timeout(
-        Duration::from_secs(10),
-        cli().args(["node", "add", &origin]).output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(joined.status.success(), "{joined:?}");
     let log = std::fs::File::create(root.join("worker.log")).unwrap();
     let mut worker = cli()
         .args(["worker", "start"])

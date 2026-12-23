@@ -12500,7 +12500,17 @@ mod worker_connection {
         let runtime = tempfile::tempdir_in("/tmp").unwrap();
         let server = fixture.start().await;
         let enrollment = fixture.enroll_worker().await;
-        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        // Put the service definition inside the fixture home. A target directory
+        // can live below a shared root such as /var/tmp.
+        let config_home = fixture.directory.0.join("home/.config");
+        let origin_path = config_home.join("azami/worker-origin");
+        let recover = || {
+            let mut command = fixture.directory.azami();
+            command
+                .env("XDG_CONFIG_HOME", &config_home)
+                .env("XDG_RUNTIME_DIR", runtime.path());
+            command
+        };
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -12524,11 +12534,8 @@ mod worker_connection {
             ),
             (&["--json"][..], String::new()),
         ] {
-            let mut recover = fixture.directory.azami();
-            recover
-                .env("XDG_RUNTIME_DIR", runtime.path())
-                .args(options)
-                .args(["node", "add", &fixture.origin]);
+            let mut recover = recover();
+            recover.args(options).args(["node", "add", &fixture.origin]);
             let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
                 .await
                 .unwrap();
@@ -12589,10 +12596,8 @@ mod worker_connection {
                 .unwrap()
         );
         std::fs::remove_file(&origin_path).unwrap();
-        let mut recover = fixture.directory.azami();
-        recover
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .args(["node", "add", &fixture.origin]);
+        let mut recover = recover();
+        recover.args(["node", "add", &fixture.origin]);
         let rejected = tokio::task::spawn_blocking(move || recover.output().unwrap())
             .await
             .unwrap();
