@@ -10,6 +10,8 @@ pub enum DirectDeliveryOutcome {
     DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3i32,
     /// A Message is queued in Codex and still needs pickup evidence.
     DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP = 7i32,
+    /// A verified owned conversation consumed the Message on its provider stream.
+    DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED = 8i32,
 }
 impl DirectDeliveryOutcome {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -27,6 +29,9 @@ impl DirectDeliveryOutcome {
     ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const CodexAwaitingPickup: Self = Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP;
+    ///Idiomatic alias for [`Self::DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const OwnedMessageReceived: Self = Self::DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED;
 }
 impl ::core::default::Default for DirectDeliveryOutcome {
     fn default() -> Self {
@@ -55,6 +60,11 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
                     Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP,
                 )
             }
+            8i32 => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -77,6 +87,9 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             }
             Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP => {
                 "DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP"
+            }
+            Self::DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED => {
+                "DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED"
             }
         }
     }
@@ -101,6 +114,11 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
                     Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP,
                 )
             }
+            "DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED" => {
+                ::core::option::Option::Some(
+                    Self::DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED,
+                )
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -111,6 +129,7 @@ impl ::buffa::Enumeration for DirectDeliveryOutcome {
             Self::DIRECT_DELIVERY_OUTCOME_NOT_HANDED_OFF,
             Self::DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN,
             Self::DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP,
+            Self::DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED,
         ]
     }
 }
@@ -12471,6 +12490,10 @@ pub struct OwnedLaunchObservation {
     ///
     /// Field 3: `task_delivery_supported`
     pub task_delivery_supported: bool,
+    /// This verified owner can receive ordinary Messages.
+    ///
+    /// Field 4: `message_delivery_supported`
+    pub message_delivery_supported: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12480,6 +12503,7 @@ impl ::core::fmt::Debug for OwnedLaunchObservation {
             .field("launch_id", &self.launch_id)
             .field("provider", &self.provider)
             .field("task_delivery_supported", &self.task_delivery_supported)
+            .field("message_delivery_supported", &self.message_delivery_supported)
             .finish()
     }
 }
@@ -12522,6 +12546,9 @@ impl ::buffa::Message for OwnedLaunchObservation {
         if self.task_delivery_supported {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if self.message_delivery_supported {
+            size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12543,6 +12570,9 @@ impl ::buffa::Message for OwnedLaunchObservation {
         }
         if self.task_delivery_supported {
             ::buffa::types::put_bool_field(3u32, self.task_delivery_supported, buf);
+        }
+        if self.message_delivery_supported {
+            ::buffa::types::put_bool_field(4u32, self.message_delivery_supported, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12580,6 +12610,13 @@ impl ::buffa::Message for OwnedLaunchObservation {
                 )?;
                 self.task_delivery_supported = ::buffa::types::decode_bool(buf)?;
             }
+            4u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.message_delivery_supported = ::buffa::types::decode_bool(buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12591,6 +12628,7 @@ impl ::buffa::Message for OwnedLaunchObservation {
         self.launch_id.clear();
         self.provider = ::buffa::EnumValue::from(0);
         self.task_delivery_supported = false;
+        self.message_delivery_supported = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -13007,7 +13045,7 @@ pub struct Delivery {
     ///
     /// Field 13: `destination_team_name`
     pub destination_team_name: ::buffa::alloc::string::String,
-    /// Present only for a work Task offered to the verified owned launch.
+    /// Identifies the binding revision for a Task or Message offered to the verified owned launch.
     ///
     /// Field 14: `owned_binding_revision`
     pub owned_binding_revision: ::core::option::Option<::buffa::alloc::string::String>,
@@ -13030,6 +13068,10 @@ pub struct Delivery {
     ///
     /// Field 18: `direct_offer_reference`
     pub direct_offer_reference: ::core::option::Option<::buffa::alloc::string::String>,
+    /// Committed placement checked by the owned Message relay before input.
+    ///
+    /// Field 19: `owned_message_placement`
+    pub owned_message_placement: ::core::option::Option<::buffa::alloc::string::String>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -13054,6 +13096,7 @@ impl ::core::fmt::Debug for Delivery {
             .field("retransmission", &self.retransmission)
             .field("seating_notice", &self.seating_notice)
             .field("direct_offer_reference", &self.direct_offer_reference)
+            .field("owned_message_placement", &self.owned_message_placement)
             .finish()
     }
 }
@@ -13093,6 +13136,16 @@ impl Delivery {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.direct_offer_reference = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::owned_message_placement`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_owned_message_placement(
+        mut self,
+        value: impl Into<::buffa::alloc::string::String>,
+    ) -> Self {
+        self.owned_message_placement = Some(value.into());
         self
     }
 }
@@ -13198,6 +13251,9 @@ impl ::buffa::Message for Delivery {
         if let Some(ref v) = self.direct_offer_reference {
             size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        if let Some(ref v) = self.owned_message_placement {
+            size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -13277,6 +13333,9 @@ impl ::buffa::Message for Delivery {
         }
         if let Some(ref v) = self.direct_offer_reference {
             ::buffa::types::put_string_field(18u32, v, buf);
+        }
+        if let Some(ref v) = self.owned_message_placement {
+            ::buffa::types::put_string_field(19u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -13444,6 +13503,18 @@ impl ::buffa::Message for Delivery {
                     buf,
                 )?;
             }
+            19u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(
+                    self
+                        .owned_message_placement
+                        .get_or_insert_with(::buffa::alloc::string::String::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -13470,6 +13541,7 @@ impl ::buffa::Message for Delivery {
         self.retransmission = false;
         self.seating_notice = ::buffa::MessageField::none();
         self.direct_offer_reference = ::core::option::Option::None;
+        self.owned_message_placement = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -55781,6 +55853,10 @@ pub mod __buffa {
             ///
             /// Field 3: `task_delivery_supported`
             pub task_delivery_supported: bool,
+            /// This verified owner can receive ordinary Messages.
+            ///
+            /// Field 4: `message_delivery_supported`
+            pub message_delivery_supported: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for OwnedLaunchObservationView<'a> {
@@ -55844,6 +55920,15 @@ pub mod __buffa {
                             &mut cur,
                         )?;
                     }
+                    4u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.message_delivery_supported = ::buffa::types::decode_bool(
+                            &mut cur,
+                        )?;
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -55876,6 +55961,7 @@ pub mod __buffa {
                     launch_id: self.launch_id.to_string(),
                     provider: self.provider,
                     task_delivery_supported: self.task_delivery_supported,
+                    message_delivery_supported: self.message_delivery_supported,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -55904,6 +55990,9 @@ pub mod __buffa {
                 if self.task_delivery_supported {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if self.message_delivery_supported {
+                    size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -55928,6 +56017,13 @@ pub mod __buffa {
                     ::buffa::types::put_bool_field(
                         3u32,
                         self.task_delivery_supported,
+                        buf,
+                    );
+                }
+                if self.message_delivery_supported {
+                    ::buffa::types::put_bool_field(
+                        4u32,
+                        self.message_delivery_supported,
                         buf,
                     );
                 }
@@ -56046,6 +56142,13 @@ pub mod __buffa {
             #[must_use]
             pub fn task_delivery_supported(&self) -> bool {
                 self.0.reborrow().task_delivery_supported
+            }
+            /// This verified owner can receive ordinary Messages.
+            ///
+            /// Field 4: `message_delivery_supported`
+            #[must_use]
+            pub fn message_delivery_supported(&self) -> bool {
+                self.0.reborrow().message_delivery_supported
             }
         }
         impl ::core::convert::From<
@@ -56949,7 +57052,7 @@ pub mod __buffa {
             ///
             /// Field 13: `destination_team_name`
             pub destination_team_name: &'a str,
-            /// Present only for a work Task offered to the verified owned launch.
+            /// Identifies the binding revision for a Task or Message offered to the verified owned launch.
             ///
             /// Field 14: `owned_binding_revision`
             pub owned_binding_revision: ::core::option::Option<&'a str>,
@@ -56971,6 +57074,10 @@ pub mod __buffa {
             ///
             /// Field 18: `direct_offer_reference`
             pub direct_offer_reference: ::core::option::Option<&'a str>,
+            /// Committed placement checked by the owned Message relay before input.
+            ///
+            /// Field 19: `owned_message_placement`
+            pub owned_message_placement: ::core::option::Option<&'a str>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for DeliveryView<'a> {
@@ -57181,6 +57288,15 @@ pub mod __buffa {
                             ::buffa::types::borrow_str(&mut cur)?,
                         );
                     }
+                    19u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.owned_message_placement = Some(
+                            ::buffa::types::borrow_str(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -57241,6 +57357,9 @@ pub mod __buffa {
                     },
                     direct_offer_reference: self
                         .direct_offer_reference
+                        .map(|s| s.to_string()),
+                    owned_message_placement: self
+                        .owned_message_placement
                         .map(|s| s.to_string()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
@@ -57355,6 +57474,9 @@ pub mod __buffa {
                 if let Some(ref v) = self.direct_offer_reference {
                     size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                if let Some(ref v) = self.owned_message_placement {
+                    size += 2u64 + ::buffa::types::string_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -57443,6 +57565,9 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.direct_offer_reference {
                     ::buffa::types::put_string_field(18u32, v, buf);
+                }
+                if let Some(ref v) = self.owned_message_placement {
+                    ::buffa::types::put_string_field(19u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -57630,7 +57755,7 @@ pub mod __buffa {
             pub fn destination_team_name(&self) -> &'_ str {
                 self.0.reborrow().destination_team_name
             }
-            /// Present only for a work Task offered to the verified owned launch.
+            /// Identifies the binding revision for a Task or Message offered to the verified owned launch.
             ///
             /// Field 14: `owned_binding_revision`
             #[must_use]
@@ -57668,6 +57793,13 @@ pub mod __buffa {
             #[must_use]
             pub fn direct_offer_reference(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().direct_offer_reference
+            }
+            /// Committed placement checked by the owned Message relay before input.
+            ///
+            /// Field 19: `owned_message_placement`
+            #[must_use]
+            pub fn owned_message_placement(&self) -> ::core::option::Option<&'_ str> {
+                self.0.reborrow().owned_message_placement
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<DeliveryView<'static>>>

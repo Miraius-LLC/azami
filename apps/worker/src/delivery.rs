@@ -68,6 +68,33 @@ pub(crate) enum OfferRejection {
     Payload,
 }
 
+/// Return the reason for a definite rejection before a Codex steer.
+pub fn codex_steer_refusal(
+    reply: Option<&serde_json::Value>,
+    expected: &str,
+) -> Option<&'static str> {
+    let error = reply
+        .filter(|reply| reply.get("result").is_none())
+        .and_then(|reply| reply.get("error"))?;
+    if error["code"].as_i64() != Some(-32600) {
+        return None;
+    }
+    let message = error["message"].as_str().unwrap_or_default();
+    let mismatch = format!("expected active turn id `{expected}` but found `");
+    let wrong_turn = message
+        .strip_prefix(&mismatch)
+        .and_then(|rest| rest.strip_suffix('`'))
+        .is_some_and(|actual| !actual.is_empty() && actual != expected && !actual.contains('`'));
+    let non_steerable = &error["data"]["codexErrorInfo"]["activeTurnNotSteerable"];
+    match (message, wrong_turn, non_steerable["turnKind"].as_str()) {
+        ("no active turn to steer", _, _) => Some("no_active_turn"),
+        (_, true, _) => Some("turn_id_mismatch"),
+        (_, _, Some("review")) => Some("review"),
+        (_, _, Some("compact")) => Some("compact"),
+        _ => None,
+    }
+}
+
 pub(crate) fn is_codex_delivery_check(offer: &Delivery) -> bool {
     offer.action.as_known() == Some(DeliveryAction::CheckRecovery)
         && offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage)

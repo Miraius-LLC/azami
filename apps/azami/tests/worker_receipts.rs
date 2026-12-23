@@ -2654,7 +2654,9 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
         SubmissionOutcome, TargetId, WorkerHost, worker::NativeSessionIdentity,
     };
     use azami_worker::{
-        hook_receipts::{Listener, ReceiptStore},
+        hook_receipts::{
+            HOOK_RECEIPT_BUDGET, HookForwardFailure, Listener, ReceiptStore, try_forward_until,
+        },
         native_input::HookReceiptValidationError,
         receipt_host::{ReceiptChild, ReceiptHost, ReceiptHostError, ReceiptSettlement},
     };
@@ -2916,20 +2918,29 @@ async fn verify_receipt_host_replacement(herdr_present: bool) {
             HookReceiptValidationError::ObservationUnavailable,
         ),
     ] {
-        let (received, output) = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(
-                host.receive(&listener, observer, budget),
-                send_receipt(session)
-            )
-        })
-        .await
-        .unwrap();
+        // Exercise the rejected local exchange directly. The successful
+        // installed-hook exchange below still runs the CLI.
+        let started = tokio::time::Instant::now();
+        let (received, forwarded) =
+            tokio::time::timeout_at(started + Duration::from_secs(2), async {
+                tokio::join!(
+                    host.receive(&listener, observer, budget),
+                    try_forward_until(&socket, session, &frame, started + HOOK_RECEIPT_BUDGET)
+                )
+            })
+            .await
+            .unwrap();
         assert!(
             matches!(received, Err(ReceiptHostError::Validation(actual)) if std::mem::discriminant(&actual) == std::mem::discriminant(&expected))
         );
+        let (delivery_id, failure) = forwarded.expect_err("rejected intake returned a durable ACK");
+        assert_eq!(delivery_id, DELIVERY);
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("Hook receipt not acknowledged"),
-            "{output:?}"
+            matches!(
+                failure,
+                HookForwardFailure::Acknowledge(std::io::ErrorKind::UnexpectedEof)
+            ),
+            "{failure:?}"
         );
     }
 

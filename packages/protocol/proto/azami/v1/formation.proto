@@ -135,6 +135,8 @@ enum DirectDeliveryOutcome {
   DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
   // A Message is queued in Codex and still needs pickup evidence.
   DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP = 7;
+  // A verified owned conversation consumed the Message on its provider stream.
+  DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED = 8;
 }
 
 enum DirectDeliveryRoute {
@@ -688,6 +690,8 @@ message OwnedLaunchObservation {
   OwnedLaunchProvider provider = 2;
   // The verified local exchange for this launch supports Task Delivery.
   bool task_delivery_supported = 3;
+  // This verified owner can receive ordinary Messages.
+  bool message_delivery_supported = 4;
 }
 
 enum OwnedLaunchProvider {
@@ -782,7 +786,7 @@ message Delivery {
   // Current display name of the destination Team, when available.
   string destination_team_name = 13;
 
-  // Present only for a work Task offered to the verified owned launch.
+  // Identifies the binding revision for a Task or Message offered to the verified owned launch.
   optional string owned_binding_revision = 14;
 
   // Required for direct handoff. The Worker checks the live window before input.
@@ -795,6 +799,8 @@ message Delivery {
 
   // Identifies this direct offer, independent of its reusable hook reference.
   optional string direct_offer_reference = 18;
+  // Committed placement checked by the owned Message relay before input.
+  optional string owned_message_placement = 19;
 }
 
 message SeatingNotice {

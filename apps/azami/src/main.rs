@@ -78,6 +78,8 @@ mod owned_mcp;
 #[cfg_attr(all(unix, not(feature = "bundled-herdr")), allow(dead_code))]
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod owned_worker;
+#[cfg(windows)]
+mod windows_worker_service;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod worker_service;
 
@@ -92,6 +94,10 @@ fn worker_service_adapter() -> Option<&'static dyn azami_plugin::worker::WorkerS
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if let Some(code) = windows_worker_service::invocation() {
+        return code;
+    }
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if let Some(code) = owned_mcp::invocation() {
         return code;
@@ -339,7 +345,7 @@ async fn run_invocation(
                 ..
             }))
         );
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let service_result = matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
@@ -427,7 +433,7 @@ async fn run_invocation(
         }
         Err(failure) => Err(failure),
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let writes_result = writes_result || service_result;
     if worker_output.deadline.is_some() {
         return worker_output.finish(result, invocation.json, invocation.language);
@@ -1689,7 +1695,16 @@ async fn run_command(
                 .map_err(Failure::OutputFailed)
         }
         Command::Worker { config, action } => {
-            run_worker(config.as_deref(), action, json, language, worker_output).await
+            run_worker(
+                config.as_deref(),
+                action,
+                json,
+                language,
+                worker_output,
+                #[cfg(windows)]
+                None,
+            )
+            .await
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Agent {
@@ -3531,6 +3546,7 @@ async fn run_worker(
     json: bool,
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
+    #[cfg(windows)] managed: Option<(&windows_worker_service::Managed, &str)>,
 ) -> Result<(), Failure> {
     match &action {
         #[cfg(not(windows))]
@@ -3551,6 +3567,12 @@ async fn run_worker(
     {
         return worker_service::run(deployment, action, json, language).await;
     }
+    #[cfg(windows)]
+    if let action @ (WorkerCommand::Status | WorkerCommand::Restart | WorkerCommand::Uninstall) =
+        &action
+    {
+        return windows_worker_service::run(deployment, action, json, language, None).await;
+    }
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
         if origin_path.is_none() {
@@ -3566,8 +3588,24 @@ async fn run_worker(
     let local =
         LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(worker_config_failure)?;
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
+    #[cfg(windows)]
+    let (managed, login_origin) = managed.unzip();
     let invocation = Invocation {
         server_url: match &action {
+            #[cfg(windows)]
+            WorkerCommand::Start if login_origin.is_some() => login_origin.map(str::to_owned),
+            #[cfg(windows)]
+            WorkerCommand::Install { .. } => {
+                // Select the same enrolled origin when the scheduler starts
+                // the Worker in a later login session.
+                Some(load_worker_origin(saved_origin_path()?).map_err(|error| {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        Failure::WorkerEnrollmentMissing
+                    } else {
+                        worker_config_failure(error)
+                    }
+                })?)
+            }
             WorkerCommand::Recover { server } => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
@@ -3577,10 +3615,14 @@ async fn run_worker(
         },
         ..Invocation::default()
     };
-    let loaded_deployment = match (&action, deployment) {
-        (WorkerCommand::Start, Some(path)) => {
-            Some(load_worker_deployment(path).map_err(worker_config_failure)?)
-        }
+    let reads_deployment = match &action {
+        WorkerCommand::Start => true,
+        #[cfg(windows)]
+        WorkerCommand::Install { .. } => true,
+        _ => false,
+    };
+    let loaded_deployment = match (reads_deployment, deployment) {
+        (true, Some(path)) => Some(load_worker_deployment(path).map_err(worker_config_failure)?),
         _ => None,
     };
     let timing = || {
@@ -3611,11 +3653,28 @@ async fn run_worker(
             .map(|server| &server.value)
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
+    #[cfg(windows)]
+    if let action @ WorkerCommand::Install { .. } = &action {
+        timing()?;
+        let origin = settings
+            .server_url
+            .as_ref()
+            .ok_or(Failure::WorkerEnrollmentMissing)?;
+        enrolled_worker_client(origin.value.as_str(), unary_deadline_ms)?;
+        return windows_worker_service::run(
+            deployment,
+            action,
+            json,
+            language,
+            Some(origin.value.as_str()),
+        )
+        .await;
+    }
     match action {
         WorkerCommand::TrustImport { .. } | WorkerCommand::Forget { .. } => {
             Err(Failure::InvalidArguments)
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         WorkerCommand::Install { .. }
         | WorkerCommand::Status
         | WorkerCommand::Restart
@@ -3657,7 +3716,9 @@ async fn run_worker(
                 use azami_plugin_herdr::windows_foreground::{
                     FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
                 };
-                let terminal = WindowsTerminalHost::new(&socket, &executable).ok()?;
+                let terminal =
+                    std::sync::Arc::new(WindowsTerminalHost::new(&socket, &executable).ok()?);
+                let labels = terminal.clone();
                 owned_worker::windows::WindowsOwnedHost::new(
                     move |pane| {
                         let terminal = terminal.open()?;
@@ -3669,6 +3730,10 @@ async fn run_worker(
                             running: Box::new(running),
                         })
                     },
+                    Box::new(move |pane, instance| {
+                        let terminal = labels.clone();
+                        Box::pin(async move { terminal.pane_label(pane, instance).await })
+                    }),
                     FOREGROUND_CACHE_INTERVAL,
                 )
                 .ok()
@@ -3696,11 +3761,12 @@ async fn run_worker(
                 .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
             let _owned_relay = relay;
             let notices = worker_notices::WorkerNotices::new(json, language);
-            let show_connection = azami_cli::worker_notices_enabled(
-                json,
-                io::stdout().is_terminal(),
-                io::stderr().is_terminal(),
-            );
+            let show_connection = managed.is_none()
+                && azami_cli::worker_notices_enabled(
+                    json,
+                    io::stdout().is_terminal(),
+                    io::stderr().is_terminal(),
+                );
             build_identity::log("worker");
             worker_output
                 .run(
@@ -3708,10 +3774,32 @@ async fn run_worker(
                     azami_worker::run_foreground_worker(
                         &client,
                         timing,
-                        host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
-                        worker_shutdown()?,
+                        (
+                            host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
+                            // Qualify the shared clock and real Codex Receipt on Windows before advertising.
+                            false,
+                        ),
+                        async {
+                            if let Some(managed) = managed {
+                                managed.shutdown().await;
+                            } else {
+                                let _ = tokio::signal::ctrl_c().await;
+                            }
+                        },
                         (
                             |event| {
+                                if let Some(managed) = managed {
+                                    managed.observe(&event);
+                                    if matches!(event, azami_worker::WorkerLifecycle::Connected) {
+                                        azami_worker::diagnostics::emit(
+                                            azami_worker::diagnostics::Priority::Important,
+                                            format_args!(
+                                                r#"{{"event":"worker_connected","pid":{}}}"#,
+                                                std::process::id(),
+                                            ),
+                                        );
+                                    }
+                                }
                                 if matches!(
                                     event,
                                     azami_worker::WorkerLifecycle::Interrupted
@@ -3912,6 +4000,18 @@ async fn run_worker(
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let owned_routes =
                 std::sync::Arc::new(owned_worker::OwnedTaskRelay::new(receipt_socket.clone()));
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            local_host
+                .enable_owned_messages(std::sync::Arc::new({
+                    let routes = owned_routes.clone();
+                    move |message| {
+                        let routes = routes.clone();
+                        Box::pin(async move { routes.submit_message(message).await })
+                    }
+                }))
+                .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let client = client.with_owned_message_delivery(true);
             let deliver = async |connected: &azami_client::ConnectedWorker,
                                  gate: &azami_worker::DeliveryInputGate,
                                  delivery: azami_client::Delivery| {
@@ -4423,6 +4523,7 @@ fn apply_saved_worker_origin<'a>(
     azami_config::apply_saved_worker_origin(settings, path).map_err(worker_config_failure)
 }
 
+#[cfg(not(windows))]
 fn worker_shutdown() -> Result<impl Future<Output = ()>, Failure> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

@@ -738,6 +738,7 @@ pub struct Client {
     seating_notices: bool,
     owned_observations: bool,
     owned_task_delivery: bool,
+    owned_message_delivery: bool,
 }
 
 /// A negotiated, read-only report channel for one verified Member binding.
@@ -877,7 +878,13 @@ pub fn suspend_aware_now() -> Option<Duration> {
     (nanos < 1_000_000_000).then(|| Duration::new(seconds, nanos))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+/// Monotonic host time, including suspension, shared by local Worker processes.
+pub fn suspend_aware_now() -> Option<Duration> {
+    Some(Duration::from_millis(winsafe::GetTickCount64()))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 /// Monotonic host time, including suspension, shared by local Worker processes.
 pub fn suspend_aware_now() -> Option<Duration> {
     None
@@ -893,6 +900,7 @@ pub struct ConnectedWorker {
     observation_continuity_supported: bool,
     owned_observations_supported: bool,
     owned_task_delivery_supported: bool,
+    owned_message_delivery_supported: bool,
     owned_receipts_supported: bool,
     receipts_supported: bool,
     late_receipts_supported: bool,
@@ -1246,6 +1254,11 @@ impl ConnectedWorker {
 
     pub fn supports_owned_task_delivery(&self) -> bool {
         self.owned_task_delivery_supported && self.delivery_input_supported
+    }
+
+    /// Whether this connection can route Messages to a verified owned launch.
+    pub fn supports_owned_message_delivery(&self) -> bool {
+        self.owned_message_delivery_supported
     }
 
     pub fn node_id(&self) -> &str {
@@ -1873,6 +1886,7 @@ impl Client {
             seating_notices: false,
             owned_observations: false,
             owned_task_delivery: false,
+            owned_message_delivery: false,
         })
     }
 
@@ -2064,6 +2078,13 @@ impl Client {
         self
     }
 
+    /// Offer the verified owner's ordinary Message exchange.
+    #[must_use]
+    pub fn with_owned_message_delivery(mut self, supported: bool) -> Self {
+        self.owned_message_delivery = supported;
+        self
+    }
+
     /// Negotiate a generation and report this Worker's resources.
     pub async fn connect_worker(
         &self,
@@ -2119,7 +2140,9 @@ impl Client {
             optional.push(WORKER_OBSERVATIONS_CAPABILITY);
             optional.push(azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY);
         }
-        if self.delivery_offers && suspend_aware_now().is_some() {
+        // The shared clock is also available for owned Messages on Windows.
+        // Fenced Task input and retirement still require the Unix Worker path.
+        if cfg!(unix) && self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
             if self.coordinator_guides {
                 optional.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY);
@@ -2169,6 +2192,9 @@ impl Client {
         {
             capabilities.push(azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY);
         }
+        if self.owned_message_delivery && owned_observations && self.direct_delivery {
+            capabilities.push(azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY);
+        }
         if self.delivery_offers {
             capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);
         }
@@ -2210,6 +2236,11 @@ impl Client {
             generation: worker.generation,
             owned_task_delivery_supported: owned_receipts_supported
                 && capabilities.contains(&azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY),
+            owned_message_delivery_supported: capabilities
+                .contains(&azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY
+                }),
             owned_receipts_supported,
             observation_continuity_supported: response.peer.capabilities.iter().any(|capability| {
                 capability == azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY

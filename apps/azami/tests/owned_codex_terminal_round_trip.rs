@@ -1,6 +1,10 @@
 //! Opt-in macOS acceptance using the real Codex CLI and a local Responses endpoint.
 #![cfg(target_os = "macos")]
 
+#[path = "support/enrolled_worker.rs"]
+mod enrolled_worker;
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
@@ -20,30 +24,66 @@ use std::{
 
 use axum::{Json, Router, body::Body, extract::State, http::Response, routing::get};
 use azami_cli::quote_shell_word as shell;
+use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{DeliveryReceiptSource, DeliveryReceiptStage, RunId, RunTransition};
 use azami_storage::{MigrationMode, Storage, test_fixtures::fixture_ledger_write_counts};
 use pairing_terminal::Terminal;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::{TcpListener, TcpStream, UnixStream},
+    net::{TcpListener, UnixStream},
     process::Command as AsyncCommand,
+    sync::Notify,
     time::{sleep, timeout},
 };
 
 const TEAM: &str = "fixture";
+const OPERATOR: &str = "fixture-codex-operator";
+const BOOTSTRAP: &str = "fixture-codex-bootstrap";
 const COMMAND_ID: &str = "native-owned-fixture-task";
 const TASK: &str = "task:native-owned-fixture-task";
 const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
+const BUSY_PROMPT: &str = "Hold the fixture model response";
+const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
+const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";
 const IDLE: &str = "Ctrl+D";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 type Steps = Arc<Mutex<HashMap<String, String>>>;
 
-async fn response(State(steps): State<Steps>, Json(body): Json<Value>) -> Response<Body> {
+#[derive(Default)]
+struct BusyTurn {
+    entered: Notify,
+    release: Notify,
+    received: Notify,
+    idle_received: Notify,
+}
+
+async fn response(
+    State((steps, busy)): State<(Steps, Arc<BusyTurn>)>,
+    Json(body): Json<Value>,
+) -> Response<Body> {
+    let user_text = body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|item| item["role"] == "user")
+        .into_iter()
+        .flat_map(|item| item["content"].as_array().into_iter().flatten())
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>();
+    if user_text.iter().any(|text| text.contains(IDLE_MESSAGE)) {
+        busy.idle_received.notify_one();
+    } else if user_text.iter().any(|text| text.contains(BUSY_MESSAGE)) {
+        busy.received.notify_one();
+    } else if user_text.contains(&BUSY_PROMPT) {
+        busy.entered.notify_one();
+        busy.release.notified().await;
+    }
+
     let mut commands = steps.lock().unwrap();
     let command = body["input"]
         .as_array()
@@ -295,11 +335,10 @@ supports_websockets = false
             .unwrap()
     }
 
-    fn start(&self, name: &str, args: &[&str]) -> Process {
+    fn start(&self, name: &str, command: &mut Command) -> Process {
         let log = File::create(self.root.join(name)).unwrap();
         Process(
-            self.command(&self.azami)
-                .args(args)
+            command
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().unwrap())
                 .stderr(log)
@@ -557,28 +596,6 @@ fn check(output: std::process::Output) {
     );
 }
 
-async fn pair(port: u16, token: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request = format!(
-        "POST /worker/pairing HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    timeout(TIMEOUT, stream.read_to_string(&mut response))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(response.starts_with("HTTP/1.1 201 "));
-    response
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find_map(|(key, value)| {
-            key.eq_ignore_ascii_case("azami-enrollment-credential")
-                .then(|| value.trim().to_owned())
-        })
-        .expect("Worker pairing credential")
-}
-
 async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerEvent> {
     storage
         .read_run_events(team)
@@ -597,20 +614,29 @@ async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerE
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn owned_codex_terminal_round_trip() {
-    terminal_round_trip(None).await;
+    terminal_round_trip(None, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
+async fn message_reaches_busy_owned_codex_terminal() {
+    terminal_round_trip(None, true).await;
 }
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and native binaries in AZAMI_TEST_CODEX and AZAMI_TEST_HERDR"]
 async fn dedicated_codex_terminal_receives_the_first_task() {
-    terminal_round_trip(Some(PathBuf::from(
-        std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
-    )))
+    terminal_round_trip(
+        Some(PathBuf::from(
+            std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
+        )),
+        false,
+    )
     .await;
 }
 
-async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
+async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     let codex =
         fs::canonicalize(std::env::var_os("AZAMI_TEST_CODEX").expect("native Codex binary"))
             .unwrap();
@@ -625,13 +651,14 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
             .environment
             .push(("HERDR_SESSION", "fresh-codex-fixture".into()));
     }
+    let busy = Arc::new(BusyTurn::default());
     let app = Router::new()
         .route("/v1/responses", axum::routing::post(response))
         .route(
             "/v1/models",
             get(async || Json(json!({"data":[],"models":[]}))),
         )
-        .with_state(fixture.steps.clone());
+        .with_state((fixture.steps.clone(), Arc::clone(&busy)));
     let _model = tokio::spawn(async move { axum::serve(model, app).await.unwrap() });
 
     let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -640,16 +667,22 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
     let health_port = health.local_addr().unwrap().port();
     let origin = format!("http://127.0.0.1:{port}");
     let database_url = format!("sqlite://{}/ledger.db?mode=rwc", root.path().display());
-    let mut secret = [0_u8; 32];
-    getrandom::fill(&mut secret).unwrap();
-    let token = hex::encode(secret);
-    let digest = hex::encode(Sha256::digest(token.as_bytes()));
     let settings = root.path().join("server.toml");
-    fs::write(&settings, format!("listen = '127.0.0.1:{port}'\nhealth_port = {health_port}\ndatabase_url = '{database_url}'\nclient_token_sha256 = '{digest}'\n")).unwrap();
+    fs::write(&settings, format!("listen = '127.0.0.1:{port}'\nhealth_port = {health_port}\ndatabase_url = '{database_url}'\n")).unwrap();
     let settings = settings.to_str().unwrap();
     drop((api, health));
-    let _server = fixture.start("server.log", &["server", "start", "--config", settings]);
+    let mut server = fixture.start(
+        "server.log",
+        fixture
+            .command(&fixture.azami)
+            .args(["server", "start", "--config", settings]),
+    );
     until("Server ready", async || {
+        assert!(
+            server.0.try_wait().unwrap().is_none(),
+            "Server exited before readiness: {}",
+            fs::read_to_string(root.path().join("server.log")).unwrap()
+        );
         fixture
             .cli(&["server", "check-ready", "--config", settings], None)
             .await
@@ -670,15 +703,49 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
     } else {
         None
     };
-    let pairing = pair(port, &token).await;
-    check(
-        fixture
-            .cli(&["worker", "join", &origin], Some(&format!("{pairing}\n")))
-            .await,
-    );
-    let _worker = fixture.start("worker.log", &["worker", "start"]);
+    let home = fixture.root.join("h");
+    // Enroll through the registry so this delivery fixture can use loopback HTTP.
+    let worker = enrolled_worker::register(&database_url, &origin, BOOTSTRAP).await;
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring)
+        .save_enrollment(&target, Ok(worker.credential))
+        .unwrap();
+    azami_config::save_worker_origin(&home.join("config/azami/worker-origin"), &origin).unwrap();
+    fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
+    let _operator = fixture_operator::FixtureOperator::save(&home, &origin, OPERATOR);
+    let mut worker_command = fixture.command(&fixture.azami);
+    worker_command.args(["worker", "start"]);
+    #[cfg(feature = "bundled-herdr")]
+    if let Some(herdr) = &herdr {
+        // Keep the stale Herdr hints on agent launches, not the Worker.
+        let output = herdr
+            .command(&fixture, &["status", "server", "--json"])
+            .await;
+        assert!(output.status.success(), "{output:?}");
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let socket = Path::new(status["socket"].as_str().expect("isolated Herdr socket"));
+        assert!(
+            socket
+                .canonicalize()
+                .unwrap()
+                .starts_with(root.path().canonicalize().unwrap())
+        );
+        worker_command.env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket);
+    }
+    let _worker = fixture.start("worker.log", &mut worker_command);
     let relay = fixture.root.join("h/runtime/azami-hooks/owned.sock");
     until("Worker relay ready", async || {
+        let server_log = fs::read_to_string(root.path().join("server.log")).ok()?;
+        if !server_log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| {
+                line["fields"]["event"] == "worker_connected"
+                    && line["fields"]["node_id"] == worker.node_id
+            })
+        {
+            return None;
+        }
         timeout(Duration::from_millis(300), async {
             let mut stream = UnixStream::connect(&relay).await.ok()?;
             let hello = br#"{"kind":"probe"}"#;
@@ -706,12 +773,11 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
         let reviewer = herdr.empty_pane(&fixture).await;
         let lead = until("coordinator and empty recipient window", async || {
             let mut operator = fixture.command(&fixture.azami);
-            operator
-                .env("AZAMI_TOKEN", &token)
-                .env("AZAMI_SERVER_URL", &origin);
+            operator.env("AZAMI_SERVER_URL", &origin);
             let output = fixture
                 .cli_from(operator, &["pane", "list", "--operator"], None)
                 .await;
+            assert!(output.status.success(), "{output:?}");
             let listing: Value = serde_json::from_slice(&output.stdout).ok()?;
             let panes = listing["result"]["panes"].as_array()?;
             panes
@@ -941,38 +1007,122 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
         assert!(messages.to_string().contains(message));
     }
     assert_eq!(receipts(&storage, &team_id).await, first_receipts);
-
-    fn count_task_turns(directory: &Path) -> usize {
-        fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    return count_task_turns(&path);
-                }
-                fs::read_to_string(path)
-                    .unwrap()
-                    .lines()
-                    .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                    .filter(|entry| {
-                        entry["type"] == "response_item"
-                            && entry["payload"]["role"] == "user"
-                            && entry["payload"]["content"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|part| {
-                                    part["text"]
-                                        .as_str()
-                                        .is_some_and(|text| text.contains(TASK))
-                                })
-                    })
-                    .count()
-            })
-            .sum()
+    if check_busy || herdr_binary.is_some() {
+        let idle = fixture
+            .step(
+                &mut lead,
+                "IDLE-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(IDLE_MESSAGE),
+            )
+            .await;
+        timeout(TIMEOUT, busy.idle_received.notified())
+            .await
+            .expect("an idle owned window starts a turn with the Message");
+        let idle_delivery = format!(
+            "delivery:{}",
+            idle["result"]["message_id"].as_str().unwrap()
+        );
+        until("one durable idle Message receipt", async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                &storage,
+                &idle_delivery,
+            )
+            .await
+            .unwrap();
+            (count == 1).then_some(())
+        })
+        .await;
+        assert_eq!(
+            user_input_turns(&fixture.profile.join("sessions"), IDLE_MESSAGE).len(),
+            1
+        );
+    }
+    if check_busy {
+        let reviewer = reviewer.as_mut().expect("ordinary terminal");
+        let previous = fs::read_to_string(fixture.root.join("worker.log")).unwrap();
+        reviewer
+            .terminal
+            .send(format!("{BUSY_PROMPT}\r").as_bytes());
+        timeout(TIMEOUT, busy.entered.notified())
+            .await
+            .expect("the model response is pending");
+        let sent = fixture
+            .step(
+                &mut lead,
+                "BUSY-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(BUSY_MESSAGE),
+            )
+            .await;
+        let message_id = sent["result"]["message_id"].as_str().expect("Message ID");
+        until("a delivery attempt before the model response", async || {
+            let logs = fs::read_to_string(fixture.root.join("worker.log")).ok()?;
+            logs.get(previous.len()..)?
+                .contains(message_id)
+                .then_some(())
+        })
+        .await;
+        busy.release.notify_one();
+        timeout(TIMEOUT, busy.received.notified())
+            .await
+            .expect("the real Codex receives the Message body");
+        let delivery_id = format!("delivery:{message_id}");
+        until("one durable Message receipt", async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                &storage,
+                &delivery_id,
+            )
+            .await
+            .unwrap();
+            (count == 1).then_some(())
+        })
+        .await;
+        let sessions = fixture.profile.join("sessions");
+        let original = user_input_turns(&sessions, BUSY_PROMPT);
+        assert_eq!(original.len(), 1);
+        assert!(original[0].1.is_some(), "the original turn must have an ID");
+        assert_eq!(user_input_turns(&sessions, BUSY_MESSAGE), original);
     }
 
-    assert_eq!(count_task_turns(&fixture.profile.join("sessions")), 1);
+    fn user_input_turns(directory: &Path, needle: &str) -> Vec<(PathBuf, Option<String>)> {
+        let mut turns = Vec::new();
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                turns.extend(user_input_turns(&path, needle));
+                continue;
+            }
+            let mut turn = None;
+            for line in fs::read_to_string(&path).unwrap().lines() {
+                let entry: Value = serde_json::from_str(line).unwrap();
+                let payload = &entry["payload"];
+                if entry["type"] == "event_msg" && payload["type"] == "task_started" {
+                    turn = payload["turn_id"].as_str().map(str::to_owned);
+                }
+                if entry["type"] == "response_item"
+                    && payload["role"] == "user"
+                    && payload["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|part| {
+                            part["text"]
+                                .as_str()
+                                .is_some_and(|text| text.contains(needle))
+                        })
+                {
+                    turns.push((path.clone(), turn.clone()));
+                }
+            }
+        }
+        turns
+    }
+
+    assert_eq!(
+        user_input_turns(&fixture.profile.join("sessions"), TASK).len(),
+        1
+    );
 }
 
 async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: &str) {

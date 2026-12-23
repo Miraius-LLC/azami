@@ -83,6 +83,7 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
         ] {
             assert!(help.contains(expected), "{language}: missing {expected}");
         }
+        assert!(!help.contains(legacy_pairing), "{language}: {help}");
     }
 }
 

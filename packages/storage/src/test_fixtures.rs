@@ -1033,3 +1033,31 @@ pub async fn fixture_direct_message_states(
     };
     tx.finish(rows.map_err(|_| LedgerError::Read)).await
 }
+
+/// Count durable pickup records for the exact direct Message in a fixture.
+///
+/// # Errors
+/// Returns a Ledger error if the delivery rows cannot be read.
+pub async fn fixture_direct_message_receipt_count(
+    storage: &Storage,
+    delivery_id: &str,
+) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT COUNT(*) FROM azami_direct_deliveries
+               WHERE delivery_id = $1 AND kind = 'message' AND started_ms IS NOT NULL";
+    let count = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar(sql)
+                .bind(delivery_id)
+                .fetch_one(conn)
+                .await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar(sql)
+                .bind(delivery_id)
+                .fetch_one(conn)
+                .await
+        }
+    };
+    tx.finish(count.map_err(|_| LedgerError::Read)).await
+}

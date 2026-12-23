@@ -674,6 +674,7 @@ fn worker_peer(
         capabilities.push(azami_protocol::WORKER_LATE_RECEIPTS_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY.to_owned());
+        capabilities.push(azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_INPUT_CAPABILITY.to_owned());
         capabilities.push(azami_protocol::WORKER_CONTINUATION_CAPABILITY.to_owned());
         capabilities.push(WORKER_DELIVERY_REOFFER_CAPABILITY.to_owned());

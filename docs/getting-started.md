@@ -56,6 +56,43 @@ Run the same registration command to resume an interrupted request or
 to verify a saved Node. Plain setup displays that command when it needs
 a registration.
 
+## Start the Worker at sign-in on Windows
+
+Open a terminal in the Windows account that will run the Worker. Use the
+matching Azami build and enroll that account with the Server. If the Server
+uses a private CA, first [import its trusted export](#register-with-a-live-approval-code).
+
+```powershell
+azami worker join https://server.example:8443 --code
+azami worker install
+azami worker status
+```
+
+An Operator approves the enrollment request as described above. If a
+foreground `azami worker start` is running, stop it with Ctrl+C before
+installing the login task. Install uses the current account and starts the
+Worker at each interactive sign-in. Keep the installed executable at its
+recorded path. The default working directory is your Windows user profile.
+For a separate Worker deployment file, pass its path with
+`azami worker --config <file> install`.
+
+Status shows the Task Scheduler login task state. The Worker PID and
+connection state come from the live Worker in the same Windows logon. When
+checking from SSH, a running task can be visible even if the Worker PID and
+connection cannot be verified. Run `azami worker status` in the interactive
+Windows session and check for `Connected` before asking a coordinator to seat
+a Member.
+
+```powershell
+azami worker restart
+azami worker uninstall
+```
+
+Restart stops the running Worker and starts it again. Uninstall removes login
+startup and keeps enrollment, trust, configuration and logs. The login task
+uses the Server selected at installation. To change that Server, uninstall
+the login task and install it again after enrollment.
+
 ## Try a local SQLite server
 
 Before starting this trial, check `azami worker status` and stop any Worker

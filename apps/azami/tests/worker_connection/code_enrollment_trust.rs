@@ -4,6 +4,7 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -36,6 +37,7 @@ use azami_protocol::{
 use buffa::Message;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
+use tokio::time::timeout;
 
 use super::{FixtureCa, Server, azami, import, success};
 
@@ -663,6 +665,53 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let client_target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
     let saved_origin = home.join("config/azami/worker-origin");
     azami_config::save_worker_origin(&saved_origin, origin).unwrap();
+
+    let runtime_directory = tempfile::tempdir_in("/tmp").unwrap();
+    for language in ["en", "ja"] {
+        let mut command = tokio::process::Command::from(super::azami_command(&home));
+        command
+            .kill_on_drop(true)
+            .env("XDG_RUNTIME_DIR", runtime_directory.path())
+            .args(["--lang", language]);
+        if language == "en" {
+            command.arg("--json");
+        }
+        let output = timeout(
+            Duration::from_secs(8),
+            command.args(["worker", "start"]).output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let json;
+        let message = if language == "en" {
+            json = serde_json::from_str::<serde_json::Value>(
+                stderr.lines().last().expect("Worker failure"),
+            )
+            .unwrap();
+            assert_eq!(json["code"], "client_authentication_failed");
+            assert_eq!(json["retry_safe"], false);
+            assert_eq!(
+                json["next_commands"],
+                serde_json::json!(["azami worker join --help", "azami worker forget --help"]),
+            );
+            json["message"].as_str().unwrap()
+        } else {
+            assert!(stderr.contains("client_authentication_failed"), "{stderr}");
+            stderr.as_str()
+        };
+        let forget = message.find("azami worker forget SERVER");
+        let join = message.find("azami worker join SERVER --code");
+        assert!(
+            forget.zip(join).is_some_and(|(forget, join)| forget < join),
+            "{message}"
+        );
+        assert!(!message.contains("azami worker pairing"), "{message}");
+        assert!(!stderr.contains(stale), "{stderr}");
+    }
+    assert!(store.resolve(&worker).unwrap().is_some());
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal, replace: bool| {
         let mut command = super::azami_command(home);

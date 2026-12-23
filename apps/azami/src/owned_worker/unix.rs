@@ -541,6 +541,7 @@ mod tests {
                             id: [1; 16],
                             connection_generation: "generation".into(),
                             task_delivery_supported: false,
+                            message_delivery_supported: false,
                         },
                         (provider_pid, image),
                         worker,
