@@ -16,18 +16,7 @@ pub(super) fn command(language: Language) -> Command {
 
 const OBJECTS: &[(&str, &[&str])] = &[
     ("team", &["create", "show", "list", "close", "rename"]),
-    (
-        "member",
-        &[
-            "show",
-            "list",
-            "add",
-            "delete",
-            "move",
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            "restart",
-        ],
-    ),
+    ("member", &["show", "list", "add", "delete", "move"]),
     (
         "task",
         &["create", "list", "write", "read", "wait", "close", "cancel"],
@@ -87,21 +76,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         }
         _ => format!("cli-command-{name}"),
     };
-    let required_group: Option<(&str, &[&str])> = match (parent, name.as_str()) {
-        (Some("member"), "move") => Some((
-            "required_member_batch",
-            &["entries", "moves", "here", "member"],
-        )),
-        _ => None,
-    };
-    if let Some((group, arguments)) = required_group {
-        command = command.group(
-            clap::ArgGroup::new(group)
-                .args(arguments.iter().copied())
-                .required(true)
-                .multiple(true),
-        );
-    }
     if let Ok(about) = catalog.render(&key, &[]) {
         command = command.about(about);
     }
@@ -311,9 +285,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             _ if id == "command_id" && parent == Some("message") && name == "write" => {
                 "message-command-id"
-            }
-            _ if id == "command_id" && parent == Some("member") && name == "restart" => {
-                "restart-command-id"
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ if parent == Some("server node") && id == "all" => "server-node-delete-all",

@@ -960,7 +960,9 @@ fn all_bundled_commands_parse_after_task_cutover() {
             .collect::<Vec<_>>()
             .as_slice()
         {
-            ["member", "restart", ..] if !unix_agents => Some(ErrorKind::InvalidSubcommand),
+            ["member", "move", _, "--fresh", ..] if !unix_agents => {
+                Some(ErrorKind::UnknownArgument)
+            }
             ["agent", "create", ..] if !unix_agents && !cfg!(windows) => {
                 Some(ErrorKind::InvalidSubcommand)
             }

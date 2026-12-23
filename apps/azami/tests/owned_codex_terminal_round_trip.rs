@@ -1079,16 +1079,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .step(
                 &mut lead,
                 "REBIND",
-                &[
-                    "member",
-                    "move",
-                    "--member",
-                    "reviewer",
-                    "--pane",
-                    &replacement,
-                    "--team",
-                    TEAM,
-                ],
+                &["member", "move", "reviewer", &replacement, "--team", TEAM],
                 None,
             )
             .await;

@@ -203,7 +203,7 @@ cli-option-reseat = Move the current Member and session to another Role. Repeat 
 cli-option-run = Select the Team by its immutable ID.
 -cli-command-id-recovery = To recover an unknown result, check recorded state first. If you can retry, repeat the command with the same ID and inputs.
 cli-option-command-id = Choose a command ID, for example --command-id review-1. { -cli-command-id-recovery }
-cli-option-task-create-command-id = { cli-option-command-id } Without --team, this only looks up the command and creates no Task.
+cli-option-task-create-command-id = { cli-option-command-id } Use only the original Command ID to look up a prior write without creating a Task. Use --team only to select the Team.
 cli-heading-usage = Usage
 cli-heading-commands = Commands
 cli-heading-arguments = Arguments
@@ -335,8 +335,7 @@ cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
 cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. From a verified seat, check labels with azami pane list. If you have no seat, ask an Operator to inspect the panes with azami pane list --operator.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
-cli-error-task-create-reconcile = The server may have recorded command { $command }. To look it up, use the original inputs and Command ID without --team. That form creates no Task.
-cli-error-task-create-reconcile-unscoped = { cli-error-task-create-reconcile } If several Tasks share the same assignee and summary, match command_id in azami --json task list --all. If the first page has no match and returns next_after, select its Team with --team and pass the cursor to --after to check the next page.
+cli-error-task-create-reconcile = The server may have recorded command { $command }. Use azami task create --command-id with the original ID and no creation inputs to look it up. This creates no Task. If necessary, match command_id in azami --json task list --all. If the first page has no match and returns next_after, use --team and --after to check the next page.
 cli-run-ended = Ended Team { $run } (command { $command }).
 cli-error-run-end-outcome-unknown = The server may have ended the Team. Check the Team with the suggested team show command before submitting another write.
 cli-error-run-not-found = The Team does not exist. Verify the Team ID and server origin.
@@ -653,7 +652,8 @@ cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use 
 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
-cli-command-member-move = Move Members between Roles with ROLE=MEMBER. Unfinished Tasks block Role changes. To restore a Member's seat, use --member MEMBER --pane PANE. To restore the coordinator's seat, use --here MEMBER from the new window.
+cli-command-member-move = Move a Member to a pane with MEMBER [PANE], or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
+cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
 
@@ -755,11 +755,11 @@ cli-option-move-entry = Move a Member to the destination Role using ROLE=MEMBER.
 cli-error-reserved-member-id = Member IDs self and coordinator are reserved in any letter case. Choose another Member ID.
 
 cli-option-operator = Use explicit Operator authority.
-cli-option-machine = Filter by immutable machine ID.
+cli-option-node = Filter by immutable Node ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename and close require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by machine.
+cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename and close require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by Node ID.
 cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task =
     Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
@@ -768,7 +768,7 @@ cli-details-task =
       azami task list --team TEAM
       azami task read TASK --team TEAM
 cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
-cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
+cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --node filters by immutable Node ID. Use --operator to inspect as the Operator.
 cli-details-skills = Targets and authority: read accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
 cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami node add SERVER. The registration and process were left as found.
@@ -1092,7 +1092,6 @@ cli-message-audience-empty = No Messages recorded. No eligible coordinator is av
 cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
 
-cli-command-member-reconnect = Reconnect your seat after Claude Code restarts in the same pane.
 cli-member-rebind-restored = Restored seat
 cli-member-rebind-unsent = Tasks whose input was kept without resending
 cli-member-rebind-continue = From the restored Member's seat, read its Tasks with
@@ -1123,7 +1122,6 @@ cli-error-managed-child-running = Claude Code is still running in this Member's 
 cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami node show.
 cli-error-managed-restart-work-unresolved = This seat has open work or unresolved Delivery input. Check the Team and settle the work or Delivery before restarting.
 cli-details-agent = Targets and authority: agent create starts Claude Code in your current terminal without requiring a Team seat.
-cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
 
 cli-command-operator = Manage the local Operator token for the configured server.
@@ -1501,7 +1499,7 @@ cli-service-member-reconnect-list-tasks = List open Tasks with
 
 cli-error-reconnect-worker-unavailable = The local Worker could not accept the request. Check its status before reconnecting.
 
-cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. If you use a supported provider, update the Worker and restart its managed service. Ask the current coordinator to rebind a Member, or the owning Operator to recover the coordinator.
+cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. If you use a supported provider, update the Worker and restart its managed service. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
 cli-error-reconnect-caller-unverified = The Worker could not verify this caller as the current foreground Claude conversation. Use the command inside that conversation once it is visible to the Worker.
 
@@ -1509,13 +1507,13 @@ cli-error-reconnect-destination-pending = The Server does not yet have a current
 
 cli-error-reconnect-source-alive = A Claude process for the old binding is still alive. Exit that process before trying again.
 
-cli-error-reconnect-source-unknown = The Worker could not confirm that every old launch exited. Ask the current coordinator to recover a Member, or the owning Operator to recover the coordinator.
+cli-error-reconnect-source-unknown = The Worker could not confirm that every old launch exited. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
-cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to restore a Member, or the owning Operator to recover the coordinator.
+cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
-cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
+cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator to move the seat to an explicit pane, or use the new enrolled window to restore the coordinator.
 
-cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID. Ask the current coordinator to rebind a Member seat, or the owning Operator to rebind the coordinator seat.
+cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
 cli-error-reconnect-ambiguous = More than one Team qualifies. Select the intended Team from the commands below.
 

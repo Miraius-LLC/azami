@@ -51,11 +51,11 @@ foreground Claude Code continuation. Check with `azami member show --team TEAM-I
 
 After the old conversation ends, find its replacement on the same Node
 with `azami pane list` and run
-`azami member move --member MEMBER --pane PANE --team TEAM-ID`.
-If your own seat needs recovery, run `azami member move --here MEMBER
+`azami member move MEMBER PANE --team TEAM-ID`.
+If your own seat needs recovery, run `azami member move MEMBER
 --team TEAM-ID` from the new registered window.
 
-On macOS or Linux, use `azami member restart MEMBER --fresh` only for a pane launched with `azami agent create claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
+On macOS or Linux, use `azami member move MEMBER --fresh` only for a pane launched with `azami agent create claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
 
 ## Accept evidence
 

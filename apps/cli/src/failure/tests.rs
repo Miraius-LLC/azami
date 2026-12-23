@@ -902,14 +902,17 @@ fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some("original-task".into()),
-        inspect_command: None,
+        inspect_command: Some("azami task create --command-id='original-task'".into()),
     };
     for (language, explanation) in [
         (Language::English, "creates no Task"),
-        (Language::Japanese, "Task は作成しません"),
+        (Language::Japanese, "Task を作成せずに照合"),
     ] {
         let report = failure.terminal_report(language);
-        assert_eq!(report.next_commands, ["azami task list --all"]);
+        assert_eq!(
+            report.next_commands,
+            ["azami task create --command-id='original-task'"]
+        );
         assert!(!report.retry_safe);
         assert!(report.message.contains("original-task"));
         assert!(report.message.contains("--team"));
@@ -924,11 +927,20 @@ fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some("original-task".into()),
-        inspect_command: Some("azami team show 'run:original'".into()),
+        inspect_command: Some(
+            "azami task create --command-id='original-task' --team='run:original'".into(),
+        ),
     };
     let report = scoped.report();
-    assert_eq!(report.next_commands, ["azami team show 'run:original'"]);
-    assert!(!report.message.contains("next_after"));
+    assert_eq!(
+        report.next_commands,
+        ["azami task create --command-id='original-task' --team='run:original'"]
+    );
+    assert!(
+        report
+            .message
+            .contains("with the original ID and no creation inputs")
+    );
     assert!(!report.retry_safe);
 }
 

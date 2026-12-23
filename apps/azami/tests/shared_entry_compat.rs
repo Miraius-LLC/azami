@@ -1517,8 +1517,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     let list = ["task", "list", "--team", TEAM];
     let commands = [&["member", "show", "--team", TEAM][..], &list, CREATE].into_iter();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let commands =
-        commands.chain([&["member", "restart", "reviewer", "--fresh", "--team", TEAM][..]]);
+    let commands = commands.chain([&["member", "move", "reviewer", "--fresh", "--team", TEAM][..]]);
     for (session, args) in ["other-session", "fixture-session"]
         .into_iter()
         .flat_map(|session| commands.clone().map(move |args| (session, args)))
@@ -2349,6 +2348,48 @@ async fn check_seated_lists(database: Option<&str>) {
     let directory = successful_member(&fixture, binary, PANE, &["team", "list"], None).await;
     assert_eq!(directory["result"]["teams"].as_array().unwrap().len(), 1);
     assert_eq!(directory["result"]["teams"][0]["team_id"], NEXT);
+    let other_node = format!(
+        "node:{}",
+        if pane.node_id.ends_with('a') {
+            "b".repeat(32)
+        } else {
+            "a".repeat(32)
+        }
+    );
+    for (node, matches) in [(pane.node_id.as_str(), true), (other_node.as_str(), false)] {
+        let teams = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["team", "list", "--node", node],
+            None,
+        )
+        .await;
+        let teams = teams["result"]["teams"].as_array().unwrap();
+        if matches {
+            assert_eq!(teams.len(), 1);
+            assert_eq!(teams[0]["team_id"], NEXT);
+        } else {
+            assert!(teams.is_empty());
+        }
+        let panes = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["pane", "list", "--node", node],
+            None,
+        )
+        .await;
+        let panes = panes["result"]["contexts"][0]["result"]["panes"]
+            .as_array()
+            .unwrap();
+        if matches {
+            assert!(panes.iter().any(|row| row["pane_id"] == PANE));
+            assert!(panes.iter().all(|row| row["node_id"] == node));
+        } else {
+            assert!(panes.is_empty());
+        }
+    }
     let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, NEXT).await;
     assert!(
         store
@@ -2570,7 +2611,14 @@ async fn check_recipient_roles(database: Option<&str>) {
     assert_eq!(status.code(), Some(5), "{error}");
     assert_eq!(error["code"], "message_destination_unavailable", "{error}");
     assert!(!error.to_string().contains("reviewer | review"), "{error}");
-    let recovered = successful_member(&fixture, binary, PANE, &task_args, None).await;
+    let recovered = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "create", "--command-id", "role-recipient-task"],
+        None,
+    )
+    .await;
     assert_eq!(recovered["result"]["task_id"], task["result"]["task_id"]);
     let retried = successful_member(&fixture, binary, PANE, &scoped, None).await;
     assert_eq!(retried["result"]["task_id"], task["result"]["task_id"]);
@@ -3107,6 +3155,120 @@ async fn check_message_send(database: Option<&str>) {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn member_move_role_swap_is_atomic_and_refuses_unfinished_work() {
+    use azami_formation::{MemberId, Run, RunTransition};
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let added = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "member",
+            "add",
+            "--team",
+            TEAM,
+            "--new-role",
+            "docs@successor",
+        ],
+        None,
+    )
+    .await;
+    let docs = added["result"]["added"][0]["member_id"].as_str().unwrap();
+    let role_of = |events: &[azami_storage::LedgerEvent], id: &str| {
+        let facts: Vec<_> = events.iter().map(|row| row.entry.event.clone()).collect();
+        let run = Run::replay(&facts).unwrap();
+        run.member_role(&MemberId(id.into())).unwrap().0.clone()
+    };
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "member",
+            "move",
+            "reviewer",
+            docs,
+            "--role",
+            "docs",
+            "--role",
+            "review",
+            "--team",
+            TEAM,
+            "--command-id",
+            "swap-roles",
+        ],
+        None,
+    )
+    .await;
+    let moved = history(&storage).await;
+    assert_eq!(role_of(&moved, "reviewer"), "docs");
+    assert_eq!(role_of(&moved, docs), "review");
+    assert_eq!(
+        moved
+            .iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some("swap-roles")
+                    && matches!(
+                        row.entry.event.transition,
+                        RunTransition::SeatingPlanApplied { entries: 2 }
+                    )
+            })
+            .count(),
+        1
+    );
+
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let before = history(&storage).await;
+    let (exit, rejection) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "member",
+                "move",
+                "reviewer",
+                docs,
+                "--role",
+                "review",
+                "--role",
+                "docs",
+                "--team",
+                TEAM,
+                "--command-id",
+                "swap-blocked-by-work",
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert!(!exit.success(), "{rejection}");
+    assert!(
+        rejection["code"]
+            .as_str()
+            .unwrap()
+            .starts_with("member_has_open"),
+        "{rejection}"
+    );
+    let after = history(&storage).await;
+    assert_eq!(role_of(&after, "reviewer"), role_of(&before, "reviewer"));
+    assert_eq!(role_of(&after, docs), role_of(&before, docs));
+    assert!(
+        !after
+            .iter()
+            .any(|row| row.entry.command_id.as_deref() == Some("swap-blocked-by-work"))
+    );
+
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn member_add_settles_a_lost_response_and_records_once() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
@@ -3421,6 +3583,87 @@ async fn task_close_settles_a_lost_response_and_records_once() {
             })
             .count(),
         1,
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn task_create_uses_input_not_team_selection_to_choose_lookup() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    let lookup = ["task", "create", "--command-id", "matrix-task"];
+    let before = history(&storage).await;
+    let (rc, missing) = fixture
+        .invoke_from(binary, PANE, &lookup, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(9), "{missing}");
+    assert_eq!(missing["code"], "client_outcome_unknown");
+    assert_eq!(missing["retry_safe"], false);
+    assert!(
+        missing["next_commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|next| next.as_str().unwrap().contains("task create --command-id"))
+    );
+    assert_eq!(trace.take(), [PREPARE_ENTRY]);
+    assert_eq!(history(&storage).await.len(), before.len());
+
+    let no_team: Vec<_> = CREATE[..2].iter().chain(&CREATE[4..]).copied().collect();
+    let created = successful_member(&fixture, binary, PANE, &no_team, None).await;
+    assert_eq!(created["result"]["task_id"], "task:matrix-task");
+    let replay = successful_member(&fixture, binary, PANE, CREATE, None).await;
+    assert_eq!(replay["result"]["task_id"], created["result"]["task_id"]);
+
+    for team in [None, Some(TEAM), Some("entry-compat")] {
+        let mut args = lookup.to_vec();
+        if let Some(team) = team {
+            args.extend(["--team", team]);
+        }
+        let found = successful_member(&fixture, binary, PANE, &args, None).await;
+        assert_eq!(found["result"]["command_id"], "matrix-task");
+        assert_eq!(found["result"]["task_id"], "task:matrix-task");
+    }
+    for (pane, team) in [(REVIEW_PANE, TEAM), (PANE, "run:elsewhere")] {
+        let mut args = lookup.to_vec();
+        args.extend(["--team", team]);
+        let (rc, error) = fixture.invoke_from(binary, pane, &args, None, false).await;
+        assert_eq!(rc.code(), Some(9), "{error}");
+        assert_eq!(error["code"], "client_outcome_unknown");
+    }
+
+    let mut changed = no_team.clone();
+    let summary = changed.iter().position(|arg| *arg == "--summary").unwrap();
+    changed[summary + 1] = "Different work";
+    let (rc, conflict) = fixture
+        .invoke_from(binary, PANE, &changed, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(5), "{conflict}");
+    assert_eq!(conflict["code"], "ledger_command_conflict");
+
+    let mut partial = lookup.to_vec();
+    partial.extend(["--member", "reviewer"]);
+    let (rc, error) = fixture
+        .invoke_from(binary, PANE, &partial, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(2), "{error}");
+    let rows = history(&storage).await;
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(
+                row.entry.event.transition,
+                azami_formation::RunTransition::IssueTask { .. }
+            ))
+            .count(),
+        1
     );
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
@@ -5030,16 +5273,7 @@ async fn unauthorized_prepared_operations_are_refused_during_worker_replacement(
     for (args, expected_code) in [
         (&["team", "list"][..], "team_actor_required"),
         (
-            &[
-                "member",
-                "move",
-                "--member",
-                "leader",
-                "--pane",
-                REVIEW_PANE,
-                "--team",
-                TEAM,
-            ][..],
+            &["member", "move", "leader", REVIEW_PANE, "--team", TEAM][..],
             "team_actor_required",
         ),
         (
@@ -5219,16 +5453,7 @@ async fn move_rejects_an_unseated_target_during_worker_replacement() {
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     let trace = fixture.trace.as_ref().unwrap();
     let (arrived, resume) = trace.pause_request_after(EXECUTE_ENTRY, 1);
-    let command = [
-        "member",
-        "move",
-        "--member",
-        "reviewer",
-        "--pane",
-        REVIEW_PANE,
-        "--team",
-        TEAM,
-    ];
+    let command = ["member", "move", "reviewer", REVIEW_PANE, "--team", TEAM];
     let output = wait_for_paused_seated_command(&fixture, PANE, &command, arrived).await;
     successful_member(
         &fixture,
@@ -7476,16 +7701,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     );
     let destination_session =
         serde_json::json!(["fixture", "codex", "coordinator-new"]).to_string();
-    let command = [
-        "member",
-        "move",
-        "--here",
-        "leader",
-        "--team",
-        TEAM,
-        "--command-id",
-        "coordinator-move",
-    ];
+    let command = ["member", "move", "leader", "--team", TEAM];
     let invoke = || fixture.invoke_from(binary, PANE, &command, None, false);
     let before = history(&storage).await;
     let (status, _) = fixture
@@ -7572,7 +7788,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         .invoke_from(
             binary,
             PANE,
-            &["member", "move", "--here", "reviewer", "--team", TEAM],
+            &["member", "move", "reviewer", "--team", TEAM],
             None,
             false,
         )
@@ -7590,7 +7806,8 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         RunTransition::MemberRebound { destination, administrator_recovery: true, .. }
             if destination.node_id != source_node && destination.pane_id == PANE && row.schema_version == 3
     )));
-    let lookup = [command.as_slice(), &["--reconcile"]].concat();
+    let command_id = result["result"]["command_id"].as_str().unwrap();
+    let lookup = [command.as_slice(), &["--command-id", command_id]].concat();
     let (status, recorded) = fixture
         .invoke_from(binary, PANE, &lookup, None, false)
         .await;
@@ -7666,16 +7883,7 @@ async fn check_member_rebind(database: Option<&str>) {
             .to_string()
             .contains(MESSAGE_BODY)
     );
-    let command = [
-        "member",
-        "move",
-        "--member",
-        "review",
-        "--pane",
-        SUCCESSOR_PANE,
-        "--team",
-        TEAM,
-    ];
+    let command = ["member", "move", "review", SUCCESSOR_PANE, "--team", TEAM];
     let before = history(&storage).await;
     let (status, live) = fixture
         .invoke_from(binary, PANE, &command, None, false)
@@ -7690,9 +7898,7 @@ async fn check_member_rebind(database: Option<&str>) {
             &[
                 "member",
                 "move",
-                "--member",
                 "missing-member",
-                "--pane",
                 SUCCESSOR_PANE,
                 "--team",
                 TEAM,
@@ -7815,16 +8021,7 @@ async fn check_member_rebind(database: Option<&str>) {
         .invoke_from(
             binary,
             PANE,
-            &[
-                "member",
-                "move",
-                "--member",
-                "leader",
-                "--pane",
-                SUCCESSOR_PANE,
-                "--team",
-                TEAM,
-            ],
+            &["member", "move", "leader", SUCCESSOR_PANE, "--team", TEAM],
             None,
             false,
         )
@@ -7852,9 +8049,7 @@ async fn check_member_rebind(database: Option<&str>) {
             &[
                 "member",
                 "move",
-                "--member",
                 "reviewer",
-                "--pane",
                 SUCCESSOR_PANE,
                 "--team",
                 &other_team.run_id,
@@ -7866,63 +8061,70 @@ async fn check_member_rebind(database: Option<&str>) {
     assert_eq!(wrong_team.1["code"], "target_session_ineligible");
     seed_rebind_admission(&storage, "fixture-non-submission", true).await;
     seed_rebind_admission(&storage, "fixture-unresolved", false).await;
-    let apply = [
-        "member",
-        "move",
-        "--member",
-        "review",
-        "--pane",
-        SUCCESSOR_PANE,
-        "--team",
-        TEAM,
-        "--command-id",
-        "fixture-rebind",
-    ];
+    let apply = ["member", "move", "review", SUCCESSOR_PANE, "--team", TEAM];
     stop(&mut worker).await;
     let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
+    let before = history(&storage).await;
     let mut noncanonical = apply;
-    noncanonical[5] = "absent-pane";
+    noncanonical[3] = "absent-pane";
     let refused = fixture
         .invoke_from(binary, PANE, &noncanonical, None, false)
         .await;
     assert!(!refused.0.success());
     assert_eq!(refused.1["code"], "target_session_ineligible");
-    assert!(
-        !history(&storage)
-            .await
-            .iter()
-            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
-    );
-    let mut inspect = apply.to_vec();
-    inspect[3] = "reviewer";
-    inspect.push("--reconcile");
+    assert_eq!(history(&storage).await, before);
+
     let trace = fixture.trace.as_ref().unwrap();
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 1);
     let failed = fixture.invoke_from(binary, PANE, &apply, None, false).await;
     assert!(!failed.0.success(), "{}", failed.1);
+    let missing_id = "move-with-no-recorded-result";
+    let inspect_for = |id| {
+        [
+            "member",
+            "move",
+            "reviewer",
+            SUCCESSOR_PANE,
+            "--team",
+            TEAM,
+            "--command-id",
+            id,
+        ]
+    };
     let absent = fixture
-        .invoke_from(binary, PANE, &inspect, None, false)
+        .invoke_from(binary, PANE, &inspect_for(missing_id), None, false)
         .await;
     assert!(!absent.0.success(), "{}", absent.1);
-    assert!(
-        !history(&storage)
-            .await
-            .iter()
-            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
-    );
+    assert_eq!(history(&storage).await, before);
 
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 1);
     let lost = fixture.invoke_from(binary, PANE, &apply, None, false).await;
     assert!(!lost.0.success(), "{}", lost.1);
     assert_eq!(lost.1["retry_safe"], false);
+    let settled = history(&storage).await;
+    let command_id = settled[before.len()..]
+        .iter()
+        .find_map(|row| {
+            matches!(
+                row.entry.event.transition,
+                RunTransition::MemberRebound { .. }
+            )
+            .then_some(row.entry.command_id.as_deref())
+            .flatten()
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "move reply was lost without a committed placement: {}",
+                lost.1
+            )
+        });
+    let guidance = lost.1["next_commands"].to_string();
     assert!(
-        lost.1["next_commands"].to_string().contains("--reconcile")
-            && lost.1["next_commands"]
-                .to_string()
-                .contains("member move --member 'reviewer'"),
-        "{}",
-        lost.1
+        guidance.contains("member move 'reviewer'") && guidance.contains(command_id),
+        "{guidance}"
     );
+    assert!(!guidance.contains("--reconcile"), "{guidance}");
+    let inspect = inspect_for(command_id);
     let restored = successful_member(&fixture, binary, PANE, &inspect, None).await;
     assert_eq!(restored["result"]["restored"]["member_id"], "reviewer");
     assert_eq!(restored["result"]["restored"]["target_id"], SUCCESSOR_PANE);
@@ -7952,8 +8154,8 @@ async fn check_member_rebind(database: Option<&str>) {
             .unwrap()
             .starts_with("azami team show ")
     );
-    let mut wrong_intent = inspect.clone();
-    wrong_intent[5] = REVIEW_PANE;
+    let mut wrong_intent = inspect;
+    wrong_intent[3] = REVIEW_PANE;
     assert!(
         !fixture
             .invoke_from(binary, PANE, &wrong_intent, None, false)
@@ -7973,15 +8175,11 @@ async fn check_member_rebind(database: Option<&str>) {
     );
     let recorded = history(&storage).await;
     assert_eq!(
-        successful_member(&fixture, binary, PANE, &apply, None).await,
+        successful_member(&fixture, binary, PANE, &inspect, None).await,
         restored
     );
     assert_eq!(history(&storage).await, recorded);
-    let mut repeat = apply;
-    repeat[9] = "new-move-to-the-current-pane";
-    let refused = fixture
-        .invoke_from(binary, PANE, &repeat, None, false)
-        .await;
+    let refused = fixture.invoke_from(binary, PANE, &apply, None, false).await;
     assert!(!refused.0.success(), "{}", refused.1);
     assert_eq!(history(&storage).await, recorded);
     assert_eq!(
@@ -7999,7 +8197,7 @@ async fn check_member_rebind(database: Option<&str>) {
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--lang", "ja"])
-        .args(&inspect)
+        .args(inspect)
         .output()
         .await
         .unwrap();
@@ -8155,20 +8353,21 @@ async fn check_member_rebind(database: Option<&str>) {
             _ => None,
         })
         .collect::<Vec<_>>();
+    let causation = format!("member-rebind:{command_id}");
     assert_eq!(
         rebound,
         [
             (
                 "delivery:fixture-non-submission",
                 SUCCESSOR_PANE,
-                Some("member-rebind:fixture-rebind"),
+                Some(causation.as_str()),
                 false,
                 1
             ),
             (
                 "delivery:matrix-task",
                 SUCCESSOR_PANE,
-                Some("member-rebind:fixture-rebind"),
+                Some(causation.as_str()),
                 true,
                 2
             ),
@@ -9853,7 +10052,7 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
         &fixture,
         binary,
         PANE,
-        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        &["member", "move", "reviewer", "--fresh", "--team", TEAM],
         None,
     )
     .await;
@@ -9891,7 +10090,7 @@ async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() 
         &fixture,
         binary,
         PANE,
-        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        &["member", "move", "reviewer", "--fresh", "--team", TEAM],
         None,
     )
     .await;
@@ -9910,8 +10109,9 @@ async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() 
         PANE,
         &[
             "member",
-            "restart",
+            "move",
             "reviewer",
+            "--fresh",
             "--command-id",
             command,
             "--team",
@@ -10000,7 +10200,7 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
         &fixture,
         binary,
         PANE,
-        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        &["member", "move", "reviewer", "--fresh", "--team", TEAM],
         None,
     )
     .await;
@@ -10167,7 +10367,7 @@ async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() 
         .invoke_from(
             binary,
             PANE,
-            &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+            &["member", "move", "reviewer", "--fresh", "--team", TEAM],
             None,
             false,
         )
@@ -10176,23 +10376,25 @@ async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() 
     assert_eq!(failure["code"], "client_outcome_unknown");
     let next = failure["next_commands"][0].as_str().unwrap();
     let words = next.split_whitespace().collect::<Vec<_>>();
-    assert_eq!(&words[..4], ["azami", "member", "restart", "'reviewer'"]);
-    assert_eq!(words.len(), 6);
-    let command = words[4]
+    assert_eq!(&words[..4], ["azami", "member", "move", "'reviewer'"]);
+    assert_eq!(words.len(), 7);
+    assert_eq!(words[4], "--fresh");
+    let command = words[5]
         .strip_prefix("--command-id=")
         .unwrap()
         .trim_matches('\'');
     assert!(uuid::Uuid::parse_str(command).is_ok(), "{next}");
     assert_eq!(
-        words[5].strip_prefix("--team=").unwrap().trim_matches('\''),
+        words[6].strip_prefix("--team=").unwrap().trim_matches('\''),
         TEAM
     );
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
 
     let inspection = [
         "member",
-        "restart",
+        "move",
         "reviewer",
+        "--fresh",
         "--command-id",
         command,
         "--team",

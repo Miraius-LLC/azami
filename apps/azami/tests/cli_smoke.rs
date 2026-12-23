@@ -1039,7 +1039,7 @@ fn executable_localizes_team_help_from_the_command_tree() {
         }
         let delete = help("member", "delete");
         let moving = help("member", "move");
-        assert!(moving.contains("ROLE=MEMBER"), "{moving}");
+        assert!(moving.contains("--role"), "{moving}");
         for text in [&delete, &moving] {
             assert!(text.contains("Task"), "{text}");
         }
@@ -5796,6 +5796,14 @@ mod worker_connection {
         let diagnostic: serde_json::Value = serde_json::from_slice(&conflict.stderr).unwrap();
         assert_eq!(diagnostic["code"], "invalid_arguments");
         assert_eq!(diagnostic["next_commands"][0], "azami team rename --help");
+        let renamed_output = invoke(&["team", "rename", run, "--name", "renamed-team"])
+            .await
+            .unwrap();
+        assert!(renamed_output.status.success(), "{renamed_output:?}");
+        let renamed: serde_json::Value = serde_json::from_slice(&renamed_output.stdout).unwrap();
+        assert_eq!(renamed["result"]["team_name"], "renamed-team");
+        let command_id = renamed["result"]["command_id"].as_str().unwrap();
+        assert!(!command_id.is_empty());
         let explicit_rename = [
             "team",
             "rename",
@@ -5803,11 +5811,11 @@ mod worker_connection {
             "--name",
             "renamed-team",
             "--command-id",
-            "rename-fixture",
+            command_id,
         ];
-        let renamed = invoke(&explicit_rename).await.unwrap();
-        assert!(renamed.status.success(), "{renamed:?}");
-        assert!(String::from_utf8_lossy(&renamed.stdout).contains("renamed-team"));
+        let replay = invoke(&explicit_rename).await.unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(renamed_output.stdout, replay.stdout);
 
         let conflict = invoke(&[
             "team",
@@ -5816,7 +5824,7 @@ mod worker_connection {
             "--name",
             "different-name",
             "--command-id",
-            "rename-fixture",
+            command_id,
         ])
         .await
         .unwrap();
@@ -5925,7 +5933,7 @@ mod worker_connection {
             serde_json::from_slice(&missing_original_rename.stderr).unwrap();
         assert_eq!(error["code"], "team_ended");
         let replay = invoke(&explicit_rename).await.unwrap();
-        assert_eq!(renamed.stdout, replay.stdout);
+        assert_eq!(renamed_output.stdout, replay.stdout);
 
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
@@ -8157,8 +8165,9 @@ mod worker_connection {
                     command,
                 ]
             };
+            let lookup = |command| ["task", "create", "--command-id", command];
             let before = history().await;
-            let incomplete = invoke("lead-pane", &args("issue-only"), None)
+            let incomplete = invoke("lead-pane", &lookup("issue-only"), None)
                 .await
                 .unwrap();
             assert!(!incomplete.status.success(), "{incomplete:?}");
@@ -8166,8 +8175,7 @@ mod worker_connection {
             assert_eq!(error["code"], "client_outcome_unknown", "{error}");
             assert_eq!(history().await, before);
 
-            let mut missing_args = args("unrecorded-task");
-            missing_args[7] = "-c";
+            let missing_args = ["task", "create", "-c", "unrecorded-task"];
             let missing = invoke("lead-pane", &missing_args, None).await.unwrap();
             assert_eq!(missing.status.code(), Some(9), "{missing:?}");
             let diagnostic: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
@@ -8175,7 +8183,10 @@ mod worker_connection {
             assert_eq!(diagnostic["retry_safe"], false);
             assert_eq!(
                 diagnostic["next_commands"],
-                serde_json::json!(["azami task list --all"])
+                serde_json::json!([format!(
+                    "azami task create --command-id={}",
+                    azami_cli::quote_shell_word("unrecorded-task")
+                )])
             );
             let message = diagnostic["message"].as_str().unwrap();
             assert!(message.contains("creates no Task"));
@@ -8192,7 +8203,7 @@ mod worker_connection {
             assert_eq!(expected["actor"]["team_id"], run);
             assert_eq!(expected["result"]["task_id"], "task:with-delivery");
             let before = history().await;
-            let reconciled = invoke("lead-pane", &args("with-delivery"), None)
+            let reconciled = invoke("lead-pane", &lookup("with-delivery"), None)
                 .await
                 .unwrap();
             assert!(reconciled.status.success(), "{reconciled:?}");
@@ -11375,7 +11386,13 @@ mod worker_connection {
             let body = "Follow-on result";
             let reconcile = async || {
                 (
-                    invoke("review-pane", &create, None).await.unwrap(),
+                    invoke(
+                        "review-pane",
+                        &["task", "create", "--command-id", "follow-on-create"],
+                        None,
+                    )
+                    .await
+                    .unwrap(),
                     invoke("review-pane", &report, Some(body)).await.unwrap(),
                 )
             };

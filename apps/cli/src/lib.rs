@@ -49,8 +49,8 @@ pub use formation::{
     end_run, enrolled_create_id, enrolled_create_source, list_panes, lookup_enrolled_create,
     member_add_intent, member_client, operator_client, read_enrolled_panes, read_report_input,
     report_retry_command, submit_enrolled_create, task_completion_failure, team_close_command_id,
-    team_close_failure, team_close_notice_failure, team_inspection_command, team_rename_failure,
-    write_member_panes, write_member_status, write_prepared_member_status,
+    team_close_failure, team_close_notice_failure, team_inspection_command, team_rename_command_id,
+    team_rename_failure, write_member_panes, write_member_status, write_prepared_member_status,
     write_run_end_notice_result, write_run_end_result, write_run_status, write_task_create_result,
     write_task_report_result, write_task_reports, write_team_rename_result,
 };
@@ -281,20 +281,25 @@ pub enum HooksCommand {
 pub enum PaneCommand {
     /// List observed panes before choosing seats.
     List {
-        /// Limit panes to this immutable machine ID.
-        #[arg(long, value_parser = parse_machine_id)]
-        machine: Option<String>,
+        /// Limit panes to this immutable Node ID.
+        #[arg(long, value_parser = parse_node_id)]
+        node: Option<String>,
         /// Use Operator credentials instead of verified local seats.
         #[arg(long)]
         operator: bool,
     },
 }
 
-fn parse_machine_id(value: &str) -> Result<String, String> {
-    if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+fn parse_node_id(value: &str) -> Result<String, String> {
+    if value.strip_prefix("node:").is_some_and(|digest| {
+        !digest.is_empty()
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) {
         Ok(value.to_owned())
     } else {
-        Err("Use the immutable 64-character hexadecimal machine ID.".into())
+        Err("Use the immutable Node ID reported by Azami.".into())
     }
 }
 
@@ -642,15 +647,6 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
             },
             false,
         ),
-        (
-            "--move",
-            if (object, verb) == ("member", "move") {
-                &["entries", "moves"]
-            } else {
-                &[]
-            },
-            false,
-        ),
     ];
     for &(flag, ids, required) in selectors {
         let supplied: Vec<Vec<_>> = ids
@@ -712,11 +708,14 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Member(member_current::MemberCommand::Delete(args)) => Command::Run {
             action: args.command(),
         },
-        Command::Member(member_current::MemberCommand::Move(args))
-            if !args.moves_here() && !args.moves_seat() =>
-        {
-            Command::Run {
-                action: args.command()?,
+        Command::Member(member_current::MemberCommand::Move(args)) => {
+            args.validate()?;
+            if args.moves_role() {
+                Command::Run {
+                    action: args.command(),
+                }
+            } else {
+                Command::Member(member_current::MemberCommand::Move(args))
             }
         }
         command => command,
@@ -733,7 +732,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         _ => {}
     }
     if let Command::Task(TaskCommand::Create(create)) = &command {
-        create.validate_command_id()?;
+        create.validate()?;
     }
     Ok(command)
 }
@@ -881,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn pane_inventory_has_explicit_operator_and_id_only_machine_filter() {
+    fn inventory_accepts_only_current_node_ids() {
         for args in [
             vec!["azami", "pane", "list"],
             vec!["azami", "pane", "list", "--operator"],
@@ -889,22 +888,49 @@ mod tests {
             let parsed = Cli::try_parse_from(args).unwrap();
             assert!(matches!(parsed.command, Command::Pane { .. }));
         }
-        let id = "a".repeat(64);
+        let id = format!("node:{}", "a".repeat(32));
         assert!(matches!(
-            Cli::try_parse_from(["azami", "target", "list", "--operator", "--machine", &id])
+            Cli::try_parse_from(["azami", "target", "list", "--operator", "--node", &id])
                 .unwrap().command,
-            Command::Target { action: PaneCommand::List { machine: Some(value), operator: true } }
+            Command::Target { action: PaneCommand::List { node: Some(value), operator: true } }
                 if value == id
         ));
-        let parsed = Cli::try_parse_from(["azami", "pane", "list", "--machine", &id]).unwrap();
+        let parsed = Cli::try_parse_from(["azami", "pane", "list", "--node", &id]).unwrap();
         assert!(
-            matches!(parsed.command, Command::Pane { action: PaneCommand::List { machine: Some(value), operator: false }} if value == id)
+            matches!(parsed.command, Command::Pane { action: PaneCommand::List { node: Some(value), operator: false }} if value == id)
         );
         for option in ["--team", "--run", "--as-member"] {
             assert!(Cli::try_parse_from(["azami", "pane", "list", option, "fixture"]).is_err());
         }
-        for id in ["not-a-machine-id", "", "abc", &"z".repeat(64)] {
-            assert!(Cli::try_parse_from(["azami", "pane", "list", "--machine", id]).is_err());
+        let team = Cli::try_parse_from(["azami", "team", "list", "--node", &id]).unwrap();
+        assert!(matches!(
+            team.command,
+            Command::Run { action: RunSubcommand::List(args) } if args.node.as_deref() == Some(id.as_str())
+        ));
+        for command in ["pane", "team"] {
+            for invalid in [
+                "",
+                "abc",
+                &"a".repeat(64),
+                &format!("node:{}", "z".repeat(32)),
+            ] {
+                assert!(
+                    Cli::try_parse_from(["azami", command, "list", "--node", invalid]).is_err()
+                );
+            }
+            let parsed = parse_invocation(
+                ["azami", "--json", command, "list", "--machine", &id]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect(),
+            );
+            let Err(error) = parsed.command else {
+                panic!("expected removed --machine to be refused");
+            };
+            let report = error.report();
+            assert_eq!(report.code, "invalid_arguments");
+            let help = format!("azami {command} list --help");
+            assert!(report.next_commands.contains(&help.as_str()));
         }
     }
 
@@ -999,33 +1025,124 @@ mod tests {
     }
 
     #[test]
-    fn seat_move_aliases_require_an_explicit_destination() {
+    fn seat_move_aliases_select_the_same_positional_forms() {
         for verb in ["move", "bind", "rebind"] {
-            let cli = Cli::try_parse_from([
-                "azami",
-                "member",
-                verb,
-                "--member",
-                "reviewer",
-                "--pane",
-                "p2",
-                "--team",
-                "run:example",
-            ])
-            .unwrap();
-            let Command::Member(member_current::MemberCommand::Move(args)) =
-                validate_command(cli.command).unwrap()
-            else {
-                panic!("the alias must select the same move command");
-            };
-            let args = args.into_seat().unwrap();
-            assert_eq!(args.member, "reviewer");
-            assert_eq!(args.pane, "p2");
-            assert!(!args.reconcile);
-            assert!(
-                Cli::try_parse_from(["azami", "member", verb, "--member", "reviewer"]).is_err()
-            );
+            for target in [&["reviewer"][..], &["reviewer", "p2"][..]] {
+                let argv = ["azami", "member", verb, "--team", "run:example"]
+                    .into_iter()
+                    .chain(target.iter().copied());
+                let cli = Cli::try_parse_from(argv).unwrap();
+                let Command::Member(member_current::MemberCommand::Move(args)) =
+                    validate_command(cli.command).unwrap()
+                else {
+                    panic!("aliases must resolve to the same move");
+                };
+                if target.len() == 1 {
+                    let args = args.into_here().unwrap();
+                    assert_eq!(args.member, "reviewer");
+                    assert!(!args.reconcile);
+                } else {
+                    let args = args.into_seat().unwrap();
+                    assert_eq!(args.member, "reviewer");
+                    assert_eq!(args.pane, "p2");
+                    assert!(!args.reconcile);
+                }
+            }
         }
+        for tail in [
+            &["--move", "role=reviewer"][..],
+            &["--here", "reviewer"],
+            &["--member", "reviewer", "--pane", "p2"],
+            &["reviewer", "--reconcile"],
+            &["a", "b", "--role", "one"],
+            &["a", "b", "c"],
+        ] {
+            let argv = ["azami", "member", "move"]
+                .into_iter()
+                .chain(tail.iter().copied());
+            let parsed = Cli::try_parse_from(argv)
+                .ok()
+                .and_then(|cli| validate_command(cli.command).ok());
+            assert!(parsed.is_none(), "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn role_move_compiles_one_ordered_batch() {
+        let cli = Cli::try_parse_from([
+            "azami", "member", "move", "first", "second", "--role", "review", "--role", "build",
+        ])
+        .unwrap();
+        let Command::Run {
+            action: RunSubcommand::Seat { reseat, .. },
+        } = validate_command(cli.command).unwrap()
+        else {
+            panic!("Role moves must use a single seating plan");
+        };
+        assert_eq!(
+            reseat,
+            [
+                "review=first".parse().unwrap(),
+                "build=second".parse().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn member_bind_alias_accepts_role_move() {
+        assert_role_move_alias("bind");
+    }
+
+    #[test]
+    fn member_rebind_alias_accepts_role_move() {
+        assert_role_move_alias("rebind");
+    }
+
+    fn assert_role_move_alias(alias: &str) {
+        let cli =
+            Cli::try_parse_from(["azami", "member", alias, "reviewer", "--role", "docs"]).unwrap();
+        let Command::Run {
+            action: RunSubcommand::Seat { reseat, .. },
+        } = validate_command(cli.command).unwrap()
+        else {
+            panic!("member {alias} must use the Role seating plan");
+        };
+        assert_eq!(reseat, ["docs=reviewer".parse().unwrap()]);
+    }
+
+    #[test]
+    fn member_move_retires_reconnect_and_restart_verbs() {
+        for verb in ["reconnect", "restart"] {
+            assert!(Cli::try_parse_from(["azami", "member", verb, "reviewer"]).is_err());
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn member_move_fresh_selects_restart_or_read_only_lookup() {
+        for command in [None, Some("original")] {
+            let mut argv = vec![
+                "azami", "member", "move", "reviewer", "--fresh", "--team", "run:team",
+            ];
+            if let Some(command) = command {
+                argv.extend(["--command-id", command]);
+            }
+            let Command::Member(member_current::MemberCommand::Move(args)) =
+                validate_command(Cli::try_parse_from(argv).unwrap().command).unwrap()
+            else {
+                panic!("expected a fresh move");
+            };
+            assert!(args.opens_fresh());
+            let args = args.into_restart().unwrap();
+            assert_eq!(args.fresh, command.is_none());
+            assert_eq!(args.command_id.as_deref(), command);
+        }
+        assert!(
+            Cli::try_parse_from([
+                "azami", "member", "move", "reviewer", "--fresh", "--role", "docs",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

@@ -27,7 +27,7 @@ impl Failure {
             Self::Reconnect { error, .. } => (
                 error.code(),
                 error.retry_safe(),
-                "azami member reconnect --help",
+                "azami member move --help",
                 5,
             ),
             Self::Message(error) => error.classification(),

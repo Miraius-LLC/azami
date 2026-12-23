@@ -101,14 +101,15 @@ SHALL remain available under their existing authorization.
 
 The CLI and shared Formation entry SHALL remove Operator coordinator
 rebind, including preview and Command ID lookup. The Server SHALL keep
-verified same-seat reconnect under its existing continuity proof and
-authorization checks. The Ledger SHALL preserve recorded placement and
+verified same-seat reconnect through `member move MEMBER` under its
+existing continuity proof and authorization checks. The Ledger SHALL preserve recorded placement and
 delivery evidence.
 
-#### Scenario: Reconnect the original coordinator seat
+#### Scenario: Reconnect an explicitly selected Member in the same window
 
-- **WHEN** the coordinator proves continuity for the original seat
-- **THEN** the existing reconnect path preserves the Member, work and delivery fences
+- **WHEN** a verified Worker proves continuity for the named Member's original seat and confirms that the original conversation has ended
+- **THEN** `member move MEMBER` preserves that Member, work, and delivery fences
+- **AND** a different Member ID cannot select or inspect the recorded move
 
 #### Scenario: The original coordinator seat cannot be proved
 
@@ -118,9 +119,8 @@ delivery evidence.
 
 ### Requirement: Move a coordinator to the current enrolled window
 
-When the caller omits the destination pane, `member move MEMBER` SHALL
-verify the caller's current window as the destination, require evidence
-that the original session has ended,
+`member move MEMBER --team TEAM` SHALL verify the caller's current window
+as the destination, require evidence that the original session has ended,
 and recheck the credential, observations, and original placement at the
 Ledger writer. The move SHALL preserve the Member, Role, work, and delivery
 fences. The original `--command-id` SHALL permit read-only lookup for the same caller.
@@ -148,3 +148,28 @@ SHALL use the same command and argument rules.
 - **WHEN** a seated coordinator names another Member and an eligible destination pane
 - **THEN** the Server records the move without issuing a preview or confirmation code
 - **AND** a lookup by the original Command ID and pane is read-only
+
+### Requirement: Move Members between Roles in one batch
+
+`member move MEMBER --role ROLE` SHALL pair each positional Member with
+the corresponding destination Role. Repeated `--role` values SHALL match
+the number of Members. Azami SHALL validate and apply one atomic plan and
+preserve the existing rejection for Members with unfinished Tasks. The
+former `--move` spelling SHALL be rejected.
+
+#### Scenario: Swap two occupied Roles
+
+- **WHEN** a coordinator moves two Members with finished work to each other's Roles
+- **THEN** the Ledger records one seating plan and preserves both Member and conversation identities
+- **AND** a refused entry leaves both Roles unchanged
+
+### Requirement: Use Member move for CLI seat recovery
+
+Azami SHALL expose same-window reconnect and managed fresh launch under
+`member move`. The former top-level Member verbs SHALL be rejected.
+
+#### Scenario: Retire the previous recovery verbs
+
+- **WHEN** a caller invokes `member reconnect` or `member restart`
+- **THEN** the CLI refuses the command before contacting the Worker or Server
+- **AND** on macOS and Linux, `member move MEMBER --fresh` uses the managed fresh-conversation path
