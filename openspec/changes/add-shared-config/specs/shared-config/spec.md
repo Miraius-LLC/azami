@@ -384,7 +384,7 @@ mode `0600` in an owner-only directory.
 
 ### Requirement: Explain shared values and their origins
 
-`azami config explain` SHALL show each effective public setting with
+`azami config show` SHALL show each effective public setting with
 its source kind and available identifier. Identifiers SHALL name the
 registered input or the file and key. JSON SHALL expose stable keys
 and source kinds `option`, `environment`, `file`, `repository`,
@@ -392,7 +392,7 @@ and source kinds `option`, `environment`, `file`, `repository`,
 Explain SHALL include policy in a repository context.
 #### Scenario: Explain an environment override
 
-- **WHEN** `AZAMI_LANG=ja` overrides `lang = "en"` and the user runs `azami config explain --json`
+- **WHEN** `AZAMI_LANG=ja` overrides `lang = "en"` and the user runs `azami config show --json`
 - **THEN** the result reports `lang` as `ja`, with source kind `environment` and identifier `AZAMI_LANG`
 - **AND** it emits no credentials
 
@@ -417,7 +417,7 @@ credential identifiers.
 
 #### Scenario: Explain a saved credential without exposing it
 
-- **WHEN** a Client credential for the configured server origin uses the protected file and the user runs `azami config explain --json`
+- **WHEN** a Client credential for the configured server origin uses the protected file and the user runs `azami config show --json`
 - **THEN** the result reports `credential_source` as `protected_file`
 - **AND** it does not report the token, its storage path, or its credential identifier
 
@@ -434,5 +434,5 @@ SHALL emit no partial configuration to standard output.
 
 #### Scenario: Explain an invalid file
 
-- **WHEN** `azami config explain` encounters a malformed file
-- **THEN** it reports the source and position and directs the user to correct the file and rerun `azami config explain`
+- **WHEN** `azami config show` encounters a malformed file
+- **THEN** it reports the source and position and directs the user to correct the file and rerun `azami config show`

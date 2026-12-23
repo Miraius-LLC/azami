@@ -53,7 +53,7 @@ After verifying the new Server and its distinct origin, obtain its new
 Operator token through the existing protected provisioning procedure.
 Update the old `AZAMI_TOKEN` value or the protected input source for commands
 that read the token from stdin. Before running the first Operator command,
-use `azami config explain` in the actual terminal or launcher configuration
+use `azami config show` in the actual terminal or launcher configuration
 to check the effective origin and the credential source it can resolve.
 For pairing and revoke, check the selected stdin source separately because
 the configuration explanation never consumes it. Confirm the new token
@@ -84,7 +84,7 @@ The existing owner-only directory and atomic credential file remain
 usable home or secure directory must fail with a safe instruction to
 check that account's HOME, XDG settings and ownership. No desktop or
 keyutils setup is required for the Worker. For an interactive headless
-Client, `azami config explain` can identify an existing protected file as
+Client, `azami config show` can identify an existing protected file as
 `protected_file`. If there is no entry, supply the new Server's explicit
 Client token via `AZAMI_TOKEN` or the documented stdin path of the command
 that accepts it. Neither explaining configuration nor using an explicit

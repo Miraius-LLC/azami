@@ -27,6 +27,8 @@ earlier Message read and write timings and request counts.
 ## PostgreSQL exchanges
 
 [PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
+[Placement Event lookups](write-placement-events.md#results) measure
+the candidate peer write at 45 PostgreSQL exchanges.
 
 | Command | PostgreSQL exchanges per invocation |
 | --- | ---: |

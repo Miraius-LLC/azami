@@ -1004,6 +1004,79 @@ async fn run_start_keeps_the_original_outcome_unknown_after_retry_handshake_refu
 }
 
 #[tokio::test]
+async fn preceding_picker_peer_cannot_supply_an_enrolled_read() {
+    use azami_protocol::{
+        ENROLLED_TEAM_CREATE_CAPABILITY,
+        azami::v1::{FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, WorkerCreateSource},
+    };
+
+    let server = TestServer::start(
+        Router::new()
+            .route(
+                HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure,
+                post(|| async {
+                    protobuf(&HandshakeResponse {
+                        peer: PeerCompatibility {
+                            minimum_supported_version: 1,
+                            version: 1,
+                            capabilities: vec![ENROLLED_TEAM_CREATE_CAPABILITY.into()],
+                            ..Default::default()
+                        }
+                        .into(),
+                        outcome: Some(Outcome::NegotiatedVersion(1)),
+                        ..Default::default()
+                    })
+                }),
+            )
+            .route(
+                FORMATION_SERVICE_READ_PICKER_VIEW_SPEC.procedure,
+                post(|| async { protobuf(&super::ReadPickerViewResponse::default()) }),
+            ),
+    )
+    .await;
+    let worker = Client::new(
+        &server.origin,
+        4_000,
+        Credential::Worker("fixture-worker".into()),
+    )
+    .unwrap();
+    let base = super::ReadPickerViewRequest {
+        worker_create: Some(WorkerCreateSource {
+            pane_id: "fixture-pane".into(),
+            session_id: "fixture-session".into(),
+            intent_digest: vec![0; 32],
+            ..Default::default()
+        })
+        .into(),
+        ..Default::default()
+    };
+    assert!(worker.read_picker_view(base.clone()).await.is_ok());
+    for request in [
+        super::ReadPickerViewRequest {
+            enrolled_current_panes: true,
+            ..base.clone()
+        },
+        super::ReadPickerViewRequest {
+            enrolled_team_directory: Some(super::ListActiveTeamsRequest::default()).into(),
+            ..base.clone()
+        },
+        super::ReadPickerViewRequest {
+            enrolled_team_status: Some(super::ReadRunStatusRequest {
+                run_id: "run:fixture".into(),
+                ..Default::default()
+            })
+            .into(),
+            ..base
+        },
+    ] {
+        assert_eq!(
+            worker.read_picker_view(request).await.unwrap_err(),
+            ClientError::ProtocolIncompatible
+        );
+    }
+}
+
+#[tokio::test]
 async fn does_not_replay_a_possibly_dispatched_run_start_without_a_command_id() {
     use azami_protocol::azami::v1::{FORMATION_SERVICE_START_RUN_SPEC, StartRunRequest};
 

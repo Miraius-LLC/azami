@@ -11,9 +11,9 @@ after operators can identify and settle the state those paths still serve.
 - **BREAKING** Retire v1 marker acceptance on the native hook path once
   original deliveries have been reconciled. Keep the currently emitted
   v2 fallback and v3 reference, including late Receipt handling.
-- **BREAKING** Retire managed delivery child v1 and v2 negotiation once
-  the supported host, child, and rollback combinations use v3. Keep
-  managed host control, persistent state, and live replacement.
+- **BREAKING** Use one managed delivery child contract for live
+  replacement. Keep managed host control and persistent state. Restart
+  the host with its matching child when an update changes the contract.
 - Retire obsolete hook entry points and wire forms only where current
   installers, receipt producers, and the retained rollback build no
   longer use them. Keep verified ownership migration and durable intake.

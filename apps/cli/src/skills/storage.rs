@@ -417,7 +417,7 @@ impl Context {
         bundles: &[Bundle],
         mut preview: impl FnMut(Agent, &Path, Notice),
     ) -> Result<Vec<Entry>, SkillsError> {
-        let status = matches!(command, SkillsCommand::Status);
+        let status = matches!(command, SkillsCommand::Show);
         let uninstall = matches!(command, SkillsCommand::Uninstall { .. });
         let automatic = matches!(command, SkillsCommand::Install { agent: None });
         let selected = match command {

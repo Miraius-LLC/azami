@@ -14,8 +14,6 @@ pub struct TaskWaitArgs {
     /// Select Tasks by full ID or eight hex digits.
     #[arg(value_name = "TASK")]
     pub tasks: Vec<String>,
-    #[arg(long = "task", value_name = "TASK", num_args = 1.., action = clap::ArgAction::Append)]
-    pub task_option: Vec<String>,
     /// Overall deadline in seconds. Cancelled Tasks without reports can time out.
     #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..))]
     pub timeout: u64,
@@ -698,7 +696,6 @@ mod tests {
 
     fn state(progress: bool, after: Option<String>) -> TaskWaitState {
         TaskWaitState::new(TaskWaitArgs {
-            task_option: Vec::new(),
             actor: MemberArgs {
                 run: "run:test".into(),
                 as_member: "lead".into(),

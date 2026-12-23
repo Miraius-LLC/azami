@@ -1165,6 +1165,7 @@ mod tests {
                 Ok(true)
             );
         };
+        let scenario = Box::pin(scenario);
         tokio::time::timeout(Duration::from_secs(8), async {
             tokio::join!(
                 serve_codex_fixture(shared, shared_log.clone(), "legacy".into()),

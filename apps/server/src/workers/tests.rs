@@ -13,6 +13,63 @@ mod owned_cutover;
 mod owned_seating;
 mod unreadable_team;
 
+pub(in crate::workers) struct ReceiptRejectionLog {
+    file: tempfile::NamedTempFile,
+    seen: usize,
+    _subscriber: tracing::subscriber::DefaultGuard,
+}
+
+impl ReceiptRejectionLog {
+    pub(in crate::workers) fn capture() -> Self {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(std::sync::Mutex::new(file.reopen().unwrap()))
+            .finish();
+        Self {
+            file,
+            seen: 0,
+            _subscriber: tracing::subscriber::set_default(subscriber),
+        }
+    }
+
+    pub(in crate::workers) fn expect(
+        &mut self,
+        stage: &str,
+        reason: &str,
+        delivery_id: Option<&str>,
+    ) {
+        let mut expected = serde_json::json!({
+            "event": "delivery_receipt_rejected",
+            "stage": stage,
+            "reason": reason,
+        });
+        if let Some(delivery_id) = delivery_id {
+            expected["delivery_id"] = serde_json::json!(delivery_id);
+        }
+        assert_eq!(self.new_events(), vec![expected]);
+    }
+
+    pub(in crate::workers) fn expect_no_rejection(&mut self) {
+        assert!(self.new_events().is_empty());
+    }
+
+    fn new_events(&mut self) -> Vec<serde_json::Value> {
+        let output = std::fs::read_to_string(self.file.path()).unwrap();
+        let events: Vec<_> = output
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter_map(|line| {
+                let fields = &line["fields"];
+                (fields["event"] == "delivery_receipt_rejected").then(|| fields.clone())
+            })
+            .skip(self.seen)
+            .collect();
+        self.seen += events.len();
+        events
+    }
+}
+
 #[test]
 fn worker_clock_error_is_unavailable() {
     let epoch = std::time::UNIX_EPOCH;
@@ -558,7 +615,7 @@ id = 'worker'
 }
 
 #[tokio::test]
-async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
+async fn enrolled_create_rejects_replaced_local_seats_and_remote_seats() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
@@ -620,10 +677,10 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
             )
             .unwrap();
     };
-    connect("source", "source-generation");
-    snapshot("source", "source-generation", 1, "source-session");
-    connect("remote", "old-generation");
-    snapshot("remote", "old-generation", 1, "remote-session");
+    connect("source", "old-generation");
+    snapshot("source", "old-generation", 1, "source-session");
+    connect("remote", "remote-generation");
+    snapshot("remote", "remote-generation", 1, "remote-session");
     let actor = SeatingActor::EnrolledWorker {
         node_id: "source".into(),
     };
@@ -651,6 +708,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
         let targets = workers
             .picker_observations()
             .into_iter()
+            .filter(|pane| id == "revoked-target" || pane.node_id == "source")
             .map(|pane| {
                 (
                     SeatBinding {
@@ -674,9 +732,11 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
         let run = RunId(format!("run:{id}"));
         let initial = InitialSeating {
             start: RunStart {
-                definition: FormationDefinition::from_toml(
+                definition: FormationDefinition::from_toml(if id == "revoked-target" {
                     "version = 1\nid = 'team'\ncoordinator = 'source'\n[[roles]]\nid = 'source'\n[[roles]]\nid = 'remote'\n"
-                ).unwrap(),
+                } else {
+                    "version = 1\nid = 'team'\ncoordinator = 'source'\n[[roles]]\nid = 'source'\n"
+                }).unwrap(),
                 definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(),
                 enrolled_create: Some(EnrolledCreate { node_id: "source".into(), pane_id: "pane".into(), intent_digest: [1; 32] }),
             },
@@ -700,10 +760,10 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     );
                     // This callback runs after writing the draft in the open transaction.
                     if id == "generation-race" {
-                        connect("remote", generation);
-                        snapshot("remote", generation, 1, "remote-session");
+                        connect("source", generation);
+                        snapshot("source", generation, 1, "source-session");
                     } else {
-                        snapshot("remote", generation, 2, "replacement-session");
+                        snapshot("source", generation, 2, "replacement-session");
                     }
                     let guard = Arc::clone(&workers.create_observations).read_owned().await;
                     workers
@@ -714,7 +774,17 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                 None,
             )
             .await;
-        assert!(matches!(outcome, Err(LedgerError::TargetSessionIneligible)));
+        if id == "revoked-target" {
+            assert!(
+                matches!(outcome, Err(LedgerError::RunActorRequired)),
+                "{outcome:?}"
+            );
+        } else {
+            assert!(
+                matches!(outcome, Err(LedgerError::TargetSessionIneligible)),
+                "{outcome:?}"
+            );
+        }
         assert!(storage.read_run_events(&run).await.unwrap().is_empty());
     }
 }
@@ -2817,6 +2887,7 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
         FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
         TaskId,
     };
+    use azami_storage::DeliveryReofferReservation;
     use futures_util::StreamExt as _;
 
     let storage = Arc::new(Storage::connect(database_url).await.unwrap());
@@ -3102,8 +3173,25 @@ id = 'lead'
     }
     let waiting = after.lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(waiting.fenced_delivery_generation(&following), Some(old));
+    let record_handoff = async |delivery: &DeliveryId| {
+        after
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery,
+                    command_id: &format!("received-{}", delivery.0),
+                    occurred_at: 4,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+    };
     let command = DeliveryCommand {
         delivery: &delivery_id,
+
         command_id: "upgrade-redelivery-replacement-bind",
         occurred_at: 4,
     };
@@ -3193,18 +3281,34 @@ id = 'lead'
         .iter()
         .find(|item| item.delivery == rereserved)
         .unwrap();
-    assert!(
+    assert_eq!(
         storage
             .reserve_delivery_reoffer(
                 candidate,
                 "competing-generation",
                 (origin, &credential),
+                None,
+                || { panic!("a later Task cannot reserve before older Tasks") }
+            )
+            .await
+            .unwrap(),
+        DeliveryReofferReservation::WaitingForEarlierTask,
+    );
+    record_handoff(&following).await;
+    record_handoff(&last).await;
+    assert!(matches!(
+        storage
+            .reserve_delivery_reoffer(
+                candidate,
+                "competing-generation",
+                (origin, &credential),
+                None,
                 || Ok(())
             )
             .await
-            .unwrap()
-            .is_some()
-    );
+            .unwrap(),
+        DeliveryReofferReservation::Reserved(_)
+    ));
     *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait * 2);
     let offer = tokio::time::timeout(Duration::from_secs(3), recovery.next())
         .await
@@ -3212,6 +3316,7 @@ id = 'lead'
         .expect("the subscription must stay open")
         .unwrap();
     assert_eq!(offer.delivery_id, rereserved.0);
+    record_handoff(&rereserved).await;
 
     // The first scan has finished. Simulate a fresh registration that
     // commits afterward on an old server.
@@ -3255,23 +3360,31 @@ id = 'lead'
         .iter()
         .find(|item| item.delivery == late)
         .unwrap();
-    assert!(
+    assert!(matches!(
         storage
-            .reserve_delivery_reoffer(candidate, "next-generation", (origin, &credential), || Ok(
-                ()
-            ))
+            .reserve_delivery_reoffer(
+                candidate,
+                "next-generation",
+                (origin, &credential),
+                None,
+                || Ok(())
+            )
             .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
+            .unwrap(),
+        DeliveryReofferReservation::Reserved(_)
+    ));
+    assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "other-generation", (origin, &credential), || Ok(
-                ()
-            ))
+            .reserve_delivery_reoffer(
+                candidate,
+                "other-generation",
+                (origin, &credential),
+                None,
+                || Ok(())
+            )
             .await
-            .unwrap()
-            .is_none(),
+            .unwrap(),
+        DeliveryReofferReservation::Obsolete,
         "a stale scan must not overwrite a newer reservation"
     );
     let (_, candidates) = storage
@@ -3373,10 +3486,26 @@ async fn old_unresolved_input_after_server_uptime(retry: bool) {
     delivery_worker_rpc(DeliveryWorkerRpcCase::ExpiredInput { retry }, &url).await;
 }
 
+#[tokio::test]
+async fn sqlite_automatic_input_expiry_replays_both_event_versions_once() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::AutomaticExpiry, database.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_automatic_input_expiry_replays_both_event_versions_once() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::AutomaticExpiry, database.url()).await;
+}
+
 enum DeliveryWorkerRpcCase {
     Receipt { recorded_before_disconnect: bool },
     CompactReceipt,
     ExpiredInput { retry: bool },
+    AutomaticExpiry,
     NoInput,
     Closure,
 }
@@ -3446,6 +3575,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             |_| true,
         ).await.unwrap();
     let task = TaskId("assignment".into());
+    let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry) {
+        crate::unix_epoch_milliseconds(std::time::SystemTime::now()).unwrap()
+    } else {
+        2
+    };
     let coordinator = RunPrincipal::Member {
         placement_event: None,
         run: run.clone(),
@@ -3459,7 +3593,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             &RunCommand {
                 run: &run,
                 command_id: "assign",
-                occurred_at: 2,
+                occurred_at: task_time,
             },
             &coordinator,
             Task {
@@ -3472,72 +3606,242 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         )
         .await
         .unwrap();
+    let prepare_delivery = async |delivery: &DeliveryId, token_digest, compact| {
+        storage
+            .append_run_command(&[NewLedgerEvent {
+                event_id: delivery.0.clone(),
+                occurred_at: 3,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(binding.node_id.clone()),
+                command_id: Some(format!("register:{}", delivery.0)),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::RegisterDelivery {
+                        delivery: delivery.clone(),
+                        task: task.clone(),
+                        destination: binding.clone(),
+                    },
+                },
+            }])
+            .await
+            .unwrap();
+        storage
+            .append_run_command(&[NewLedgerEvent {
+                event_id: format!("offer:{}", delivery.0),
+                occurred_at: 3,
+                source_at: None,
+                actor: LedgerActor::default(),
+                node_id: Some(node.clone()),
+                command_id: Some(format!("reserve:{}", delivery.0)),
+                causation_id: None,
+                event: RunEvent {
+                    run: run.clone(),
+                    transition: RunTransition::ReserveFencedDeliveryOffer {
+                        delivery: delivery.clone(),
+                        generation: "before".into(),
+                        previous_generation: None,
+                    },
+                },
+            }])
+            .await
+            .unwrap();
+        transport
+            .lifecycle
+            .bind_delivery_session_with_credential(
+                (&node, Some((&origin, &digest(credential)))),
+                &DeliveryCommand {
+                    command_id: &format!("bind:{}", delivery.0),
+                    delivery,
+                    occurred_at: 3,
+                },
+                DeliveryBindEvidence::native(
+                    DeliveryHookEvidence {
+                        session_id: "session".into(),
+                        token_digest,
+                    },
+                    Some("native-session".into()),
+                ),
+                compact,
+                Some("before"),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+    };
     let delivery = DeliveryId("delivery".into());
-    storage
-        .append_run_command(&[NewLedgerEvent {
-            event_id: delivery.0.clone(),
-            occurred_at: 3,
-            source_at: None,
-            actor: LedgerActor::default(),
-            node_id: Some(binding.node_id.clone()),
-            command_id: Some("register-delivery".into()),
-            causation_id: None,
-            event: RunEvent {
-                run: run.clone(),
-                transition: RunTransition::RegisterDelivery {
-                    delivery: delivery.clone(),
-                    task: task.clone(),
-                    destination: binding.clone(),
-                },
-            },
-        }])
-        .await
-        .unwrap();
-    storage
-        .append_run_command(&[NewLedgerEvent {
-            event_id: "offer".into(),
-            occurred_at: 3,
-            source_at: None,
-            actor: LedgerActor::default(),
-            node_id: Some(node.clone()),
-            command_id: Some("reserve-offer".into()),
-            causation_id: None,
-            event: RunEvent {
-                run: run.clone(),
-                transition: RunTransition::ReserveFencedDeliveryOffer {
-                    delivery: delivery.clone(),
-                    generation: "before".into(),
-                    previous_generation: None,
-                },
-            },
-        }])
-        .await
-        .unwrap();
     let compact = matches!(case, DeliveryWorkerRpcCase::CompactReceipt);
     let reference = "0123abcd";
     let token_digest = if compact { digest(reference) } else { [7; 32] };
-    let bind_event_id = transport
-        .lifecycle
-        .bind_delivery_session_with_credential(
-            (&node, Some((&origin, &digest(credential)))),
-            &DeliveryCommand {
-                command_id: "bind",
-                delivery: &delivery,
-                occurred_at: 3,
-            },
-            DeliveryBindEvidence::native(
-                DeliveryHookEvidence {
-                    session_id: "session".into(),
-                    token_digest,
+    let bind_event_id = prepare_delivery(&delivery, token_digest, compact).await;
+    if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry) {
+        let admit = async |delivery: &DeliveryId, bound: &str| {
+            let admission = storage
+                .append_delivery_input_admission(
+                    delivery,
+                    &node,
+                    DeliveryInputBinding {
+                        generation: "before",
+                        expected_session_id: &binding.session_id,
+                        bind_event_id: bound,
+                    },
+                    transport.delivery_input_timing.millis(),
+                    || Ok(()),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            azami_storage::test_fixtures::backdate_fixture_input_admission(
+                &storage, &admission, 60_000,
+            )
+            .await
+            .unwrap();
+            admission
+        };
+        admit(&delivery, &bind_event_id).await;
+        transport
+            .lifecycle
+            .abandon_delivery_input(
+                &RunCommand {
+                    run: &run,
+                    command_id: "historic-abandon",
+                    occurred_at: 0,
                 },
-                Some("native-session".into()),
-            ),
-            compact,
-            Some("before"),
-            || Ok(()),
-        )
-        .await
-        .unwrap();
+                &coordinator,
+                delivery.clone(),
+                "Previous coordinator confirmed expiry".into(),
+                |_, _, _, _| Ok(()),
+            )
+            .await
+            .unwrap();
+
+        let automatic = DeliveryId("automatic-expiry".into());
+        let automatic_bind = prepare_delivery(&automatic, [9; 32], false).await;
+        admit(&automatic, &automatic_bind).await;
+        let receipt_wins = DeliveryId("receipt-wins-expiry".into());
+        let receipt_bind = prepare_delivery(&receipt_wins, [11; 32], false).await;
+        admit(&receipt_wins, &receipt_bind).await;
+        let receipt = async |delivery: &DeliveryId, command_id: &str, token_digest| {
+            transport
+                .lifecycle
+                .record_delivery_receipt(
+                    &node,
+                    &DeliveryCommand {
+                        command_id,
+                        delivery,
+                        occurred_at: task_time,
+                    },
+                    None,
+                    DeliveryReceiptEvidence::AgentHook(DeliveryHookEvidence {
+                        session_id: "native-session".into(),
+                        token_digest,
+                    }),
+                )
+                .await
+                .unwrap();
+        };
+        receipt(&receipt_wins, "receipt-first", [11; 32]).await;
+        let no_input = DeliveryId("no-input-wins-expiry".into());
+        let no_input_bind = prepare_delivery(&no_input, [12; 32], false).await;
+        let no_input_admission = admit(&no_input, &no_input_bind).await;
+        storage
+            .append_worker_delivery_deferral(
+                &no_input,
+                (&node, "before"),
+                azami_formation::DeliveryDeferralReason::NoEligibleNativeRoute,
+                task_time,
+                Some(azami_formation::DeliveryNonSubmissionReport {
+                    admission_event_id: Some(&no_input_admission),
+                    details: azami_formation::DeliveryNonSubmission {
+                        route: azami_formation::DeliveryNativeRoute::SessionQueue,
+                        reason: azami_formation::DeliveryNonSubmissionReason::RejectedBeforeInput,
+                    },
+                }),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let reopened = Arc::new(Storage::connect(url).await.unwrap());
+        let restarted = WorkerTransport::new(
+            Arc::clone(&reopened),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+            crate::config::TokenHashes::default(),
+        );
+        let first = Instant::now();
+        let mut sweep = super::InputExpirySweep::default();
+        sweep.sweep(&restarted, first).await;
+        sweep
+            .sweep(&restarted, first + Duration::from_millis(6_000))
+            .await;
+        let still_waiting = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert!(still_waiting.has_unresolved_delivery_input(&automatic));
+
+        let mut competing = super::InputExpirySweep::default();
+        competing
+            .sweep(&restarted, first + Duration::from_millis(6_000))
+            .await;
+        let due = first + Duration::from_millis(6_002);
+        tokio::join!(
+            sweep.sweep(&restarted, due),
+            competing.sweep(&restarted, due)
+        );
+        let settled = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert!(!settled.has_unresolved_delivery_input(&automatic));
+        assert!(settled.delivery_receipts(&automatic).is_empty());
+        assert!(!settled.delivery_is_pending(&automatic));
+        assert!(!settled.task(&task).unwrap().is_closed());
+        assert!(!settled.is_ended());
+        let messages = reopened
+            .waiting_direct_messages_for_window(&node, None, None)
+            .await
+            .unwrap();
+        assert!(messages.malformed.is_empty());
+        assert_eq!(messages.ready.len(), 1);
+        assert_eq!(messages.ready[0].recipient.member, member);
+        assert!(
+            messages.ready[0]
+                .body
+                .contains("delivery could not be confirmed")
+        );
+
+        receipt(&automatic, "receipt-late", [9; 32]).await;
+        sweep.sweep(&restarted, due).await;
+        let events = reopened.read_run_events(&run).await.unwrap();
+        let settlements: Vec<_> = events
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.entry.event.transition,
+                    RunTransition::AbandonDeliveryInput { .. }
+                )
+            })
+            .collect();
+        assert_eq!(settlements.len(), 2);
+        assert_eq!(settlements[0].schema_version, 1);
+        assert!(matches!(
+            settlements[0].seating_actor,
+            Some(SeatingActor::Member { .. })
+        ));
+        assert_eq!(settlements[1].schema_version, 2);
+        assert_eq!(settlements[1].seating_actor, None);
+        assert!(settlements[1].entry.command_id.is_none());
+        assert_eq!(
+            settlements[1].entry.event_id,
+            "expired-input-unknown:automatic-expiry"
+        );
+        assert_eq!(
+            settlements[1].entry.causation_id.as_deref(),
+            Some("delivery-input:automatic-expiry")
+        );
+        let replay = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(replay.delivery_receipts(&automatic).len(), 1);
+        assert_eq!(replay.delivery_receipts(&receipt_wins).len(), 1);
+        assert!(!replay.delivery_is_pending(&automatic));
+        return;
+    }
     if let DeliveryWorkerRpcCase::ExpiredInput { retry } = case {
         use azami_application::RunCommandError;
         use azami_formation::TransitionError;
@@ -3664,7 +3968,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
-    let send = |generation: &str, stage, source| {
+    let send = |delivery_id: &str, generation: &str, stage, source| {
         http.post(format!(
             "{origin}/azami.v1.WorkerService/RecordDeliveryReceipt"
         ))
@@ -3675,7 +3979,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             connectrpc::codec::encode_proto(&RecordDeliveryReceiptRequest {
                 command_id: "receipt-command".into(),
                 receipt: DeliveryReceipt {
-                    delivery_id: delivery.0.clone(),
+                    delivery_id: delivery_id.into(),
                     stage,
                     source,
                     ..Default::default()
@@ -3720,6 +4024,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     };
     let received = |generation| {
         send(
+            &delivery.0,
             generation,
             ReceiptStage::Received.into(),
             ReceiptSource::Worker.into(),
@@ -3912,7 +4217,40 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(error.text().await.unwrap().contains(reason));
     }
     publish(4, Some("session"), false);
-    if compact {
+    let mut rejections = compact.then(ReceiptRejectionLog::capture);
+    if let Some(log) = rejections.as_mut() {
+        let missing_hook = send(
+            reference,
+            "before",
+            ReceiptStage::Received.into(),
+            ReceiptSource::Worker.into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(missing_hook.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            missing_hook
+                .text()
+                .await
+                .unwrap()
+                .contains("delivery_receipt_evidence_invalid")
+        );
+        log.expect("short_reference", "hook_evidence_required", None);
+
+        let unknown = "decafbad";
+        let missing = hook_receipt(credential, unknown, "native-session", digest(unknown))
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            missing
+                .text()
+                .await
+                .unwrap()
+                .contains("delivery_receipt_evidence_invalid")
+        );
+        log.expect("short_reference", "reference_not_registered", None);
+
         for id in [&delivery.0[..], reference] {
             let refused = hook_receipt(credential, id, "native-session", token_digest)
                 .await
@@ -3925,6 +4263,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                     .unwrap()
                     .contains("delivery_receipt_evidence_invalid")
             );
+            log.expect(
+                "input_admission",
+                "admission_evidence_mismatch",
+                Some(&delivery.0),
+            );
         }
         let refused = received("before").await.unwrap();
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
@@ -3934,6 +4277,11 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 .await
                 .unwrap()
                 .contains("delivery_receipt_evidence_invalid")
+        );
+        log.expect(
+            "input_admission",
+            "admission_evidence_mismatch",
+            Some(&delivery.0),
         );
     }
     use azami_protocol::azami::v1::worker_retirement::Action;
@@ -4068,7 +4416,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(server.await.unwrap_err().is_cancelled());
         return;
     }
-    if compact {
+    if let Some(log) = rejections.as_mut() {
         let outsider = "fixture-unrelated-worker";
         azami_storage::test_fixtures::seed_enrolled_worker(
             &storage,
@@ -4097,6 +4445,15 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                             .unwrap()
                             .contains("delivery_receipt_evidence_invalid")
                     );
+                    if id == reference && digest != token_digest {
+                        log.expect("short_reference", "reference_digest_mismatch", None);
+                    } else {
+                        log.expect(
+                            "ledger_binding",
+                            "invalid_receipt_evidence",
+                            Some(&delivery.0),
+                        );
+                    }
                 }
             }
         }
@@ -4104,6 +4461,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap();
         assert_eq!(recorded.status(), StatusCode::OK, "{recorded:?}");
+        log.expect_no_rejection();
         let receipt_history = storage.read_run_events(&run).await.unwrap();
         let rejection = transport
             .lifecycle
@@ -4206,6 +4564,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     }
     assert_eq!(
         send(
+            &delivery.0,
             "after",
             ReceiptStage::TurnStarted.into(),
             ReceiptSource::AgentHook.into()
@@ -4853,11 +5212,20 @@ async fn postgres_recovery_cancellation_waits_for_the_node_gate() {
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Disconnect).await;
 }
 
+#[tokio::test]
+async fn reconnect_reoffers_the_capacity_head_before_checking_the_next_task() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(fixture.url(), false, 2, RecoveryCompletion::Reconnect).await;
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RecoveryCompletion {
     Normal,
     ExpireCheck,
     Disconnect,
+    Reconnect,
 }
 
 async fn deferred_capacity_burst(
@@ -4871,6 +5239,7 @@ async fn deferred_capacity_burst(
         DeliveryRecoveryOutcome, FormationDefinition, RoleId, RunStart, RunTransition, SeatBinding,
         SeatingActor, SeatingChange, Task, TaskId,
     };
+    use azami_protocol::azami::v1::DeliveryAction;
     let storage = Arc::new(Storage::connect(database_url).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
@@ -4908,6 +5277,12 @@ async fn deferred_capacity_burst(
         pane_id: "pane".into(),
         session_id: "session".into(),
     };
+    let other_member = MemberId("other-member".into());
+    let other_binding = SeatBinding {
+        pane_id: "other-pane".into(),
+        session_id: "other-session".into(),
+        ..binding.clone()
+    };
     let operator = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
@@ -4928,6 +5303,8 @@ id = 'team'
 coordinator = 'lead'
 [[roles]]
 id = 'lead'
+[[roles]]
+id = 'other'
 ",
                     )
                     .unwrap(),
@@ -4939,11 +5316,18 @@ id = 'lead'
                 operator_id: "operator".into(),
                 communication_tag: None,
                 source_run: None,
-                seats: vec![SeatingChange::Add {
-                    role: role.clone(),
-                    member: member.clone(),
-                    binding: binding.clone(),
-                }],
+                seats: vec![
+                    SeatingChange::Add {
+                        role: role.clone(),
+                        member: member.clone(),
+                        binding: binding.clone(),
+                    },
+                    SeatingChange::Add {
+                        role: RoleId("other".into()),
+                        member: other_member.clone(),
+                        binding: other_binding.clone(),
+                    },
+                ],
             },
             |_| true,
         )
@@ -4969,7 +5353,6 @@ id = 'lead'
             .map(str::to_owned)
             .collect(),
         );
-        let subscription = before.connections.subscribe(node, generation).unwrap();
         before
             .connections
             .report_observations(
@@ -4979,15 +5362,26 @@ id = 'lead'
                     sequence: 1,
                     report: Some(report_observations_request::Report::Snapshot(Box::new(
                         azami_protocol::azami::v1::ObservationSnapshot {
-                            panes: vec![ObservedPane {
-                                pane_id: "pane".into(),
-                                session: ObservedSession {
-                                    session_id: "session".into(),
+                            panes: vec![
+                                ObservedPane {
+                                    pane_id: "pane".into(),
+                                    session: ObservedSession {
+                                        session_id: "session".into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
                                     ..Default::default()
-                                }
-                                .into(),
-                                ..Default::default()
-                            }],
+                                },
+                                ObservedPane {
+                                    pane_id: other_binding.pane_id.clone(),
+                                    session: ObservedSession {
+                                        session_id: other_binding.session_id.clone(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                },
+                            ],
                             ..Default::default()
                         },
                     ))),
@@ -4995,12 +5389,11 @@ id = 'lead'
                 },
             )
             .unwrap();
-        subscription
     };
-    let _subscription = connect(generation, true);
+    connect(generation, true);
+    let subscription = before.connections.subscribe(node, generation).unwrap();
     for i in 0..task_count {
         let command = format!("burst{suffix}-{i}");
-        let delivery = DeliveryId(format!("delivery:{command}"));
         before
             .lifecycle
             .create_task_with_fenced_delivery(
@@ -5027,6 +5420,11 @@ id = 'lead'
             )
             .await
             .unwrap();
+    }
+    // These offers were all already reserved when the Worker reported the
+    // capacity deferrals. Later Tasks now wait behind a capacity deferral.
+    for i in 0..task_count {
+        let delivery = DeliveryId(format!("delivery:burst{suffix}-{i}"));
         if i >= task_count - 2 {
             before
                 .lifecycle
@@ -5038,7 +5436,11 @@ id = 'lead'
                         occurred_at: 3,
                     },
                     generation,
-                    DeliveryDeferralReason::WorkerAtCapacity,
+                    if completion == RecoveryCompletion::Reconnect && i == 1 {
+                        DeliveryDeferralReason::WorkerQueueFull
+                    } else {
+                        DeliveryDeferralReason::WorkerAtCapacity
+                    },
                     None,
                 )
                 .await
@@ -5078,7 +5480,13 @@ id = 'lead'
     let mut candidates = Vec::new();
     loop {
         let (next, page) = storage
-            .deferred_delivery_candidates(node, cursor, &mut std::collections::HashSet::new())
+            .deferred_delivery_candidates(
+                node,
+                generation,
+                None,
+                cursor,
+                &mut std::collections::HashSet::new(),
+            )
             .await
             .unwrap();
         candidates.extend(page);
@@ -5089,13 +5497,116 @@ id = 'lead'
     }
     assert_eq!(candidates.len(), 2);
     let candidate = &candidates[0];
+    if completion == RecoveryCompletion::Reconnect {
+        let (successor, _) = storage
+            .recover_deferred_delivery(
+                candidate,
+                DeliveryRecoveryOutcome::Ready,
+                generation,
+                (origin, &credential),
+                None,
+                |_| Ok(()),
+            )
+            .await
+            .unwrap();
+        let successor = successor.expect("the first fenced offer has committed");
+        drop(subscription);
+        let replacement = "replacement-capacity-generation";
+        // Register the new generation and its observation before opening its stream.
+        connect(replacement, true);
+        let mut stream = before
+            .subscribe_node_deliveries(
+                node,
+                replacement,
+                (origin, credential),
+                Duration::from_millis(100),
+            )
+            .unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        assert_eq!(first.assignment_id, "task:0");
+        assert_eq!(first.delivery_id, successor.0);
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &successor,
+                    command_id: "reconnected-first-receipt",
+                    occurred_at: 5,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        before
+            .connections
+            .delivery_capacity_progress(node, replacement, &successor, false);
+        let check = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(check.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(check.assignment_id, "task:1");
+        before
+            .connections
+            .complete_recovery_check(
+                &storage,
+                node,
+                (replacement, &check.recovery_check_id, &check.delivery_id),
+                DeliveryRecoveryOutcome::Ready,
+                (origin, &credential),
+            )
+            .await
+            .unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            second.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(second.assignment_id, "task:1");
+        assert_ne!(second.delivery_id, first.delivery_id);
+        before
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &DeliveryId(second.delivery_id),
+                    command_id: "reconnected-second-receipt",
+                    occurred_at: 6,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), stream.next())
+                .await
+                .is_err()
+        );
+        reader.retire().await.unwrap();
+        return;
+    }
+
     storage
         .recover_deferred_delivery(
             candidate,
             DeliveryRecoveryOutcome::Unavailable,
             generation,
             (origin, &credential),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         )
         .await
         .unwrap();
@@ -5106,7 +5617,8 @@ id = 'lead'
             DeliveryRecoveryOutcome::Unavailable,
             generation,
             (origin, &credential),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         )
         .await
         .unwrap();
@@ -5464,7 +5976,7 @@ id = 'lead'
                 },
                 Task {
                     id: TaskId("task:original-reoffer".into()),
-                    member: member.clone(),
+                    member: other_member,
                     summary: "Original offer".into(),
                     touching: vec![],
                     acceptance: vec!["delivered".into()],
@@ -5473,7 +5985,8 @@ id = 'lead'
             )
             .await
             .unwrap();
-        let _old_subscription = connect("old-worker", false);
+        connect("old-worker", false);
+        let _old_subscription = before.connections.subscribe(node, "old-worker").unwrap();
         let mut old_stream = before.connections.recover_deliveries(
             Arc::clone(&storage),
             Arc::clone(&before.lifecycle),
@@ -5500,7 +6013,11 @@ id = 'lead'
                 .fenced_delivery_generation(&candidate.delivery),
             Some(generation)
         );
-        let _new_subscription = connect("replacement-generation", true);
+        connect("replacement-generation", true);
+        let _new_subscription = before
+            .connections
+            .subscribe(node, "replacement-generation")
+            .unwrap();
         let mut new_stream = before.connections.recover_deliveries(
             Arc::clone(&storage),
             Arc::clone(&before.lifecycle),
@@ -5532,7 +6049,11 @@ id = 'lead'
             .unwrap()
             .unwrap();
         assert_eq!(original.delivery_id, "delivery:original-reoffer");
-        assert_eq!(original.expected_session_id, binding.session_id);
+        assert_eq!(
+            original.action.as_known(),
+            Some(DeliveryAction::FencedHandOff)
+        );
+        assert_eq!(original.expected_session_id, other_binding.session_id);
         before
             .lifecycle
             .record_delivery_receipt(
@@ -5568,6 +6089,7 @@ async fn postgres_deferred_capacity_burst_recovers_once() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Normal).await;
+    capacity::verify_postgres_capacity_order(&url).await;
 }
 
 #[tokio::test]
@@ -6031,15 +6553,12 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let _subscription = connect_commit_recovery_fixture(&transport, &binding, "generation");
     let expected = discovery_revision(&transport.connections, &binding).unwrap();
 
-    let operator = [119; 32];
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &transport.storage,
-        "revoking-client",
-        origin,
-        &operator,
-    )
-    .await
-    .unwrap();
+    let authority = [119; 32];
+    transport
+        .storage
+        .configure_enrollment_registry(Some(&authority), None, false)
+        .await
+        .unwrap();
 
     let (writer_entered, entered) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
@@ -6118,7 +6637,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         let origin = origin.to_owned();
         async move {
             transport
-                .revoke_registered_worker("fixture-node", &origin, &operator)
+                .revoke_worker_locally(&origin, "fixture-node", &authority)
                 .await
         }
     });

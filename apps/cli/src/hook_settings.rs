@@ -842,6 +842,58 @@ pub(super) fn provider_path(agent: crate::skills::Agent) -> Option<PathBuf> {
         .map(|path| path.join(file))
 }
 
+fn hook_executable() -> io::Result<(PathBuf, Option<PathBuf>)> {
+    let executable = std::env::current_exe()?;
+    let legacy = executable.canonicalize().ok();
+    let entry = stable_homebrew_executable(&executable)
+        .or_else(|| {
+            let invoked = std::env::args_os().next()?;
+            verified_invoked_entry(Path::new(&invoked), &executable)
+        })
+        .unwrap_or(executable);
+    Ok((entry, legacy))
+}
+
+pub(super) fn provider_hook_status(
+    agent: crate::skills::Agent,
+    path: &Path,
+    codex_socket: Option<&Path>,
+) -> &'static str {
+    use crate::skills::Agent;
+    let probe = || {
+        let Some(bytes) = read_settings(path).ok()? else {
+            return Some("not_configured");
+        };
+        let settings: Value = serde_json::from_slice(&bytes).ok()?;
+        let (executable, legacy) = hook_executable().ok()?;
+        let expected = match (agent, codex_socket) {
+            (Agent::Codex, Some(socket)) => codex_hook_command(&executable, socket, path.parent()?),
+            _ => receipt_hook_command(&executable),
+        }
+        .ok()?;
+        let inspect = |settings, action| {
+            edit(
+                agent == Agent::Claude,
+                settings,
+                action,
+                legacy.as_deref(),
+                RELEASE_EXECUTABLES,
+            )
+        };
+        let installed = inspect(settings.clone(), Action::Install(&expected)).ok()?;
+        if installed.replacement.is_none() {
+            return Some("configured");
+        }
+        let existing = inspect(settings, Action::Uninstall(&expected)).ok()?;
+        Some(if existing.replacement.is_some() {
+            "needs_update"
+        } else {
+            "not_configured"
+        })
+    };
+    probe().unwrap_or("unavailable")
+}
+
 pub(super) fn apply_agent_hooks(
     codex_socket: Option<&Path>,
     install: bool,
@@ -855,14 +907,7 @@ pub(super) fn apply_agent_hooks(
         }
     };
     use crate::skills::Agent;
-    let executable = std::env::current_exe().map_err(|_| failure())?;
-    let legacy_executable = executable.canonicalize().ok();
-    let executable = stable_homebrew_executable(&executable)
-        .or_else(|| {
-            let invoked = std::env::args_os().next()?;
-            verified_invoked_entry(Path::new(&invoked), &executable)
-        })
-        .unwrap_or(executable);
+    let (executable, legacy_executable) = hook_executable().map_err(|_| failure())?;
     let command = receipt_hook_command(&executable).map_err(|_| failure())?;
     let codex_command = |path: &Path| match codex_socket {
         Some(socket) => codex_hook_command(&executable, socket, path.parent().ok_or_else(failure)?),

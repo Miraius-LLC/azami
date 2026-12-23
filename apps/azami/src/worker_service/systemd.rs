@@ -3,34 +3,52 @@ use super::*;
 #[cfg(target_os = "linux")]
 use std::sync::OnceLock;
 
-pub(super) struct NativeManager(pub(super) Platform);
+pub(super) enum NativeManager {
+    Native(Platform),
+    Fixture(super::fixture_manager::FixtureManager),
+}
+
+impl NativeManager {
+    pub(super) fn new(paths: &Paths) -> Result<Self, Error> {
+        Ok(
+            match super::fixture_manager::FixtureManager::new(&paths.home)? {
+                Some(fixture) => Self::Fixture(fixture),
+                None => Self::Native(paths.platform),
+            },
+        )
+    }
+}
+
 impl Manager for NativeManager {
     fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
-        match self.0 {
-            Platform::Mac => Launchctl.inspect(paths),
-            Platform::Linux => inspect(paths, &Systemctl),
+        match self {
+            Self::Native(Platform::Mac) => Launchctl.inspect(paths),
+            Self::Native(Platform::Linux) => inspect(paths, &Systemctl),
+            Self::Fixture(fixture) => fixture.inspect(paths),
         }
     }
     fn inspect_update(&self, paths: &Paths) -> Result<Option<Job>, Error> {
-        match self.0 {
-            Platform::Mac => Launchctl.inspect(paths),
-            Platform::Linux => inspect_unit(paths, &Systemctl, true),
+        match self {
+            Self::Native(Platform::Mac) => Launchctl.inspect(paths),
+            Self::Native(Platform::Linux) => inspect_unit(paths, &Systemctl, true),
+            Self::Fixture(fixture) => fixture.inspect(paths),
         }
     }
     fn action(&self, args: &[String]) -> Result<(), Error> {
-        match self.0 {
-            Platform::Mac => Launchctl.action(args),
-            Platform::Linux => {
+        match self {
+            Self::Native(Platform::Mac) => Launchctl.action(args),
+            Self::Native(Platform::Linux) => {
                 if Systemctl.run(args)?.0 {
                     Ok(())
                 } else {
                     Err(Error::OperationFailed)
                 }
             }
+            Self::Fixture(fixture) => fixture.action(args),
         }
     }
     fn linger(&self, paths: &Paths) -> Result<Option<bool>, Error> {
-        if self.0 == Platform::Mac {
+        if !matches!(self, Self::Native(Platform::Linux)) {
             return Ok(None);
         }
         let result = run_control(
@@ -50,9 +68,10 @@ impl Manager for NativeManager {
         })
     }
     fn enabled(&self, paths: &Paths) -> Result<Option<bool>, Error> {
-        match self.0 {
-            Platform::Mac => Launchctl.enabled(paths),
-            Platform::Linux => link_exists(paths).map(Some),
+        match self {
+            Self::Native(Platform::Mac) => Launchctl.enabled(paths),
+            Self::Native(Platform::Linux) => link_exists(paths).map(Some),
+            Self::Fixture(fixture) => fixture.enabled(paths),
         }
     }
 }
@@ -554,12 +573,12 @@ mod tests {
             assert!(report.message.contains("saved Worker service"));
             assert!(report.message.contains("leaves the saved setting in place"));
             assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
-            assert!(report.message.contains("azami worker uninstall"));
-            assert!(report.message.contains("azami worker install"));
+            assert!(report.message.contains("azami node delete"));
+            assert!(report.message.contains("azami node add SERVER"));
             let japanese = failure.terminal_report(Language::Japanese);
             assert!(japanese.message.contains("保存済み設定はそのまま"));
-            assert!(japanese.message.contains("azami worker uninstall"));
-            assert!(japanese.message.contains("azami worker install"));
+            assert!(japanese.message.contains("azami node delete"));
+            assert!(japanese.message.contains("azami node add SERVER"));
         }
         assert!(manager.actions.borrow().is_empty());
         assert!(running.actions.borrow().is_empty());
@@ -595,8 +614,8 @@ mod tests {
         ));
         for language in [Language::English, Language::Japanese] {
             let report = Failure::Service(Error::DefinitionConflict).terminal_report(language);
-            assert!(report.message.contains("azami worker uninstall"));
-            assert!(report.message.contains("azami worker install"));
+            assert!(report.message.contains("azami node delete"));
+            assert!(report.message.contains("azami node add SERVER"));
         }
         assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
         assert_eq!(fs::read(paths.manifest()).unwrap(), record);

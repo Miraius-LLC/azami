@@ -90,6 +90,21 @@ pub(crate) async fn insert_enrolled_worker(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerRegistryError;
 
+/// Public metadata for the protected enrollment inventory.
+#[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+pub struct NodeInventoryEntry {
+    pub kind: String,
+    pub id: String,
+    pub state: String,
+    pub expires_at_ms: Option<i64>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct NodeInventoryPage {
+    pub entries: Vec<NodeInventoryEntry>,
+    pub next: Option<String>,
+}
+
 impl std::fmt::Display for WorkerRegistryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Could not access Worker registrations.")
@@ -109,6 +124,51 @@ macro_rules! query_worker_registry {
 }
 
 impl Storage {
+    /// List active Node IDs and unexpired approval requests for one Server origin.
+    pub async fn node_inventory(
+        &self,
+        origin: &str,
+        after: &str,
+    ) -> Result<NodeInventoryPage, LedgerError> {
+        const PAGE_SIZE: usize = 24;
+        const SQL: &str = "SELECT kind, id, state, expires_at_ms FROM (
+            SELECT 'node' AS kind, node_id AS id, 'active' AS state,
+                   CAST(NULL AS BIGINT) AS expires_at_ms
+            FROM azami_worker_registrations
+            WHERE origin = $1 AND worker_digest IS NOT NULL AND NOT revoked
+            UNION ALL
+            SELECT 'request' AS kind, id,
+                   CASE state WHEN 1 THEN 'pending' ELSE 'approved' END,
+                   expires_at_ms
+            FROM azami_enrollment_attempts
+            WHERE origin = $1 AND state IN (1, 2) AND expires_at_ms > $3
+        ) inventory
+        WHERE (kind || id) > $2 ORDER BY (kind || id) LIMIT $4";
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            let now = tx.database_time_ms().await?;
+            let mut entries =
+                query_worker_connection!(tx.connection(), |connection| sqlx::query_as::<
+                    _,
+                    NodeInventoryEntry,
+                >(SQL)
+                .bind(origin)
+                .bind(after)
+                .bind(now)
+                .bind(i64::try_from(PAGE_SIZE + 1).unwrap())
+                .fetch_all(connection))
+                .map_err(|_| LedgerError::Read)?;
+            let next = (entries.len() > PAGE_SIZE).then(|| {
+                entries.truncate(PAGE_SIZE);
+                let last = &entries[PAGE_SIZE - 1];
+                format!("{}{}", last.kind, last.id)
+            });
+            Ok(NodeInventoryPage { entries, next })
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Find the authenticating Node for a credential digest on this origin.
     ///
     /// # Errors
@@ -188,20 +248,9 @@ impl Storage {
         &self,
         node_id: &str,
     ) -> Result<bool, WorkerRegistryError> {
-        self.revoke_worker(node_id, None, None, None)
+        self.revoke_worker(node_id, None, None)
             .await
             .map_err(|_| WorkerRegistryError)
-    }
-
-    /// Revoke an origin-bound Worker using the exact enrolled Client.
-    pub async fn revoke_worker_as_client(
-        &self,
-        node_id: &str,
-        origin: &str,
-        credential: &[u8; 32],
-    ) -> Result<bool, LedgerError> {
-        self.revoke_worker(node_id, Some(origin), None, Some(credential))
-            .await
     }
 
     /// Revoke a Worker at the deployment origin under local bootstrap authority.
@@ -211,7 +260,7 @@ impl Storage {
         origin: &str,
         authority: &[u8; 32],
     ) -> Result<bool, LedgerError> {
-        self.revoke_worker(node_id, Some(origin), Some(authority), None)
+        self.revoke_worker(node_id, Some(origin), Some(authority))
             .await
     }
 
@@ -220,21 +269,11 @@ impl Storage {
         node_id: &str,
         origin: Option<&str>,
         bootstrap: Option<&[u8; 32]>,
-        client: Option<&[u8; 32]>,
     ) -> Result<bool, LedgerError> {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if let Some(authority) = bootstrap {
                 require_bootstrap_worker_authority(&mut transaction, authority).await?;
-            }
-            if let Some(credential) = client {
-                let origin = origin.ok_or(LedgerError::RunActorRequired)?;
-                use crate::code_enrollment::db;
-                if db::control(&mut transaction).await?.recovery != 0
-                    || db::active_client_id(&mut transaction, origin, credential).await?.is_none()
-                {
-                    return Err(LedgerError::RunActorRequired);
-                }
             }
             if let Some(origin) = origin {
                 let recorded = query_worker_connection!(transaction.connection(), |connection| {
@@ -273,7 +312,7 @@ impl Storage {
     }
 }
 
-async fn require_bootstrap_worker_authority(
+pub(crate) async fn require_bootstrap_worker_authority(
     tx: &mut LedgerWriteTx,
     authority: &[u8; 32],
 ) -> Result<(), LedgerError> {

@@ -17,7 +17,7 @@ which machine. A display name beside the ID makes that choice easier.
   Add an optional `seat.node_display_name` to JSON and keep `seat.node_id`.
   Multiple Nodes may use the same name. A lookup error leaves the authorized
   seat visible by ID.
-- Keep `--machine` ID-based. Defer automatic hostname discovery, name
+- Keep `--node` ID-based. Defer automatic hostname discovery, name
   allocation, and rename commands. Capacity, load, and scheduling stay
   outside this change.
 

@@ -158,18 +158,90 @@ impl Fixture {
     }
 
     async fn seed_at_session(&self, id: &str, owner: &str, session: &str) {
+        self.seed_team(id, owner, session, None).await;
+    }
+
+    async fn seed_node_team(&self, id: &str) {
+        self.seed_team(
+            id,
+            "operator",
+            id,
+            Some(azami_formation::EnrolledCreate {
+                node_id: "node".into(),
+                pane_id: id.into(),
+                intent_digest: [0; 32],
+            }),
+        )
+        .await;
+    }
+
+    async fn seed_team(
+        &self,
+        id: &str,
+        owner: &str,
+        session: &str,
+        enrolled_create: Option<azami_formation::EnrolledCreate>,
+    ) {
         let run = RunId(id.into());
-        let actor = SeatingActor::Operator {
-            operator_id: owner.into(),
+        let actor = if enrolled_create.is_some() {
+            SeatingActor::EnrolledWorker {
+                node_id: "node".into(),
+            }
+        } else {
+            SeatingActor::Operator {
+                operator_id: owner.into(),
+            }
         };
-        self.transport.lifecycle.start_with_seating(
-            &SeatingCommand { run: &run, command_id: &format!("start-{id}"), occurred_at: 1, actor: &actor },
-            InitialSeating {
-                start: RunStart { definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n").unwrap(), definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create: None },
-                operator_id: owner.into(), communication_tag: None, source_run: None,
-                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { window_id: None, node_id: "node".into(), pane_id: id.into(), session_id: session.into() } }],
-            }, |_| true,
-        ).await.unwrap();
+        let command = SeatingCommand {
+            run: &run,
+            command_id: &format!("start-{id}"),
+            occurred_at: 1,
+            actor: &actor,
+        };
+        let initial = InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                )
+                .unwrap(),
+                definition_digest: "fixture".into(),
+                azami_version: "test".into(),
+                policy_version: "1".into(),
+                enrolled_create,
+            },
+            operator_id: owner.into(),
+            communication_tag: None,
+            source_run: None,
+            seats: vec![SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: MemberId("leader".into()),
+                binding: SeatBinding {
+                    window_id: None,
+                    node_id: "node".into(),
+                    pane_id: id.into(),
+                    session_id: session.into(),
+                },
+            }],
+        };
+        let lifecycle = &self.transport.lifecycle;
+        if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
+            lifecycle
+                .start_enrolled(
+                    &command,
+                    initial,
+                    azami_formation::TeamName::parse(id).unwrap(),
+                    (&self.origin, &digest("directory-worker")),
+                    async { Ok(((), false, None)) },
+                    None,
+                )
+                .await
+                .unwrap();
+        } else {
+            lifecycle
+                .start_with_seating(&command, initial, |_| true)
+                .await
+                .unwrap();
+        }
     }
 
     async fn credential(&self, member: &str, session: &str) -> String {
@@ -505,7 +577,7 @@ async fn status_and_member_list_require_a_fresh_proof_during_worker_replacement(
 async fn team_directory_rejects_replaced_coordinator_credential_and_cursor() {
     Fixture::sqlite(async |fixture| {
         fixture.seed("a", "operator").await;
-        fixture.seed("c", "operator").await;
+        fixture.seed_node_team("c").await;
         fixture.observe(1, "a").await;
         let old = fixture.credential("leader", "a").await;
         let first: ListActiveTeamsResponse = decode_proto(
@@ -592,7 +664,7 @@ async fn team_directory_rejects_replaced_coordinator_credential_and_cursor() {
 async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
     Fixture::sqlite(async |fixture| {
         for id in ["a", "c", "e"] {
-            fixture.seed(id, "operator").await;
+            fixture.seed_node_team(id).await;
         }
         fixture.observe(1, "a").await;
         let member = fixture.credential("leader", "a").await;

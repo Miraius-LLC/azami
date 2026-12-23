@@ -44,7 +44,8 @@ impl WorkerTransport {
                 .all(|byte| byte.is_ascii_hexdigit())
             || request.sources.len() > 512
             || (!request.team_id.is_empty() && !bounded(&request.team_id))
-            || (request.lookup && (!request.team_id.is_empty() || !request.sources.is_empty()))
+            || !bounded(&request.member_id)
+            || (request.lookup && !request.sources.is_empty())
         {
             return Err(invalid());
         }
@@ -76,13 +77,21 @@ impl WorkerTransport {
                 },
             )?
         };
+        let team = (!request.team_id.is_empty()).then_some(RunId(request.team_id));
+        let member = azami_formation::MemberId(request.member_id);
         if request.lookup {
             let Some(revision) = current_revision() else {
                 return Ok(response(Outcome::CannotConfirm));
             };
             let recorded = self
                 .storage
-                .recorded_reconnect((origin, &digest), &request.command_id, &destination)
+                .recorded_reconnect(
+                    (origin, &digest),
+                    &request.command_id,
+                    &destination,
+                    team.as_ref(),
+                    &member,
+                )
                 .await
                 .map_err(rebind_error)?;
             // A writer can hold the Ledger connection while waiting for observations.
@@ -98,7 +107,7 @@ impl WorkerTransport {
                 Some(ExitEvidence::Ended) => SourceState::Ended,
                 Some(ExitEvidence::Alive) => SourceState::Alive,
                 Some(ExitEvidence::Unknown) => SourceState::Unknown,
-                Some(ExitEvidence::DifferentHerdr) => SourceState::DifferentHerdr,
+                Some(ExitEvidence::DifferentTerminal) => SourceState::DifferentTerminal,
                 _ => return Err(invalid()),
             };
             if !bounded(&source.session_id)
@@ -111,7 +120,6 @@ impl WorkerTransport {
         let Some(revision) = current_revision() else {
             return Ok(response(Outcome::DestinationPending));
         };
-        let team = (!request.team_id.is_empty()).then_some(RunId(request.team_id));
         let result = self
             .storage
             .reconnect_member(
@@ -119,6 +127,7 @@ impl WorkerTransport {
                 ReconnectWrite {
                     command: &request.command_id,
                     team: team.as_ref(),
+                    member: &member,
                     destination: &destination,
                     revision: &revision,
                     sources: &sources,
@@ -180,7 +189,7 @@ fn outcome(result: ReconnectOutcome) -> ReconnectMemberSeatResponse {
         ReconnectOutcome::Source(state) => response(match state {
             SourceState::Ended | SourceState::Unknown => Outcome::SourceUnknown,
             SourceState::Alive => Outcome::SourceAlive,
-            SourceState::DifferentHerdr => Outcome::DifferentHerdr,
+            SourceState::DifferentTerminal => Outcome::DifferentTerminal,
         }),
     }
 }

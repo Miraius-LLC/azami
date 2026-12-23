@@ -96,7 +96,9 @@ fn managed_claude_fixture_terminal_entry() {
         ioctl_tiocsctty(io::stdin()).unwrap();
         panic!(
             "{}",
-            Command::new(binary).args(["agent", "run", "claude"]).exec()
+            Command::new(binary)
+                .args(["agent", "create", "claude"])
+                .exec()
         );
     }
 }

@@ -2,19 +2,13 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use axum::{
-    Router,
-    extract::{ConnectInfo, Path, State},
-    routing::delete,
-};
+use axum::extract::ConnectInfo;
 use azami_protocol::azami::v1::{
-    CancelCodeEnrollmentByOperatorRequest, CodeEnrollmentApprovalStatusRequest,
-    CodeEnrollmentAttempt, CodeEnrollmentEffect, CodeEnrollmentPreview, CodeEnrollmentProofRequest,
+    CodeEnrollmentAttempt, CodeEnrollmentEffect, CodeEnrollmentProofRequest,
     CodeEnrollmentRejection, CodeEnrollmentResponse, CodeEnrollmentService,
-    CompleteCodeEnrollmentRequest, DecideCodeEnrollmentRequest, EnrollmentScope,
-    PreviewCodeEnrollmentRequest, PreviewCodeEnrollmentResponse, StartCodeEnrollmentRequest,
+    CompleteCodeEnrollmentRequest, EnrollmentScope, StartCodeEnrollmentRequest,
     StartCodeEnrollmentResponse, StartedCodeEnrollment, code_enrollment_attempt,
-    code_enrollment_proof_request, code_enrollment_rejection, decide_code_enrollment_request,
+    code_enrollment_proof_request, code_enrollment_rejection,
 };
 use azami_storage::{
     LedgerError, Storage,
@@ -28,21 +22,11 @@ use connectrpc::{
 };
 use sha2::{Digest as _, Sha256};
 
-use super::{RequestOrigin, WorkerConnections, WorkerTransport, digest, registry_unavailable};
+use super::{RequestOrigin, WorkerConnections, WorkerTransport, digest};
 
 type Result<T> = std::result::Result<T, registry::Refusal>;
 
 impl WorkerTransport {
-    pub(super) fn enrollment_management(self: Arc<Self>) -> Router {
-        Router::new()
-            .route("/enrollment/clients/{credential}", delete(revoke_client))
-            .route(
-                "/enrollment/client-self",
-                axum::routing::get(identify_client),
-            )
-            .with_state(self)
-    }
-
     fn code_context(&self, ctx: &RequestContext) -> Result<CodeContext> {
         let key = self
             .code_enrollment_key
@@ -75,11 +59,7 @@ impl WorkerTransport {
         request: Result<Operation<'_>>,
     ) -> std::result::Result<Result<Reply>, ConnectError> {
         match request.and_then(|operation| Ok((self.code_context(ctx)?, operation))) {
-            Ok((context, operation)) => {
-                context
-                    .execute_as(&self.storage, operation, registry::Approver::EnrolledClient)
-                    .await
-            }
+            Ok((context, operation)) => context.execute(&self.storage, operation).await,
             Err(refusal) => Ok(Err(refusal)),
         }
     }
@@ -107,11 +87,6 @@ impl WorkerTransport {
         .await
         .map_err(|_| ConnectError::internal("Enrollment completion task ended"))?
     }
-
-    fn enrollment_authority(&self, ctx: &RequestContext) -> Result<CredentialDigest> {
-        self.enrolled_client_bearer(ctx.headers())
-            .ok_or(registry::Refusal::AuthorityRejected)
-    }
 }
 
 struct CodeContext {
@@ -126,25 +101,14 @@ impl CodeContext {
         storage: &Storage,
         operation: Operation<'_>,
     ) -> std::result::Result<Result<Reply>, ConnectError> {
-        self.execute_as(storage, operation, registry::Approver::Bootstrap)
-            .await
-    }
-
-    async fn execute_as(
-        &self,
-        storage: &Storage,
-        operation: Operation<'_>,
-        approver: registry::Approver,
-    ) -> std::result::Result<Result<Reply>, ConnectError> {
         match storage
-            .code_enrollment_as(
+            .code_enrollment(
                 registry::Registry {
                     origin: &self.origin,
                     source: &self.source,
                     code_key: &self.key,
                 },
                 operation,
-                approver,
             )
             .await
         {
@@ -155,73 +119,6 @@ impl CodeContext {
             Err(_) => Ok(Err(registry::Refusal::RegistryUnavailable)),
         }
     }
-}
-
-async fn revoke_client(
-    State(transport): State<Arc<WorkerTransport>>,
-    Path(id): Path<String>,
-    axum::Extension(origin): axum::Extension<RequestOrigin>,
-    headers: axum::http::HeaderMap,
-) -> std::result::Result<axum::http::StatusCode, ConnectError> {
-    let credential = self_credential(&transport, &origin, &headers)?;
-    let changed = transport
-        .storage
-        .revoke_own_enrolled_client(&origin.0, &id, &credential)
-        .await
-        .map_err(|error| match error {
-            LedgerError::CommitUnknown => {
-                ConnectError::unavailable("Revocation outcome is unknown")
-            }
-            _ => registry_unavailable(),
-        })?;
-    if changed {
-        Ok(axum::http::StatusCode::NO_CONTENT)
-    } else {
-        Err(ConnectError::permission_denied(
-            "Client self-revocation requires its current credential",
-        ))
-    }
-}
-
-fn self_credential(
-    transport: &WorkerTransport,
-    origin: &RequestOrigin,
-    headers: &axum::http::HeaderMap,
-) -> std::result::Result<CredentialDigest, ConnectError> {
-    if transport.enrollment_origin.as_deref() != Some(origin.0.as_str()) {
-        return Err(ConnectError::permission_denied(
-            "Client origin does not match the deployment",
-        ));
-    }
-    transport
-        .enrolled_client_bearer(headers)
-        .ok_or_else(|| ConnectError::permission_denied("An enrolled Client credential is required"))
-}
-
-async fn identify_client(
-    State(transport): State<Arc<WorkerTransport>>,
-    axum::Extension(origin): axum::Extension<RequestOrigin>,
-    headers: axum::http::HeaderMap,
-) -> std::result::Result<axum::http::HeaderMap, ConnectError> {
-    let credential = self_credential(&transport, &origin, &headers)?;
-    let id = transport
-        .storage
-        .enrolled_client_id(&origin.0, &credential)
-        .await
-        .map_err(|_| registry_unavailable())?
-        .ok_or_else(|| {
-            ConnectError::permission_denied("An enrolled Client credential is required")
-        })?;
-    let mut response = axum::http::HeaderMap::new();
-    response.insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response.insert(
-        "azami-client-id",
-        id.parse().map_err(|_| registry_unavailable())?,
-    );
-    Ok(response)
 }
 
 fn https_origin(ctx: &RequestContext) -> Result<&str> {
@@ -240,35 +137,21 @@ fn text(value: &str, max: usize) -> Result<&str> {
     }
 }
 
-fn scope(value: Option<EnrollmentScope>) -> Result<Scope> {
-    match value {
-        Some(EnrollmentScope::Client) => Ok(Scope::Client),
-        Some(EnrollmentScope::Worker) => Ok(Scope::Worker),
-        _ => Err(registry::Refusal::InvalidRequest),
-    }
-}
-
 fn start<'a>(
     req: &'a StartCodeEnrollmentRequest,
     ctx: &RequestContext,
 ) -> Result<registry::Start<'a>> {
-    if req.candidates.len() > 2 {
+    let [candidate] = req.candidates.as_slice() else {
+        return Err(registry::Refusal::InvalidRequest);
+    };
+    if candidate.scope.as_known() != Some(EnrollmentScope::Worker) {
         return Err(registry::Refusal::InvalidRequest);
     }
-    let candidates = req
-        .candidates
-        .iter()
-        .map(|candidate| {
-            Ok((
-                scope(candidate.scope.as_known())?,
-                candidate
-                    .bearer_digest
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| registry::Refusal::InvalidRequest)?,
-            ))
-        })
-        .collect::<Result<_>>()?;
+    let candidate_digest = candidate
+        .bearer_digest
+        .as_slice()
+        .try_into()
+        .map_err(|_| registry::Refusal::InvalidRequest)?;
     Ok(registry::Start {
         id: text(&req.start_id, 128)?,
         requester: req
@@ -276,7 +159,7 @@ fn start<'a>(
             .as_slice()
             .try_into()
             .map_err(|_| registry::Refusal::InvalidRequest)?,
-        candidates,
+        candidates: vec![(Scope::Worker, candidate_digest)],
         label: req
             .device_label
             .as_deref()
@@ -314,7 +197,10 @@ fn proof(req: &CodeEnrollmentProofRequest) -> Result<Proof<'_>> {
 }
 
 fn complete(req: &CompleteCodeEnrollmentRequest) -> Result<Operation<'_>> {
-    if req.candidates.len() > 2 {
+    let [candidate] = req.candidates.as_slice() else {
+        return Err(registry::Refusal::InvalidRequest);
+    };
+    if candidate.scope.as_known() != Some(EnrollmentScope::Worker) {
         return Err(registry::Refusal::InvalidRequest);
     }
     let proof = proof(
@@ -322,25 +208,16 @@ fn complete(req: &CompleteCodeEnrollmentRequest) -> Result<Operation<'_>> {
             .as_option()
             .ok_or(registry::Refusal::InvalidRequest)?,
     )?;
-    let candidates = req
-        .candidates
-        .iter()
-        .map(|candidate| {
-            let bearer = std::str::from_utf8(&candidate.bearer)
-                .map_err(|_| registry::Refusal::InvalidRequest)?;
-            if bearer.len() < 32
-                || bearer.len() > 1024
-                || !bearer.bytes().all(|byte| byte.is_ascii_graphic())
-            {
-                return Err(registry::Refusal::InvalidRequest);
-            }
-            Ok((
-                scope(candidate.scope.as_known())?,
-                Sha256::digest(&candidate.bearer).into(),
-            ))
-        })
-        .collect::<Result<_>>()?;
-    Ok(Operation::Complete(proof, candidates))
+    let bearer =
+        std::str::from_utf8(&candidate.bearer).map_err(|_| registry::Refusal::InvalidRequest)?;
+    if bearer.len() < 32
+        || bearer.len() > 1024
+        || !bearer.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(registry::Refusal::InvalidRequest);
+    }
+    let digest = Sha256::digest(&candidate.bearer).into();
+    Ok(Operation::Complete(proof, vec![(Scope::Worker, digest)]))
 }
 
 pub(crate) fn attempt(value: registry::Attempt) -> CodeEnrollmentAttempt {
@@ -479,78 +356,6 @@ impl CodeEnrollmentService for WorkerTransport {
     requester!(resume, Resume);
     requester!(cancel, Cancel);
 
-    async fn preview<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, PreviewCodeEnrollmentRequest>,
-    ) -> ServiceResult<impl Encodable<PreviewCodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            Ok(Operation::Preview {
-                authority,
-                code: text(&req.code, 64)?,
-            })
-        });
-        let reply = self.code_operation(&ctx, operation).await?;
-        let outcome = match reply {
-            Ok(Reply::Preview(preview)) => CodeEnrollmentPreview {
-                approval_handle: preview.handle,
-                attempt: attempt(preview.attempt).into(),
-                device_label: preview.label,
-                ..Default::default()
-            }
-            .into(),
-            Err(error) => rejection(error).into(),
-            _ => return Err(ConnectError::internal("Code enrollment reply mismatch")),
-        };
-        Ok(Response::new(PreviewCodeEnrollmentResponse {
-            outcome,
-            ..Default::default()
-        }))
-    }
-
-    async fn decide<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, DecideCodeEnrollmentRequest>,
-    ) -> ServiceResult<impl Encodable<CodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            use decide_code_enrollment_request::Decision;
-            let decision = match req.decision.as_known() {
-                Some(Decision::Approve) => registry::Decision::Approve(text(
-                    req.verification_phrase.as_deref().unwrap_or_default(),
-                    64,
-                )?),
-                Some(Decision::Deny) if req.verification_phrase.is_none() => {
-                    registry::Decision::Deny
-                }
-                _ => return Err(registry::Refusal::InvalidRequest),
-            };
-            Ok(Operation::Decide {
-                authority,
-                handle: text(&req.approval_handle, 256)?,
-                decision,
-            })
-        });
-        outcome(self, ctx, operation).await
-    }
-
-    async fn approval_status<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, CodeEnrollmentApprovalStatusRequest>,
-    ) -> ServiceResult<impl Encodable<CodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            Ok(Operation::ApprovalStatus {
-                authority,
-                handle: text(&req.approval_handle, 256)?,
-            })
-        });
-        outcome(self, ctx, operation).await
-    }
-
     async fn complete<'a>(
         &'a self,
         ctx: RequestContext,
@@ -562,21 +367,6 @@ impl CodeEnrollmentService for WorkerTransport {
             Err(refusal) => return enrollment_response(Err(refusal)),
         };
         enrollment_response(self.complete_code_operation(context, req).await?)
-    }
-
-    async fn cancel_by_operator<'a>(
-        &'a self,
-        ctx: RequestContext,
-        req: ServiceRequest<'_, CancelCodeEnrollmentByOperatorRequest>,
-    ) -> ServiceResult<impl Encodable<CodeEnrollmentResponse> + Send + use<'a>> {
-        let req = req.to_owned_message();
-        let operation = self.enrollment_authority(&ctx).and_then(|authority| {
-            Ok(Operation::CancelByOperator {
-                authority,
-                id: text(&req.attempt_id, 128)?,
-            })
-        });
-        outcome(self, ctx, operation).await
     }
 }
 

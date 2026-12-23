@@ -233,8 +233,8 @@ rejected authentication as follows.
 
 | Code | Exit | Retry safe | Next command |
 | --- | ---: | --- | --- |
-| `client_endpoint_rejected` | 10 | No | `azami config explain` |
-| `client_tls_failed` | 11 | No | `azami config explain` |
+| `client_endpoint_rejected` | 10 | No | `azami config show` |
+| `client_tls_failed` | 11 | No | `azami config show` |
 | `client_authentication_failed` | 12 | No | `azami setup` |
 
 #### Scenario: Receive a rejected Client or Worker credential

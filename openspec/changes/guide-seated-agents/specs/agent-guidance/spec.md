@@ -43,16 +43,16 @@ Top-level help SHALL end with a localized agent section of at most six logical l
 
 #### Scenario: Ship help with the skill guide
 
-- **WHEN** a binary provides both the agent help section and `skills show`
+- **WHEN** a binary provides both the agent help section and `skills read`
 - **THEN** its final agent section points to the local guide and retains a direct next action for a received Task
 
 ### Requirement: Display a local guide for agents
 
-`azami skills show [coordinator|member]` SHALL display the canonical role bodies owned by install-agent-skills, both when no role is selected. It SHALL work offline without a seat, credentials, installation or mutation, writing stdout with exit zero. The role-selection introduction SHALL follow CLI language selection. The role bodies SHALL remain canonical English with requested-language response guidance. Each role SHALL target 350–550 words and at most 90 logical lines.
+`azami skills read [coordinator|member]` SHALL display the canonical role bodies owned by install-agent-skills, both when no role is selected. It SHALL work offline without a seat, credentials, installation or mutation, writing stdout with exit zero. The role-selection introduction SHALL follow CLI language selection. The role bodies SHALL remain canonical English with requested-language response guidance. Each role SHALL target 350–550 words and at most 90 logical lines.
 
 #### Scenario: Read the guide without a configured deployment
 
-- **WHEN** an agent invokes `azami skills show` without network access or deployment credentials
+- **WHEN** an agent invokes `azami skills read` without network access or deployment credentials
 - **THEN** it receives canonical role content with a selected-language role introduction and exits zero
 - **AND** no installation, configuration, provider registration, or ledger write occurs
 
@@ -72,8 +72,8 @@ Routine validation SHALL use one fresh set per changed stage; pre-release valida
 
 - **WHEN** delivery-only or display-only behavior is evaluated
 - **THEN** neither has installed Azami skills or extra command coaching
-- **AND** delivery-only uses only delivery guidance, while display-only explicitly reads skills show
-- **AND** after compaction it uses a new delivery or rereads skills show respectively, checking fresh scope and IDs
+- **AND** delivery-only uses only delivery guidance, while display-only explicitly reads skills read
+- **AND** after compaction it uses a new delivery or rereads skills read respectively, checking fresh scope and IDs
 - **AND** each mode has its own results, and unavailable compaction is recorded as unexecuted
 
 #### Scenario: Complete the workflow on either provider

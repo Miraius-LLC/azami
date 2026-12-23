@@ -1,6 +1,6 @@
 # Reproduce the command census
 
-Start from the [experiment record](../../all-commands-census.md). Apply
+Start from the [experiment record](../../startup/all-commands-census.md). Apply
 the measurement overlay to a disposable archive of the baseline.
 
 ```sh

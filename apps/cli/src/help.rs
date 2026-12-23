@@ -16,19 +16,7 @@ pub(super) fn command(language: Language) -> Command {
 
 const OBJECTS: &[(&str, &[&str])] = &[
     ("team", &["create", "show", "list", "close", "rename"]),
-    (
-        "member",
-        &[
-            "show",
-            "list",
-            "add",
-            "delete",
-            "move",
-            "rebind",
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            "restart",
-        ],
-    ),
+    ("member", &["show", "list", "add", "delete", "move"]),
     (
         "task",
         &["create", "list", "write", "read", "wait", "close", "cancel"],
@@ -36,8 +24,8 @@ const OBJECTS: &[(&str, &[&str])] = &[
     ("message", &["write", "read", "list"]),
     ("pane", &["list"]),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    ("agent", &["run"]),
-    ("skills", &["show"]),
+    ("agent", &["create"]),
+    ("skills", &["read", "show"]),
 ];
 
 pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
@@ -53,14 +41,12 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("skills"),
         PossibleValue::new("server"),
         PossibleValue::new("worker"),
+        PossibleValue::new("node"),
         PossibleValue::new("hooks"),
         PossibleValue::new("config"),
+        PossibleValue::new("plugin"),
         PossibleValue::new("operator"),
         PossibleValue::new("setup"),
-        PossibleValue::new("teams").hide(true),
-        PossibleValue::new("members").hide(true),
-        PossibleValue::new("tasks").hide(true),
-        PossibleValue::new("panes").hide(true),
     ])
 }
 
@@ -70,7 +56,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("team" | "member" | "task" | "message"), _) => {
             format!("cli-command-{}-{name}", parent.unwrap())
         }
-        (Some("agent"), "run") => "cli-command-agent-run".to_owned(),
+        (Some("agent"), "create") => "cli-command-agent-create".to_owned(),
         (Some("skills" | "operator" | "plugin"), _) => {
             format!("cli-command-{}-{name}", parent.unwrap())
         }
@@ -78,36 +64,18 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
-        (Some("server"), "admin") => "cli-command-server-admin".to_owned(),
-        (Some("admin"), _) => format!("cli-command-server-admin-{name}"),
+        (Some("server"), "node") => "cli-command-server-node".to_owned(),
+        (Some("server node"), _) => format!("cli-command-server-node-{name}"),
+        (Some("node"), _) => format!("cli-command-node-{name}"),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
-        (Some("config"), "plugin") => "cli-command-config-plugin".to_owned(),
-        (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
+        (Some("config"), "show") => "cli-command-config-show".to_owned(),
+        (Some("server"), "show") => "cli-command-server-show".to_owned(),
+        (Some("show"), "config") => "cli-command-check-config".to_owned(),
+        (Some("worker"), "stop" | "restart") => {
             format!("cli-command-worker-{name}")
         }
         _ => format!("cli-command-{name}"),
     };
-    let required_group: Option<(&str, &[&str])> = match (parent, name.as_str()) {
-        (Some("task"), "create") => Some(("required_member_target", &["member", "member_option"])),
-        (Some("task"), "close" | "cancel") => {
-            Some(("required_task_target", &["task", "task_option"]))
-        }
-        (Some("member"), "add") => Some(("required_member_batch", &["entries", "add", "new_role"])),
-        (Some("member"), "delete") => Some(("required_member_batch", &["entries", "member"])),
-        (Some("member"), "move") => Some(("required_member_batch", &["entries", "moves"])),
-        (Some("team"), "close" | "abandon-input") => {
-            Some(("required_team_target", &["team_positional", "run"]))
-        }
-        _ => None,
-    };
-    if let Some((group, arguments)) = required_group {
-        command = command.group(
-            clap::ArgGroup::new(group)
-                .args(arguments.iter().copied())
-                .required(true)
-                .multiple(true),
-        );
-    }
     if let Ok(about) = catalog.render(&key, &[]) {
         command = command.about(about);
     }
@@ -122,7 +90,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         } else {
             child
         };
-        localize(child, catalog, Some(&name))
+        let child_parent = if parent == Some("server") && name == "node" {
+            "server node"
+        } else {
+            &name
+        };
+        localize(child, catalog, Some(child_parent))
     });
 
     let heading = |key| catalog.render(key, &[]);
@@ -145,6 +118,27 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                             .collect::<Vec<_>>()
                             .join(", ");
                         template.push_str(&format!("  {name:<12} {verbs}\n"));
+                    }
+                }
+            } else if matches!(name.as_str(), "hooks" | "skills" | "plugin") {
+                template.push_str(&format!("\n\n{commands}:\n"));
+                let mut children: Vec<_> = command
+                    .get_subcommands()
+                    .filter(|child| !child.is_hide_set())
+                    .collect();
+                children.sort_by_key(|child| (child.get_display_order(), child.get_name()));
+                for child in children {
+                    let aliases = child.get_all_aliases().collect::<Vec<_>>();
+                    let name = child.get_name();
+                    let title = if aliases.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name} ({})", aliases.join(", "))
+                    };
+                    if let Some(about) = child.get_about() {
+                        template.push_str(&format!("  {title:<24} {about}\n"));
+                    } else {
+                        template.push_str(&format!("  {title}\n"));
                     }
                 }
             } else {
@@ -235,14 +229,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
-            _ if parent == Some("member") && name == "rebind" => match id {
-                "target" => "rebind-target",
-                "team" => "rebind-team",
-                "operator" => "rebind-operator",
-                "command_id" => "rebind-command-id",
-                "member" => "member",
-                _ => id,
-            },
+            _ if parent == Some("node") && name == "add" && id == "server" => "node-add-server",
+            _ if parent == Some("node") && name == "add" && id == "replace" => "node-add-replace",
             Some("MEMBER")
                 if matches!(
                     (parent, name.as_str()),
@@ -253,10 +241,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             {
                 "message-member"
             }
-            _ if parent == Some("agent") && name == "run" && id == "team" => "agent-run-team",
-            _ if parent == Some("agent") && name == "run" && id == "member" => "agent-run-member",
-            _ if parent == Some("agent") && name == "run" && id == "arguments" => {
-                "agent-run-arguments"
+            _ if parent == Some("agent") && name == "create" && id == "team" => "agent-create-team",
+            _ if parent == Some("agent") && name == "create" && id == "member" => {
+                "agent-create-member"
+            }
+            _ if parent == Some("agent") && name == "create" && id == "arguments" => {
+                "agent-create-arguments"
             }
             _ if parent == Some("task") && name == "wait" && id == "after" => "task-wait-after",
             _ if parent == Some("task") && name == "wait" && id == "timeout" => "task-wait-timeout",
@@ -264,8 +254,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "task-wait-progress"
             }
             _ if parent == Some("task") && name == "read" && id == "history" => "task-read-history",
-            _ if parent == Some("worker") && name == "join" && id == "code" => "worker-join-code",
-            _ if parent == Some("message") && name == "list" && id == "sent" => "message-list-sent",
             _ if parent == Some("message") && name == "list" && id == "undelivered" => {
                 "message-list-undelivered"
             }
@@ -283,7 +271,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             Some("MESSAGE") if parent == Some("message") && name == "read" => "message-id",
             Some("ROLE@LABEL") if id == "entries" => "add",
-            Some("ROLE=MEMBER") => "move-entry",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if id == "command_id" && parent == Some("task") && name == "create" => {
@@ -292,15 +279,10 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if id == "command_id" && parent == Some("message") && name == "write" => {
                 "message-command-id"
             }
-            _ if id == "command_id" && parent == Some("member") && name == "restart" => {
-                "restart-command-id"
-            }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
-            _ if id == "server" && name == "trust-export" => "trust-export-origin",
-            _ if id == "file" && name == "trust-import" => "trust-import-file",
-            _ if id == "server" && name == "recover" => "recover-origin",
-            _ if id == "yes" && name == "setup" => "setup-yes",
-            _ if id == "agent" && name == "setup" => "setup-agent",
+            _ if parent == Some("server node") && id == "all" => "server-node-delete-all",
+            _ if id == "yes" && name == crate::SETUP_COMMAND => "setup-yes",
+            _ if id == "agent" && name == crate::SETUP_COMMAND => "setup-agent",
             _ if id == "agent" && name == "install" && parent == Some("hooks") => {
                 "hooks-install-agent"
             }
@@ -320,39 +302,29 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
     let mut root = command(language);
     if topic == Some("setup") {
         let mut text = String::new();
-        for (name, verb) in [
-            ("setup", None),
-            ("server", None),
-            ("server", Some("trust-export")),
-            ("worker", Some("trust-import")),
-            ("login", None),
-            ("approve", None),
-            ("worker", None),
-            ("hooks", None),
-            ("config", None),
-            ("operator", None),
-            ("skills", None),
+        for path in [
+            &["setup"][..],
+            &["server"],
+            &["node"],
+            &["node", "add"],
+            &["worker"],
+            &["hooks"],
+            &["config"],
+            &["plugin"],
+            &["operator"],
+            &["skills"],
         ] {
-            let command = root.find_subcommand_mut(name).and_then(|child| match verb {
-                Some(verb) => child.find_subcommand_mut(verb),
-                None => Some(child),
-            });
+            let command = path
+                .iter()
+                .try_fold(&mut root, |command, name| command.find_subcommand_mut(name));
             if let Some(command) = command {
                 text.push_str(&command.render_long_help().to_string());
                 text.push('\n');
             }
         }
-        text.push_str("azami team abandon-input --help\n");
         return text;
     }
-    let canonical = match topic {
-        Some("teams") => Some("team"),
-        Some("members") => Some("member"),
-        Some("tasks") => Some("task"),
-        Some("panes") => Some("pane"),
-        value => value,
-    };
-    if let Some(child) = canonical.and_then(|name| root.find_subcommand_mut(name)) {
+    if let Some(child) = topic.and_then(|name| root.find_subcommand_mut(name)) {
         child.render_long_help().to_string()
     } else {
         root.render_long_help().to_string()
@@ -363,9 +335,66 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn installation_aliases_share_canonical_actions_and_help_rows() {
+        for language in [Language::English, Language::Japanese] {
+            let cli = command(language);
+            for object in ["hooks", "skills", "plugin"] {
+                for (alias, canonical) in [
+                    ("add", "install"),
+                    ("update", "install"),
+                    ("remove", "uninstall"),
+                ] {
+                    let parsed = cli
+                        .clone()
+                        .try_get_matches_from(
+                            ["azami", object, alias]
+                                .into_iter()
+                                .chain((object == "plugin").then_some("fixture")),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        parsed.subcommand_matches(object).unwrap().subcommand_name(),
+                        Some(canonical)
+                    );
+                }
+                assert!(
+                    cli.clone()
+                        .try_get_matches_from(
+                            ["azami", object, "delete"]
+                                .into_iter()
+                                .chain((object == "plugin").then_some("fixture")),
+                        )
+                        .is_err()
+                );
+                let help = topic(language, Some(object));
+                for row in ["install (add, update)", "uninstall (remove)"] {
+                    assert_eq!(
+                        help.lines()
+                            .filter(|line| line.trim_start().starts_with(row))
+                            .count(),
+                        1,
+                        "{help}"
+                    );
+                }
+            }
+            for args in [
+                ["azami", "skills", "status", "--json"],
+                ["azami", "skills", "show", "member"],
+                ["azami", "hooks", "show", "--json"],
+                ["azami", "config", "plugin", "--help"],
+            ] {
+                assert_ne!(
+                    cli.clone().try_get_matches_from(args).unwrap_err().kind(),
+                    clap::error::ErrorKind::DisplayHelp
+                );
+            }
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn server_admin_cancel_help_targets_enrollment_in_both_languages() {
+    fn server_node_cancel_help_targets_enrollment_in_both_languages() {
         for (language, enrollment, task) in [
             (
                 Language::English,
@@ -377,7 +406,7 @@ mod tests {
             let cli = command(language);
             let admin = cli
                 .clone()
-                .try_get_matches_from(["azami", "server", "admin", "cancel", "--help"])
+                .try_get_matches_from(["azami", "server", "node", "cancel", "--help"])
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -402,14 +431,13 @@ mod tests {
         for (path, expected) in [
             (
                 "message list",
-                &["最新の配送状況", "送信済み", "配送の成否が不明"][..],
+                &["最新の配送状況", "自分が送った Message", "配送の成否が不明"][..],
             ),
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
-            ("worker join", &["承認コードを使って"]),
-            ("config plugin enable", &["有効にするか、設定を修復"]),
-            ("config plugin disable", &["登録は保持"]),
-            ("config plugin remove", &["管理対象の登録を削除"]),
+            ("node add", &["承認コード"]),
+            ("plugin install", &["有効にするか、設定を修復"]),
+            ("plugin uninstall", &["管理対象の登録を削除"]),
         ] {
             let help = cli
                 .clone()
@@ -472,11 +500,7 @@ mod tests {
                     "{text}"
                 );
                 if object == "team" {
-                    assert_eq!(
-                        text.matches("azami team show --team team-id").count(),
-                        1,
-                        "{text}"
-                    );
+                    assert_eq!(text.matches("azami team show team-id").count(), 1, "{text}");
                 }
             }
             for &(object, verbs) in OBJECTS {

@@ -1,19 +1,37 @@
 use super::*;
 
-const TURNS: [(&str, &str, &str); 4] = [
+const TURNS: [(&str, &str, &str); 7] = [
     ("fixture-seed-one", "reviewer", "fixture-message-one"),
     ("fixture-seed-two", "reviewer", "fixture-message-two"),
     ("fixture-message-one", "leader", "fixture-reply-one"),
     ("fixture-message-two", "leader", "fixture-reply-two"),
+    (
+        "fixture-seed-alias-recovered",
+        "leader",
+        "fixture-alias-recovered",
+    ),
+    (
+        "fixture-seed-plugin-stopped",
+        "leader",
+        "fixture-plugin-stopped",
+    ),
+    (
+        "fixture-seed-plugin-restarted",
+        "leader",
+        "fixture-plugin-restarted",
+    ),
 ];
 
-pub(super) fn markers() -> [&'static str; 4] {
+pub(super) fn markers() -> [&'static str; TURNS.len()] {
     TURNS.map(|(_, _, marker)| marker)
 }
 
 fn body(marker: &str) -> String {
     let index = markers().iter().position(|value| *value == marker).unwrap();
-    format!("{marker}\n{}", ["i", "j", "k", "l"][index].repeat(1100))
+    format!(
+        "{marker}\n{}",
+        ["i", "j", "k", "l", "m", "n", "o"][index].repeat(1100)
+    )
 }
 
 pub(super) fn send_command(root: &Path, marker: &str) -> String {
@@ -34,7 +52,6 @@ pub(super) fn send(root: &Path) {
             "member",
             "--team",
             "native-fixture",
-            "--member",
             recipient,
         ])
         .stdin(Stdio::piped())
@@ -156,11 +173,16 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
             if mode == "alias-restart" {
                 let restored = "fixture-alias-recovered";
                 windows
+                    .submit("leader", "fixture-seed-alias-recovered")
+                    .await;
+                windows
                     .wait("original alias", Duration::from_secs(10), |windows| {
                         !matches(windows, "leader", restored, &lead).is_empty()
                     })
                     .await;
-                assert_eq!(matches(windows, "leader", restored, &lead).len(), 1);
+                let prompts = matches(windows, "leader", restored, &lead);
+                assert_eq!(prompts.len(), 1);
+                assert!(prompts[0].contains(&body(restored)));
             }
         } else if turn == "two" {
             windows
@@ -251,14 +273,7 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
     }
     if mode == "mixed" {
         drop(plugin.take().unwrap());
-        fs::write(root.join("plugin-stopped"), b"").unwrap();
-        windows
-            .wait(
-                "Message during plugin outage",
-                Duration::from_secs(13),
-                |windows| !matches(windows, "leader", "fixture-plugin-stopped", &lead).is_empty(),
-            )
-            .await;
+        check_plugin_delivery(windows, &lead, "plugin-stopped").await;
         plugin = Some(windows.plugin(root.join("config/herdr/sessions/main/herdr.sock")));
         timeout(
             Duration::from_secs(8),
@@ -266,18 +281,39 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
         )
         .await
         .unwrap();
-        fs::write(root.join("plugin-restarted"), b"").unwrap();
-        windows
-            .wait(
-                "Message after plugin restart",
-                Duration::from_secs(13),
-                |windows| !matches(windows, "leader", "fixture-plugin-restarted", &lead).is_empty(),
-            )
-            .await;
-        for marker in ["fixture-plugin-stopped", "fixture-plugin-restarted"] {
-            assert_eq!(matches(windows, "leader", marker, &lead).len(), 1);
-        }
+        check_plugin_delivery(windows, &lead, "plugin-restarted").await;
     }
     assert!(!root.join("unexpected-foreground").exists());
     drop(plugin);
+}
+
+async fn check_plugin_delivery(windows: &mut Windows, session: &str, checkpoint: &str) {
+    fs::write(windows.root.join(checkpoint), b"").unwrap();
+    let checked = windows.root.join(format!("{checkpoint}-checked"));
+    let deadline = Instant::now() + Duration::from_secs(13);
+    tokio::time::timeout_at(deadline, async {
+        windows
+            .wait(
+                "Server-side observation check",
+                deadline.saturating_duration_since(Instant::now()),
+                |_| checked.exists(),
+            )
+            .await;
+        windows
+            .submit("leader", &format!("fixture-seed-{checkpoint}"))
+            .await;
+        let marker = format!("fixture-{checkpoint}");
+        windows
+            .wait(
+                "Message to the native window",
+                deadline.saturating_duration_since(Instant::now()),
+                |windows| !matches(windows, "leader", &marker, session).is_empty(),
+            )
+            .await;
+        let prompts = matches(windows, "leader", &marker, session);
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains(&body(&marker)));
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{checkpoint}: native Message did not reach the window"));
 }

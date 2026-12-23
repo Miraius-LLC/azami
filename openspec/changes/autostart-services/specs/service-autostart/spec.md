@@ -6,7 +6,7 @@ Provide an explicit owned boot/session service lifecycle for Azami server and Wo
 
 ### Requirement: Expose independently shippable service actions
 
-The CLI SHALL expose install, status, restart and uninstall under Advanced in this order: macOS Worker, Linux Worker, Linux server, macOS server. Existing foreground start and server check-ready SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
+The CLI SHALL expose install, status, restart and uninstall under Advanced in this order: macOS Worker, Linux Worker, Linux server, macOS server. Existing foreground start and server show SHALL retain their contracts. Help SHALL NOT advertise unsupported platform or Worker actions.
 
 #### Scenario: Install only the first Worker stage
 

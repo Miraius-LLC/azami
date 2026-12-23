@@ -9,7 +9,7 @@ failure is a typed failure, not an empty successful result.
 ```sh
 azami member show
 azami --json member show
-azami team show --team 'run:example'
+azami team show 'run:example'
 azami task list --team 'run:example'
 ```
 
@@ -27,7 +27,7 @@ to select the intended Team before writing. Reads that support multiple own
 contexts label each result or scoped failure; they do not claim completeness
 when a context fails. Continue a paginated read with an explicit Team and its
 own cursor. `team list` and `pane list` reject `--team`; their scope is the
-union of authorized contexts, optionally filtered by immutable `--machine` ID.
+union of authorized contexts, optionally filtered by immutable `--node` ID.
 
 Only `task write` and `task read` can infer a Task: it must be the one open Task
 currently assigned to the actor in one unambiguous context. Coordinator-authored

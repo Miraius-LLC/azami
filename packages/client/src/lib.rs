@@ -6,6 +6,7 @@ pub mod formation_entry;
 pub mod team_messages;
 
 pub use azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+pub use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
 use std::{
     error::Error,
@@ -29,15 +30,15 @@ pub use azami_protocol::azami::v1::{
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose,
     DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DeliveryWaitingDetail,
     DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
-    EndRunResponse, InboxEntry, InboxEntryKind, ListActiveTeamsRequest, ListActiveTeamsResponse,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ListMemberPanesRequest,
-    ListMemberPanesResponse, MemberCredentialBinding, MemberCredentialRevision, MemberPane,
-    ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, OwnedDeliveryEvidence,
-    OwnedLaunchObservation, OwnedLaunchProvider, PickerPaneObservation, PickerSeat, PickerSeating,
-    ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse,
-    ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource, ReceiptStage,
-    RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
+    EndRunResponse, EnrolledTeamSummary, InboxEntry, InboxEntryKind, ListActiveTeamsRequest,
+    ListActiveTeamsResponse, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    ListMemberPanesRequest, ListMemberPanesResponse, MemberCredentialBinding,
+    MemberCredentialRevision, MemberPane, ObservationContinuityLost, ObservationContinuityReason,
+    ObservationFreshness, ObservationSnapshot, ObservedPane, ObservedSession,
+    OwnedDeliveryEvidence, OwnedLaunchObservation, OwnedLaunchProvider, PickerPaneObservation,
+    PickerSeat, PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
+    ReceiptStage, RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
     ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
     SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
     SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
@@ -88,7 +89,7 @@ use connectrpc::{
     ConnectError, ErrorCode,
     client::{BoxFuture, CallOptions, ClientBody, ClientConfig, ClientTransport, ServerStream},
 };
-use http::{HeaderValue, Method, Request, Response, StatusCode, Uri, header::AUTHORIZATION};
+use http::{HeaderValue, Request, Response, Uri, header::AUTHORIZATION};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
@@ -734,7 +735,6 @@ pub struct Client {
     delivery_offers: bool,
     direct_delivery: bool,
     worker_display_name: Option<String>,
-    coordinator_guides: bool,
     seating_notices: bool,
     owned_observations: bool,
     owned_task_delivery: bool,
@@ -1448,13 +1448,7 @@ impl ConnectedWorker {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map(|response| response.into_owned())
-        .map_err(|error| {
-            if error.code == ErrorCode::Unimplemented {
-                ClientError::ProtocolIncompatible
-            } else {
-                worker_rpc_error(error)
-            }
-        })
+        .map_err(worker_rpc_error)
     }
 
     /// Whether both peers support durable Delivery receipts.
@@ -1834,15 +1828,37 @@ impl ManagedLaunchChannel {
     }
 }
 
-fn valid_enrolled_client_id(id: &str) -> bool {
-    id.strip_prefix("credential:").is_some_and(is_hex_id)
-}
-
-fn is_hex_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 impl Client {
+    /// Move the coordinator to the calling Worker window or look up that move.
+    pub async fn move_coordinator(
+        &self,
+        request: azami_protocol::azami::v1::MoveCoordinatorRequest,
+    ) -> Result<azami_protocol::azami::v1::MemberRebindResult, ClientError> {
+        if !matches!(self.credential, Credential::Worker(_)) {
+            return Err(ClientError::AuthenticationFailed);
+        }
+        let (transport, config, bearer) = self.prepare()?;
+        let deadline = deadline_after(self.unary_budget)?;
+        let worker = WorkerServiceClient::new(transport, config);
+        let response = timeout_at(
+            deadline,
+            worker.move_coordinator_with_options(request, call_options(&bearer, deadline)?),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?;
+        response
+            .map(|response| response.into_owned())
+            .map_err(|error| {
+                if error.code == ErrorCode::Unimplemented {
+                    ClientError::ProtocolIncompatible
+                } else if error.message.as_deref() == Some("formation_outcome_unknown") {
+                    ClientError::OutcomeUnknown
+                } else {
+                    self.classify_run_rpc_error(error)
+                }
+            })
+    }
+
     /// Open a channel using the saved Worker credential without owning the delivery subscription.
     pub async fn managed_launch_channel(&self) -> Result<ManagedLaunchChannel, ClientError> {
         if !matches!(self.credential, Credential::Worker(_)) {
@@ -1890,7 +1906,6 @@ impl Client {
             delivery_offers: false,
             direct_delivery: false,
             worker_display_name: None,
-            coordinator_guides: false,
             seating_notices: false,
             owned_observations: false,
             owned_task_delivery: false,
@@ -1926,95 +1941,6 @@ impl Client {
             self.handshake(&client, &bearer, deadline, None).await
         })
         .await
-    }
-
-    /// Check the Node ID syntax accepted by the Worker revocation endpoint.
-    pub fn is_worker_node_id(node_id: &str) -> bool {
-        is_hex_id(node_id.strip_prefix("node:").unwrap_or(node_id))
-    }
-
-    /// Revoke the issued credential for this Node.
-    pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
-        if !Self::is_worker_node_id(node_id) {
-            return Err(ClientError::InvalidConfiguration);
-        }
-        let response = self
-            .worker_management(Method::DELETE, &format!("/worker/registrations/{node_id}"))
-            .await?;
-        if response.status() != StatusCode::NO_CONTENT {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(())
-    }
-
-    /// Resolve the Client ID for the presented enrolled credential.
-    pub async fn enrolled_client_id(&self) -> Result<String, ClientError> {
-        let response = self
-            .worker_management(Method::GET, "/enrollment/client-self")
-            .await?;
-        if response.status() != StatusCode::OK {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        response
-            .headers()
-            .get("azami-client-id")
-            .and_then(|value| value.to_str().ok())
-            .filter(|id| valid_enrolled_client_id(id))
-            .map(str::to_owned)
-            .ok_or(ClientError::ProtocolIncompatible)
-    }
-
-    /// Revoke only the live Client credential presented on this call.
-    pub async fn revoke_own_client(&self, id: &str) -> Result<(), ClientError> {
-        if !valid_enrolled_client_id(id) {
-            return Err(ClientError::InvalidConfiguration);
-        }
-        let response = self
-            .worker_management(Method::DELETE, &format!("/enrollment/clients/{id}"))
-            .await?;
-        if response.status() != StatusCode::NO_CONTENT {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(())
-    }
-
-    async fn worker_management(
-        &self,
-        method: Method,
-        path: &str,
-    ) -> Result<Response<ObservedBody>, ClientError> {
-        let (transport, _, bearer) = self.prepare()?;
-        let mut target = self.origin.clone().into_parts();
-        target.path_and_query = Some(
-            path.parse()
-                .map_err(|_| ClientError::InvalidConfiguration)?,
-        );
-        let target = Uri::from_parts(target).map_err(|_| ClientError::InvalidConfiguration)?;
-        let request = Request::builder()
-            .method(method)
-            .uri(target)
-            .header(AUTHORIZATION, bearer)
-            .body(ClientBody::default())
-            .map_err(|_| ClientError::InvalidConfiguration)?;
-        let response = timeout_at(deadline_after(self.unary_budget)?, transport.send(request))
-            .await
-            .map_err(|_| ClientError::OutcomeUnknown)?
-            .map_err(|error| {
-                let unsent = connect_failed_before_dispatch(&error);
-                let failure = self.classify_rpc_error(error);
-                if failure.retry_safe() && !unsent {
-                    ClientError::OutcomeUnknown
-                } else {
-                    failure
-                }
-            })?;
-        match response.status() {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                Err(ClientError::RemoteAuthenticationRejected)
-            }
-            StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
-            _ => Ok(response),
-        }
     }
 
     /// Inspect the old enrollment without connecting a Worker generation.
@@ -2147,13 +2073,6 @@ impl Client {
         self
     }
 
-    /// Advertise coordinator guide support when connecting an input Worker.
-    #[must_use]
-    pub fn with_coordinator_guides(mut self) -> Self {
-        self.coordinator_guides = true;
-        self
-    }
-
     /// Advertise a terminal provider that can submit a fixed seating notice.
     #[must_use]
     pub fn with_seating_notices(mut self) -> Self {
@@ -2241,9 +2160,6 @@ impl Client {
         // Fenced Task input and retirement still require the Unix Worker path.
         if cfg!(unix) && self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
-            if self.coordinator_guides {
-                optional.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY);
-            }
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
             optional.push(WORKER_RETIREMENT_CAPABILITY);
             optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);
@@ -3044,7 +2960,13 @@ impl Client {
                     {
                         member_verification_rpc_error(error)
                     } else {
-                        self.classify_run_rpc_error(error)
+                        RunRejection::exact(
+                            &error,
+                            ErrorCode::InvalidArgument,
+                            RunRejection::TEAM_DIRECTORY_CURSOR,
+                            2,
+                        )
+                        .unwrap_or_else(|| self.classify_run_rpc_error(error))
                     }
                 },
                 async |client, options| {
@@ -3070,6 +2992,9 @@ impl Client {
         };
         if !target_matches
             || seating.is_some_and(|seating| seating.seating_plan_revision.is_empty())
+            || view.enrolled_team_directory.is_set() != request.enrolled_team_directory.is_set()
+            || view.enrolled_team_status.is_set() != request.enrolled_team_status.is_set()
+            || view.enrolled_current_panes != request.enrolled_current_panes
         {
             return Err(ClientError::ProtocolIncompatible);
         }
@@ -3692,15 +3617,21 @@ impl OriginTransport {
         reason = "Use the workspace's Rustls crypto provider explicitly"
     )]
     fn new(private_roots: Option<&rustls::RootCertStore>) -> Result<Self, ClientError> {
-        let roots = private_roots.cloned().unwrap_or_else(|| {
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+        static NATIVE_ROOTS: std::sync::OnceLock<rustls::RootCertStore> =
+            std::sync::OnceLock::new();
+        let roots = private_roots.unwrap_or_else(|| {
+            NATIVE_ROOTS.get_or_init(|| {
+                let mut roots = rustls::RootCertStore::empty();
+                roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+                roots
+            })
         });
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .map_err(|_| ClientError::TlsFailed)?
-        .with_root_certificates(roots)
+        .with_root_certificates(roots.clone())
         .with_no_client_auth();
         // All requests originate from the validated URI, and redirects never reach the connector.
         let mut tcp = HttpConnector::new();
