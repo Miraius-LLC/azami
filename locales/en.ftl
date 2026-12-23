@@ -14,9 +14,6 @@ cli-command-config-show = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-option-move-pane = Destination pane ID from azami pane list, on the Member's current Node.
-cli-option-move-here = Restore this coordinator to the current registered window. Use the Member ID and the immutable Team ID.
-cli-option-move-reconcile = Look up the move using its original Command ID and destination.
 cli-command-node = Enroll this machine and manage its local Worker service.
 cli-command-node-add = Register at SERVER and set up the Worker login service.
 cli-command-node-show = Inspect the owned login service, process, and logs.
@@ -750,7 +747,6 @@ cli-error-task-create-stdin-not-supported = Put Task details in --summary and le
 
 cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
-cli-option-move-entry = Move a Member to the destination Role using ROLE=MEMBER.
 
 cli-error-reserved-member-id = Member IDs self and coordinator are reserved in any letter case. Choose another Member ID.
 
@@ -1122,7 +1118,6 @@ cli-error-managed-child-running = Claude Code is still running in this Member's 
 cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami node show.
 cli-error-managed-restart-work-unresolved = This seat has open work or unresolved Delivery input. Check the Team and settle the work or Delivery before restarting.
 cli-details-agent = Targets and authority: agent create starts Claude Code in your current terminal without requiring a Team seat.
-cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
 
 cli-command-operator = Manage the local Operator token for the configured server.
 cli-command-operator-save = Save the token from standard input for the configured server. Terminal input is hidden.
