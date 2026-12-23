@@ -166,7 +166,10 @@ former `--move` spelling SHALL be rejected.
 ### Requirement: Use Member move for CLI seat recovery
 
 Azami SHALL expose same-window reconnect and managed fresh launch under
-`member move`. The former top-level Member verbs SHALL be rejected.
+`member move`. The former top-level Member verbs SHALL be rejected. The
+CLI, Worker, and Server SHALL use terminal terminology for reconnect
+messages and evidence. Local reconnect messages with retired field or
+status names SHALL be rejected.
 
 #### Scenario: Retire the previous recovery verbs
 

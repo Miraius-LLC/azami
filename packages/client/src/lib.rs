@@ -1449,13 +1449,7 @@ impl ConnectedWorker {
         .await
         .map_err(|_| ClientError::DeadlineExceeded)?
         .map(|response| response.into_owned())
-        .map_err(|error| {
-            if error.code == ErrorCode::Unimplemented {
-                ClientError::ProtocolIncompatible
-            } else {
-                worker_rpc_error(error)
-            }
-        })
+        .map_err(worker_rpc_error)
     }
 
     /// Whether both peers support durable Delivery receipts.

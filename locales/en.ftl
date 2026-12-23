@@ -1499,7 +1499,7 @@ cli-service-member-reconnect-list-tasks = List open Tasks with
 
 cli-error-reconnect-worker-unavailable = The local Worker could not accept the request. Check its status before reconnecting.
 
-cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. If you use a supported provider, update the Worker and restart its managed service. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
+cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
 cli-error-reconnect-caller-unverified = The Worker could not verify this caller as the current foreground Claude conversation. Use the command inside that conversation once it is visible to the Worker.
 
@@ -1511,7 +1511,7 @@ cli-error-reconnect-source-unknown = The Worker could not confirm that every old
 
 cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
-cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator to move the seat to an explicit pane, or use the new enrolled window to restore the coordinator.
+cli-error-reconnect-different-terminal = The original and current terminal instances could not be matched. Ask the coordinator to move the seat to an explicit pane, or use the new enrolled window to restore the coordinator.
 
 cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
@@ -1519,7 +1519,7 @@ cli-error-reconnect-ambiguous = More than one Team qualifies. Select the intende
 
 cli-error-reconnect-cannot-confirm = The result could not be confirmed. Inspect the original Command ID without repeating the write.
 
-cli-error-reconnect-no-response = The Worker closed the connection without a reply. An older Worker or managed service may be running. Update the Worker and restart its managed service, then inspect the original Command ID without repeating the write.
+cli-error-reconnect-no-response = The Worker closed the connection without a reply. Check the Worker, then inspect the original Command ID before attempting another move.
 
 cli-window-loss-notice = Window loss notice { $id } — { $state ->
     [waiting_for_coordinator] waiting for a coordinator
