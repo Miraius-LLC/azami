@@ -22,6 +22,13 @@ The owner SHALL send to the exact thread on its verified connection.
 - **AND** it rechecks ownership, idle state and the original suspend-aware deadline at the write boundary
 - **AND** it preserves a draft, active turn or pending approval and defers through the existing Delivery lifecycle
 
+#### Scenario: Receive forward Delete from the terminal
+
+- **WHEN** the console receives forward Delete with no modifier or only Control
+- **THEN** it exits if the editor is inactive and no human prompt is pending
+- **AND** it keeps the draft or pending prompt and stays open otherwise
+- **AND** a key with no action does not print another copy of the current guidance
+
 #### Scenario: Order a placement change against admission
 
 - **WHEN** cancellation, reassignment or withdrawal is ordered before input admission
