@@ -24,24 +24,14 @@ Ask the HTTPS Server administrator for its verified origin, including any
 nondefault port. Arrange for the Server administrator to approve the Node. If you are replacing
 an older deployment, follow the [cutover guide](operations/upgrade-v0-0-3.md).
 
-If the server uses a private CA, the administrator exports its
-[configured public CA](conventions/cli.md#setup-and-remote-access) on the
-server host. Replace the example with the verified HTTPS origin:
+If the Server uses a private CA, obtain the public CA certificate from the
+Server administrator through a trusted channel and add it to the operating
+system’s trusted roots for the account that runs Azami. If the Worker runs
+under a different account or on another machine, make the CA trusted there
+too. Then run `azami node add SERVER` with the verified HTTPS origin.
 
-```sh
-azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
-```
-
-Transfer the export through a trusted channel. In the requesting terminal,
-unset `AZAMI_TOKEN` if it is set, then register using the export.
-
-```sh
-azami node add https://server.example:8443 --ca azami-trust.json
-```
-
-For a public CA, omit `--ca`. The address must be the verified HTTPS origin.
-
-1. Start the Node registration in the account that will run the Worker.
+1. Unset `AZAMI_TOKEN` if set, then run `azami node add https://server.example:8443`
+   in the account that will run the Worker.
 2. Ask the Server administrator to run
    `azami server node add --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
@@ -60,7 +50,7 @@ a registration.
 
 Open a terminal in the Windows account that will run the Worker. Use the
 matching Azami build and enroll that account with the Server. If the Server
-uses a private CA, first [import its trusted export](#register-with-a-live-approval-code).
+uses a private CA, follow [the system trust step](#register-with-a-live-approval-code) first.
 
 ```powershell
 azami node add https://server.example:8443
@@ -135,7 +125,6 @@ health_port = $health_port
 database_url = "sqlite://azami.db?mode=rwc"
 tls_cert = "$PWD/cert.pem"
 tls_key = "$PWD/key.pem"
-tls_ca = "$PWD/ca.pem"
 [enrollment_admin]
 runtime_directory = "$PWD/admin"
 https_origin = "https://localhost:$trial_port"
@@ -150,7 +139,8 @@ TOML
 ### Register and start a Worker
 
 In the requesting terminal, change to `azami-preview`, select an isolated
-configuration and data directory, and import the trial certificate. Use
+configuration and data directory. Trust the trial CA as described in
+[registration](#register-with-a-live-approval-code). Use
 the following environment in every trial terminal, including the approval,
 Herdr and Worker terminals. Keep any previous launch environment for rollback.
 
@@ -165,8 +155,7 @@ In the requesting terminal, register the Node.
 
 ```sh
 azami server check-ready --config server.toml &&
-  azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
-  azami node add "$AZAMI_SERVER_URL" --ca trust.json
+  azami node add "$AZAMI_SERVER_URL"
 ```
 
 From a second terminal in the same directory, run

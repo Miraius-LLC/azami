@@ -38,11 +38,10 @@ Keep the requester's existing five-second minimum wait between polls.
 Use the existing Worker code enrollment and protected storage.
 `azami node add SERVER` is the requester command. Its alias is `node update`.
 Plain setup shows the command and prepares local integrations. Node add
-installs or updates the login service after enrollment. For a private CA,
-pass the trust export as `node add SERVER --ca FILE`. Validate the export
-and compare its canonical HTTPS origin with SERVER before saving it in
-the existing protected trust store. Enrollment uses that CA for the
-matching origin. Node show reports local
+installs or updates the login service after enrollment. HTTPS transport uses the operating system’s trust roots.
+Remove the Azami CA import and export commands and the dedicated trust
+store from operational paths. Preserve TLS hostname and certificate
+validation for registration, ordinary CLI commands and the Worker. Node show reports local
 Worker status. Node delete removes the login service, the selected
 local credential, and the saved origin. Other origins and logs remain.
 Use `--replace` to rotate the saved credential while retaining the Node ID.

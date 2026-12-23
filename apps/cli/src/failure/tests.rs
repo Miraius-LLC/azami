@@ -1,25 +1,21 @@
 use super::*;
 
 #[test]
-fn protected_storage_refusals_share_one_public_classification() {
-    for failure in [
-        Failure::LocalProtectedStateUnsupported {
-            next_command: "azami setup --help",
-        },
-        Failure::Trust(TrustFailure::ProtectedStorageUnsupported),
-    ] {
-        let report = failure.report();
-        assert_eq!(report.code, "local_protected_state_unsupported");
-        assert_eq!(report.exit_code, 69);
-        assert!(!report.retry_safe);
-        assert!(report.message.contains("Linux or macOS"));
-        assert!(
-            failure
-                .terminal_report(Language::Japanese)
-                .message
-                .contains("Linux または macOS")
-        );
-    }
+fn protected_storage_refusal_retains_its_public_classification() {
+    let failure = Failure::LocalProtectedStateUnsupported {
+        next_command: "azami setup --help",
+    };
+    let report = failure.report();
+    assert_eq!(report.code, "local_protected_state_unsupported");
+    assert_eq!(report.exit_code, 69);
+    assert!(!report.retry_safe);
+    assert!(report.message.contains("Linux or macOS"));
+    assert!(
+        failure
+            .terminal_report(Language::Japanese)
+            .message
+            .contains("Linux または macOS")
+    );
 }
 
 #[test]

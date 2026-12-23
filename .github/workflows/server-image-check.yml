@@ -115,7 +115,6 @@ jobs:
           database_url = "postgres://postgres:$db_password@azami-smoke-db/postgres"
           tls_cert = "/fixture/cert.pem"
           tls_key = "/fixture/key.pem"
-          tls_ca = "/fixture/ca.pem"
           health_port = 8321
           [enrollment_admin]
           runtime_directory = "/run/azami-enrollment-smoke"

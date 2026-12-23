@@ -303,8 +303,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "restart-command-id"
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
-            _ if id == "server" && name == "trust-export" => "trust-export-origin",
-            _ if parent == Some("node") && id == "ca" => "trust-import-file",
             _ if parent == Some("server node") && id == "all" => "server-node-delete-all",
             _ if id == "yes" && name == crate::SETUP_COMMAND => "setup-yes",
             _ if id == "agent" && name == crate::SETUP_COMMAND => "setup-agent",
@@ -330,7 +328,6 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
         for (name, verb) in [
             ("setup", None),
             ("server", None),
-            ("server", Some("trust-export")),
             ("node", None),
             ("node", Some("add")),
             ("worker", None),

@@ -7,11 +7,10 @@ mod terminal;
 
 use std::{
     io::{self, IsTerminal as _},
-    path::Path,
     time::Duration,
 };
 
-use azami_cli::{EnrollmentFailure as LocalError, Failure, Language, TrustFailure};
+use azami_cli::{EnrollmentFailure as LocalError, Failure, Language};
 #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
 use azami_client::code_enrollment::{
     CodeEnrollmentApprovalStatusRequest, CodeEnrollmentPreview, DecideCodeEnrollmentRequest,
@@ -68,8 +67,6 @@ enum Error {
     #[error(transparent)]
     CredentialSave(CredentialError),
     #[error(transparent)]
-    Trust(#[from] TrustFailure),
-    #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
     #[error("the Server rejected the previous Worker credential")]
     ReplacementCredentialRejected,
@@ -109,7 +106,6 @@ impl Error {
                 error,
                 resume: Some(next),
             },
-            Self::Trust(error) => Failure::Trust(error),
             Self::Registry(error) => Failure::CodeEnrollment {
                 error,
                 next,
@@ -145,16 +141,12 @@ pub(crate) fn lock_operator_store(
 
 fn registry_client(server: &str, budget: u64, needs_worker: bool) -> Result<CodeEnrollmentClient> {
     let client = CodeEnrollmentClient::new(server, budget)?;
-    let ca = crate::worker_trust::load(client.origin())?;
     let client = if cfg!(windows) && needs_worker {
         client.with_worker_inspection()
     } else {
         client
     };
-    match ca {
-        Some(ca) => Ok(client.with_private_ca(ca)?),
-        None => Ok(client),
-    }
+    Ok(client)
 }
 
 fn canonical_hint(server: &str) -> Option<String> {
@@ -164,7 +156,6 @@ fn canonical_hint(server: &str) -> Option<String> {
 
 pub(crate) async fn register_node(
     server: &str,
-    ca_file: Option<&Path>,
     replace: bool,
     json: bool,
     language: Language,
@@ -182,9 +173,6 @@ pub(crate) async fn register_node(
         azami_client::Client::validate_endpoint(server)?;
         let canonical = canonical_hint(server).ok_or(ClientError::EndpointRejected)?;
         let origin = canonical.as_str();
-        let certificates = ca_file
-            .map(|path| crate::worker_trust::read_export(path, origin))
-            .transpose()?;
         let store = CredentialStore::from_environment();
         let local = LocalStores {
             store: &store,
@@ -207,10 +195,6 @@ pub(crate) async fn register_node(
                     LocalError::Store
                 }
             })?;
-        if let Some(certificates) = &certificates {
-            local.check_origin()?;
-            crate::worker_trust::save(origin, certificates)?;
-        }
         let terminal = Terminal { language };
         if !replace && store.pending_enrollment(origin)?.is_none() && local.reuse_worker().await? {
             if !json {

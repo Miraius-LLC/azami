@@ -308,17 +308,7 @@ fn enrollment_save_error(
 }
 
 fn trusted_client(origin: &str, budget: u64, credential: Credential) -> Result<Client> {
-    let worker = matches!(credential, Credential::Worker(_));
-    let client = Client::new(origin, budget, credential)?;
-    let trust = if worker {
-        crate::worker_trust::load_for_worker(origin)
-    } else {
-        crate::worker_trust::load(origin)
-    }?;
-    match trust {
-        Some(ca) => Ok(client.with_private_ca(ca)?),
-        None => Ok(client),
-    }
+    Ok(Client::new(origin, budget, credential)?)
 }
 
 pub(super) async fn verify_credential(

@@ -442,7 +442,6 @@ impl Failure {
             }
             Self::SetupIncomplete { .. } => ("setup_incomplete", false, "azami setup --help", 5),
 
-            Self::Trust(error) => error.classification(),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),

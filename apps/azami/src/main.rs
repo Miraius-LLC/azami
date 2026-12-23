@@ -23,7 +23,6 @@ mod terminal_screen;
 mod worker_notices;
 mod worker_output;
 mod worker_registration;
-mod worker_trust;
 
 #[cfg(feature = "bundled-herdr")]
 const PLUGINS: &[&dyn azami_plugin::Plugin] = &[&azami_plugin_herdr::HerdrPlugin];
@@ -313,9 +312,7 @@ async fn run_invocation(
         Ok(Some(
             Command::Member(_)
                 | Command::Server {
-                    action: ServerCommand::CheckConfig { .. }
-                        | ServerCommand::CheckReady
-                        | ServerCommand::TrustExport { .. },
+                    action: ServerCommand::CheckConfig { .. } | ServerCommand::CheckReady,
                     ..
                 }
                 | Command::Config { .. }
@@ -1364,10 +1361,6 @@ async fn run_command(
             unreachable!("setup shares its selected language with the final diagnostic")
         }
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
-        Command::Server {
-            config,
-            action: ServerCommand::TrustExport { server },
-        } => worker_trust::export(config.as_deref(), &server, &mut *output),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Server {
             config,
@@ -3651,15 +3644,13 @@ async fn run_node(
     match action {
         NodeCommand::Add {
             server,
-            ca,
             replace,
             executable,
             working_directory,
             config,
         } => {
             let _registration =
-                code_enrollment::register_node(&server, ca.as_deref(), replace, json, language)
-                    .await?;
+                code_enrollment::register_node(&server, replace, json, language).await?;
             run_worker(
                 config.as_deref(),
                 WorkerAction::Install {
@@ -4624,11 +4615,12 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
         .resolve(&target)
         .map_err(|_| Failure::WorkerCredentialStore)?
         .ok_or(Failure::WorkerEnrollmentMissing)?;
-    worker_trust::client(
+    Client::new(
         target.origin().as_str(),
         unary_deadline_ms,
         Credential::Worker(credential.secret),
     )
+    .map_err(worker_failure)
 }
 
 fn apply_saved_worker_origin<'a>(

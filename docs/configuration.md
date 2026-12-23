@@ -96,7 +96,7 @@ affected invocation.
    original files private with the matching deployment and Ledger
    [for rollback](operations/upgrade-v0-0-3.md#roll-back-deliberately).
    Move supported global Server keys such as `listen`, `health_port`,
-   `tls_cert`, `tls_key` and `tls_ca` into `[server]` in the same layer.
+   `tls_cert` and `tls_key` into `[server]` in the same layer.
    Then add integer `version = 1` at the root of each converted file.
    Leave `server_url` unset for a Worker that relies on its saved origin.
 4. Resolve the settings again in the same context before starting the

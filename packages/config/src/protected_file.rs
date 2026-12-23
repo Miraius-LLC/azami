@@ -159,7 +159,6 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
-    use crate::{load_worker_trust, save_worker_trust};
 
     #[test]
     fn rejected_reports_with_the_same_command_id_are_isolated_by_origin() {
@@ -183,16 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn worker_trust_refuses_an_unsafe_replacement_symlinks_and_owner_mismatch() {
+    fn protected_file_refuses_an_unsafe_replacement_symlinks_and_owner_mismatch() {
         let scratch = tempfile::tempdir().unwrap();
-        let directory = scratch.path().join("worker-trust");
-        let path = directory.join("fixture.pem");
-        let original = b"fixture CA";
-        save_worker_trust(&path, original).unwrap();
-        assert_eq!(
-            load_worker_trust(&path).unwrap().as_deref(),
-            Some(original.as_slice())
-        );
+        let directory = scratch.path().join("protected");
+        let name = "fixture";
+        let path = directory.join(name);
+        let original = b"fixture content";
+        let root = open_directory(&directory, true).unwrap().unwrap();
+        write_file(&root, name, original).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(
             fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
             0o700
@@ -203,7 +201,7 @@ mod tests {
         );
 
         let root = open_directory(&directory, false).unwrap().unwrap();
-        let file = open_file(&root, "fixture.pem").unwrap().unwrap();
+        let file = open_file(&root, name).unwrap().unwrap();
         // Exercise the actual ownership check with a different expected UID without chown.
         let other_owner = Uid::from_raw(geteuid().as_raw() ^ 1);
         assert!(matches!(
@@ -217,11 +215,11 @@ mod tests {
 
         let rejected = || {
             assert!(matches!(
-                load_worker_trust(&path),
+                open_file(&root, name),
                 Err(CredentialError::UnsafeFile)
             ));
             assert!(matches!(
-                save_worker_trust(&path, original),
+                write_file(&root, name, original),
                 Err(CredentialError::UnsafeFile)
             ));
         };

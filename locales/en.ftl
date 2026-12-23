@@ -14,9 +14,6 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-trust-export = Export the server's CA certificate and HTTPS origin (scheme, host, and port).
-cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator. Specify the scheme and host, and include any nondefault port, for example https://server.example.com:7420. Omit the path.
-cli-option-trust-import-file = Trust export file received from the Server administrator.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
 cli-option-move-pane = Destination pane ID from azami pane list, on the Member's current Node.
 cli-option-move-here = Restore this coordinator to the current registered window. Use the Member ID and the immutable Team ID.
@@ -327,11 +324,6 @@ cli-error-retry-same-command-stdin = The server may have recorded this write. Ch
 cli-error-report-retry-stdin = Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified.
-cli-error-trust-origin-invalid = Use the exact HTTPS origin, including a nondefault port.
-cli-error-trust-export-failed = Set tls_ca to the PEM file containing the CA certificate and rerun trust export.
-cli-error-trust-import-invalid = Use a valid trust export for this exact HTTPS origin from the Server administrator.
-cli-error-trust-save-failed = Check access to the local Worker configuration and import the trust file again.
-cli-error-trust-load-failed = The saved CA could not be loaded. Import a verified trust export for this origin.
 cli-error-local-protected-state-unsupported = This operation requires protected local state. Use a Linux or macOS environment.
 cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-worker-pairing-invalid = Use a new Worker pairing input.
@@ -1198,8 +1190,6 @@ cli-details-setup =
     Set up local integrations, then run { -node-registration-command } SERVER to register the machine.
     The administrator approves the code with azami server node add.
     Example origin: https://server.example.com:7420. Omit the path.
-    For a private CA, have the administrator run azami server trust-export.
-    Pass the administrator’s trust export with azami node add SERVER --ca FILE.
 cli-option-setup-yes = Apply the local plan without prompting.
 cli-option-node-add-server = Register this machine with an approval code at this HTTPS origin.
 cli-option-node-add-replace = Replace the saved credential while keeping the same Node.

@@ -56,21 +56,8 @@ fn task_wait_help_covers_direct_delivery_and_explicit_resume() {
 }
 
 #[test]
-fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
-    for (language, export, import, legacy_pairing) in [
-        (
-            "en",
-            "Omit the path.",
-            "Trust export file received",
-            "single-use registration string (pairing input)",
-        ),
-        (
-            "ja",
-            "ホスト名と既定以外のポートまで指定し、パスは付けないでください。",
-            "信頼情報のファイル",
-            "一度だけ使える登録用の文字列（ペアリング入力）",
-        ),
-    ] {
+fn setup_help_shows_node_enrollment_in_both_languages() {
+    for language in ["en", "ja"] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()
             .args(["--lang", language, "help", "setup"])
@@ -78,18 +65,15 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        for expected in [
-            "azami node add ",
-            "azami server node add",
-            "azami server trust-export",
+        assert!(help.contains("azami node add SERVER"), "{language}: {help}");
+        for removed in [
+            "trust-export",
+            "trust-import",
+            "node add trust",
             "--ca FILE",
-            "https://server.example.com:7420",
-            export,
-            import,
         ] {
-            assert!(help.contains(expected), "{language}: missing {expected}");
+            assert!(!help.contains(removed), "{language}: {help}");
         }
-        assert!(!help.contains(legacy_pairing), "{language}: {help}");
     }
 }
 

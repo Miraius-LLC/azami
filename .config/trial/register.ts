@@ -1,11 +1,11 @@
 import { enrollmentTerminal } from "../enrollment-terminal";
 
-const [binary, origin, config, ca] = Bun.argv.slice(2);
-if (!binary || !origin || !config || !ca) throw new Error("Expected the trial binary, HTTPS origin, Server configuration, and trust export");
+const [binary, origin, config, unavailableWorker] = Bun.argv.slice(2);
+if (!binary || !origin || !config || !unavailableWorker) throw new Error("Expected the trial binary, HTTPS origin, Server configuration, and unavailable Worker path");
 const { enroll, close } = enrollmentTerminal(args => [binary, "--lang", "en", ...args]);
 async function register() {
   const requester = await enroll(
-    ["node", "add", origin, "--ca", ca, "--executable", `${ca}/unavailable-worker`],
+    ["node", "add", origin, "--executable", unavailableWorker],
     ["server", "node", "add", "--config", config],
   );
   const [, node] = await requester.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);

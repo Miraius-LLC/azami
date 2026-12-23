@@ -135,6 +135,9 @@ fn run(home: &std::path::Path, args: &[&str]) -> (i32, String) {
         .stdin(terminal.slave.try_clone().unwrap())
         .stderr(diagnostics.slave.try_clone().unwrap())
         .stdout(Stdio::null());
+    if home.join("trusted.pem").is_file() {
+        child.env("SSL_CERT_FILE", home.join("trusted.pem"));
+    }
     let child = child.spawn().unwrap();
     let output = finish(child);
     terminal.assert_restored();
@@ -142,7 +145,7 @@ fn run(home: &std::path::Path, args: &[&str]) -> (i32, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin() {
+async fn system_roots_authenticate_handshake_and_enrollment() {
     let home = tempfile::tempdir().unwrap();
     let ca = FixtureCa::new();
     let (certificate, key) = ca.leaf(false);
@@ -160,8 +163,12 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
         (origin, task)
     };
     let (origin, server) = start();
-    let (other_port, other_server) = start();
     let home = home.path();
+
+    let old_trust = home.join("config/azami/worker-trust");
+    fs::create_dir_all(&old_trust).unwrap();
+    let fingerprint = hex::encode(Sha256::digest(&origin));
+    fs::write(old_trust.join(format!("{fingerprint}.pem")), &ca.pem).unwrap();
 
     let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
@@ -173,22 +180,6 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
 
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
     import(home, &bundle, &origin);
-    let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
-    fs::set_permissions(&trust, fs::Permissions::from_mode(0o644)).unwrap();
-    let (status, diagnostic) = run(home, &["node", "add", &origin]);
-    assert_eq!(status, 11, "{diagnostic}");
-    assert!(diagnostic.contains("trust_load_failed"), "{diagnostic}");
-    assert!(calls.lock().unwrap().is_empty());
-    fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
-
-    let (status, diagnostic) = run(home, &["node", "add", &other_port]);
-    assert_eq!(status, 11, "{diagnostic}");
-    assert!(
-        diagnostic.contains("The server TLS connection could not be verified."),
-        "{diagnostic}"
-    );
-    assert!(calls.lock().unwrap().is_empty());
-
     let (status, diagnostic) = run(home, &["node", "add", &format!("{origin}/")]);
     assert_eq!(status, 9, "{diagnostic}");
     assert!(
@@ -208,7 +199,6 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
 
     server.abort();
-    other_server.abort();
 }
 
 pub(super) struct FileOnly;

@@ -24,6 +24,21 @@ async fn retired_worker_pairing_and_piped_credentials_leave_local_state_untouche
         (&["worker", "pairing", &origin][..], 2, "invalid_arguments"),
         (&["worker", "join", &origin][..], 2, "invalid_arguments"),
         (
+            &["worker", "trust-import", "fixture.json"][..],
+            2,
+            "invalid_arguments",
+        ),
+        (
+            &["server", "trust-export", &origin][..],
+            2,
+            "invalid_arguments",
+        ),
+        (
+            &["node", "add", &origin, "--ca", "fixture.pem"][..],
+            2,
+            "invalid_arguments",
+        ),
+        (
             &["login", &origin, "--with-worker"][..],
             2,
             "invalid_arguments",

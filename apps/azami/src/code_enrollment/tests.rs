@@ -902,7 +902,6 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                     assert!(report["result"].get("credential_source").is_none());
                 }
                 assert!(crate::configured_operator_client().is_ok());
-                check_native_client_trust(&origin);
                 slot.clear().unwrap();
                 assert!(load_pending(&slot).unwrap().is_none());
             }
@@ -965,28 +964,4 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
         }
         fixture.close().unwrap();
     }
-}
-
-#[cfg(windows)]
-fn check_native_client_trust(origin: &str) {
-    let mut ca = rcgen::CertificateParams::default();
-    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let key = rcgen::KeyPair::generate().unwrap();
-    let pem = ca.self_signed(&key).unwrap().pem().replace("\r\n", "\n");
-    let slot = azami_config::windows_worker_trust_path(origin).unwrap();
-    azami_config::save_worker_trust(&slot, pem.as_bytes()).unwrap();
-    assert_eq!(
-        azami_cli::provisioned_ca(origin).unwrap().unwrap().to_pem(),
-        pem
-    );
-    assert!(
-        azami_cli::provisioned_ca("https://unprovisioned.example.test")
-            .unwrap()
-            .is_none()
-    );
-    azami_config::save_worker_trust(&slot, b"invalid certificate").unwrap();
-    assert!(matches!(
-        azami_cli::provisioned_ca(origin),
-        Err(TrustFailure::Load)
-    ));
 }

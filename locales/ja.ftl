@@ -14,9 +14,6 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-trust-export = サーバーの CA 証明書と HTTPS オリジン（方式、ホスト名、ポート）を書き出します。
-cli-option-trust-export-origin = Worker と Operator が使う HTTPS オリジン（例: https://server.example.com:7420）。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
-cli-option-trust-import-file = サーバー管理者から受け取った信頼情報のファイル。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
 cli-option-move-pane = azami pane list で確認した、Member と同じ Node にある移動先の窓の ID を指定します。
 cli-option-move-here = 現在の登録済みの窓で司令塔を復旧します。Member ID とチームの不変 ID を指定します。
@@ -327,11 +324,6 @@ cli-error-retry-same-command-stdin = サーバーが書き込みを記録した�
 cli-error-report-retry-stdin = 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
-cli-error-trust-origin-invalid = HTTPS の正確な接続先を指定してください。既定以外のポートも含めてください。
-cli-error-trust-export-failed = CA 証明書を含む PEM ファイルを tls_ca に設定し、信頼情報を再度書き出してください。
-cli-error-trust-import-invalid = サーバー管理者から受け取った信頼情報のファイルを確認してください。
-cli-error-trust-save-failed = ローカルの Worker 設定へのアクセスを確認し、信頼情報を再度取り込んでください。
-cli-error-trust-load-failed = 保存した CA を読み込めません。対象の接続先について、確認済みの信頼情報を取り込んでください。
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-worker-pairing-invalid = 新しい Worker のペアリング入力を使ってください。
@@ -1198,8 +1190,6 @@ cli-details-setup =
     ローカルの連携を準備し、{ -node-registration-command } SERVER で機械を登録します。
     管理者が azami server node add でコードを承認します。
     アドレスの例は https://server.example.com:7420 です。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
-    プライベート CA を使う場合は、管理者が azami server trust-export を実行します。
-    管理者から受け取った信頼情報は azami node add SERVER --ca FILE で指定します。
 cli-option-setup-yes = 確認せずにローカルの設定を適用します。
 cli-option-node-add-server = この HTTPS の接続先に承認コードで機械を登録します。
 cli-option-node-add-replace = 同じ Node の資格を新しい資格に置き換えます。

@@ -48,47 +48,6 @@ impl OperatorRead {
 }
 
 /// Failures while exporting or resolving provisioned TLS trust.
-#[derive(Clone, Copy, Debug, Error)]
-pub enum TrustFailure {
-    #[error("the server origin must use HTTPS")]
-    Origin,
-    #[error("the configured public CA could not be read")]
-    Export,
-    #[error("the trust export is unreadable or invalid")]
-    Import,
-    #[error("the provisioned Worker CA could not be saved")]
-    Save,
-    #[error("protected local state is unavailable on this platform")]
-    ProtectedStorageUnsupported,
-    #[error("the provisioned Worker CA could not be loaded")]
-    Load,
-}
-
-impl TrustFailure {
-    const fn classification(self) -> (&'static str, bool, &'static str, u8) {
-        match self {
-            Self::Origin => (
-                "trust_origin_invalid",
-                false,
-                "azami server trust-export --help",
-                2,
-            ),
-            Self::Export => (
-                "trust_export_failed",
-                false,
-                "azami server trust-export --help",
-                11,
-            ),
-            Self::Import => ("trust_import_invalid", false, "azami node add --help", 11),
-            Self::Save => ("trust_save_failed", true, "azami node add --help", 74),
-            Self::ProtectedStorageUnsupported => {
-                protected_state_classification("azami node add --help")
-            }
-            Self::Load => ("trust_load_failed", false, "azami node add --help", 11),
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum CoordinatorRecoveryFailure {
     #[error("No verified replacement is available for the coordinator in this window.")]
@@ -175,7 +134,6 @@ pub enum Failure {
         inspect: String,
     },
     MemberSelection(#[from] crate::member_selection::SelectionError),
-    Trust(#[from] TrustFailure),
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,

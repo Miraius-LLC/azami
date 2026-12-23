@@ -63,11 +63,8 @@ impl Server {
         let (certificate, private_key) = ca.leaf(expired);
         let cert = path.join("server.pem");
         let key = path.join("server-key.pem");
-        let ca_file = path.join("ca.pem");
         fs::write(&cert, certificate).unwrap();
         fs::write(&key, &private_key).unwrap();
-        // A mixed input file must still export only the public CA cert.
-        fs::write(&ca_file, format!("{}{private_key}", ca.pem)).unwrap();
         let listeners = ServerListeners::reserve();
         let listen = listeners.api_address();
         let config = path.join("server.toml");
@@ -76,11 +73,10 @@ impl Server {
         fs::write(
             &config,
             format!(
-                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\ntls_cert = {}\ntls_key = {}\ntls_ca = {}\n",
+                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\ntls_cert = {}\ntls_key = {}\n",
                 listeners.health_address().port(),
                 serde_json::to_string(&cert).unwrap(),
                 serde_json::to_string(&key).unwrap(),
-                serde_json::to_string(&ca_file).unwrap(),
             ),
         )
         .unwrap();
@@ -120,6 +116,10 @@ fn azami_command(home: &Path) -> std::process::Command {
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"));
+    let ca = home.join("trusted.pem");
+    if ca.is_file() {
+        command.env("SSL_CERT_FILE", ca);
+    }
     command
 }
 
@@ -136,66 +136,9 @@ fn success(output: Output) -> Value {
 
 fn import(home: &Path, bundle: &Value, origin: &str) {
     assert_eq!(bundle["result"]["origin"], origin);
-    let path = azami_config::worker_trust_path(Some(&home.join("config")), None, origin).unwrap();
+    let path = home.join("trusted.pem");
     let pem = bundle["result"]["ca_pem"].as_str().unwrap();
-    azami_config::save_worker_trust(&path, pem.as_bytes()).unwrap();
-}
-
-#[tokio::test]
-async fn node_add_rejects_a_ca_export_for_another_origin_before_writing_or_connecting() {
-    use std::net::TcpListener;
-
-    let scratch = tempfile::tempdir().unwrap();
-    let home = scratch.path();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let origin = format!("https://{}", listener.local_addr().unwrap());
-    let existing = FixtureCa::new().pem;
-    let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
-    azami_config::save_worker_trust(&trust, existing.as_bytes()).unwrap();
-    let file = home.join("trust.json");
-    fs::write(
-        &file,
-        serde_json::json!({"result":{"origin":"https://different.example","ca_pem":FixtureCa::new().pem}}).to_string(),
-    )
-    .unwrap();
-    let output = azami(home)
-        .args(["node", "add", &origin, "--ca"])
-        .arg(&file)
-        .output()
-        .await
-        .unwrap();
-    assert_eq!(output.status.code(), Some(11), "{output:?}");
-    assert!(output.stdout.is_empty());
-    let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(diagnostic["code"], "trust_import_invalid");
-    assert_eq!(fs::read_to_string(&trust).unwrap(), existing);
-    assert!(!home.join("data").exists());
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
-
-    fs::write(
-        &file,
-        serde_json::json!({"result":{"origin":origin,"ca_pem":FixtureCa::new().pem}}).to_string(),
-    )
-    .unwrap();
-    let output = azami(home)
-        .args(["node", "add", &origin, "--ca"])
-        .arg(&file)
-        .output()
-        .await
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let diagnostic: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(diagnostic["code"], "enrollment_terminal_required");
-    assert_eq!(fs::read_to_string(&trust).unwrap(), existing);
-    assert!(!home.join("data").exists());
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    fs::write(path, pem).unwrap();
 }
 
 async fn start_worker(home: &Path, node: &str) {
@@ -248,22 +191,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
     let expired = Server::start(&root.join("expired"), &ca, true).await;
     let wrong_identity = server.origin.replace("127.0.0.1", "localhost");
 
-    let bundle = success(
-        azami(&home)
-            .args(["server", "trust-export", &server.origin, "--config"])
-            .arg(&server.config)
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(bundle["result"]["origin"], server.origin);
-    assert_eq!(
-        bundle["result"]["ca_pem"]
-            .as_str()
-            .unwrap()
-            .replace("\r\n", "\n"),
-        ca.pem.replace("\r\n", "\n"),
-    );
+    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem}});
 
     let client = CodeEnrollmentClient::new(&server.origin, 4_000)
         .unwrap()
@@ -356,17 +284,10 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
     fs::write(&claude, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let server = Server::start(&scratch.path().join("server"), &FixtureCa::new(), false).await;
-    let bundle = success(
-        azami(&approver)
-            .args(["server", "trust-export", &server.origin, "--config"])
-            .arg(&server.config)
-            .output()
-            .await
-            .unwrap(),
-    );
-    let trust_file = home.join("trust.json");
-    fs::write(&trust_file, serde_json::to_vec(&bundle).unwrap()).unwrap();
+    let ca = FixtureCa::new();
+    let server = Server::start(&scratch.path().join("server"), &ca, false).await;
+    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem}});
+    import(&home, &bundle, &server.origin);
 
     let admin_config = server.config.clone();
     let fixture_home = home.clone();
@@ -415,8 +336,7 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
             spawn(
                 azami_command(&fixture_home)
                     .env("PATH", &fixture_bin)
-                    .args(["--lang", "en", "node", "add", &origin, "--ca"])
-                    .arg(&trust_file)
+                    .args(["--lang", "en", "node", "add", &origin])
                     .arg("--executable")
                     .arg(fixture_home.join("unavailable-worker")),
                 terminal,
@@ -489,15 +409,6 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
             .unwrap()
             .trim(),
         server.origin,
-    );
-    let trust =
-        azami_config::worker_trust_path(Some(&home.join("config")), None, &server.origin).unwrap();
-    assert_eq!(
-        fs::read_to_string(trust).unwrap().replace("\r\n", "\n"),
-        bundle["result"]["ca_pem"]
-            .as_str()
-            .unwrap()
-            .replace("\r\n", "\n")
     );
     start_worker(&home, &node).await;
     let repeat = success(

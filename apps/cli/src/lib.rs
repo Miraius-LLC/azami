@@ -40,10 +40,9 @@ pub use config::{
 };
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    CoordinatorRecoveryFailure, Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure,
+    CoordinatorRecoveryFailure, Failure, FailureReport, OperatorRead, ServiceFailure,
     WorkerRetirementReason,
 };
-pub use formation::provisioned_ca;
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddRecovery, MemberAddition,
     MemberArgs, RecordedWrite, ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id,
@@ -317,11 +316,6 @@ pub enum ServerCommand {
     },
     /// Check the loopback readiness endpoint and exit.
     CheckReady,
-    /// Export the deployment's public CA and exact HTTPS origin.
-    TrustExport {
-        /// HTTPS origin that Workers will use, including any nondefault port.
-        server: String,
-    },
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
     /// Administer the selected server through its private local socket.
@@ -360,9 +354,6 @@ pub enum NodeCommand {
     Add {
         #[arg(value_name = "SERVER")]
         server: String,
-        /// Trust the Server administrator’s CA export for this HTTPS origin.
-        #[arg(long, value_name = "FILE")]
-        ca: Option<PathBuf>,
         /// Rotate the credential of the existing Node.
         #[arg(long)]
         replace: bool,
@@ -883,8 +874,6 @@ mod tests {
             "azami setup",
             "azami setup --yes",
             "azami node add https://server.example.com:7420",
-            "azami server trust-export https://server.example.com:7420 --config server.toml",
-            "azami node add https://server.example.com:7420 --ca azami-trust.json",
             "azami node add https://server.example.com:7420 --replace",
             "azami --json pane list --operator",
         ] {
@@ -1315,6 +1304,13 @@ mod tests {
             vec!["node", "add", "https://example.invalid", "--service"],
             vec!["node", "delete", "https://example.invalid"],
             vec!["node", "add", "trust", "fixture.json"],
+            vec![
+                "node",
+                "add",
+                "https://example.invalid",
+                "--ca",
+                "fixture.pem",
+            ],
         ] {
             assert!(
                 parse_invocation(

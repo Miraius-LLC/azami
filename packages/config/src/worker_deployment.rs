@@ -115,20 +115,6 @@ pub fn canonical_worker_origin(input: &str) -> Option<String> {
     Some(origin.origin().ascii_serialization())
 }
 
-/// Select the provisioned CA path for an exact canonical HTTPS origin.
-pub fn worker_trust_path(
-    xdg: Option<&std::path::Path>,
-    home: Option<&std::path::Path>,
-    server: &str,
-) -> Option<std::path::PathBuf> {
-    use sha2::{Digest as _, Sha256};
-
-    let origin = canonical_worker_origin(server).filter(|origin| origin.starts_with("https://"))?;
-    let directory = crate::user_config_path(xdg, home)?.with_file_name("worker-trust");
-    let fingerprint = hex::encode(Sha256::digest(origin));
-    Some(directory.join(format!("{fingerprint}.pem")))
-}
-
 /// Select the protected root for native Windows Worker state.
 #[cfg(windows)]
 pub fn windows_worker_state_directory() -> Option<std::path::PathBuf> {
@@ -138,107 +124,8 @@ pub fn windows_worker_state_directory() -> Option<std::path::PathBuf> {
         .then(|| local.join("azami").join("worker"))
 }
 
-/// Select the native protected Windows CA slot for an exact HTTPS origin.
 #[cfg(windows)]
-pub fn windows_worker_trust_path(server: &str) -> Option<std::path::PathBuf> {
-    let root = windows_worker_state_directory()?;
-    let slot = worker_trust_path(Some(&root), None, server)?;
-    Some(root.join("trust").join(slot.file_name()?))
-}
-
-/// Read a provisioned CA through the same owner-only file store as credentials.
-#[cfg(any(unix, windows))]
-pub fn load_worker_trust(
-    path: &std::path::Path,
-) -> Result<Option<Vec<u8>>, crate::CredentialError> {
-    use std::io::Read as _;
-
-    let (directory, name) = trust_slot(path)?;
-    let Some(root) = crate::protected_file::open_directory(directory, false)? else {
-        return Ok(None);
-    };
-    let Some(mut file) = crate::protected_file::open_file(&root, name)? else {
-        return Ok(None);
-    };
-    let mut pem = Vec::new();
-    file.read_to_end(&mut pem)
-        .map_err(|_| crate::CredentialError::FileOperation)?;
-    Ok(Some(pem))
-}
-
-/// Report absence without opening a provisioned CA on an unsupported platform.
-#[cfg(not(any(unix, windows)))]
-pub fn load_worker_trust(
-    path: &std::path::Path,
-) -> Result<Option<Vec<u8>>, crate::CredentialError> {
-    confirm_worker_trust_absent(path)?;
-    Ok(None)
-}
-
-#[cfg(any(not(unix), test))]
-pub fn confirm_worker_trust_absent(path: &std::path::Path) -> Result<(), crate::CredentialError> {
-    use std::{fs, io::ErrorKind};
-
-    use crate::CredentialError::ProtectedStorageUnsupported;
-
-    for (depth, entry) in path.ancestors().enumerate() {
-        match fs::symlink_metadata(entry) {
-            Ok(metadata) if depth != 0 && metadata.is_dir() => {
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt as _;
-                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                        return Err(ProtectedStorageUnsupported);
-                    }
-                }
-                return Ok(());
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            _ => return Err(ProtectedStorageUnsupported),
-        }
-    }
-    Err(ProtectedStorageUnsupported)
-}
-
-#[cfg(test)]
-#[test]
-fn trust_absence_requires_a_missing_entry_under_a_directory() {
-    use std::fs;
-
-    let scratch = tempfile::tempdir().unwrap();
-    let slot = scratch.path().join("worker-trust").join("fixture.pem");
-    assert!(confirm_worker_trust_absent(&slot).is_ok());
-    let directory = slot.parent().unwrap();
-    fs::create_dir(directory).unwrap();
-    assert!(confirm_worker_trust_absent(&slot).is_ok());
-    fs::write(&slot, b"existing").unwrap();
-    assert!(matches!(
-        confirm_worker_trust_absent(&slot),
-        Err(crate::CredentialError::ProtectedStorageUnsupported)
-    ));
-    assert!(confirm_worker_trust_absent(&slot.join("not-a-directory")).is_err());
-    #[cfg(unix)]
-    {
-        fs::remove_file(&slot).unwrap();
-        std::os::unix::fs::symlink(directory.join("missing.pem"), &slot).unwrap();
-        assert!(confirm_worker_trust_absent(&slot).is_err());
-    }
-}
-
-/// Atomically save the CA for an origin in the owner-only Worker trust directory.
-pub fn save_worker_trust(path: &std::path::Path, pem: &[u8]) -> Result<(), crate::CredentialError> {
-    #[cfg(not(windows))]
-    crate::require_protected_storage()?;
-    let (directory, name) = trust_slot(path)?;
-    let root = crate::protected_file::open_directory(directory, true)?
-        .ok_or(crate::CredentialError::MissingDirectory)?;
-    #[cfg(windows)]
-    let _writer = crate::protected_file::lock_file(&root, "trust.lock")?;
-    crate::protected_file::write_file(&root, name, pem)
-}
-
-fn trust_slot(path: &std::path::Path) -> Result<(&std::path::Path, &str), crate::CredentialError> {
+fn origin_slot(path: &std::path::Path) -> Result<(&std::path::Path, &str), crate::CredentialError> {
     path.parent()
         .zip(path.file_name().and_then(std::ffi::OsStr::to_str))
         .ok_or(crate::CredentialError::MissingDirectory)
@@ -292,7 +179,7 @@ pub fn load_worker_origin(path: &std::path::Path) -> std::io::Result<String> {
     let file = std::fs::File::open(path)?;
     #[cfg(windows)]
     let file = {
-        let (directory, name) = trust_slot(path).map_err(Error::other)?;
+        let (directory, name) = origin_slot(path).map_err(Error::other)?;
         let missing = || Error::new(ErrorKind::NotFound, "No saved Worker origin");
         let root = crate::protected_file::open_directory(directory, false)
             .map_err(Error::other)?
@@ -318,7 +205,7 @@ pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Resu
     return super::write_config_atomically(path, format!("{origin}\n").as_bytes(), None, None);
     #[cfg(windows)]
     {
-        let (directory, name) = trust_slot(path).map_err(Error::other)?;
+        let (directory, name) = origin_slot(path).map_err(Error::other)?;
         let root = crate::protected_file::open_directory(directory, true)
             .map_err(Error::other)?
             .ok_or_else(|| Error::other(crate::CredentialError::MissingDirectory))?;
@@ -337,7 +224,7 @@ pub fn remove_worker_origin(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use std::io::Error;
-        let (directory, name) = trust_slot(path).map_err(Error::other)?;
+        let (directory, name) = origin_slot(path).map_err(Error::other)?;
         if let Some(root) =
             crate::protected_file::open_directory(directory, false).map_err(Error::other)?
         {
@@ -350,7 +237,7 @@ pub fn remove_worker_origin(path: &std::path::Path) -> std::io::Result<()> {
 /// Check that the Windows origin store is ready before completing enrollment.
 #[cfg(windows)]
 pub fn prepare_worker_origin(path: &std::path::Path) -> Result<(), crate::CredentialError> {
-    let (directory, name) = trust_slot(path)?;
+    let (directory, name) = origin_slot(path)?;
     let root = crate::protected_file::open_directory(directory, true)?
         .ok_or(crate::CredentialError::MissingDirectory)?;
     crate::protected_file::open_file(&root, name)?;
@@ -360,7 +247,7 @@ pub fn prepare_worker_origin(path: &std::path::Path) -> Result<(), crate::Creden
 /// Serialize Windows enrollment and origin recovery for this profile.
 #[cfg(windows)]
 pub fn lock_worker_origin(path: &std::path::Path) -> Result<std::fs::File, crate::CredentialError> {
-    let (directory, _) = trust_slot(path)?;
+    let (directory, _) = origin_slot(path)?;
     let root = crate::protected_file::open_directory(directory, true)?
         .ok_or(crate::CredentialError::MissingDirectory)?;
     crate::protected_file::lock_file(&root, "worker-enrollment.lock")

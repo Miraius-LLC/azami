@@ -3,12 +3,12 @@
 use std::{
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     str::FromStr,
 };
 
 use azami_client::{
-    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation, CaCertificates,
+    AbandonDeliveryInputRequest, ApplySeatingPlanRequest, AssignmentCancellation,
     CancelAssignmentRequest, Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest,
     CreateAssignmentResponse, Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason,
     DeliveryDeferralNotice, DeliveryDeferralReason, DeliveryNativeRoute,
@@ -22,7 +22,6 @@ use azami_client::{
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
-    worker_trust_path,
 };
 
 use azami_i18n::{Language, MessageValue};
@@ -99,33 +98,6 @@ pub fn member_client(
     )
 }
 
-/// Resolve the protected trust anchors for this exact HTTPS origin.
-pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::TrustFailure> {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    let home = azami_config::user_home_from(|key| std::env::var_os(key));
-    let path = worker_trust_path(xdg.as_deref().map(Path::new), home.as_deref(), origin);
-    #[cfg(windows)]
-    let path = {
-        if let Some(slot) = path {
-            azami_config::confirm_worker_trust_absent(&slot)
-                .map_err(|_| crate::TrustFailure::ProtectedStorageUnsupported)?;
-        }
-        azami_config::windows_worker_trust_path(origin)
-    };
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    azami_config::load_worker_trust(&path)
-        .map_err(|error| match error {
-            azami_config::CredentialError::ProtectedStorageUnsupported => {
-                crate::TrustFailure::ProtectedStorageUnsupported
-            }
-            _ => crate::TrustFailure::Load,
-        })?
-        .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
-        .transpose()
-}
-
 fn formation_client(
     settings: &ResolvedSettings<'_>,
     select_credential: impl FnOnce(&str) -> Result<Credential, Failure>,
@@ -137,17 +109,13 @@ fn formation_client(
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let origin = server.value.as_str();
     let credential = select_credential(origin)?;
-    let client = Client::new(
+    Client::new(
         origin,
         settings.non_replayable_unary_deadline_ms().get(),
         credential,
     )
-    .map_err(map_error)?
-    .with_replayable_unary_deadline(settings.unary_deadline_ms.value);
-    match provisioned_ca(origin)? {
-        Some(ca) => client.with_private_ca(ca).map_err(map_error),
-        None => Ok(client),
-    }
+    .map(|client| client.with_replayable_unary_deadline(settings.unary_deadline_ms.value))
+    .map_err(map_error)
 }
 
 /// End the selected Run using an already configured shared client.

@@ -371,26 +371,13 @@ that will request or approve enrollment or connect to the Server.
    [check readiness](#check-readiness) on its host. Use the same HTTPS
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
-2. For a certificate issued by a trusted public CA, continue to enrollment.
-   For a private CA, set `tls_ca` to the PEM file containing the CA
-   certificate in the Server deployment configuration. On the Server host,
-   export the CA certificate with the canonical HTTPS origin.
-
-   ```sh
-   azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
-   ```
-
-   Transfer the export over a trusted channel.
+2. For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
 3. Prepare [the agent and Herdr](../getting-started.md). In the Worker account,
-   register using the verified HTTPS origin. For a private CA, pass the
-   Server administrator's export in the same invocation.
+   unset `AZAMI_TOKEN` if set and run:
 
    ```sh
-   azami node add https://server.example.com:7420 --ca azami-trust.json
+   azami node add https://server.example.com:7420
    ```
-
-   Omit `--ca` for a public CA. In the requesting terminal, unset
-   `AZAMI_TOKEN` if set.
    In PowerShell use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Use [local enrollment administration](#local-enrollment-administration)
    on the Server host.
@@ -529,17 +516,7 @@ port. Use the same origin for the Worker. When publishing on loopback,
 arrange for the certificate name to reach that bind from the local
 client or use a TCP forwarder.
 
-For a private CA, set `tls_ca` to its mounted certificate path in the
-container, such as `/run/azami/tls/ca.pem`. From a shell on the Docker
-host with `AZAMI_SERVER_URL` set to the same origin, run the CLI inside
-the running Server container. Replace `CONTAINER_ID` with that container's
-ID. Save the output on the host and import it as described in
-[Worker enrollment](#connect-a-worker-on-another-machine).
-
-```sh
-docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
-  --config /run/azami/server.toml > azami-trust.json
-```
+For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
 
 In the new profile's Node shell, run `unset AZAMI_TOKEN` before
 `azami node add "$AZAMI_SERVER_URL"`. Preserve any previous launch environment

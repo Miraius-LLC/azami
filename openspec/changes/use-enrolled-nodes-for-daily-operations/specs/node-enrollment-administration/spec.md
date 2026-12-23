@@ -29,9 +29,9 @@ storage paths. Credential replacement SHALL require
 
 #### Scenario: Register with a private CA
 
-- **WHEN** the caller provides a Server trust export using `node add SERVER --ca FILE`
-- **THEN** the CLI verifies the export and exact canonical HTTPS origin before saving the CA and enrolls with that CA in the same invocation
-- **AND** a malformed export or origin mismatch causes no connection or trust update
+- **WHEN** the caller uses `node add SERVER` for a valid HTTPS Server whose private CA is trusted by the operating system
+- **THEN** the same enrollment command verifies TLS using the system trust roots
+- **AND** an untrusted CA or mismatched certificate cannot authorize enrollment
 
 ### Requirement: Manage the local Node
 

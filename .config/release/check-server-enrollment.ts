@@ -7,6 +7,7 @@ if (!container || !origin) throw new Error("Expected the Server container and HT
 
 const environment = [
   "-e", "HOME=/fixture/state",
+  "-e", "SSL_CERT_FILE=/fixture/ca.pem",
   "-e", "XDG_CONFIG_HOME=/fixture/state/config",
   "-e", "XDG_DATA_HOME=/fixture/state/data",
   "-e", `AZAMI_SERVER_URL=${origin}`,
@@ -37,14 +38,7 @@ async function checked(args: string[]) {
 
 async function check() {
   const config = "/fixture/server.toml";
-  const trust = await checked(["server", "trust-export", origin, "--config", config]);
-  const trustPath = "/fixture/state/trust.json";
-  const copy = Bun.spawnSync(
-    ["docker", "exec", "-i", container, "sh", "-c", 'umask 077; cat > "$1"', "sh", trustPath],
-    { stdin: new TextEncoder().encode(trust), stdout: "ignore", stderr: "pipe" },
-  );
-  if (copy.exitCode !== 0) throw new Error("Could not stage the CA export for import");
-  const first = await enroll(["node", "add", origin, "--ca", trustPath], ["server", "node", "add", "--config", config]);
+  const first = await enroll(["node", "add", origin], ["server", "node", "add", "--config", config]);
   const [, node] = await first.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
   // The Server container has no login service manager. Verify the saved
   // enrollment independently by connecting a foreground Worker below.

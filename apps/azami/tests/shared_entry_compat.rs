@@ -532,6 +532,10 @@ fn fixture_command(path: &Path, binary: &Path) -> Command {
     if binary != Path::new(CURRENT) {
         command.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR);
     }
+    let ca = path.join("ca.pem");
+    if ca.is_file() {
+        command.env("SSL_CERT_FILE", ca);
+    }
     let native_bin = path.join("native-bin");
     if native_bin.is_dir() {
         command.env("PATH", native_bin);
@@ -5351,8 +5355,6 @@ fn install_recovery_fixture_tls(path: &Path, config: &Path, address: SocketAddr)
     std::fs::write(&private_key, key.serialize_pem()).unwrap();
     std::fs::write(&ca, &pem).unwrap();
     let origin = format!("https://{address}");
-    let slot = azami_config::worker_trust_path(Some(&path.join("config")), None, &origin).unwrap();
-    azami_config::save_worker_trust(&slot, pem.as_bytes()).unwrap();
     let runtime = path.join("admin");
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -5360,7 +5362,7 @@ fn install_recovery_fixture_tls(path: &Path, config: &Path, address: SocketAddr)
         .unwrap();
     writeln!(
         std::fs::OpenOptions::new().append(true).open(config).unwrap(),
-        "tls_cert = {cert:?}\ntls_key = {private_key:?}\ntls_ca = {ca:?}\n[enrollment_admin]\nruntime_directory = {runtime:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {:?}",
+        "tls_cert = {cert:?}\ntls_key = {private_key:?}\n[enrollment_admin]\nruntime_directory = {runtime:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {:?}",
         "12".repeat(32),
     )
     .unwrap();

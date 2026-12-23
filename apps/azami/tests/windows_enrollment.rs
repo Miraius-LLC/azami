@@ -194,18 +194,7 @@ impl Fixture {
             profile,
             server,
         };
-        let slot = azami_config::worker_trust_path(
-            Some(fixture.profile.path()),
-            None,
-            &fixture.peer.origin,
-        )
-        .unwrap();
-        let trust = fixture
-            .peer
-            .worker_dir
-            .join("trust")
-            .join(slot.file_name().unwrap());
-        azami_config::save_worker_trust(&trust, ca_pem.as_bytes()).unwrap();
+        fs::write(fixture.profile.path().join("trusted.pem"), ca_pem).unwrap();
         fixture
     }
 
@@ -214,6 +203,7 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
             .env("LOCALAPPDATA", root)
+            .env("SSL_CERT_FILE", root.join("trusted.pem"))
             // A matching explicit origin must not mask a missing saved origin on resume.
             .env("AZAMI_SERVER_URL", &self.peer.origin)
             .env("XDG_CONFIG_HOME", root.join("config"))

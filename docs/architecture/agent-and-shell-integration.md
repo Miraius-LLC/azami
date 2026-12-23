@@ -97,9 +97,9 @@ conversation use. The [current release workflow](../release.md#release-assets)
 publishes Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
-   the trust bundle from the Server administrator and pass `--ca .\trust.json` when registering with `azami node add SERVER`.
+   the CA certificate from the Server administrator and follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
    Use the HTTPS origin covered by the certificate. A Server with a publicly
-   trusted certificate needs no trust import.
+   trusted certificate needs no additional setup.
 2. Replace `https://server.example.com:7420` in both commands with your
    Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
    requesting terminal. The approving terminal uses the authority configured
