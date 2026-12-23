@@ -316,6 +316,8 @@ without waiting for A2 or changing what existing installations do.
   Herdr guidance to the plugin and remove the unused Delivery setting.
   Preserve inventory visibility, target eligibility, Command ID
   lookup, reconnect refusal and Receipt scoping.
+  Remove each old RPC, wire or database reader, CLI alias and
+  older-client branch in the same change as its replacement.
   Replace prefix-based authority and routing checks with the
   Worker-verified target kind. Normalize aliases at the adapter.
   - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
@@ -373,5 +375,7 @@ without waiting for A2 or changing what existing installations do.
     rejection of branded core vocabulary outside composition, and
     retained bundled Delivery/Receipt behavior. Run workspace and
     platform checks and retain the two-backend Ledger evidence.
+    Stop the Server and all Nodes for the cutover and start matching
+    binaries together.
   - **Shared edits** 5.1 and 5.2 must land first. Coordinate release
     workflow and upgrade edits with the automatic Delivery cutover.

@@ -97,9 +97,8 @@ revision, placement and original Command ID.
 Keep protocol field and enum numbers where their semantics are the
 same. Update generated bindings, endpoint paths and test fixtures as
 one slice. Qualify on fresh SQLite and PostgreSQL Ledgers with matching
-Server, Worker and CLI binaries. The retired shapes need no readers
-or CLI aliases on that path. Separate deployment and rollback
-procedures still govern a reused Ledger.
+Server, Worker and CLI binaries. Remove the retired readers and CLI
+aliases with their replacements.
 
 ### Release boundary inventory
 
@@ -141,7 +140,7 @@ historical where they show implicit activation or prefix-based proof.
 | Audit | Design | Acceptance |
 | --- | --- | --- |
 | 41 · One activation decision | Executable composition resolves the existing managed plugin registration into an optional enabled adapter. Require an installed, enabled registration. Missing, disabled or unreadable state supplies no adapter. Route Worker start and install, hooks, launch and private popup dispatch through that same decision. Resolve `HERDR_PANE_ID`, socket and executable overrides and saved endpoints only after activation. On Windows, check activation before finding `herdr.exe`, reading a Herdr socket override or opening its endpoint. | On Unix and Windows, use a bundled build with a reachable fixture, Herdr variables, and a saved endpoint. With the plugin missing or disabled, require zero host subprocesses and connections and a working native path. Enable it and verify that the override selects the intended endpoint. Verify disable and re-enable with the existing Worker lifecycle. |
-| 43 · Verified kind and opaque ID | A target carries a Worker-verified kind alongside its opaque ID. Distinguish an independent native target and an adapter-backed target through existing ownership evidence, with an unverified candidate unable to establish a seat. The Worker derives the kind after verifying the source and reports it with the target and current observation revision. The Server checks that bound fact in seating, Delivery, terminal withdrawal and reconnect; it does not infer kind from a selector, display label, session encoding or `tty:`/SQL `LIKE` test. Normalize host aliases at the adapter entry. Drop obsolete compatibility readers on the fresh-Ledger path. Any separately supported reader stays inside its decoder and yields the same typed representation. | A plugin target with a `tty:`-shaped ID grants no native authority. A verified native target with no such prefix still works. Cover observation collision and withdrawal, managed and native delivery, receipt admission and reconnect on fresh SQLite and PostgreSQL databases. |
+| 43 · Verified kind and opaque ID | A target carries a Worker-verified kind alongside its opaque ID. Distinguish an independent native target and an adapter-backed target through existing ownership evidence, with an unverified candidate unable to establish a seat. The Worker derives the kind after verifying the source and reports it with the target and current observation revision. The Server checks that bound fact in seating, Delivery, terminal withdrawal and reconnect; it does not infer kind from a selector, display label, session encoding or `tty:`/SQL `LIKE` test. Normalize current host-reported labels at the adapter entry. Remove the old readers in the same change that replaces the representation. | A plugin target with a `tty:`-shaped ID grants no native authority. A verified native target with no such prefix still works. Cover observation collision and withdrawal, managed and native delivery, receipt admission and reconnect on fresh SQLite and PostgreSQL databases. |
 | 44 · Facts cross the adapter boundary | Herdr reports pane/target and terminal incarnation, peer stamp, foreground process and raw reported session facts. The Worker owns Claude and Codex process, launch, session, hook and native socket verification and derives normalized agent identity and eligibility. Move the remaining verifier bodies from paths such as `plugins/herdr/src/observation.rs` (Codex thread probe and qualifier call) to the Worker side of `packages/plugin/src/worker.rs`. Preserve the same-process and same-incarnation observation boundaries. Picker views consume eligibility and status from the Worker, without deriving authority from Agent classes. | Exercise valid and missing evidence, process or terminal changes and a stale hook. A host hint can trigger a refreshed observation. It cannot qualify a target or admit delivery by itself. |
 | 45 · Move the existing Picker entry | Keep the existing manifest invocation as a private plugin-owned entry routed by composition after activation. Remove it from the core command tree. The plugin owns popup launch, rendering, keys and host operations. Keep `azami agent run claude` as a core native launch. The plugin may open its pane and invoke this same entry. Use the common scoped CLI/Worker operations for eligibility, review, authorization, seating and outcome lookup. | Bundled and enabled, the existing manifest opens the popup and the confirmed seating flow works. Disabled or excluded, its private entry does no host I/O. Core help and completion contain no popup entry. The standalone Claude launch can proceed with no adapter. |
 
@@ -171,23 +170,18 @@ The popup plan relocates an existing entry and adds no command,
 subcommand or user-facing alias. A replacement requiring a new
 invocation would need a separate command decision before implementation.
 
-### Existing RPCs and stored history
+### RPC and stored representation replacement
 
-Use neutral types and names for new core interfaces. Convert existing
-RPC and event shapes at transport and storage boundaries. Legacy
-`pane_id` fields encode opaque target IDs there; decoding them grants
-no authority or terminal semantics. Preserve field tags and supported
-JSON and replay contracts until the documented retirement policy
-applies. Preserve published migration histories, Bind payloads and
-stored Command digests. Carry existing session bindings byte for byte
-while needed for an authorized legacy read or Receipt.
+Change the producers, consumers, generated bindings and fixtures
+together. Remove the retired RPCs, wire and DB string readers, CLI
+aliases and older-client branches in the same change as their
+replacements. Use verified route and launch evidence for ownership
+and Delivery authority. The new representation still supports Command
+ID lookup and Receipt reconciliation within the new Ledger.
 
-Transport and storage mappings use fields, evidence types and event
-versions. They do not parse Herdr names to infer ownership or Delivery
-authority. Any temporary parsing of a Herdr-branded user command or
-key stays in composition or the plugin. Migrate current callers that
-distinguish stock routes through terminal-specific session syntax to
-typed route and launch evidence before the final boundary check.
+Stop the Server and all Nodes for replacement. Start matching
+binaries on the fresh Ledger. Qualification uses the new contract
+on both backends and needs no mixed-version or timed overlap phase.
 
 ## Responsibility by symbol
 
@@ -306,11 +300,9 @@ places opaque recorded Bind evidence in Formation as
 `Owned { session_id, revision_digest }`. It places construction and
 interpretation of external owned session IDs in `packages/protocol`,
 re-exported by the client for the Worker and CLI. The Server adapts the
-existing Bind fields after live placement is verified. The Ledger codec
-preserves the existing fields and versions. Reuse those types at those
-boundaries. The plugin deals only in terminal facts and its own opaque
-operation tokens. This extraction needs neither another evidence enum
-nor another wire representation.
+Bind fields after live placement is verified. The Ledger codec writes
+the current representation. The plugin deals in terminal facts and
+its own opaque operation tokens.
 
 ### Compose observations from independent sources
 
@@ -324,8 +316,7 @@ either source answers, so it needs neither subscription ordering nor
 persisted reservations.
 The shared terminal subscription rejects and logs adapter claims in
 the reserved space whether the adapter runs alone or alongside the
-CLI source. It passes through legacy adapter IDs beginning with `cli:`
-unchanged. Only the owning source can update or withdraw each target.
+CLI source. Only the owning source can update or withdraw each target.
 Send at most one record per ID to the Server, whose snapshot projection
 indexes observations by ID.
 
@@ -345,8 +336,7 @@ outgoing observations retain the original CLI owner and revision, and
 that the adapter cannot seat through the conflicting record. Then
 disconnect the adapter and replay its delayed update and removal.
 Only the adapter's distinct target is withdrawn; the same CLI target
-and revision remain visible and usable. Exercise an unchanged legacy
-adapter ID throughout the sequence.
+and revision remain visible and usable.
 
 ### Herdr UI and service integration contracts
 
@@ -933,8 +923,6 @@ reintroduction of the term, then require the full check when the
 last migration slices land. Use a separate command-surface fixture
 for the plugin-free build to reject pane-only commands, config,
 user-facing field names and assumptions in the core workflow.
-Compatibility field labels within approved historical codecs do
-not become vocabulary in new core DTOs or user-facing output.
 The fixture tests core-authored data; user-supplied labels remain
 opaque and are displayed safely.
 
