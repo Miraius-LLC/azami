@@ -120,12 +120,13 @@ ordinary Member moves do not share an authorization entry point.
 | `approve` (remote) | Remove; use `server admin add worker` at the Server | Approval resides at the protected local socket. |
 | `operator forget`, `operator revoke-self` | Remove with Client credentials | Their local and remote Client stores or routes are retired by the enrolled-Node change. |
 | `setup --server SERVER` (planned) | `node add SERVER` | Share the one approved enrollment flow. Move the enrollment entry and its guidance together if this spelling is accepted. |
-| `setup` (local preparation) | `setup` (exception below) | Prepare skills, hooks and service together. Show the single enrollment command when needed and preserve deferred setup after approval. |
+| `setup` (local preparation) | `setup` (approved exception) | Prepare skills, hooks and service together. Show the single enrollment command when needed and preserve deferred setup after approval. |
 
 #### Seats, delivery outcomes, and related commands
 
 | Current | Proposed | Reason |
 | --- | --- | --- |
+| `help [TOPIC]` | `help [TOPIC]` (approved exception) | Explain how to use the CLI and show setup guidance. |
 | `team abandon-input` | `delivery write DELIVERY --unknown --team TEAM-ID` | Records an unknown input outcome after the lease and grace period while the Task stays open. `task cancel` would cancel the Task. Preserve explicit immutable Team, Delivery reference, reason, Command ID, and existing authority. |
 | `member rebind MEMBER TARGET` | `member move MEMBER TARGET` | Move the same Member to a verified target while retaining work and Role. Keep the existing distinct Role-move syntax and require an unambiguous target. |
 | `member rebind MEMBER` (preview) | `pane list --for MEMBER` | Enumerate the authorized replacement targets for that Member. Preserve Team selection and the current preview's authorization and evidence. |
@@ -144,6 +145,10 @@ ordinary Member moves do not share an authorization entry point.
 
 - `server start` and `worker start` launch foreground processes for an
   existing deployment or enrollment. Their purpose is process execution.
+- `setup` applies several local preparations in one guided invocation.
+  Enrollment still has a single explicit command.
+- `help` explains command usage and setup. It is available before a
+  deployment or seat is selected.
 
 #### Proposed exceptions
 
@@ -155,9 +160,6 @@ ordinary Member moves do not share an authorization entry point.
 - `server migrate` advances an existing Ledger schema under its migration
   policy. `write` would suggest recording ordinary content and `move`
   would suggest relocating the Ledger.
-- `setup` applies several local preparations in one guided invocation.
-  An object-specific `add` refers to one of its changes. Enrollment
-  still has a single explicit command.
 
 The earlier Worker and Team spellings in this design describe the
 separate alias-removal proposal. Apply the naming table only after
