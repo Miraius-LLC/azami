@@ -40,7 +40,16 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
     .to_string();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     tokio::time::timeout_at(deadline, async {
-        for target in [Some("fixture-pane"), None] {
+        for (has_terminal, target) in [
+            (false, Some("stale-pane")),
+            (true, Some("fixture-pane")),
+            (true, None),
+        ] {
+            if has_terminal {
+                listener
+                    .publish_provider_socket(&runtime.path().join("terminal.sock"))
+                    .unwrap();
+            }
             let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
             command
                 .arg("hook-receipt")
@@ -66,7 +75,7 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
             assert_eq!(
                 report.session_start_hint(&peer),
                 target
-                    .filter(|_| cfg!(feature = "bundled-herdr"))
+                    .filter(|_| has_terminal && cfg!(feature = "bundled-herdr"))
                     .map(|target| (target, session))
             );
             acknowledge_use(&mut peer).await;
