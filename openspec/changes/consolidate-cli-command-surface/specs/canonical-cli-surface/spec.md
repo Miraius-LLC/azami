@@ -68,11 +68,12 @@ existing explicit target and immutable-ID requirements.
 - **AND** after a compatible Server definitively rejects a saved credential, the CLI starts a new attempt only after the caller confirms in an interactive terminal
 - **AND** a declined confirmation, noninteractive call, or indeterminate verification starts no new attempt
 
-#### Scenario: Remove the inactive plugin registration mode
+#### Scenario: Manage plugins through the top-level object
 
-- **WHEN** a caller uninstalls a plugin integration or installs it again
-- **THEN** the CLI uses the active integration lifecycle
-- **AND** the parser refuses `config plugin disable` and a request to keep the registration on deletion
+- **WHEN** a caller uses `plugin install ID` or `plugin uninstall ID`
+- **THEN** the CLI installs or removes the specified integration
+- **AND** `config show` is the sole action under `config`
+- **AND** the parser refuses the former `config plugin` routes and a request to keep the registration on uninstall
 
 #### Scenario: Select a deployment file
 

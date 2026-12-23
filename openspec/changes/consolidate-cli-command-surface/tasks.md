@@ -19,7 +19,8 @@ migration and verify that startup, recovery guidance, and the deployment
 runbook use the existing startup migration path. Verify that bulk Node
 deletion rejects normal mode and closes pending approvals in recovery
 mode. Confirm the coordinator-recovery spelling before applying it.
-Confirm the plugin command's placement before applying its installation names.
+Move plugin installation and removal to the top-level `plugin` object.
+Verify that `config` exposes only `show` and refuses the old plugin routes.
 
 - [ ] 2.1 Write a table-driven clap test in every applicable platform build that rejects each removed flag and alias, including the composed aliases, plural help topics, `target list`, the retired Team seating verb and explicit acting-Member flag, Worker code mode, and ignored Worker config options. Pair each changed intent with a current accepted command. Preserve default selection, Member batch behavior, and the distinct acting Team and Operator flag behavior.
 - [ ] 2.2 Move the eligible unseated discovery route to Pane list, with test cases for verified own launch, stale or unrelated panes, and seated inventory. Move Message sending to one positional grammar with tests for an ID colliding with a Role, an exact ID that is absent, an explicit announcement versus a Team with the same name, sent listing by default, and read-only reconciliation.
