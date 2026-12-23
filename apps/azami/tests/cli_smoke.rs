@@ -211,6 +211,29 @@ fn skills_install_rejects_linked_workspace_duplicates_for_disabled_codex_role() 
 }
 
 #[test]
+fn message_list_refuses_the_removed_sent_flag_with_json_help() {
+    let fixture = ServerConfigFixture::new("message-list-removed-sent");
+    let output = fixture
+        .azami()
+        .args(["--json", "message", "list", "--sent"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(diagnostic["code"], "invalid_arguments");
+    assert_eq!(diagnostic["exit_code"], 2);
+    assert!(
+        diagnostic["next_commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command == "azami message list --help"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
 fn message_write_explains_a_command_id_conflicting_with_send_input() {
     use std::io::Seek as _;
 
