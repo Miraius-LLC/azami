@@ -910,12 +910,8 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
         return;
     }
 
-    let local_app_data = std::env::var_os("LOCALAPPDATA").expect("Windows profile directory");
     for scopes in [Scopes::Operator, Scopes::Both] {
-        let fixture = tempfile::Builder::new()
-            .prefix("azami-stage1-native-")
-            .tempdir_in(&local_app_data)
-            .unwrap();
+        let fixture = azami_config::test_fixtures::windows_profile().unwrap();
         let origin = format!(
             "https://{}.example.test",
             hex::encode(&random().unwrap()[..16])

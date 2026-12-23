@@ -3,6 +3,10 @@ use std::{ffi::OsStr, fs, path::Path};
 use azami_config::{DisplayPreference, load_user_config, resolve_display_preference};
 use tempfile::tempdir;
 
+#[cfg(windows)]
+#[path = "support/windows_profile.rs"]
+mod windows_profile;
+
 fn preference(flag: Option<&str>, environment: Option<&str>, xdg: &Path) -> DisplayPreference {
     resolve_display_preference(
         flag.map(OsStr::new),
@@ -118,6 +122,30 @@ fn non_unicode_overrides_do_not_select_a_lower_priority_language() {
 
 #[test]
 fn staged_configuration_does_not_replace_a_concurrent_update() {
+    #[cfg(windows)]
+    {
+        const CHILD: &str = "AZAMI_TEST_DISPLAY_PREFERENCE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let profile = windows_profile::windows_profile().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "staged_configuration_does_not_replace_a_concurrent_update",
+                ])
+                .env(CHILD, "1")
+                .env("LOCALAPPDATA", profile.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+    }
+
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("config.toml");
     let old = "version = 1\nlang = 'en'\n";
