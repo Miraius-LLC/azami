@@ -219,3 +219,43 @@ For both cohorts retain only the numeric TSV rows and the allowlisted
 seating run. Use `summarize.sh` for timing and count the `connection`
 and `rpc` markers per sample. The tests only write to the disposable
 harness databases.
+
+### Count PostgreSQL and external round trips
+
+Apply `instrument-seat.sh`, `instrument-wait.sh` and
+`instrument-round-trips.sh cli` to the diagnostic client checkout.
+The optional `instrument-round-trips.sh local-status` overlay adds
+fixed labels for launchctl, Worker IPC and the Codex help probe.
+Build that release CLI. In the disposable fixture checkout apply
+`instrument-fixture.sh` and `instrument-round-trips.sh server`, then
+build the release `cli_smoke` test as above.
+
+```sh
+run-heavy-check -- env AZAMI_LATENCY_MODE=round-trips sh "$fixture/run-isolated.sh" \
+    "$round_trip_cli" "$probe" "$DOCKER_CONTEXT" 0 "$RESULTS/round-trips"
+run-heavy-check -- sh "$fixture/run-local-round-trips.sh" \
+    "$round_trip_cli" "$RESULTS/round-trip-local"
+```
+
+The Server layer attributes SQL events only inside requests marked
+by diagnostic CLI processes. The per-command fixture is serial and
+its ordinary Worker and Server background calls carry no marker.
+The reducer counts SQLx statements and adds an inferred BEGIN for each
+logged transaction completion without a logged BEGIN, as in the
+December 16 census. This is a database exchange convention, rather
+than a PostgreSQL wire-packet capture. Retain the SQLite transport
+counts as reference. The SQLite test emits no tagged SQL accounting
+through this layer. Leave that column unmeasured.
+
+For each backend retain `ROUND_TRIP` rows from the private outputs.
+Strip the `ROUND_TRIP ` prefix and use the nine-column header in
+`evidence/round-trips-postgres.tsv`. The generated matrix keeps the
+runtime coverage status next to each command. Empty coverage is
+marked with an em dash.
+
+```sh
+ev="$fixture/evidence"
+sh "$fixture/summarize-round-trips.sh" \
+    "$fixture/../../all-commands-census.md" "$fixture/coverage.tsv" \
+    "$ev/round-trips-postgres.tsv" "$ev/round-trips-sqlite.tsv" "$ev/round-trips-local.tsv"
+```

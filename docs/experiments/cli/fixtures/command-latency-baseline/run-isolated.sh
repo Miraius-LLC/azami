@@ -78,6 +78,13 @@ case "$mode" in
         test "$(wc -l < "$output/postgres.tsv")" -eq 40
         exit
         ;;
+    round-trips)
+        export AZAMI_ROUND_TRIP_PROFILE=1
+        sample_backend postgres postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --ignored || postgres=$?
+        sample_backend sqlite coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes || sqlite=$?
+        [ "$sqlite" -eq 0 ] && [ "$postgres" -eq 0 ]
+        exit
+        ;;
     *) exit 2 ;;
 esac
 test "$(wc -l < "$output/sqlite.tsv")" -gt 1

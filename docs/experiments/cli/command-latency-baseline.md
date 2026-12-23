@@ -624,3 +624,121 @@ Evidence includes the [live Message samples](fixtures/command-latency-baseline/e
 [Message transport trace](fixtures/command-latency-baseline/evidence/census-current-message.raw),
 [long-history seating samples](fixtures/command-latency-baseline/evidence/census-current-member.tsv)
 and [seed and seating trace](fixtures/command-latency-baseline/evidence/census-current-member.raw).
+
+### Reuse of evidence held by the Worker
+
+The Worker already holds an ordered view of pane, session and window
+observations in
+[`WorkerObservations`](../../../apps/worker/src/observations.rs).
+It invalidates the view when continuity is lost. The existing
+[owned caller endpoint](../../../apps/azami/src/owned_worker/unix.rs)
+also proves what useful reuse looks like: it gets the caller from
+kernel peer credentials, checks the live provider ancestry and
+foreground instance, and returns the Worker-held launch identity only
+while that launch remains registered. It currently performs a fresh
+foreground check. The stock Herdr CLI path used in the traces did
+not get its seat evidence from that endpoint.
+
+The first experiment should reuse an authorized Worker-held observation
+and its existing lifetime for the invocation. Measure four independent
+quantities: Server connections and RPCs, foreground SQL exchanges,
+CLI-to-Worker calls, and Herdr calls across both processes. Count
+provider calls on the Worker too, so moving the same work out of the
+CLI cannot look like eliminating it. Ordinary Prepare and Execute
+continue to enforce current Server-side placement and authority.
+Short-lived Member credentials, where still needed, require their
+current revision and issuer checks. Windows and hosted variants must
+keep their existing authorization and freshness contracts.
+
+The earlier [Herdr cadence trial](../herdr/observation-snapshot-cadence.md#decision)
+observed persistent status-only changes within the five-second quiet
+cadence plus the bounded read. The
+[session update trial](../herdr/pane-creation-notice-gap.md#results)
+found session changes without lifecycle notifications. A cached Worker
+view is therefore insufficient on its own to prove that the current
+caller still owns the same pane and conversation. A safe reuse path
+needs positive current evidence, invalidation for session and foreground
+replacement, and refusal or a fresh qualified read on uncertainty.
+The [Server unchanged-Snapshot optimization](../server/worker-observation-admission.md#decision)
+can omit a seat query because it receives fresh evidence before
+making that decision. Apply that principle to Worker evidence
+consumption. An unchanged stored value is not a freshness check.
+
+### PostgreSQL-first round-trip count
+
+Use PostgreSQL 19 as the primary count and elapsed-time fixture.
+Keep SQLite as a transport cross-check. The current counts below are
+from 23 successful CLI forms against a disposable PostgreSQL 19
+Ledger, one invocation per form. These use the short Member fixture.
+The earlier long-history seating run provides an independent check
+of the 4/9 transport shape on 11,800 starting Events. The counts are
+descriptive. The old census runs had different histories and workload.
+
+Connection and RPC counts cover the CLI-to-Server path. SQL means
+tagged foreground SQLx statements plus one inferred BEGIN for each
+observed transaction completion without a logged BEGIN. It excludes
+untagged background work and does not count PostgreSQL protocol
+frames. Local Herdr calls count requests initiated by the CLI.
+Owned-relay probes are separate attempts, including probes that
+return without a usable owned launch.
+
+| Form | Dec 16 connections / RPCs / SQL | Current PG connections / RPCs / SQL | Current external calls |
+| --- | --- | --- | --- |
+| Team show | 1 / 2 / 13 | 1 / 2 / 11 | 2 Herdr subscriptions + 2 snapshots, 1 relay probe |
+| Team list | 3 / 7 / 36–47 | 1 / 2 / 9 | 2 + 2 Herdr, 1 relay probe |
+| Member list | 3 / 7 / 34 | 1 / 2 / 9 | 2 + 2 Herdr, 1 relay probe |
+| Task read | 1 / 2 / 20 | 1 / 2 / 18 | 2 + 2 Herdr, 1 relay probe |
+| Task wait, existing Result | 1 / 4 / 24 | 1 / 4 / 22 | 4 + 4 Herdr, 2 relay probes |
+| Message read, latest inbox item or one ID | 3 / 6 / 32 each | 1 / 2 / 12 each | 2 + 2 Herdr, 1 relay probe |
+| Message write to Member | 4 / 7 / 58–60 | 1 / 2 / 45 | 2 + 2 Herdr, 1 relay probe |
+| Member add | 4 / 9 / 61 | 4 / 9 / 86 | 5 + 5 Herdr, 2 relay probes |
+| Member move | 4 / 9 / 54 | 4 / 9 / 66 | 5 + 5 Herdr, 2 relay probes |
+| Member delete | 4–5 / 9 / 54 | 4 / 9 / 66 | 5 + 5 Herdr, 2 relay probes |
+| Team close, pre-R27 isolated shape | 1 / 2 / 12, historical Operator path | 1 / 2 / 708 | 2 + 2 Herdr, 1 relay probe |
+| Worker status, installed service | — | 0 / 0 / 0 | 39–50 Herdr requests, 2 launchctl calls, 1 managed IPC, 1 Codex help child |
+
+The [coverage matrix](fixtures/command-latency-baseline/evidence/round-trip-coverage.tsv)
+includes all 63 enumerated commands and the version flag. It has current
+counts for 25 commands plus version. Forms in the same command family
+can have different costs. See the
+[full PostgreSQL rows](fixtures/command-latency-baseline/evidence/round-trips-postgres.tsv),
+[SQLite reference](fixtures/command-latency-baseline/evidence/round-trips-sqlite.tsv)
+and [local trace](fixtures/command-latency-baseline/evidence/round-trips-local.tsv).
+SQLite emitted no tagged SQL measurement through this collector, so its
+SQL count remains unavailable. The remaining commands have coverage
+notes and blank current counts. In particular, existing timing samples
+for enrollment, lifecycle and setup do not establish their request counts.
+
+The first targets under the Worker reuse policy are:
+
+- **Worker status.** It already asks the managed Worker for status once.
+  In these three live calls the CLI opened a separate provider observation
+  and sent 39, 50 and 44 Herdr requests. Inspect whether that managed
+  reply can include the running Worker's already-known provider and
+  capability status, tied to the configured adapter and child generation.
+  Keep normal service-manager checks when they are needed to distinguish
+  an installed stopped job, an unavailable Worker and an active Worker.
+  Count the Worker's provider calls as well as the CLI's.
+- **Member read, wait and Message paths.** One qualified observation
+  stream from the Worker could remove duplicate CLI discovery and Herdr
+  subscriptions. Retain evidence at Prepare, Execute and body release as
+  applicable. For the observed Herdr mode, a positive same-pane freshness
+  mechanism has to cover changes that produce no lifecycle notification.
+  Keep the scoped fresh read as fallback and measure how many calls remain.
+- **Seating mutations.** The old seven-RPC Member path was eliminated for
+  lists and Task completion, while seating still uses the separate
+  discovery, credential preparation and exchange, Picker view and seating
+  plan RPCs. Reuse the Worker's verified local binding and provider
+  observation first. Then measure which Server calls can share a connection
+  or exchange without bypassing the current seat, Role or placement
+  checks. The current 66–86 SQL exchanges are a follow-up for per-RPC
+  attribution. Their difference from the old census alone does not isolate
+  the SQL overhead.
+- **Team close before R27.** The old baseline spends up to five seconds
+  polling the receipt state without a receiver. The tagged trace counted
+  608 SQL statements and 100 inferred BEGINs. Check the count on the
+  R27 revision before attributing this cost to the current command.
+  The policy for a receiving subscribed window remains in force.
+
+No optimization changes were included in these measurements. The
+disposable PostgreSQL container was removed after both fixture runs.
