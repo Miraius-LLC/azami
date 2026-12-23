@@ -22,6 +22,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Keep Team close notices available during Worker reconnect | Adopted | PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End. | [Record](../server/team-close-notice-wait.md#postgresql-19-reconnect-results) |
 | 2026-12-21 | Latency | Accept eight Tasks on one Worker subscription | Adopted | Eight initial offers in all three pairs; median simulated handoff wait fell from 14.07 s to 28.56 ms. | [Record](../server/eight-task-worker-burst.md) |
 | 2026-12-21 | Latency | Resume the ninth through twelfth Tasks on capacity release | Adopted | All four overflow offers skipped scheduled recovery in each pair; median simulated handoff wait fell from 8.06 s to 45.39 ms. | [Record](../server/eight-task-worker-burst.md#capacity-wake-twelve-tasks) |
 | 2026-12-21 | Latency | Skip the Team close wait without recipient subscriptions | Adopted | With no recipient subscription, the Ledger gap fell from 5,003–5,005 ms to 2–3 ms across nine samples per build. A subscribed recipient retained the existing wait. | [Record](../server/team-close-notice-wait.md#results-for-skipping-the-unsubscribed-wait) |

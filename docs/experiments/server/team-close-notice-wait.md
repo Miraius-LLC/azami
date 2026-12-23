@@ -16,6 +16,15 @@ title = "Skip the Team close wait without recipient subscriptions"
 status = "Adopted"
 reason = "With no recipient subscription, the Ledger gap fell from 5,003–5,005 ms to 2–3 ms across nine samples per build. A subscribed recipient retained the existing wait."
 anchor = "results-for-skipping-the-unsubscribed-wait"
+
+[[trials]]
+date = "2026-12-24"
+topic = "server"
+trial_kind = "latency"
+title = "Keep Team close notices available during Worker reconnect"
+status = "Adopted"
+reason = "PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End."
+anchor = "postgresql-19-reconnect-results"
 +++
 
 # Team close with no delivery subscription
@@ -286,3 +295,101 @@ the separate baseline commit `726301458`, under
 `docs/experiments/cli/fixtures/command-latency-baseline`. The
 [checksum manifest](team-close-notice-wait/SHA256SUMS) covers
 the original and integration evidence.
+
+## Recheck after the reconnect review
+
+The integrated candidate above used the presence of a Delivery
+subscription to choose whether to wait. A newly handshaken Worker
+generation starts without a subscription. Closing the Team during
+that interval could remove the recipient seat before the new
+subscription could receive the recorded notice.
+
+The corrected branch checks live connections for the captured
+recipient Nodes. The registry mutex protects only that check.
+If no recipient has a live connection, one receipt-state read
+per recipient preserves previously recorded confirmation and
+the Server proceeds without a notice wait. If a recipient has
+completed Handshake, it can subscribe and confirm handoff within
+the existing five-second budget. The budget and the subscribed
+recipient's receipt polling are unchanged.
+
+The reconnect regression stopped the handoff future before
+Subscribe. The preceding build failed because the future finished
+at that boundary. The corrected test observed an advance offer
+after replacement, checked that End was absent before receipt,
+recorded the receipt and then observed one End. It also verified
+that the original receipt stayed confirmed after disconnect.
+The unrelated-Node test used a named Team, asserted that the
+advance notice had been recorded and verified the unconfirmed Role.
+
+### PostgreSQL 19 reproduction
+
+Measure Operator CLI process launch to exit for a fresh one-seat
+Team, one first observation and 20 subsequent observations for
+each of three conditions. Alternate conditions within a round.
+Use a disposable PostgreSQL 19 database. Disconnected means there
+is no live connection for the recipient Node. Subscribed means
+the Worker observes the seated window and has opened its
+subscription before Close. Reconnecting means a replacement
+generation exists before Close. The fixture withholds Subscribe
+until the real Server path has chosen to wait, then observes the
+window and confirms its advance notice. Both receiving cases check
+the notice before End and confirm the receipt. All three conditions
+check exactly one End for the operation and the reported Roles.
+The no-connection condition is narrower than the historical
+no-subscription condition.
+
+Use the same product revision for the CLI and the disposable test
+checkout. The [fixture overlay](team-close-notice-wait/instrument-reconnect-postgres.sh)
+adds a test-only signal after the Server decides to wait and
+attaches a synthetic notice renderer. Apply it only in the
+disposable test checkout. The [runner](team-close-notice-wait/run-reconnect-postgres.sh)
+creates and removes the PostgreSQL container and saves only numeric
+sample rows for publication.
+
+```sh
+sh "$fixture/instrument-reconnect-postgres.sh"
+cargo build --locked --release -p azami
+cargo test --locked --release -p azami-server --lib --no-run --message-format=json > "$RESULTS/build.jsonl"
+probe=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="azami_server" and .executable!=null) | .executable' "$RESULTS/build.jsonl")
+run-heavy-check -- sh "$fixture/run-reconnect-postgres.sh" "$cli" "$probe" "$DOCKER_CONTEXT" "$RESULTS/reconnect-postgres"
+```
+
+The focused reconnect regression failed on the earlier handoff decision
+and passed after the fix. Five focused Server tests passed together.
+The full `mise run check` exited zero with Nextest reporting 1,778
+passed and 155 skipped. OpenSpec strict validation passed all 101
+items. An initial benchmark build stopped before sampling because its
+notification hook was compiled in a non-test library. The corrected
+overlay gates the hook to the test binary. The first timed fixture
+attempt was rejected before Close because it supplied an Operator
+token through the retired environment variable. The final fixture
+registers and uses a saved Operator credential in its disposable
+profile. Neither attempt contributed timing samples.
+
+### PostgreSQL 19 reconnect results
+
+The product sources match `f8a19c56fe9e3e0db1a568b3a64293b64557a188`.
+The disposable benchmark uses a macOS arm64 release CLI and PostgreSQL
+19.0 on loopback. The CLI SHA-256 was
+`d80c5d7a24bce813490447c4fc92b883c1223c0f82d479e33efa9e3f0eeb1c27`.
+The checkout used for the CLI build had the fix applied over the
+previous commit before the fix commit existed. The Server test
+overlay adds only a synthetic renderer and a reconnect signal.
+The sample order was disconnected, subscribed and reconnecting
+within each round. Medians and nearest-rank p95 use the 20 warm
+samples in each condition. The prior elapsed series used a different
+no-subscription condition and is historical context.
+
+| Recipient condition | First (ms) | Warm n | Warm p50 / p95 (ms) | Warm range (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| No subscription and no live connection | 132.560 | 20 | 48.923 / 85.809 | 28.141–124.548 |
+| Subscribed and acknowledged | 185.523 | 20 | 167.081 / 184.484 | 142.657–251.693 |
+| Handshake completed, then subscribed and acknowledged during Close | 186.142 | 20 | 172.398 / 202.848 | 142.138–210.472 |
+
+All 63 Operator CLI calls exited zero. The fixture checked one End
+per command and the unconfirmed Role only in the disconnected
+condition. Each receiving window confirmed the notice before End.
+The [raw samples](team-close-notice-wait/reconnect-postgres.tsv)
+include the first sample and exit status. Both disposable PostgreSQL
+containers were removed.
