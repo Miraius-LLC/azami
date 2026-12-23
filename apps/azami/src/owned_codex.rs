@@ -2052,6 +2052,140 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn retired_worker_cannot_start_an_unwritten_provider_frame() {
+        let (client, mut provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (polled, pending_write) = oneshot::channel();
+        let ready = std::cell::Cell::new(false);
+        let mut connection = Connection {
+            input: BlockedInput {
+                provider: input,
+                bytes_left: 0,
+                released: Some(&ready),
+                polled: Some(polled),
+            },
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let mut display = Vec::new();
+        let clock = Instant::now();
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(DeliveryOffers::Owner(deliveries)),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let (old, result) = offer("retired-permit", Duration::from_secs(2));
+                offers.send(DeliveryOffer::Submit(old)).await.unwrap();
+                pending_write.await.unwrap();
+                drop(result);
+                ready.set(true);
+                let (checked, received) = oneshot::channel();
+                offers
+                    .send(DeliveryOffer::CheckMessage(
+                        "retired-permit".into(),
+                        checked,
+                    ))
+                    .await
+                    .unwrap();
+                assert!(!received.await.unwrap());
+                assert!(
+                    timeout(Duration::from_millis(1), provider.read_u8())
+                        .await
+                        .is_err()
+                );
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        let mut bytes = Vec::new();
+        provider.read_to_end(&mut bytes).await.unwrap();
+        assert!(bytes.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lost_worker_reply_reconciles_the_original_message_without_more_provider_input() {
+        let (client, provider) = duplex(4096);
+        let (output, input) = split(client);
+        let (read, mut provider) = split(provider);
+        let mut frames = BufReader::new(read).lines();
+        let mut connection = Connection {
+            input,
+            output: BufReader::new(output),
+            frame: Vec::new(),
+            next_id: 0,
+        };
+        let (terminal, input) = mpsc::channel(1);
+        let (offers, deliveries) = mpsc::channel(1);
+        let mut display = Vec::new();
+        let clock = Instant::now();
+        let reference = "12345678";
+        let body = azami_message::DeliveryFrame::append_reference("original message", reference);
+        let (result, ()) = tokio::join!(
+            interact_with_deliveries(
+                &mut connection,
+                THREAD,
+                &mut display,
+                input,
+                std::future::pending(),
+                Some(DeliveryOffers::Owner(deliveries)),
+                || Some(clock.elapsed()),
+            ),
+            async {
+                let (mut old, result) = offer(reference, Duration::from_secs(4));
+                old.message = Some(body.clone());
+                offers.send(DeliveryOffer::Submit(old)).await.unwrap();
+                let frame = provider_frame(&mut frames).await;
+                assert_eq!(frame["method"], "turn/start");
+                assert_eq!(frame["params"]["input"][0]["text"], body);
+                drop(result);
+                let check = async |id: &str| {
+                    let (checked, received) = oneshot::channel();
+                    offers
+                        .send(DeliveryOffer::CheckMessage(id.into(), checked))
+                        .await
+                        .unwrap();
+                    received.await.unwrap()
+                };
+                assert!(!check(reference).await);
+                for event in [
+                    json!({"id": frame["id"], "result": {"threadId": THREAD, "turn": {"id": "original-turn"}}}),
+                    json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "original-turn"}}}),
+                    json!({"method": "item/started", "params": {
+                        "threadId": THREAD, "turnId": "original-turn",
+                        "item": {"type": "userMessage", "content": [{"type": "text", "text": body}]}
+                    }}),
+                    json!({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "original-turn"}}}),
+                ] {
+                    provider
+                        .write_all(format!("{event}\n").as_bytes())
+                        .await
+                        .unwrap();
+                }
+                assert!(check(reference).await);
+                assert!(!check("87654321").await);
+                let (mut duplicate, refused) = offer(reference, Duration::from_secs(4));
+                duplicate.message = Some(body.clone());
+                offers.send(DeliveryOffer::Submit(duplicate)).await.unwrap();
+                assert_eq!(refused.await.unwrap(), DeliveryOutcome::Ignored);
+                terminal.send(Ok("/exit".into())).await.unwrap();
+            },
+        );
+        result.unwrap();
+        drop(connection);
+        assert!(frames.next_line().await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn verifies_the_registered_member_mcp_name_and_tools() {
         let (client, provider) = duplex(4096);
         let (output, input) = split(client);
