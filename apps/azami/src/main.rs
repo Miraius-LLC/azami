@@ -3371,7 +3371,9 @@ async fn run_worker(
                 use azami_plugin_herdr::windows_foreground::{
                     FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
                 };
-                let terminal = WindowsTerminalHost::new(&socket, &executable).ok()?;
+                let terminal =
+                    std::sync::Arc::new(WindowsTerminalHost::new(&socket, &executable).ok()?);
+                let labels = terminal.clone();
                 owned_worker::windows::WindowsOwnedHost::new(
                     move |pane| {
                         let terminal = terminal.open()?;
@@ -3383,6 +3385,10 @@ async fn run_worker(
                             running: Box::new(running),
                         })
                     },
+                    Box::new(move |pane, instance| {
+                        let terminal = labels.clone();
+                        Box::pin(async move { terminal.pane_label(pane, instance).await })
+                    }),
                     FOREGROUND_CACHE_INTERVAL,
                 )
                 .ok()
@@ -3422,7 +3428,11 @@ async fn run_worker(
                     azami_worker::run_foreground_worker(
                         &client,
                         timing,
-                        host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
+                        (
+                            host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
+                            // Qualify the shared clock and real Codex Receipt on Windows before advertising.
+                            false,
+                        ),
                         worker_shutdown()?,
                         (
                             |event| {
@@ -3626,6 +3636,18 @@ async fn run_worker(
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             let owned_routes =
                 std::sync::Arc::new(owned_worker::OwnedTaskRelay::new(receipt_socket.clone()));
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            local_host
+                .enable_owned_messages(std::sync::Arc::new({
+                    let routes = owned_routes.clone();
+                    move |message| {
+                        let routes = routes.clone();
+                        Box::pin(async move { routes.submit_message(message).await })
+                    }
+                }))
+                .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let client = client.with_owned_message_delivery(true);
             let deliver = async |connected: &azami_client::ConnectedWorker,
                                  gate: &azami_worker::DeliveryInputGate,
                                  delivery: azami_client::Delivery| {

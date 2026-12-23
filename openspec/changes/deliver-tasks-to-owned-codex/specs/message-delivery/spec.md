@@ -70,7 +70,49 @@ or interruption and preserve normal human approval.
 - **AND** a replay adds no second Receipt and grants no new input authority
 - **AND** hook evidence cannot prove owned input, and owned evidence cannot prove hook-based input
 
-### Requirement: Preserve the owned Codex workflow before retiring stock seats
+### Requirement: Deliver ordinary Messages to the exact owned Codex conversation
+
+Azami SHALL deliver ordinary Messages through the same verified owner
+exchange used for Tasks, with a separately negotiated Message capability.
+The Server and Worker SHALL bind the attempt to the current placement,
+window, owned launch/session and connection generation. The owner SHALL
+submit only to its current verified provider thread, within the original
+deadline. The Windows owned path SHALL meet the same contract through its
+existing verified named pipe.
+
+#### Scenario: Deliver to a working owned conversation
+
+- **GIVEN** a seated owned Codex on a regular steerable turn is waiting on the model
+- **WHEN** a separate seated sender writes a Message to that Member
+- **THEN** the owner submits the complete Message during that turn, with its exact expected turn ID and without human input
+- **AND** the provider consumes the complete body once in the original turn and Azami records one Receipt for the original Message
+- **AND** local draft, approval and interrupt controls remain available
+
+#### Scenario: Deliver to an idle owned conversation
+
+- **WHEN** a current idle owned window receives an ordinary Message
+- **THEN** the Message starts one turn in that conversation without a user prompt
+- **AND** its Receipt is correlated to that Message and turn
+
+#### Scenario: Lose or replace the destination
+
+- **WHEN** the owner, placement, window, conversation or generation changes before input
+- **THEN** the old offer cannot send input to the successor or any alternate transport
+- **AND** an older Worker or owner that lacks the Message capability receives no owned Message input
+
+#### Scenario: A turn refuses steering or changes
+
+- **WHEN** the provider proves the Message was not accepted
+- **THEN** the original Message can wait for the same verified conversation under the existing retry rules
+- **AND** a pending approval is neither answered nor interrupted by the Message
+
+#### Scenario: Lose evidence after a possible submission
+
+- **WHEN** input may have been accepted but matching consumption evidence is unavailable
+- **THEN** Azami keeps the outcome unknown and checks only that original attempt
+- **AND** neither a steer acknowledgment alone nor unrelated activity can complete the Receipt or authorize another input
+
+#{marker}
 
 Azami SHALL preserve eligible stock and other native routes through
 qualification of automatic owned Codex Task Delivery, same-Task Messages,

@@ -93,10 +93,22 @@ impl OwnedSeat {
 
     #[cfg(unix)]
     pub(super) async fn allows_delivery(&self, team: &str, member: &str) -> bool {
+        self.allows_placement(team, member, None).await
+    }
+
+    pub(super) async fn allows_placement(
+        &self,
+        team: &str,
+        member: &str,
+        placement: Option<&str>,
+    ) -> bool {
         let Ok(pinned) = self.select().await else {
             return false;
         };
-        if pinned.seat.team_id != team || pinned.seat.member_id != member {
+        if pinned.seat.team_id != team
+            || pinned.seat.member_id != member
+            || placement.is_some_and(|expected| pinned.seat.placement_event_id != expected)
+        {
             return false;
         }
         let Ok(current) = self.resolve(&pinned.seat).await else {
@@ -448,6 +460,8 @@ mod local {
             member: &'a str,
             #[serde(skip_serializing_if = "disabled")]
             task_delivery_supported: bool,
+            #[serde(skip_serializing_if = "disabled")]
+            message_delivery_supported: bool,
         },
         Tool {
             key: &'a [u8; 32],
@@ -669,7 +683,7 @@ pub(super) async fn serve_seat(
         result = session => result,
     }
 }
-async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool)> {
+async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool, bool)> {
     use std::{io, time::Duration};
     use tokio::io::AsyncReadExt as _;
 
@@ -683,15 +697,14 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool)> {
         let mut bytes = vec![0; len];
         stream.read_exact(&mut bytes).await?;
         let epoch = String::from_utf8(bytes).map_err(io::Error::other)?;
-        #[cfg(unix)]
-        let task_delivery = match stream.read_u8().await {
-            Ok(version) => version == 1,
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => false,
-            Err(error) => return Err(error),
+        let support = async |stream: &mut Stream| match stream.read_u8().await {
+            Ok(version) => Ok(version == 1),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(error) => Err(error),
         };
-        #[cfg(windows)]
-        let task_delivery = false;
-        Ok::<_, io::Error>((epoch, task_delivery))
+        let task_delivery = support(&mut stream).await?;
+        let message_delivery = support(&mut stream).await?;
+        Ok::<_, io::Error>((epoch, task_delivery, message_delivery))
     })
     .await
     .ok()
@@ -704,6 +717,7 @@ pub(crate) struct Launch {
     pane: String,
     epoch: String,
     task_delivery: bool,
+    message_delivery: bool,
     executable: std::path::PathBuf,
     image: (u64, u64),
     selection: FormationEntryActor,
@@ -756,7 +770,8 @@ impl Launch {
         else {
             return Ok(None);
         };
-        let Some((epoch, task_delivery)) = supported_epoch(&endpoint).await else {
+        let Some((epoch, task_delivery, message_delivery)) = supported_epoch(&endpoint).await
+        else {
             return Ok(None);
         };
         let mut reference = zeroize::Zeroizing::new([0_u8; 32]);
@@ -767,6 +782,7 @@ impl Launch {
             pane,
             epoch,
             task_delivery,
+            message_delivery,
             executable,
             image,
             selection,
@@ -804,11 +820,16 @@ impl Launch {
                 team: &self.selection.team_id,
                 member: &self.selection.member_id,
                 task_delivery_supported: task_delivery_supported && self.task_delivery,
+                message_delivery_supported: self.message_delivery,
             },
         )
         .await?;
         acknowledged(&mut worker).await?;
         Ok(worker)
+    }
+
+    pub(crate) fn message_delivery_supported(&self) -> bool {
+        self.message_delivery
     }
 
     #[cfg(unix)]
@@ -957,11 +978,11 @@ mod tests {
         assert_eq!(supported_epoch(&endpoint).await, None);
         assert_eq!(
             supported_epoch(&endpoint).await,
-            Some(("negotiated-epoch".into(), false))
+            Some(("negotiated-epoch".into(), false, false))
         );
         assert_eq!(
             supported_epoch(&endpoint).await,
-            Some(("negotiated-epoch".into(), true))
+            Some(("negotiated-epoch".into(), true, false))
         );
         worker.await.unwrap();
     }
@@ -975,6 +996,7 @@ mod tests {
             pane: "fixture-pane".into(),
             epoch: "fixture-epoch".into(),
             task_delivery: false,
+            message_delivery: false,
             executable: "/tmp/codex".into(),
             image: (1, 2),
             selection: FormationEntryActor {

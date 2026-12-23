@@ -23,7 +23,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
@@ -793,6 +793,7 @@ const PATHS: &[&str] = &[
     EXECUTE_ENTRY,
     "WorkerService/DiscoverMemberSeats",
     "WorkerService/RecordDeliveryReceipt",
+    REPORT_OBSERVATIONS,
     REPORT_DEFERRAL,
     PREPARE_CREDENTIAL,
     EXCHANGE_CREDENTIAL,
@@ -809,6 +810,7 @@ const PATHS: &[&str] = &[
     "FormationService/SubmitReport",
     "FormationService/ListAssignmentReports",
 ];
+const REPORT_OBSERVATIONS: &str = "WorkerService/ReportObservations";
 const REPORT_DEFERRAL: &str = "WorkerService/ReportDeliveryDeferral";
 const HANDSHAKE: &str = "HandshakeService/Handshake";
 const PREPARE_CREDENTIAL: &str = "WorkerService/PrepareMemberCredential";
@@ -859,6 +861,7 @@ struct RpcTrace {
     address: SocketAddr,
     paths: Arc<Mutex<Vec<&'static str>>>,
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
+    observation_replied: tokio::sync::watch::Sender<()>,
     request_pause: Arc<Mutex<Option<RequestPause>>>,
     #[cfg(feature = "bundled-herdr")]
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
@@ -890,6 +893,8 @@ impl RpcTrace {
         let observations = Arc::clone(&paths);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let accepted = Arc::clone(&requests);
+        let (observation_replied, _) = tokio::sync::watch::channel(());
+        let observation_responses = observation_replied.clone();
         let request_pause = Arc::new(Mutex::new(None::<RequestPause>));
         let pause = Arc::clone(&request_pause);
         let deferral_pause = Arc::new(Mutex::new(None::<DeferralPause>));
@@ -908,6 +913,7 @@ impl RpcTrace {
                 connection += 1;
                 let observations = Arc::clone(&observations);
                 let accepted = Arc::clone(&accepted);
+                let observation_responses = observation_responses.clone();
                 let pause = Arc::clone(&pause);
                 let deferred = Arc::clone(&deferred);
                 let command = Arc::clone(&command);
@@ -924,6 +930,7 @@ impl RpcTrace {
                     let (inject, response) = tokio::sync::oneshot::channel();
                     let (capture, capture_response) = tokio::sync::oneshot::channel();
                     let mut capture = Some(capture);
+                    let observation_pending = std::sync::atomic::AtomicBool::new(false);
                     let send = async {
                         let patterns: Vec<_> = PATHS
                             .iter()
@@ -948,6 +955,10 @@ impl RpcTrace {
                                             && bytes == pattern.as_bytes()
                                     })
                                 {
+                                    if *path == REPORT_OBSERVATIONS {
+                                        observation_pending.store(true, Ordering::Relaxed);
+                                        continue;
+                                    }
                                     if *path == REPORT_DEFERRAL {
                                         let paused = deferred.lock().unwrap().take();
                                         if let Some(paused) = paused {
@@ -1033,9 +1044,19 @@ impl RpcTrace {
                             if let Some(sizes) = sizes {
                                 forward_responses(&mut server_read, &mut front_write, &sizes).await
                             } else {
-                                tokio::io::copy(&mut server_read, &mut front_write)
-                                    .await
-                                    .map(|_| ())
+                                let mut bytes = [0; 8192];
+                                loop {
+                                    let size = server_read.read(&mut bytes).await?;
+                                    if size == 0 {
+                                        break Ok(());
+                                    }
+                                    // The Worker waits for its current unary response
+                                    // before sending the next report on this connection.
+                                    if observation_pending.swap(false, Ordering::Relaxed) {
+                                        observation_responses.send_replace(());
+                                    }
+                                    front_write.write_all(&bytes[..size]).await?;
+                                }
                             }
                         };
                         let refusal = tokio::select! {
@@ -1109,6 +1130,7 @@ impl RpcTrace {
             address,
             paths,
             requests,
+            observation_replied,
             request_pause,
             #[cfg(feature = "bundled-herdr")]
             deferral_pause,
@@ -1621,6 +1643,11 @@ async fn start_worker_after(
     operator: &Client,
     previous: Option<&azami_client::PickerPaneObservation>,
 ) -> (Child, Vec<SeatAdd>) {
+    let mut observation = fixture
+        .trace
+        .as_ref()
+        .filter(|_| binary == Path::new(CURRENT))
+        .map(|trace| trace.observation_replied.subscribe());
     let mut worker = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
@@ -1631,12 +1658,19 @@ async fn start_worker_after(
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let seats = timeout(Duration::from_secs(10), async {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let seats = tokio::time::timeout_at(deadline, async {
         loop {
             assert!(
                 worker.try_wait().unwrap().is_none(),
                 "fixture Worker exited"
             );
+            if let Some(observation) = &mut observation {
+                tokio::select! {
+                    status = worker.wait() => panic!("fixture Worker exited before publishing: {status:?}"),
+                    result = observation.changed() => result.expect("fixture observation proxy closed"),
+                }
+            }
             let view = operator
                 .read_picker_view(azami_client::ReadPickerViewRequest::default())
                 .await
@@ -1673,7 +1707,9 @@ async fn start_worker_after(
             if seats.len() == 2 {
                 return seats;
             }
-            sleep(Duration::from_millis(50)).await;
+            if observation.is_none() {
+                sleep(Duration::from_millis(50)).await;
+            }
         }
     })
     .await
