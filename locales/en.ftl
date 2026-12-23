@@ -1417,6 +1417,7 @@ herdr-picker-shortcut-set = Configured
 herdr-picker-explain-settings = Inspect settings
 
 cli-service-adapter-no-endpoint = none
+cli-service-adapter-last-observed = Last adapter observation
 cli-service-adapter-absent = The Worker will start without a terminal adapter.
 cli-setup-plugin = Plugin
 cli-setup-integration-skill = Integration and agent skill

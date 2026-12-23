@@ -116,8 +116,9 @@ async fn paired_worker_status_on_an_isolated_launch_agent() {
             assert_eq!(result["selected_build"], result["delivery_build"]);
             let pid = result["pid"].as_u64().unwrap();
             let numeric_pid = u32::try_from(pid).unwrap();
-            let (job, enabled) = manager.running_status(&paths, &plan).await.unwrap();
-            assert_eq!((job.pid, enabled), (Some(numeric_pid), true));
+            let job = manager.inspect(&paths).unwrap().unwrap();
+            assert_eq!(job.pid, Some(numeric_pid));
+            assert_eq!(manager.enabled(&paths).unwrap(), Some(true));
             let managed = managed_child_status(&plan, Some(&job))
                 .await
                 .unwrap()
@@ -161,9 +162,6 @@ async fn paired_worker_status_on_an_isolated_launch_agent() {
         let started = Instant::now();
         assert_eq!(manager.enabled(&paths).unwrap(), Some(true));
         phase(round, "launchctl_enablement", started);
-        let started = Instant::now();
-        assert!(manager.running_status(&paths, &plan).await.is_some());
-        phase(round, "launchctl_combined", started);
         let started = Instant::now();
         let managed = managed_child_status(&plan, Some(&job))
             .await

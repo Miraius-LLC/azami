@@ -23,7 +23,9 @@ separately measures local adapter and service probes. The
 [Worker-backed status trial](worker-status-latency.md#worker-backed-status-results)
 measured a warm p50 of 20.402 ms and p95 of 21.790 ms on an isolated
 managed Worker with an enabled adapter. The two control p95 values were
-130.027 and 130.520 ms. All arms made zero Server calls.
+130.027 and 130.520 ms. All arms made zero Server calls. The
+[ownership follow-up](worker-status-latency.md#ownership-follow-up)
+restores detailed launchd inspection.
 
 ## Earlier records
 

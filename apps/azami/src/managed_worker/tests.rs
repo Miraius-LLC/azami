@@ -69,8 +69,7 @@ async fn send_fixture_receipt() {
 async fn session_start_hint_goes_to_the_current_delivery_child() {
     let fixture = Fixture::new();
     let (_installs, mut requests) = mpsc::channel(1);
-    let (mut initial, mut peer) = fixture.child();
-    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let (initial, mut peer) = fixture.child();
     timeout(
         Duration::from_secs(2),
         initial.link.writer.as_ref().unwrap().writable(),
@@ -129,8 +128,7 @@ async fn session_start_hint_goes_to_the_current_delivery_child() {
 async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
     let fixture = Fixture::new();
     let (_installs, mut requests) = mpsc::channel(1);
-    let (mut initial, mut peer) = fixture.child();
-    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let (initial, mut peer) = fixture.child();
     let (send_hint, mut hints) = mpsc::channel(1);
     let (send_seat, mut seat) = mpsc::channel(1);
     let activation = fixture.activation();
@@ -239,8 +237,7 @@ async fn an_incomplete_hint_closes_only_the_child_link() {
     let (installs, mut requests) = mpsc::channel(1);
     let (_seat, mut seat) = mpsc::channel(1);
     let (send_hint, mut hints) = mpsc::channel(1);
-    let (mut initial, mut peer) = fixture.child();
-    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let (initial, mut peer) = fixture.child();
     let fingerprint = initial.fingerprint.clone();
 
     timeout(Duration::from_secs(3), async {
@@ -550,7 +547,6 @@ impl Fixture {
                 selected_image: None,
                 reconnects: Arc::clone(&reconnects),
                 process,
-                protocol_version: CHILD_VERSION,
                 _image: tempfile::tempdir_in(&self.plan.state).unwrap(),
                 link: host_child_link(local, admission.clone(), reconnects, adapter_observation),
                 instance: identity.instance.clone(),
@@ -817,61 +813,46 @@ async fn installer_disconnect_before_commit_leaves_the_old_child() {
     );
 }
 
-#[test]
-fn new_child_defaults_to_v1_for_old_hosts() {
-    assert_eq!(child_version(None).unwrap(), LEGACY_CHILD_VERSION);
-    assert_eq!(
-        child_version(Some("2".as_ref())).unwrap(),
-        LATE_RECEIPT_CHILD_VERSION
-    );
-    assert_eq!(
-        child_version(Some("3".as_ref())).unwrap(),
-        CONTINUATION_CHILD_VERSION
-    );
-    assert_eq!(child_version(Some("5".as_ref())).unwrap(), CHILD_VERSION);
-    assert_eq!(
-        child_version(Some("6".as_ref())).unwrap(),
-        OWNED_RECEIPT_CHILD_VERSION
-    );
-    assert_eq!(
-        child_version(Some("7".as_ref())).unwrap(),
-        ADAPTER_STATUS_CHILD_VERSION
-    );
-    assert!(matches!(
-        child_version(Some("4".as_ref())),
-        Err(Error::ChildProtocolMismatch)
-    ));
-}
-
 #[tokio::test]
-async fn host_negotiates_supported_protocols_and_falls_back_from_v4() {
+async fn incompatible_image_is_refused_before_preparing_the_current_child() {
     #[cfg(target_os = "linux")]
     if run_pin_test_in_own_process().await {
         return;
     }
 
     let fixture = Fixture::new();
+    let activation = fixture.activation();
+    let (current, mut peer) = fixture.child();
+    let pid = current.process.id();
+    let identity = current.identity.clone();
+    let mut child = Some(current);
+    let mut recovery = None;
+    let (installer, _client) = UnixStream::pair().unwrap();
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for (accepts, expected) in [
-        ("3", 3),
-        ("4|3", 3),
-        ("5|3", 5),
-        ("6|5|3", 6),
-        ("7|6|5|3", 7),
-        ("8|7|6|5|3", 8),
-    ] {
-        std::fs::write(
-            candidate,
-            format!(
-                "#!/bin/sh\ncase \"${{{CHILD_PROTOCOL}}}\" in\n  {accepts}) printf 'azami-managed-worker:%s\\n' \"${{{CHILD_PROTOCOL}}}\" ;;\n  *) exit 1 ;;\nesac\n"
-            ),
-        )
-        .unwrap();
-        let target = fingerprint(candidate).unwrap();
-        let image = pin_image(&fixture.plan, &target).await.unwrap();
-        assert_eq!(image.protocol_version, expected);
-    }
+    crate::executable_fixture::write_executable(
+        candidate,
+        "#!/bin/sh\nprintf 'azami-managed-worker:8\\n'\n",
+        0o700,
+    );
+    let request = Install {
+        version: HOST_VERSION,
+        host_pid: std::process::id(),
+        target: fingerprint(candidate).unwrap(),
+        inspect: false,
+    };
+    let result = tokio::select! {
+        biased;
+        _ = recv::<ToChild>(&mut peer) => panic!("incompatible image reached the current child"),
+        result = activate(request, &installer, &mut child, &mut recovery, &activation) => result.unwrap(),
+    };
+    assert_eq!(result, InstallResult::ChildUnavailable);
+    let current = child.as_ref().unwrap();
+    assert_eq!(current.process.id(), pid);
+    assert_eq!(current.identity, identity);
+    assert!(current.opened && current.committing.is_none());
+    assert!(recovery.is_none());
+    assert!(!fixture.plan.state.join("activation.json").exists());
 }
 
 async fn external_io_with_paused_time<T>(
@@ -1008,7 +989,7 @@ async fn a_spool_settlement_failure_keeps_forwarding_on_the_same_child() {
 }
 
 #[tokio::test]
-async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
+async fn full_late_queue_allows_ordinary_receipts_and_activation() {
     #[cfg(target_os = "linux")]
     if run_pin_test_in_own_process().await {
         return;
@@ -1018,6 +999,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     let fixture = Fixture::new();
     let (mut current, mut peer) = fixture.child();
     let identity = current.identity.clone().unwrap();
+    fixture.save_receipt_for("ordinary", "test-session").await;
     fixture
         .save_receipts_for(
             (0..LATE_LIMIT).map(|index| format!("late-{index}")),
@@ -1025,24 +1007,10 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
         )
         .await;
     let candidate = &fixture.plan.executable;
-    std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
-    crate::executable_fixture::write_executable(
-        candidate,
-        "#!/bin/sh\nprintf 'azami-managed-worker:1\\n'\n",
-        0o700,
-    );
-    let target = fingerprint(candidate).unwrap();
-    let image = pin_image(&fixture.plan, &target).await.unwrap();
-    assert_eq!(image.protocol_version, LEGACY_CHILD_VERSION);
-    current.protocol_version = image.protocol_version;
-    // The current session reports the same delivery with different evidence.
-    // Receipt intake must save and acknowledge it while the late copy is parked.
-    fixture.save_receipt_for("late-0", "test-session").await;
-
     let activation = fixture.activation();
     let (sent, ()) = tokio::join!(forward_one(&mut current, &activation, false), async {
         let frame: serde_json::Value = recv(&mut peer).await.unwrap();
-        assert_eq!(frame["receipt"]["command_id"], "hook-turn-started:late-0");
+        assert_eq!(frame["receipt"]["command_id"], "hook-turn-started:ordinary");
         assert_eq!(frame["receipt"]["native_session"], "test-session");
         assert_eq!(
             frame["receipt"]["token_digest"],
@@ -1054,7 +1022,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
             &FromChild::Receipt {
                 attempt: frame["attempt"].as_u64().unwrap(),
                 generation: identity.generation.clone(),
-                command: "hook-turn-started:late-0".into(),
+                command: "hook-turn-started:ordinary".into(),
                 settlement: ReceiptSettlement::Accepted,
             },
         )
@@ -1062,17 +1030,6 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
         .unwrap();
     });
     assert!(sent.unwrap());
-    assert!(!forward_one(&mut current, &activation, false).await.unwrap());
-    assert!(
-        timeout(Duration::from_millis(25), recv::<ToChild>(&mut peer))
-            .await
-            .is_err()
-    );
-    crate::executable_fixture::write_executable(
-        candidate,
-        format!("#!/bin/sh\nprintf 'azami-managed-worker:{CHILD_VERSION}\\n'\n"),
-        0o700,
-    );
     let mut child = Some(current);
     let mut recovery = None;
     let (installer, _client) = UnixStream::pair().unwrap();
@@ -1096,6 +1053,28 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
                         transition: transition.clone(),
                         ok: true,
                         refusal: None,
+                    },
+                )
+                .await
+                .unwrap();
+                let ToChild::Receipt {
+                    attempt,
+                    generation,
+                    receipt,
+                } = recv(&mut peer).await.unwrap()
+                else {
+                    panic!("expected activation to flush the first late Receipt");
+                };
+                let receipt = receipt.into_request();
+                assert!(receipt.require_input_admission);
+                assert_eq!(receipt.command_id, "hook-turn-started:late-0");
+                send(
+                    &mut peer,
+                    &FromChild::Receipt {
+                        attempt,
+                        generation,
+                        command: receipt.command_id,
+                        settlement: ReceiptSettlement::Accepted,
                     },
                 )
                 .await
@@ -1132,7 +1111,7 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     child.unwrap().detach(&fixture.receipts);
 
     let (mut replacement, mut peer) = fixture.child();
-    for index in 0..LATE_LIMIT {
+    for index in 1..LATE_LIMIT {
         let (sent, ()) = tokio::join!(forward_one(&mut replacement, &activation, false), async {
             let ToChild::Receipt {
                 attempt,
@@ -1421,8 +1400,7 @@ async fn replacement_admission_surfaces_a_definitive_refusal_without_opening() {
 #[tokio::test]
 async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
     let fixture = Fixture::new();
-    let (mut initial, mut peer) = fixture.child();
-    initial.protocol_version = SESSION_START_CHILD_VERSION;
+    let (initial, mut peer) = fixture.child();
     let mut child = Some(initial);
     let (keep_installs_open, mut installs) = mpsc::channel(1);
     let (calls, mut incoming) = mpsc::channel(1);

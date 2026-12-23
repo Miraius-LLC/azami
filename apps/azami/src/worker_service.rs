@@ -152,9 +152,6 @@ trait Manager {
     fn inspect_update(&self, paths: &Paths) -> Result<Option<Job>, Error> {
         self.inspect(paths)
     }
-    async fn running_status(&self, _paths: &Paths, _plan: &Plan) -> Option<(Job, bool)> {
-        None
-    }
     fn action(&self, args: &[String]) -> Result<(), Error>;
     fn linger(&self, _paths: &Paths) -> Result<Option<bool>, Error> {
         Ok(None)
@@ -215,52 +212,6 @@ impl Launchctl {
 }
 
 impl Manager for Launchctl {
-    async fn running_status(&self, paths: &Paths, plan: &Plan) -> Option<(Job, bool)> {
-        let mut output = tempfile::tempfile().ok()?;
-        let mut command = tokio::process::Command::new("/bin/launchctl");
-        let status = tokio::time::timeout(
-            Duration::from_secs(10),
-            command
-                .args(["print", &paths.domain()])
-                .stdin(Stdio::null())
-                .stdout(output.try_clone().ok()?)
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .status(),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        if !status.success() || output.metadata().ok()?.len() > MAX_RECORD {
-            return None;
-        }
-        use std::io::{Seek, SeekFrom};
-        output.seek(SeekFrom::Start(0)).ok()?;
-        let mut text = String::new();
-        output.take(MAX_RECORD).read_to_string(&mut text).ok()?;
-        let (pid, enabled) = running_launchd_job(&text, &paths.label)?;
-        azami_plugin::claude_process::process_stamp(pid, paths.uid)?;
-        let args = arguments(paths, plan).ok()?;
-        // launchd invokes /usr/bin/env, which execs the saved command.
-        let running = azami_plugin::claude_process::process_arguments(pid)?;
-        if !running.iter().map(OsString::as_os_str).eq(args
-            .get(3 + plan.environment.len()..)?
-            .iter()
-            .map(OsStr::new))
-        {
-            return None;
-        }
-        Some((
-            Job {
-                path: paths.plist.clone(),
-                arguments: args,
-                pid: Some(pid),
-                state: "running".into(),
-            },
-            enabled,
-        ))
-    }
-
     fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
         let (ok, code, text) = self.output(&["print".into(), paths.target()])?;
         if !ok {
@@ -286,27 +237,6 @@ impl Manager for Launchctl {
             Err(Error::OperationFailed)
         }
     }
-}
-
-fn running_launchd_job(text: &str, label: &str) -> Option<(u32, bool)> {
-    let services = text
-        .split_once("\n\tservices = {\n")?
-        .1
-        .split_once("\n\t}")?
-        .0;
-    let disabled = text
-        .split_once("\n\tdisabled services = {\n")?
-        .1
-        .split_once("\n\t}")?
-        .0;
-    let pid = services.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        let pid = fields.next()?.parse::<u32>().ok()?;
-        // launchd uses a dash while a job has no exit status yet.
-        fields.next()?;
-        (pid != 0 && fields.next() == Some(label) && fields.next().is_none()).then_some(pid)
-    })?;
-    Some((pid, launchd_enabled(disabled, label)?))
 }
 
 fn launchd_enabled(text: &str, label: &str) -> Option<bool> {
@@ -603,14 +533,6 @@ fn validate_paths(paths: &Paths) -> Result<(), Error> {
 }
 
 fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Option<Job>), Error> {
-    owned_with_job(paths, manager, None)
-}
-
-fn owned_with_job(
-    paths: &Paths,
-    manager: &impl Manager,
-    job: Option<Job>,
-) -> Result<(Option<Manifest>, Option<Job>), Error> {
     validate_paths(paths)?;
     // Read-only status never creates files. Validate ancestors before opening.
     if paths.state.exists() {
@@ -624,10 +546,7 @@ fn owned_with_job(
         systemd::check_link_ownership(paths, manifest.is_some())?;
     }
     let saved = read_private(&paths.plist, paths.uid)?;
-    let job = match job {
-        Some(job) => Some(job),
-        None => manager.inspect(paths)?,
-    };
+    let job = manager.inspect(paths)?;
     match manifest.as_ref() {
         None if saved.is_some() || job.is_some() => return Err(Error::DefinitionConflict),
         Some(manifest) => {
@@ -1889,7 +1808,6 @@ async fn describe_registration(
 ) -> Result<Status, Error> {
     validate_paths(paths)?;
     let update = read_update(paths)?;
-    let mut enabled_hint = None;
     let (manifest, job) = if let Some(update) = &update {
         let (_, job) = validate_update(paths, manager, update)?;
         let manifest = if update.starting && job.as_ref().is_some_and(|job| job.pid.is_some()) {
@@ -1899,19 +1817,7 @@ async fn describe_registration(
         };
         (Some(manifest.clone()), job)
     } else {
-        let running = if matches!(view, RegistrationView::Status) {
-            match read_manifest(paths)? {
-                Some(manifest) => manager.running_status(paths, &manifest.plan).await,
-                None => None,
-            }
-        } else {
-            None
-        };
-        let job = running.map(|(job, enabled)| {
-            enabled_hint = Some(enabled);
-            job
-        });
-        owned_with_job(paths, manager, job)?
+        owned(paths, manager)?
     };
     let linger = if paths.platform == Platform::Linux {
         manager.linger(paths)?
@@ -1919,10 +1825,7 @@ async fn describe_registration(
         None
     };
     let enabled = if manifest.is_some() && paths.plist.exists() {
-        match enabled_hint {
-            Some(enabled) => Some(enabled),
-            None => manager.enabled(paths)?,
-        }
+        manager.enabled(paths)?
     } else {
         Some(false)
     };
@@ -2853,6 +2756,17 @@ fn render_status(
                     || message("adapter-no-endpoint"),
                     |path| path.display().to_string()
                 ),
+        )?;
+    }
+    if let Some(observed_at) = result
+        .provider_observed_at_unix_ms
+        .and_then(|value| i64::try_from(value).ok())
+        .and_then(azami_cli::format_unix_millis)
+    {
+        writeln!(
+            output,
+            "{}: {observed_at}",
+            message("adapter-last-observed")
         )?;
     }
     writeln!(

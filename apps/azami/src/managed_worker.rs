@@ -60,15 +60,8 @@ const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
-const LEGACY_CHILD_VERSION: u32 = 1;
-const LATE_RECEIPT_CHILD_VERSION: u32 = 2;
-const CONTINUATION_CHILD_VERSION: u32 = 3;
-const ADAPTER_STATUS_CHILD_VERSION: u32 = 7;
-// Version 4 keyed reconnect replies by Command ID. Skip that version when
-// negotiating so mixed builds cannot use its reconnect framing.
-const CHILD_VERSION: u32 = 5;
-const OWNED_RECEIPT_CHILD_VERSION: u32 = 6;
-const SESSION_START_CHILD_VERSION: u32 = 8;
+// Version 9 makes the delivery build part of the required Hello frame.
+const CHILD_VERSION: u32 = 9;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -82,16 +75,8 @@ pub(crate) fn probe_invocation() -> bool {
     true
 }
 fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
-    match requested {
-        // A v1 host clears the environment and never sets this variable.
-        None => Ok(LEGACY_CHILD_VERSION),
-        Some(value) if value == "1" => Ok(LEGACY_CHILD_VERSION),
-        Some(value) if value == "2" => Ok(LATE_RECEIPT_CHILD_VERSION),
-        Some(value) if value == "3" => Ok(CONTINUATION_CHILD_VERSION),
-        Some(value) if value == "5" => Ok(CHILD_VERSION),
-        Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
-        Some(value) if value == "7" => Ok(ADAPTER_STATUS_CHILD_VERSION),
-        Some(value) if value == "8" => Ok(SESSION_START_CHILD_VERSION),
+    match requested.and_then(std::ffi::OsStr::to_str) {
+        Some(value) if value == CHILD_VERSION.to_string() => Ok(CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -821,7 +806,6 @@ type ReconnectReplies = std::collections::BTreeMap<(String, u64), oneshot::Sende
 struct DeliveryChild {
     reconnects: Arc<Mutex<ReconnectReplies>>,
     process: Child,
-    protocol_version: u32,
     // The selected executable can be replaced by its package manager. The
     // verified copy pins the exact content for the life of this child.
     _image: tempfile::TempDir,
@@ -839,7 +823,6 @@ struct DeliveryChild {
 }
 
 struct PinnedImage {
-    protocol_version: u32,
     directory: tempfile::TempDir,
     executable: PathBuf,
     selected_image: Option<ImageStamp>,
@@ -858,35 +841,20 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     }
     let selected_image =
         selected_image.filter(|stamp| Some(*stamp) == ImageStamp::read(&plan.executable));
-    let mut supported = None;
-    for offered in [
-        SESSION_START_CHILD_VERSION,
-        ADAPTER_STATUS_CHILD_VERSION,
-        OWNED_RECEIPT_CHILD_VERSION,
-        CHILD_VERSION,
-        CONTINUATION_CHILD_VERSION,
-        LATE_RECEIPT_CHILD_VERSION,
-    ] {
-        if let Some(version) = probe_child_version(&executable, offered).await? {
-            supported = Some(version);
-            break;
-        }
-    }
-    let protocol_version = supported.ok_or(Error::ChildProtocolMismatch)?;
+    probe_child_version(&executable).await?;
     Ok(PinnedImage {
-        protocol_version,
         directory,
         executable,
         selected_image,
     })
 }
 
-async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u32>, Error> {
+async fn probe_child_version(executable: &Path) -> Result<(), Error> {
     let mut probe = Command::new(executable);
     probe
         .arg(PROBE)
         .env_clear()
-        .env(CHILD_PROTOCOL, offered.to_string())
+        .env(CHILD_PROTOCOL, CHILD_VERSION.to_string())
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -900,20 +868,10 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     })
     .await
     .map_err(|_| Error::Timeout)??;
-    Ok([
-        SESSION_START_CHILD_VERSION,
-        ADAPTER_STATUS_CHILD_VERSION,
-        OWNED_RECEIPT_CHILD_VERSION,
-        CHILD_VERSION,
-        CONTINUATION_CHILD_VERSION,
-        LATE_RECEIPT_CHILD_VERSION,
-        LEGACY_CHILD_VERSION,
-    ]
-    .into_iter()
-    .find(|version| {
-        passed.success() && output == format!("azami-managed-worker:{version}\n").as_bytes()
-    })
-    .filter(|version| *version <= offered))
+    if !passed.success() || output != format!("azami-managed-worker:{CHILD_VERSION}\n").as_bytes() {
+        return Err(Error::ChildProtocolMismatch);
+    }
+    Ok(())
 }
 
 fn host_child_link(
@@ -966,7 +924,7 @@ async fn spawn_child(
         .envs(&plan.environment)
         .current_dir(&plan.working_directory)
         .env(CHILD_TOKEN, &token)
-        .env(CHILD_PROTOCOL, image.protocol_version.to_string())
+        .env(CHILD_PROTOCOL, CHILD_VERSION.to_string())
         .env(CHILD_SOCKET, &control.path)
         .env(CHILD_INSTALLED_IMAGE, &plan.executable)
         .env(CHILD_ADMISSION_STATUS, "1")
@@ -979,10 +937,7 @@ async fn spawn_child(
     let greeting = timeout(START_BUDGET, async {
         let mut stream = control.accept().await?;
         let hello: Hello = recv(&mut stream).await?;
-        if hello.version != image.protocol_version
-            || hello.token != token
-            || hello.fingerprint != selected
-        {
+        if hello.version != CHILD_VERSION || hello.token != token || hello.fingerprint != selected {
             return Err(Error::Protocol);
         }
         Ok((stream, hello.build))
@@ -1007,7 +962,6 @@ async fn spawn_child(
     Ok(DeliveryChild {
         reconnects,
         process,
-        protocol_version: image.protocol_version,
         _image: image.directory,
         link: host_child_link(
             stream,
@@ -1065,12 +1019,7 @@ impl DeliveryChild {
             instance: self.instance.clone(),
             generation: generation.clone(),
         };
-        let owned_pid = if self.protocol_version >= OWNED_RECEIPT_CHILD_VERSION {
-            self.process.id()
-        } else {
-            None
-        };
-        if let Err(error) = receipts.attach_with_pid(identity.clone(), owned_pid) {
+        if let Err(error) = receipts.attach_with_pid(identity.clone(), self.process.id()) {
             self.admission.record(AdmissionState::ReceiptAccessFailed);
             return Err(error.into());
         }
@@ -1114,7 +1063,7 @@ impl DeliveryChild {
             }
         }
         self.opened = true;
-        self.adapter = adapter.filter(|_| self.protocol_version >= ADAPTER_STATUS_CHILD_VERSION);
+        self.adapter = adapter;
         let mut status = context
             .status
             .lock()
@@ -1183,12 +1132,7 @@ async fn forward_one(
     let Some(identity) = child.identity.as_ref() else {
         return Ok(false);
     };
-    let Some(claim) = receipts.claim_supported(
-        identity,
-        child.protocol_version >= LATE_RECEIPT_CHILD_VERSION,
-        child.protocol_version >= OWNED_RECEIPT_CHILD_VERSION,
-    )?
-    else {
+    let Some(claim) = receipts.claim(identity)? else {
         return Ok(false);
     };
     let generation = identity.generation.clone();
@@ -1983,13 +1927,11 @@ async fn serve_host(
                         && current.identity.as_ref().is_some_and(|identity| &identity.generation == generation)
                 });
                 match (request, current) {
-                    (LocalSeatRequest::Continuation(evidence), Some(current))
-                        if current.protocol_version >= CONTINUATION_CHILD_VERSION =>
+                    (LocalSeatRequest::Continuation(evidence), Some(current)) =>
                     {
                         current.link.send(&ToChild::Continuation(Box::new(evidence))).await?;
                     }
-                    (LocalSeatRequest::Reconnect(evidence, reply), Some(current))
-                        if current.protocol_version >= CHILD_VERSION =>
+                    (LocalSeatRequest::Reconnect(evidence, reply), Some(current)) =>
                     {
                         reconnect_attempt = reconnect_attempt.checked_add(1).ok_or(Error::Protocol)?;
                         let attempt = reconnect_attempt;
@@ -2003,13 +1945,8 @@ async fn serve_host(
                             current.reconnects.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
                         }
                     }
-                    (LocalSeatRequest::Reconnect(_, reply), current) => {
-                        let result = if current.is_some() {
-                            ReconnectReply::Unsupported
-                        } else {
-                            ReconnectReply::WorkerUnavailable
-                        };
-                        let _ = reply.send(result);
+                    (LocalSeatRequest::Reconnect(_, reply), None) => {
+                        let _ = reply.send(ReconnectReply::WorkerUnavailable);
                     }
                     _ => {}
                 }
@@ -2027,8 +1964,7 @@ async fn serve_host(
             }
             Some(SessionStartHint { generation, frame }) = session_starts.recv() => {
                 if let Some(current) = child.as_mut().filter(|current| {
-                    current.protocol_version >= SESSION_START_CHILD_VERSION
-                        && current.opened && current.committing.is_none()
+                    current.opened && current.committing.is_none()
                         && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
                 }) && current.link.try_send_hint(&frame).is_err() {
                     current.disconnect(activation.receipts);
@@ -2099,9 +2035,7 @@ pub(crate) async fn run_child(
                 .then_some(installed)
         })
         .and_then(|installed| start_owned(&path, &installed, client.clone(), generation));
-    let connection_client = client
-        .clone()
-        .with_owned_task_delivery(_owned.is_some() && version >= OWNED_RECEIPT_CHILD_VERSION);
+    let connection_client = client.clone().with_owned_task_delivery(_owned.is_some());
     let mut closed = link.closed.clone();
     let (ready, ready_receiver) = mpsc::channel(1);
     let (retire, retirements) = mpsc::channel(1);
@@ -2157,7 +2091,6 @@ pub(crate) async fn run_child(
             client.origin().to_string(),
             progress,
             (
-                version,
                 std::env::var_os(CHILD_REPLACEMENT).as_deref() == Some("1".as_ref()),
                 adapter,
             ),
@@ -2177,7 +2110,7 @@ async fn child_bridge(
     retirements: mpsc::Sender<Retirement>,
     origin: String,
     mut progress: Option<watch::Receiver<AdmissionProgress>>,
-    (version, replacing, source): (u32, bool, AdapterSource),
+    (replacing, source): (bool, AdapterSource),
     (provider, active): (
         Arc<azami_worker::claude::ClaudeHost>,
         &watch::Sender<Option<azami_client::ConnectedWorker>>,
@@ -2245,7 +2178,7 @@ async fn child_bridge(
                 };
                 let origin = azami_config::canonical_worker_origin(&origin).ok_or(Error::Protocol)?;
                 link.send(&FromChild::Ready { origin, node: connection.node_id().into(), generation: generation.clone(), retirement_ready,
-                    adapter: (version >= ADAPTER_STATUS_CHILD_VERSION).then(|| adapter.clone()),
+                    adapter: Some(adapter.clone()),
                 }).await?;
                 worker = None;
                 pending_open = Some((connection, open, opened));
@@ -2259,11 +2192,7 @@ async fn child_bridge(
                 Some(ToChild::Receipt { attempt, generation, receipt }) => {
                     let request = receipt.into_request();
                     let command = request.command_id.clone();
-                    let settlement = if (request.require_input_admission && version < LATE_RECEIPT_CHILD_VERSION)
-                        || (request.owned_evidence.as_option().is_some() && version < OWNED_RECEIPT_CHILD_VERSION)
-                    {
-                        ReceiptSettlement::Retained
-                    } else if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
+                    let settlement = if let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation) {
                         let owned = request.owned_evidence.as_option().is_some();
                         let result = connection.record_delivery_receipt(request).await.map(|_| ());
                         if owned && result == Err(ClientError::ProtocolIncompatible) {
@@ -2277,8 +2206,7 @@ async fn child_bridge(
                     link.send(&FromChild::Receipt { attempt, generation, command, settlement }).await?;
                 }
                 Some(ToChild::Continuation(evidence)) => {
-                    if version >= CONTINUATION_CHILD_VERSION
-                        && uses.len() < 8
+                    if uses.len() < 8
                         && let Some(connection) = worker.as_ref().filter(|c| c.generation() == evidence.generation)
                     {
                         let connection = connection.clone();
@@ -2290,7 +2218,7 @@ async fn child_bridge(
                     }
                 }
                 Some(ToChild::SessionStart { target, session }) => {
-                    if version >= SESSION_START_CHILD_VERSION && let Some(worker) = &worker {
+                    if let Some(worker) = &worker {
                         let provider = Arc::clone(&provider);
                         hints.schedule(worker.generation().into(), target, session, move |target, session| async move {
                             provider.refresh_session_start(&target, &session).await;
@@ -2304,8 +2232,7 @@ async fn child_bridge(
                 }
                 Some(ToChild::Reconnect { attempt, evidence }) => {
                     let generation = evidence.generation.clone();
-                    if version >= CHILD_VERSION
-                        && uses.len() < 8
+                    if uses.len() < 8
                         && let Some(connection) = worker.as_ref().filter(|c| c.generation() == generation)
                     {
                         let connection = connection.clone();

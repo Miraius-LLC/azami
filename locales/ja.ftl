@@ -1413,6 +1413,7 @@ herdr-picker-shortcut-set = 設定済み
 herdr-picker-explain-settings = 設定の確認
 
 cli-service-adapter-no-endpoint = なし
+cli-service-adapter-last-observed = アダプターの最終観測時刻
 cli-service-adapter-absent = 端末アダプターを使わずに Worker を起動します。
 cli-setup-plugin = プラグイン
 cli-setup-integration-skill = 連携とエージェント用スキル

@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "diagnosis"
 title = "Attribute live Worker status latency"
 status = "Adopted"
-reason = "Reuse live Worker observations and build identity with one launchd query. On an isolated managed Mac Worker with an enabled adapter, warm status p95 fell from 130–131 ms to 22 ms."
+reason = "Reuse live Worker observations and build identity. Keep detailed launchd inspection because its domain summary cannot verify the loaded service definition."
 +++
 
 # Attribute live Worker status latency
@@ -636,3 +636,20 @@ The [paired reproduction and raw samples](../fixtures/worker-status-latency/work
 include the digest of each release binary. The local child greeting
 includes build identity, so deploy the managed host and child from
 the same build.
+
+### Ownership follow-up
+
+The candidate measured at 20.402 ms p50 and 21.790 ms p95 used one
+launchd domain query. That summary gives the running PID and enablement
+but omits the loaded plist path and the original environment arguments.
+The implementation restores detailed inspection of the loaded job and a
+separate enablement query. The 22 ms p95 describes the measured candidate
+with the shortcut.
+
+Worker-backed adapter state and build identity are still used. The
+running path needs no direct adapter request, version subprocess, Server
+RPC, or database query. Text output shows when the adapter was last
+observed. The managed host checks the child protocol before asking the
+current child to retire. A changed greeting requires a new protocol
+version, while builds implementing the same version can replace each
+other.

@@ -237,6 +237,14 @@ async fn running_status_reuses_observation_and_build_for_the_verified_image() {
         let status = status.unwrap();
         assert_eq!(status.provider_availability, Some(expected));
         assert_eq!(status.provider_observed_at_unix_ms, timestamp);
+        let mut output = Vec::new();
+        render_status(&mut output, &status, false, Language::English).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        if timestamp.is_some() {
+            assert!(output.contains("Last adapter observation: 1970-01-01T00:00:00.017Z"));
+        } else {
+            assert!(!output.contains("Last adapter observation"));
+        }
         assert_eq!(status.delivery_build.as_deref(), Some("azami fixture"));
         assert_eq!(status.selected_build, status.delivery_build);
         assert_eq!(

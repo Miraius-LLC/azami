@@ -1,7 +1,7 @@
 # Reproduce Worker-backed status on an isolated LaunchAgent
 
 Build the control from `2c234ee6f` and the candidate from the change
-containing this record. In separate disposable checkouts, use this one
+that added this record (`6f9f6c3f`). In separate disposable checkouts, use this one
 build-time substitution in both revisions. It changes only the service
 label used by the two release binaries for this trial.
 

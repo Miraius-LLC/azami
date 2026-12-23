@@ -20,12 +20,6 @@ impl NativeManager {
 }
 
 impl Manager for NativeManager {
-    async fn running_status(&self, paths: &Paths, plan: &Plan) -> Option<(Job, bool)> {
-        match self {
-            Self::Native(Platform::Mac) => Launchctl.running_status(paths, plan).await,
-            Self::Native(Platform::Linux) | Self::Fixture(_) => None,
-        }
-    }
     fn inspect(&self, paths: &Paths) -> Result<Option<Job>, Error> {
         match self {
             Self::Native(Platform::Mac) => Launchctl.inspect(paths),

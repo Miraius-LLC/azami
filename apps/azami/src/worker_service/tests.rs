@@ -1,31 +1,5 @@
 use super::*;
 
-#[test]
-fn launchd_status_uses_the_exact_running_label_and_enablement() {
-    let text = concat!(
-        "gui/501 = {\n",
-        "\tservices = {\n\t\t111\t0\torg.azami.worker.extra\n",
-        "\t\t321\t-\torg.azami.worker\n\t\t0\t0\torg.azami.stopped\n\t}\n",
-        "\tdisabled services = {\n\t\t\"org.azami.worker\" => disabled\n\t}\n}"
-    );
-    assert_eq!(
-        running_launchd_job(text, "org.azami.worker"),
-        Some((321, false))
-    );
-    assert_eq!(
-        running_launchd_job(text, "org.azami.worker.extra"),
-        Some((111, true))
-    );
-    assert_eq!(running_launchd_job(text, "org.azami.stopped"), None);
-    assert_eq!(running_launchd_job(text, "org.azami.unknown"), None);
-    assert_eq!(
-        running_launchd_job(
-            text.split("disabled services").next().unwrap(),
-            "org.azami.worker"
-        ),
-        None
-    );
-}
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
@@ -357,6 +331,37 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
     assert!(manager.actions.borrow().is_empty());
     drop(receipt);
     assert!(!receipt_running(&socket).unwrap());
+}
+
+#[tokio::test]
+async fn status_rejects_a_different_loaded_definition_or_worker_environment() {
+    let (_temp, mut paths, plan) = fixture();
+    paths.platform = Platform::Mac;
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    let loaded = manager.job.borrow().clone().unwrap();
+    let mut wrong_environment = loaded.clone();
+    let home = wrong_environment
+        .arguments
+        .iter_mut()
+        .find(|arg| arg.starts_with("HOME="))
+        .unwrap();
+    *home = "HOME=/different-home".into();
+    for wrong in [
+        Job {
+            path: paths.home.join("another.plist"),
+            ..loaded
+        },
+        wrong_environment,
+    ] {
+        *manager.job.borrow_mut() = Some(wrong);
+        assert!(matches!(
+            describe_registration(&paths, &manager, RegistrationView::Status).await,
+            Err(Error::DefinitionConflict)
+        ));
+    }
 }
 
 #[test]
