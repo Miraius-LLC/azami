@@ -3446,7 +3446,10 @@ async fn run_worker(
             let adapter_endpoint = if let Some(plan) = &managed_plan {
                 plan.environment
                     .get(WORKER_PROVIDER_SOCKET_ENV)
-                    .map(PathBuf::from)
+                    .map(|path| azami_plugin::worker::WorkerEndpoint {
+                        path: PathBuf::from(path),
+                        source: WORKER_PROVIDER_SOCKET_ENV,
+                    })
             } else {
                 worker_service::resolve_adapter(
                     &local,
@@ -3461,7 +3464,6 @@ async fn run_worker(
                     xdg.as_deref(),
                     std::env::var_os(managed_worker::CHILD_TOKEN).is_some(),
                 )?
-                .map(|endpoint| endpoint.path)
             };
             #[cfg(all(
                 feature = "bundled-herdr",
@@ -3469,8 +3471,13 @@ async fn run_worker(
             ))]
             let native_host = adapter_endpoint
                 .as_ref()
-                .map(|path| {
-                    azami_plugin_herdr::HerdrWorkerProvider::new(path.clone())
+                .map(|endpoint| {
+                    let provider = if endpoint.source == "default" {
+                        azami_plugin_herdr::HerdrWorkerProvider::default()
+                    } else {
+                        azami_plugin_herdr::HerdrWorkerProvider::new(endpoint.path.clone())
+                    };
+                    provider
                         .host(None)
                         .map(configure_herdr_host)
                         .map(std::sync::Arc::new)
@@ -3622,7 +3629,9 @@ async fn run_worker(
                             timing,
                             (
                                 local_host.clone(),
-                                adapter_endpoint.clone(),
+                                adapter_endpoint
+                                    .as_ref()
+                                    .map(|endpoint| endpoint.path.clone()),
                                 |receipt, executable, worker, generation| {
                                     start_unix_owned_dispatch(
                                         receipt,
@@ -3810,9 +3819,9 @@ async fn run_worker(
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         LocalHookReport::Use(report) => {
                             let worker = generation.borrow().clone();
-                            if let Some(worker) =
-                                worker.filter(|worker| worker.supports_continuations())
-                            {
+                            if let Some(worker) = worker.filter(|worker| {
+                                report.observation_only() || worker.supports_continuations()
+                            }) {
                                 let provider = local_host.clone();
                                 let active = generation.clone();
                                 let epoch = worker.generation().to_owned();
@@ -3821,6 +3830,12 @@ async fn run_worker(
                                     peer,
                                     provider.clone(),
                                     epoch,
+                                    {
+                                        let provider = provider.clone();
+                                        move |observation| async move {
+                                            provider.refresh_local_terminal(observation).await;
+                                        }
+                                    },
                                     move |evidence, _deadline| async move {
                                         if active.borrow().as_ref().is_some_and(|current| {
                                             current.generation() == evidence.generation

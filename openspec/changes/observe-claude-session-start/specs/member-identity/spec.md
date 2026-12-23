@@ -22,6 +22,12 @@ the verified foreground identity over conflicting provider metadata.
 - **AND** observation hints use separate capacity from continuation and reconnect
 - **AND** the hook does not replace foreground or seating verification and quiet reconciliation still works without the hook
 
+#### Scenario: An ordinary terminal starts with a different configuration after subscription
+
+- **WHEN** a newly opened foreground Claude reports SessionStart through the local hook and the caller's process generation and registration corroborate its session
+- **THEN** the Worker learns that process's configuration and wakes the existing observation
+- **AND** the picker exposes it after the existing native socket verification
+
 #### Scenario: The native socket is temporarily unavailable for a matching seat
 
 - **WHEN** the current foreground and registration still identify A at its existing seat and the native socket temporarily becomes unavailable
