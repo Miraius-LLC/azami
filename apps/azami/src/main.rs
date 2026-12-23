@@ -3439,6 +3439,15 @@ async fn run_worker(
                             |event| {
                                 if let Some(managed) = managed {
                                     managed.observe(&event);
+                                    if matches!(event, azami_worker::WorkerLifecycle::Connected) {
+                                        azami_worker::diagnostics::emit(
+                                            azami_worker::diagnostics::Priority::Important,
+                                            format_args!(
+                                                r#"{{"event":"worker_connected","pid":{}}}"#,
+                                                std::process::id(),
+                                            ),
+                                        );
+                                    }
                                 }
                                 if matches!(
                                     event,
