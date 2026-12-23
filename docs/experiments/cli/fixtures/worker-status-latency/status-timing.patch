@@ -1,0 +1,142 @@
+diff --git a/apps/azami/src/main.rs b/apps/azami/src/main.rs
+index ece2ab304..62a607c6a 100644
+--- a/apps/azami/src/main.rs
++++ b/apps/azami/src/main.rs
+@@ -95,0 +96,21 @@ fn worker_service_adapter() -> Option<&'static dyn azami_plugin::worker::WorkerS
++pub(crate) struct StatusTiming(&'static str, Option<std::time::Instant>);
++
++pub(crate) fn status_timing(name: &'static str) -> StatusTiming {
++    StatusTiming(
++        name,
++        std::env::var_os("AZAMI_STATUS_TIMINGS").map(|_| std::time::Instant::now()),
++    )
++}
++
++impl Drop for StatusTiming {
++    fn drop(&mut self) {
++        if let Some(start) = self.1 {
++            eprintln!(
++                "azami-status-phase {} {}",
++                self.0,
++                start.elapsed().as_nanos()
++            );
++        }
++    }
++}
++
+@@ -96,0 +118 @@ fn main() -> ExitCode {
++    let _probe = status_timing("rust_main");
+@@ -127 +149,5 @@ fn main() -> ExitCode {
+-    ExitCode::from(run_parsed(azami_cli::parse()))
++    let invocation = {
++        let _probe = status_timing("parse");
++        azami_cli::parse()
++    };
++    ExitCode::from(run_parsed(invocation))
+@@ -180,5 +206,8 @@ fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
+-    let code = runtime
+-        .enable_all()
+-        .build()
+-        .expect("Failed building the runtime")
+-        .block_on(Box::pin(run_invocation(invocation, &mut worker_output)));
++    let runtime = {
++        let _probe = status_timing("runtime_build");
++        runtime
++            .enable_all()
++            .build()
++            .expect("Failed building the runtime")
++    };
++    let code = runtime.block_on(Box::pin(run_invocation(invocation, &mut worker_output)));
+diff --git a/apps/azami/src/worker_service.rs b/apps/azami/src/worker_service.rs
+index 86d2faf64..a87d7a082 100644
+--- a/apps/azami/src/worker_service.rs
++++ b/apps/azami/src/worker_service.rs
+@@ -164,0 +165 @@ impl Launchctl {
++        let spawn = crate::status_timing("launchctl_spawn");
+@@ -171,0 +173,2 @@ impl Launchctl {
++        drop(spawn);
++        let wait = crate::status_timing("launchctl_wait");
+@@ -193,0 +197,2 @@ impl Launchctl {
++        drop(wait);
++        let _probe = crate::status_timing("launchctl_read");
+@@ -209,0 +215 @@ impl Manager for Launchctl {
++        let _probe = crate::status_timing("launchctl_print");
+@@ -220,0 +227 @@ impl Manager for Launchctl {
++        let _probe = crate::status_timing("launchctl_print_disabled");
+@@ -515,0 +523 @@ fn owned(paths: &Paths, manager: &impl Manager) -> Result<(Option<Manifest>, Opt
++    let _probe = crate::status_timing("owned_registration");
+@@ -1397,0 +1406 @@ async fn provider_available(path: &Path) -> bool {
++    let _probe = crate::status_timing("provider_probe");
+@@ -1501,0 +1511 @@ async fn service_codex(paths: &Paths, plan: &Plan) -> Option<PathBuf> {
++    let _probe = crate::status_timing("codex_queue_help");
+@@ -1709,0 +1720 @@ async fn managed_child_status(
++    let _probe = crate::status_timing("managed_worker_query");
+@@ -1729,0 +1741 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error>
++    let _probe = crate::status_timing("status");
+@@ -1928,0 +1941 @@ fn selected_build(plan: &Plan) -> Option<String> {
++    let _probe = crate::status_timing("selected_version");
+@@ -1939,0 +1953 @@ fn delivery_build(
++    let _probe = crate::status_timing("delivery_identity");
+@@ -1973,0 +1988 @@ fn executable_build(executable: &Path, path: &str) -> Option<String> {
++    let _probe = crate::status_timing("version_child");
+@@ -2025,0 +2041,2 @@ fn running_build(paths: &Paths, pid: u32) -> Option<Build> {
++    let _probe = crate::status_timing("running_identity");
++    let process_timer = crate::status_timing("running_process");
+@@ -2035,0 +2053,2 @@ fn running_build(paths: &Paths, pid: u32) -> Option<Build> {
++    drop(process_timer);
++    let identity_timer = crate::status_timing("identity_file");
+@@ -2044,0 +2064,2 @@ fn running_build(paths: &Paths, pid: u32) -> Option<Build> {
++    drop(identity_timer);
++    let _probe = crate::status_timing("stderr_tail");
+@@ -2252,0 +2274 @@ pub(super) async fn run_with_output(
++        let _probe = crate::status_timing("render");
+diff --git a/plugins/herdr/src/observation.rs b/plugins/herdr/src/observation.rs
+index aefcaddbf..fb2e6a50e 100644
+--- a/plugins/herdr/src/observation.rs
++++ b/plugins/herdr/src/observation.rs
+@@ -146,0 +147,10 @@ async fn subscribe(
++    let time = std::env::var_os("AZAMI_STATUS_TIMINGS").is_some();
++    let phase = |name: &str, started: std::time::Instant| {
++        if time {
++            eprintln!(
++                "azami-status-phase {} {}",
++                name,
++                started.elapsed().as_nanos()
++            );
++        }
++    };
+@@ -148,0 +159 @@ async fn subscribe(
++        let started = std::time::Instant::now();
+@@ -149,0 +161,2 @@ async fn subscribe(
++        phase("herdr_subscribe", started);
++        let started = std::time::Instant::now();
+@@ -150,0 +164 @@ async fn subscribe(
++        phase("herdr_stable_snapshot", started);
+@@ -160,0 +175 @@ async fn subscribe(
++        let started = std::time::Instant::now();
+@@ -171,0 +187 @@ async fn subscribe(
++        phase("herdr_claude_reconcile", started);
+@@ -176,8 +192,15 @@ async fn subscribe(
+-    verify_window_rebinds(
+-        &socket,
+-        &mut current,
+-        &claude.evidence,
+-        deadline,
+-        codex_thread,
+-    )
+-    .await;
++    {
++        let started = std::time::Instant::now();
++        verify_window_rebinds(
++            &socket,
++            &mut current,
++            &claude.evidence,
++            deadline,
++            codex_thread,
++        )
++        .await;
++        phase("herdr_window_rebind", started);
++        if time {
++            eprintln!("azami-status-count herdr_panes {}", current.len());
++        }
++    }

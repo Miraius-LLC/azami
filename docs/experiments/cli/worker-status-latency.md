@@ -1,0 +1,307 @@
++++
+date = "2026-12-24"
+topic = "cli"
+trial_kind = "diagnosis"
+title = "Attribute live Worker status latency"
+status = "On hold"
+reason = "The Herdr availability check dominates the measured status time. The result identifies what to prototype, and no product change was evaluated."
+revisit_when = "Measure a read-only provider availability query with paired live Worker status samples. Require equivalent displayed state in the installed, absent, and disconnected cases and a warm p95 below 500 ms on the same loaded Mac fixture."
++++
+
+# Attribute live Worker status latency
+
+## Preregistration
+
+The installed baseline measured roughly 0.5 s at the median. Determine
+which existing step dominates `azami --lang en worker status --json` on
+a loaded Mac before proposing a change. Suspects include service-manager
+child processes, provider qualification, and the managed Worker request.
+Measure from process launch through exit, then attribute the same
+invocation using nested monotonic spans. Keep the same installed
+registration, running host and delivery child, service configuration and
+output mode. Stop if an adapter adjustment is pending or the probe
+would require changing the deployment. No candidate behavior change or
+adoption decision belongs to this measurement.
+
+Use one first observation and 20 warm observations with a new process
+each time. Take two installed observations and one timed release
+observation in each paired round. Alternate the position of the timed
+call. Compare JSON bytes and exits in memory and publish only timing,
+generic states and equivalence flags. The first observation uses the
+existing OS cache. Use the arithmetic midpoint median, nearest-rank p95,
+and min–max. At n=20 the nearest-rank p99 is the maximum and serves as
+a descriptive endpoint. Exclude failed invocations from latency
+statistics and report them separately.
+
+## Conditions
+
+- Live Apple Silicon Mac, macOS 27.3 (26C62), model Mac17,16,
+  18 logical CPUs (6 performance, 12 efficiency), no affinity or
+  explicit resource limit. Physical host, ordinary cache, serial
+  observations in the shared check slot. Other workloads remained
+  active. One-minute load ranged from 23.63 to 24.62 for the first
+  paired run. Per-round load is in the raw files.
+- Original comparison uses the installed clean `8fbcc3d63926dc0096db73a913e226ecbea0883f`
+  build used for the live CLI baseline at
+  `4b9803b6:docs/experiments/cli/command-latency-baseline.md`. The traced release uses
+  `ac17edf416578d4ca6be3b562c836cb0fdd96e22`, whose difference from
+  the installed revision is a Server Windows test file, plus the
+  linked instrumentation. Rust 1.100.1, Bun 1.5.0.
+- Input: an installed, loaded and managed local Worker with an
+  available Herdr endpoint and Codex executable. Use the existing
+  login environment for both builds. Check that the pending adapter
+  marker is absent before each call. No files from the service,
+  output body, process IDs, pane IDs or credentials are retained.
+  The reproduction harness preserves only a Boolean comparison of
+  the observed Worker PID within each run.
+- The first attempt to run the paired harness passed the wrong Bun
+  argument indices. The first installed process ran, then the
+  harness failed before launching the traced binary. No paired
+  sample was accepted from that attempt. The runs below use the
+  corrected argument handling.
+
+## Results
+
+### Whole-command controls
+
+Values are milliseconds. The historical row uses the original report.
+The current single-arm run preceded the traced build. Each paired arm
+has 21 successful invocations and zero refusals or timeouts.
+
+| Series | First | Warm n | Warm p50 | Warm p95 | Warm min–max | First / second half warm p50 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Earlier installed baseline | 302.067 | 20 | 490.585 | 765.514 | 185.005–812.090 | See baseline evidence |
+| Current installed, single arm | 552.059 | 20 | 760.453 | 1,290.053 | 453.135–1,387.652 | 808.153 / 722.426 |
+| Paired installed A1 | 271.824 | 20 | 587.533 | 1,176.995 | 209.885–1,308.625 | 458.003 / 814.157 |
+| Paired installed A2 | 173.326 | 20 | 361.930 | 1,002.140 | 187.591–1,387.561 | 293.416 / 531.466 |
+| Timed release, first paired run | 416.735 | 20 | 412.359 | 1,059.686 | 171.280–1,557.637 | 409.019 / 707.266 |
+
+All 21 paired sets had byte-identical JSON and the same observed Worker
+PID. The p95 absolute installed A/A difference was 540.176 ms. The paired
+median of the timed release minus the mean of its two installed
+observations was +0.568 ms, within that spread. The observed p50 and p95
+differences between binaries or time windows cannot establish a speedup
+or instrumentation overhead. The attribution below compares spans in
+each timed invocation itself.
+
+### First-level attribution
+
+Warm timing in ms. Counts are calls within **20 invocations**; where
+there are two calls per invocation, the row reports the sum per
+invocation. Some rows are inclusive and the medians are calculated
+independently. Use individual rows of the raw TSV to reproduce sums.
+
+| Interval | Calls | p50 | p95 |
+| --- | ---: | ---: | ---: |
+| Whole process | 20 | 412.359 | 1,059.686 |
+| Outside Rust main, including spawn and exit | 20 | 4.415 | 6.104 |
+| CLI parse and language/config presentation setup | 20 | 0.811 | 1.012 |
+| Tokio runtime creation | 20 | 0.227 | 0.292 |
+| Worker status, inclusive of the following leaf intervals | 20 | 406.086 | 1,052.679 |
+| launchctl service and enablement, total | 40 | 58.757 | 64.931 |
+| ↳ launchctl print | 20 | 30.527 | 33.884 |
+| ↳ launchctl print-disabled | 20 | 28.410 | 32.181 |
+| ↳ spawn / wait loop / output read, each summed over both | 40 each | 0.663 / 55.953 / 0.208 | 1.955 / 60.036 / 5.189 |
+| Herdr availability probe, including local socket and terminal verification | 20 | 284.018 | 929.739 |
+| Codex capability check, `codex queue --help` | 20 | 11.303 | 16.439 |
+| Managed Worker status over local socket | 20 | 0.124 | 0.363 |
+| Selected and running delivery child identity, inclusive | 20 each | 26.111 / 26.189 | 27.804 / 27.956 |
+| ↳ Two Azami `--version` children, total | 40 | 51.455 | 53.581 |
+| Running host identity, including process metadata | 20 | 0.251 | 0.303 |
+| ↳ Saved build identity file | 20 | 0.071 | 0.101 |
+| ↳ Fallback stderr tail | 0 | — | — |
+| Other work inside status, paired arithmetic residual | 20 | 0.338 | 0.516 |
+| Render and write JSON | 20 | 0.024 | 0.043 |
+| Azami Server calls | 0, code path | — | — |
+
+On this cohort, roughly 70% of status time at the typical per-call
+ratio was in the Herdr probe. The process that took 1,557.637 ms
+contained a 1,436.757 ms probe. The regular running build identity
+used a small saved file and matched the live process in every
+invocation. Rendering constructs log inspection commands. It does
+not execute them.
+
+The service branch returns before the Server-client path.
+`server_connection` stays `unknown` in status. The managed Worker
+query is a read over its local Unix socket with a 500 ms deadline,
+and actual replies were well below it in this run. Herdr's socket is
+a different local endpoint. No Formation seat or Ledger query is
+needed. The provider probe still performs terminal and conversation
+checks across a fresh view of the windows.
+
+The two `launchctl` subprocesses and two Azami version subprocesses
+use a 20 ms polling sleep in their wait loops. The time inside the
+measured wait interval includes actual child execution and
+scheduling. This experiment cannot divide it into those components.
+On Linux the corresponding service manager uses systemd inspection,
+`loginctl` for linger and a definition symlink for enablement. Linux
+timings and Windows timings were not measured.
+
+### Inside the Herdr probe
+
+The independent follow-up paired series had one-minute load 19.67–22.36.
+All 63 invocations exited successfully. All 21 paired sets had identical
+JSON and the same observed Worker PID. The installed A1/A2 medians
+were 318.860/295.116 ms and the p95 absolute A/A difference was
+282.286 ms. The timed whole-command first observation was 285.585 ms.
+Its warm p50/p95 were 280.897/650.879 ms, with range 156.705–854.241 ms.
+The paired median difference against the mean of the two controls was
+−32.918 ms, within A/A variation.
+
+| Herdr phase | Calls in 20 warm statuses | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Provider probe, inclusive | 20 | 159.100 | 526.253 |
+| Lifecycle subscription | 20 | 0.267 | 110.317 |
+| Stable snapshot | 20 | 1.110 | 1.972 |
+| Initial Claude conversation reconciliation | 20 | 2.910 | 112.237 |
+| Window rebind / session verification pass | 20 passes, 17 panes per pass | 79.094 | 412.443 |
+
+The slowest detailed observation spent 726.497 ms in the provider,
+including 510.832 ms in window verification, 110.283 ms on subscription
+and 104.037 ms on Claude reconciliation. The window pass visits each
+pane serially. The read to establish the stable snapshot was 1.280 ms
+in this same call. These spans measure complete phases and do not split
+socket scheduling from remote execution. The pane count is an inventory
+size, not a count of successful conversation matches.
+
+### Code and prior measurements
+
+- `apps/azami/src/worker_service.rs:1729–1888` is the status path.
+  `Launchctl::output` at lines 161–205 and `executable_build` at
+  lines 1973–2006 contain the child waits. `running_build` at line
+  2025 looks up the host identity and falls back to the bounded stderr
+  tail if needed. `apps/azami/src/managed_worker.rs:729–748`
+  supplies the local Worker request.
+- `plugins/herdr/src/service.rs:61–77` returns a Boolean from
+  `observe().await?.initial`. The status call passes no expected
+  window. `plugins/herdr/src/observation.rs:142–183` establishes
+  the subscription and performs both reconciliation phases anyway.
+  The serial pass is at lines 220–234. This is the work obscured
+  by the single availability flag.
+- The prior [startup trial](cli-runtime-startup.md#trial-help-and-version)
+  reduced Linux English help p50/p95 from 6.284/10.664 to
+  5.129/10.218 ms and version from 6.603/12.627 to 3.842/6.357 ms.
+  Its [one-worker test](cli-runtime-startup.md#trial-single-worker)
+  moved the local status fixture from 38.660/66.210 to
+  33.536/49.221 ms. That fixture was an unavailable endpoint and
+  measured first output. The current loaded service measures complete
+  process elapsed time. Current parse and runtime are about 1 ms in
+  sum, so the startup mechanism is a small contributor here.
+- The installed command baseline at `4b9803b6` used the same command and the same installed CLI revision. The large
+  change in absolute times within the two A/A series makes a
+  cross-window timing comparison insufficient to attribute causes.
+
+## Decision
+
+**On hold.** Prioritize the status-only availability question. Its
+read path asks whether the provider responds and displays a Boolean,
+while the existing probe establishes an observation used for much
+stronger window guarantees. Evaluate an existing small Herdr read for
+status, such as its one-shot `session.snapshot` RPC, or reuse the Worker’s
+existing observation when it can report whether the adapter is live.
+Compare how either option reports a missing socket, a disconnected
+adapter, a responsive adapter, and a responsive adapter with no
+windows. Installation and delivery continue to use their qualified
+observation contracts. Removing the two launch-service waits or
+combining the two version children are secondary directions of about
+59 ms and 51 ms respectively in the first run. Those figures bound
+the measured spans, not achievable savings.
+
+Subtracting the observed provider span leaves a p50 of about 123 ms
+and p95 of about 129 ms inside status in the first series. This is an
+arithmetic decomposition of measured calls. There was no candidate
+implementation or measurement of reduced status latency.
+
+## Revisit conditions
+
+Choose the availability semantics and candidate with the maintainer.
+Repeat at least 20 serial A/A and A/B pairs on the same loaded
+managed service and pinned builds. Require equivalent output and exits
+for applicable live, absent and disconnected cases, then check whether
+the warm p95 falls below 500 ms and the paired median improves beyond
+the comparable A/A variation. Recheck macOS first. Assess Linux under
+its own workload and service manager before making platform-wide
+claims.
+
+## Originals and reproduction
+
+The tracked [evidence directory](fixtures/worker-status-latency) has
+the aggregate-safe raw TSVs, SHA-256 [manifest](fixtures/worker-status-latency/SHA256SUMS),
+the detailed build digests in installed/traced order, and the exact
+[measurement patch](fixtures/worker-status-latency/status-timing.patch).
+The first traced binary was replaced by the detail build before its
+binary digest was captured. Its exact source can be reconstructed from
+the two Azami hunks of the same patch. Raw stdout, diagnostic payloads
+and paths from the live configuration were consumed only in memory.
+
+Run from a disposable worktree at the recorded revision. Save the
+patch path from the experiment checkout before switching to that
+revision. For the first-level run, add these `git apply` arguments:
+`--include=apps/azami/src/main.rs --include=apps/azami/src/worker_service.rs`.
+Use the full patch for the nested Herdr run. Run the initial installed-only
+series with the same outer timer and the installed arm alone.
+
+```sh
+git apply --unidiff-zero "$PATCH"
+run-heavy-check -- cargo build --locked --release -p azami
+out=$(mktemp -d /var/tmp/azami-worker-status.XXXXXX)
+run-heavy-check -- bun -e '
+const [dir,candidate]=process.argv.slice(-2);
+const os=await import("node:os");
+const marker=Bun.file(process.env.HOME+"/Library/Application Support/azami/org.azami.worker/adapter-update.json");
+const cli=Bun.which("azami");
+const args=["--lang","en","worker","status","--json"];
+const wall=["index\torder\tarm\texit\tms"];
+const phase=["index\tphase\tns"];
+const count=["index\tcounter\tcount"];
+const match=["index\tcontrol_equal\ttrace_equal\tworker_unchanged\tinstalled\tloaded\tmanaged\tprovider\tcodex"];
+const load=["index\tload1"];
+let firstPid;
+for(let i=0;i<=20;i++) {
+  const values={};
+  let order=0;
+  load.push([i,os.loadavg()[0].toFixed(2)].join("\t"));
+  for(const arm of i%2?["trace","a1","a2"]:["a1","a2","trace"]) {
+    if(await marker.exists()) throw new Error("adapter transition in progress");
+    const env={...process.env};
+    delete env.AZAMI_STATUS_TIMINGS;
+    if(arm==="trace") env.AZAMI_STATUS_TIMINGS="1";
+    const t=performance.now();
+    const p=Bun.spawnSync([arm==="trace"?candidate:cli,...args],{env,stdin:"ignore",stdout:"pipe",stderr:"pipe"});
+    wall.push([i,order++,arm,p.exitCode,(performance.now()-t).toFixed(3)].join("\t"));
+    if(arm==="trace") {
+      for(const m of p.stderr.toString().matchAll(/^azami-status-phase ([a-z_]+) (\d+)$/gm)){
+        phase.push([i,m[1],m[2]].join("\t"));
+      }
+      for(const m of p.stderr.toString().matchAll(/^azami-status-count ([a-z_]+) (\d+)$/gm)) {
+        count.push([i,m[1],m[2]].join("\t"));
+      }
+    }
+    values[arm]=p;
+  }
+  if(Object.values(values).every(p=>p.exitCode===0)){
+    const parsed=JSON.parse(values.trace.stdout);
+    const r=parsed.result??parsed;
+    if(i===0)firstPid=r.pid;
+    match.push([i,values.a1.stdout.equals(values.a2.stdout),values.a1.stdout.equals(values.trace.stdout),
+      typeof r.pid==="number"&&r.pid===firstPid,r.installed,r.loaded,!!r.managed,r.provider_availability,r.codex_delivery].join("\t"));
+  }
+}
+await Promise.all([
+ Bun.write(dir+"/wall.tsv",wall.join("\n")+"\n"),
+ Bun.write(dir+"/phase.tsv",phase.join("\n")+"\n"),
+ Bun.write(dir+"/count.tsv",count.join("\n")+"\n"),
+ Bun.write(dir+"/output-check.tsv",match.join("\n")+"\n"),
+ Bun.write(dir+"/load.tsv",load.join("\n")+"\n"),
+]);
+' "$out" "$PWD/target/release/azami"
+```
+
+For each cohort, use index 0 for the first observation and indices
+1–20 for warm statistics. Sum repeated phase tags within each index
+before calculating percentiles. The per-arm absolute difference is
+the p95 of `abs(a1 - a2)` across warm pairs. The trace comparison
+subtracts `(a1 + a2) / 2` at the same index. Compute the status residual
+by subtracting the inclusive phase rows once per index. Count phase
+observations in the raw TSV and check each result pair against
+`output-check.tsv` before comparing.
