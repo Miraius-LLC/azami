@@ -401,11 +401,9 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
         approval.wait_output(&mut approve, "Approval code:");
         approval.wait_hidden(&mut approve);
         approval.send(format!("{}\r", field("Approval code ")).as_bytes());
-        approval.wait_output(&mut approve, "live screen and enter it here:");
+        approval.wait_output(&mut approve, "Leave it blank to exit:");
         approval.wait_hidden(&mut approve);
         approval.send(format!("{}\r", field("Verification phrase ")).as_bytes());
-        approval.wait_output(&mut approve, "Approve these changes? [y/N]");
-        approval.send(b"y\r");
         approval.wait_output(
             &mut approve,
             "Approved. The requester can finish registration.",

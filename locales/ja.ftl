@@ -875,7 +875,6 @@ cli-example-message-write =
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
-    自分以外の全コーディネーターへ: azami message write --all < notice.txt。
     同じ Team の役名に新しい Message を送る: azami message write member lead --team TEAM < message.txt
     azami message read に表示された送り主に返信する: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
     ほかの宛先の役名と Member ID は azami member list --team TEAM で確認できます。
@@ -1264,8 +1263,7 @@ cli-enrollment-request =
     照合句 { $phrase }
     サーバーの管理者に azami server admin approve を実行し、この画面と照合してもらってください。承認を待っています。
 cli-enrollment-enter-code = 承認コード:
-cli-enrollment-enter-phrase = 確認済みの要求端末の画面から照合句を読み、入力してください:
-cli-enrollment-confirm = この変更を承認しますか？ [y/N]
+cli-enrollment-enter-phrase = この申請を承認するには、申請元の画面に表示された照合句を入力してください。空のまま Enter を押すと終了します。
 cli-enrollment-preview =
     サーバー { $origin }
     端末のラベル（未確認） { $label }

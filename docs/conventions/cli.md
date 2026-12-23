@@ -676,10 +676,7 @@ including older ones, and shows how many matching recipients follow the first
 in Unix milliseconds, and reasons when available. Use `--team TEAM` to choose
 the acting seat when several Teams match.
 
-Use `azami message write --all` to notify the other active coordinators
-with the same recorded Team owner. The audience excludes all coordinator seats
-bound to your current session in the same pane. `--all` is short for
-`--all-coordinators`.
+Use an explicit Team name or ID to contact another Team's coordinator.
 The receipt reports the recorded count and each
 recipient's notice state. Include a reply address in the body if needed.
 

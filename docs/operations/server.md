@@ -406,8 +406,8 @@ that will request or approve enrollment or connect to the Server.
 
    Enter the code, review the origin and each requested effect, then read
    the verification phrase from the live screen of the verified requesting
-   terminal and enter it at the approval prompt. Confirm the approval and
-   let the requester finish registration.
+   terminal and enter it at the approval prompt. The matching phrase
+   approves the reviewed request and lets the requester finish registration.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    From a verified agent window on that Node, check the observed panes.

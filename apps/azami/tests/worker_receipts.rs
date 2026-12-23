@@ -1843,7 +1843,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             execute_formation_entry_request::Command as EntryCommand,
             execute_formation_entry_response::Result as EntryResult,
         },
-        team_messages::{PrepareTeamMessage, SubmitTeamMessage, prepare_team_message::Destination},
+        team_messages::{PrepareTeamMessage, SubmitTeamMessage},
     };
     use sha2::{Digest, Sha256};
 
@@ -2104,16 +2104,19 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             let digest: [u8; 32] = Sha256::digest(body).into();
             let intent = Intent::MessageWrite(digest);
             use buffa::Message as _;
+            let mut retired_destination = PrepareTeamMessage {
+                body_sha256: digest.to_vec(),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            retired_destination.extend([0x90, 0x01, 1]);
             let mut retired_request = PrepareFormationEntryRequest {
                 version: 1,
                 route: i32::from(intent.route() as u8).into(),
                 payload_digest: intent.payload_digest().to_vec(),
-                message_write: PrepareTeamMessage {
-                    destination: Some(Destination::AllCoordinators(true)),
-                    body_sha256: digest.to_vec(),
-                    ..Default::default()
-                }
-                .into(),
+                message_write: PrepareTeamMessage::decode_from_slice(&retired_destination)
+                    .unwrap()
+                    .into(),
                 ..Default::default()
             }
             .encode_to_vec();

@@ -1,7 +1,5 @@
 //! Localized terminal prompts. Only the requester renders both shared values.
 
-#[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
-use std::io::BufRead as _;
 use std::io::{self, Write as _};
 
 use azami_cli::Language;
@@ -123,22 +121,6 @@ impl EnrollmentTerminal for Terminal {
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn phrase(&self) -> Result<SecretString> {
         self.hidden("cli-enrollment-enter-phrase").await
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
-    async fn confirm(&self) -> Result<bool> {
-        let text = self.render("cli-enrollment-confirm", &[])?;
-        write!(io::stderr().lock(), "{text} ").map_err(|_| LocalError::Terminal)?;
-        io::stderr()
-            .lock()
-            .flush()
-            .map_err(|_| LocalError::Terminal)?;
-        let mut line = String::new();
-        io::stdin()
-            .lock()
-            .read_line(&mut line)
-            .map_err(|_| LocalError::Terminal)?;
-        Ok(line.trim().eq_ignore_ascii_case("y") || line.trim().eq_ignore_ascii_case("yes"))
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]

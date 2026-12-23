@@ -51,10 +51,8 @@ export function enrollmentTerminal(command: (args: string[], interactive: boolea
     const approver = terminal(approval);
     await approver.expect(/Approval code:/);
     approver.input(code + "\n");
-    await approver.expect(/requester's live screen and enter it here:/);
+    await approver.expect(/Leave it blank to exit:/);
     approver.input(phrase + "\n");
-    await approver.expect(/Approve these changes\? \[y\/N\]/);
-    approver.input("y\n");
     await approver.expect(/Approved\. The requester can finish registration\./);
     await approver.complete();
     await requester.expect(/Registration is ready on /);

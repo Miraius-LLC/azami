@@ -200,6 +200,8 @@ message TeamMessageRequest {
 }
 
 message PrepareTeamMessage {
+  reserved 18;
+  reserved "all_coordinators";
   oneof destination {
     bool own_coordinator = 1;
     string coordinator_team_id = 2;
@@ -207,7 +209,6 @@ message PrepareTeamMessage {
     string coordinator_team_name = 5;
     // A separate destination so older Servers reject it instead of matching a Role.
     string own_exact_member_id = 6;
-    bool all_coordinators = 18;
   }
   bytes body_sha256 = 4 [debug_redact = true];
 }

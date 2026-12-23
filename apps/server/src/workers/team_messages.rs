@@ -1,8 +1,9 @@
 //! Verified-seat access to private correspondence.
 
-use azami_formation::{
-    SeatBinding,
-    message::{MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute},
+#[cfg(test)]
+use azami_formation::SeatBinding;
+use azami_formation::message::{
+    MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute,
 };
 use azami_protocol::{
     azami::v1::{
@@ -17,9 +18,8 @@ use azami_protocol::{
 use azami_storage::{
     LedgerError,
     messages::{
-        AnnouncementAudience, AnnouncementReceipt, AnnouncementScope, MessageAuthor,
-        MessageDestination, MessageError, MessageNotice, MessageOutcome, MessageRead,
-        MessageReceipt, MessageScope, MessageWriteReceipt,
+        AnnouncementReceipt, MessageAuthor, MessageDestination, MessageError, MessageNotice,
+        MessageOutcome, MessageRead, MessageReceipt, MessageScope, MessageWriteReceipt,
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -28,13 +28,9 @@ use super::{formation_entry::PreparedEntry, *};
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
-    audience: AnnouncementAudience<'_>,
-) -> Result<MessageDestination<'_>, ConnectError> {
+) -> Result<MessageDestination<'static>, ConnectError> {
     match destination {
         Some(Destination::OwnCoordinator(true)) => Ok(MessageRoute::OwnCoordinator.into()),
-        Some(Destination::AllCoordinators(true)) => {
-            Ok(MessageDestination::AllCoordinators(audience))
-        }
         Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
             Ok(MessageRoute::TeamCoordinator(RunId(team)).into())
         }
@@ -68,6 +64,7 @@ fn validate_submit(
 }
 
 impl WorkerTransport {
+    #[cfg(test)]
     pub(super) fn announcement_seat_absent(&self, binding: &SeatBinding) -> bool {
         use crate::observations::PaneView;
 
@@ -127,29 +124,17 @@ impl WorkerTransport {
                     self.connections
                         .uses_legacy_message_notice(&binding.node_id)
                 };
-                let receipt = if proof.request.announcement {
-                    self.storage
-                        .submit_direct_announcement(
-                            AnnouncementScope::Member(scope),
-                            &request.command_id,
-                            &request.body,
-                            consume,
-                            &legacy,
-                        )
-                        .await
-                        .map(MessageOutcome::Announcement)
-                } else {
-                    self.storage
-                        .submit_direct_message(
-                            scope,
-                            &request.command_id,
-                            &request.body,
-                            consume,
-                            &legacy,
-                        )
-                        .await
-                        .map(MessageOutcome::Recorded)
-                };
+                let receipt = self
+                    .storage
+                    .submit_direct_message(
+                        scope,
+                        &request.command_id,
+                        &request.body,
+                        consume,
+                        &legacy,
+                    )
+                    .await
+                    .map(MessageOutcome::Recorded);
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
@@ -310,31 +295,8 @@ impl WorkerTransport {
                     .await;
                 WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
             }
-            MessageOutcome::Announcement(receipt) => {
-                self.push_announcement(receipt, admission).await
-            }
             other => return self.wire_outcome(other),
         })
-    }
-
-    async fn push_announcement(
-        &self,
-        receipt: AnnouncementReceipt,
-        admission: Option<&crate::AdmittedRequest>,
-    ) -> WireResult {
-        futures_util::future::join_all(
-            receipt
-                .recipients
-                .iter()
-                .filter(|recipient| {
-                    !matches!(recipient.notice, MessageNotice::State("not_registered"))
-                })
-                .map(|recipient| {
-                    self.push_admitted_direct_to(&recipient.endpoint, admission.cloned())
-                }),
-        )
-        .await;
-        self.wire_announcement(receipt)
     }
 
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {

@@ -173,8 +173,8 @@ azami server check-ready --config server.toml &&
 
 From a second terminal in the same directory, run
 `azami server admin approve --config server.toml`. Enter the request code,
-review the effects, enter the phrase displayed by the requester, and
-confirm. After registration, run `azami setup` in the requesting terminal.
+review the effects, and enter the phrase displayed by the requester to
+approve. After registration, run `azami setup` in the requesting terminal.
 
 Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
 Worker service unselected for this trial. At the Server URL prompt, type

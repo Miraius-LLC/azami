@@ -43,7 +43,6 @@ Inspect uncertain Message writes with original IDs: `azami message write --team 
   Record work in Task Results.
 - Same-Team reply: `azami message write member --member-id '[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Reply to another coordinator under your Operator: `azami message write '[SOURCE TEAM ID]' --team '[YOUR TEAM ID]'` (JSON `source_team_id`).
-- Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text. Add a reply destination if needed.
 
 ## Restore seats
 

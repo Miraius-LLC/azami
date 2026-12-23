@@ -875,7 +875,6 @@ cli-example-message-write =
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
     Send: azami message write target < message.txt
     Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
-    All coordinators except yourself: azami message write --all < notice.txt.
     Send a new Message to a Role on the same Team: azami message write member lead --team TEAM < message.txt
     Reply to the sender shown by azami message read: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
     Use azami member list --team TEAM to find other recipient Roles and Member IDs.
@@ -1264,8 +1263,7 @@ cli-enrollment-request =
     Verification phrase { $phrase }
     Ask the Server administrator to run azami server admin approve and compare this screen. Waiting for approval.
 cli-enrollment-enter-code = Approval code:
-cli-enrollment-enter-phrase = Read the phrase from the verified requester's live screen and enter it here:
-cli-enrollment-confirm = Approve these changes? [y/N]
+cli-enrollment-enter-phrase = To approve this request, enter the verification phrase from the requester's live screen. Leave it blank to exit:
 cli-enrollment-preview =
     Server { $origin }
     Device label (unverified) { $label }

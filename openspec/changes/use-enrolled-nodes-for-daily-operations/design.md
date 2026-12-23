@@ -30,6 +30,11 @@ would leave that authority available to older clients.
 
 ### Registration and administration
 
+After reviewing the request, the administrator authorizes it by entering
+the verification phrase from the requester's screen. The protected Server
+still verifies the phrase, request identity, expiry and attempt limits.
+Keep the requester's existing five-second minimum wait between polls.
+
 Use the existing Worker code enrollment and protected storage.
 `azami setup --server SERVER` is the single requester command. A first-time
 user can start registration in one invocation on Unix or Windows with no
@@ -39,7 +44,10 @@ to install any deferred Worker service. Use `azami setup --server SERVER
 --replace` to rotate the saved credential and keep the existing Node.
 Remove `login`, `--with-worker`, `worker join`, Client credential loading
 and saving, and guidance that requests a Client credential. Picker
-settings and config explain report Node registration.
+settings and config explain report Node registration. Importing a trust
+bundle and forgetting an origin's saved credential do not accept a Worker
+deployment file. The `node add` command-surface consolidation carries
+these restrictions forward and does not revive `worker join --code`.
 
 Keep `server admin approve`, `cancel`, `revoke-worker`, and `reset` on
 the existing protected socket. They control admission and revocation of
@@ -123,8 +131,8 @@ existing authorized recipients.
 ### Coordinator announcements and protected recovery
 
 Retire the deployment-wide Operator announcement at the CLI and Server.
-Keep the seated coordinator's existing `message write --all` with the
-same recipient rules and Message delivery. Remove public Operator rebind
+Remove the cross-Team broadcast destination for seated and Operator
+senders. Keep explicit single-Team and Member destinations. Remove public Operator rebind
 and its lookup. Keep verified same-seat reconnect and its placement and
 delivery fences.
 

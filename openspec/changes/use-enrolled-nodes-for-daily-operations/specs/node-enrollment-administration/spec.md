@@ -22,6 +22,11 @@ storage paths. Credential replacement SHALL require
 - **AND** plain setup displays the registration command when needed and creates no registration request
 - **AND** repeating `setup --server` verifies the saved Node without requesting a new approval
 
+#### Scenario: Reject unused local credential options
+
+- **WHEN** a caller supplies a Worker deployment file to local trust import or credential removal, or supplies the retired `worker join --code` command
+- **THEN** the CLI rejects the invocation before reading that file or changing local state
+
 ### Requirement: Administer enrollment on the Server host
 
 Approval, privileged inspection of approval state, revocation,
@@ -37,6 +42,13 @@ operations SHALL keep their requester-only proof and origin checks.
 - **WHEN** the Server administrator approves a new Node or revokes a credential
 - **THEN** the existing protected local entry point performs the requested operation without an Operator credential
 
+#### Scenario: Approve a reviewed registration once
+
+- **WHEN** the administrator reviews the requester's origin, Node, and scope and enters the matching verification phrase from the requester's live screen
+- **THEN** entry of that phrase authorizes the reviewed request in one step
+- **AND** an empty or incorrect phrase grants no authority
+- **AND** the existing expiration, attempt limits, and five-second polling floor apply
+
 #### Scenario: Retire public administration addresses
 
 - **WHEN** a remote peer calls a former public approval, approval-status, administrative cancellation, or revocation address
@@ -48,24 +60,21 @@ operations SHALL keep their requester-only proof and origin checks.
 - **THEN** that request grants no credential and a fresh request requires local administrator approval
 - **AND** an already active Node can use its saved credential
 
-### Requirement: Retire deployment-wide Operator announcements
+### Requirement: Retire cross-Team announcements
 
-The CLI and shared Formation entry SHALL remove the deployment-wide
-Operator announcement and its lookup. A seated coordinator SHALL retain
-`message write --all` with its existing authorization, audience, and
-Delivery rules.
+The CLI and shared Formation entry SHALL remove the cross-Team broadcast
+destination for every sender. Explicit single-Team and Member destinations
+SHALL remain available under their existing authorization.
 
-Recorded Operator Messages SHALL remain readable.
+#### Scenario: A sender uses the retired broadcast form
 
-#### Scenario: The coordinator sends to other coordinators
+- **WHEN** a caller uses `--all`, `--all-coordinators`, or the former broadcast destination on the wire
+- **THEN** the request records no Message
 
-- **WHEN** the current verified coordinator uses `message write --all`
-- **THEN** the existing member-scoped announcement is recorded and delivered under its original recipient rules
+#### Scenario: An earlier announcement was recorded
 
-#### Scenario: The deployment-wide announcement is absent
-
-- **WHEN** a peer submits the former Operator announcement intent
-- **THEN** the Server provides no route that records a Message for that intent
+- **WHEN** an authorized caller reads a recorded announcement or looks up its Command ID
+- **THEN** the original result remains readable without adding a Message
 
 ### Requirement: Remove privileged Operator coordinator rebind
 

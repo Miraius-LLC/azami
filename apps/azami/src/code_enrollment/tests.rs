@@ -268,8 +268,7 @@ impl ApprovalRegistry for FakeRegistry {
 struct TestTerminal {
     requester_display: Cell<bool>,
     preview: Cell<bool>,
-    entered_phrase: Cell<bool>,
-    confirm: bool,
+    approve: bool,
 }
 
 #[cfg(unix)]
@@ -297,13 +296,7 @@ impl EnrollmentTerminal for TestTerminal {
 
     async fn phrase(&self) -> Result<SecretString> {
         assert!(self.preview.get());
-        self.entered_phrase.set(true);
-        Ok(FIXTURE_PHRASE.into())
-    }
-
-    async fn confirm(&self) -> Result<bool> {
-        assert!(self.entered_phrase.get());
-        Ok(self.confirm)
+        Ok(if self.approve { FIXTURE_PHRASE } else { "" }.into())
     }
 
     fn approved(&self) -> Result<()> {
@@ -399,7 +392,7 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
                 &registry,
                 ORIGIN,
                 &TestTerminal {
-                    confirm: true,
+                    approve: true,
                     ..TestTerminal::default()
                 },
             )
@@ -550,7 +543,7 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
         &registry,
         ORIGIN,
         &TestTerminal {
-            confirm: true,
+            approve: true,
             ..TestTerminal::default()
         },
     )

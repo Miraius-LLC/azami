@@ -849,7 +849,7 @@ async fn review_approval(
     }
     terminal.preview(&preview)?;
     let phrase = terminal.phrase().await?;
-    if phrase.expose_secret().is_empty() || !terminal.confirm().await? {
+    if phrase.expose_secret().is_empty() {
         return Err(LocalError::ApprovalPending.into());
     }
     let handle = preview.approval_handle;
@@ -890,8 +890,6 @@ trait EnrollmentTerminal {
     fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn phrase(&self) -> Result<SecretString>;
-    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
-    async fn confirm(&self) -> Result<bool>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn approved(&self) -> Result<()>;
 }

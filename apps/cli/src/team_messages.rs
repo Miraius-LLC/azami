@@ -20,14 +20,11 @@ pub enum MessageCommand {
 #[derive(Args)]
 pub struct MessageWriteArgs {
     /// Choose a Team name or ID, coordinator, or member with --member.
-    #[arg(value_name = "DESTINATION", required_unless_present_any = ["command_id", "all_coordinators"])]
+    #[arg(value_name = "DESTINATION", required_unless_present = "command_id")]
     pub destination: Option<String>,
     /// Select the recipient by Member ID or Role ID when the destination is member.
     #[arg(value_name = "MEMBER", requires = "destination")]
     pub member_target: Option<String>,
-    /// Send to the active coordinators.
-    #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "member_target", "member_id", "command_id"])]
-    pub all_coordinators: bool,
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
@@ -97,9 +94,8 @@ impl MessageCommand {
                         Some("member") => recipient.is_some_and(identifier),
                         Some(team) => recipient.is_none() && team_selector(team),
                         None => {
-                            args.all_coordinators
-                                || args.team.is_some()
-                                    && args.command_id.as_deref().is_some_and(identifier)
+                            args.team.is_some()
+                                && args.command_id.as_deref().is_some_and(identifier)
                         }
                     };
                 if !valid {
@@ -487,7 +483,7 @@ mod tests {
                 .to_string();
             assert!(help.contains("</dev/null"));
             assert!(help.contains("16 KiB"));
-            assert!(help.contains("azami message write --all < notice.txt"));
+            assert!(!help.contains("--all"));
             assert!(!help.contains("--operator"));
             assert!(!help.contains("review-1"));
             assert!(help.contains("team_id"));

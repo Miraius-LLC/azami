@@ -698,6 +698,10 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         action.normalize_authority()?;
     }
     match &mut command {
+        Command::Worker {
+            config: Some(_),
+            action: WorkerCommand::Forget { .. } | WorkerCommand::TrustImport { .. },
+        } => return Err(Failure::InvalidArguments),
         Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
@@ -794,6 +798,62 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn local_node_credential_actions_reject_unused_worker_config() {
+        for args in [
+            [
+                "azami",
+                "worker",
+                "trust-import",
+                "trust.json",
+                "--config",
+                "worker.toml",
+            ],
+            [
+                "azami",
+                "worker",
+                "--config",
+                "worker.toml",
+                "trust-import",
+                "trust.json",
+            ],
+            [
+                "azami",
+                "worker",
+                "forget",
+                "https://example.test",
+                "--config",
+                "worker.toml",
+            ],
+            [
+                "azami",
+                "worker",
+                "--config",
+                "worker.toml",
+                "forget",
+                "https://example.test",
+            ],
+        ] {
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_err(),
+                "{args:?}"
+            );
+        }
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "worker",
+                "join",
+                "https://example.test",
+                "--code",
+                "TEST"
+            ])
+            .is_err()
+        );
     }
 
     #[test]

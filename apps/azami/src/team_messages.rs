@@ -252,41 +252,32 @@ async fn send(
     let scope = team.map_or_else(String::new, |team| {
         format!(" --team={}", quote_shell_word(team))
     });
-    let (destination, inspect) = if args.all_coordinators {
-        (
-            Destination::AllCoordinators(true),
-            "azami team list".to_owned(),
-        )
-    } else {
-        match args.destination.as_deref() {
-            Some("coordinator") => (
-                Destination::OwnCoordinator(true),
-                "azami member show".to_owned(),
-            ),
-            Some("member") => (
-                if let Some(member) = &args.member_id {
-                    Destination::OwnExactMemberId(member.clone())
-                } else {
-                    Destination::OwnMemberId(
-                        args.recipient().expect("checked recipient").to_owned(),
-                    )
-                },
-                format!("azami member list{scope}"),
-            ),
-            Some(target) => {
-                let destination = if team_selector_is_name(target) {
-                    Destination::CoordinatorTeamName(target.into())
-                } else {
-                    Destination::CoordinatorTeamId(target.into())
-                };
-                (
-                    destination,
-                    format!("azami message write coordinator{scope}"),
-                )
-            }
-            None => {
-                return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
-            }
+    let (destination, inspect) = match args.destination.as_deref() {
+        Some("coordinator") => (
+            Destination::OwnCoordinator(true),
+            "azami member show".to_owned(),
+        ),
+        Some("member") => (
+            if let Some(member) = &args.member_id {
+                Destination::OwnExactMemberId(member.clone())
+            } else {
+                Destination::OwnMemberId(args.recipient().expect("checked recipient").to_owned())
+            },
+            format!("azami member list{scope}"),
+        ),
+        Some(target) => {
+            let destination = if team_selector_is_name(target) {
+                Destination::CoordinatorTeamName(target.into())
+            } else {
+                Destination::CoordinatorTeamId(target.into())
+            };
+            (
+                destination,
+                format!("azami message write coordinator{scope}"),
+            )
+        }
+        None => {
+            return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
         }
     };
     let team_address = matches!(
