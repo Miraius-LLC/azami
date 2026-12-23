@@ -5833,6 +5833,7 @@ async fn pending_open_wait_survives_worker_observation_gap_and_server_replacemen
 
 #[cfg(feature = "bundled-herdr")]
 async fn check_wait_replacement(all_open: bool) {
+    const WAIT_SECONDS: u64 = 15;
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator = Client::new(
@@ -5878,11 +5879,13 @@ async fn check_wait_replacement(all_open: bool) {
     if !all_open {
         args.push("task:matrix-task");
     }
-    args.extend(["--team", TEAM, "--timeout", "15"]);
+    let wait_seconds = WAIT_SECONDS.to_string();
+    args.extend(["--team", TEAM, "--timeout", &wait_seconds]);
     if let Some(cursor) = &cursor {
         args.extend(["--progress", "--after", cursor]);
     }
-    let initial = all_open.then(|| trace.pause_execute());
+    let (opening, release_opening) = trace.pause_execute();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(WAIT_SECONDS);
     let wait = fixture_command(fixture.directory.path(), binary)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
         .env("HERDR_PANE_ID", PANE)
@@ -5895,17 +5898,17 @@ async fn check_wait_replacement(all_open: bool) {
         .spawn()
         .unwrap();
     let mut wait = std::pin::pin!(wait.wait_with_output());
-    if let Some((initial, release_initial)) = initial {
-        timeout(Duration::from_secs(5), initial)
-            .await
-            .unwrap()
-            .unwrap();
-        let (held, release_held) = trace.pause_execute();
-        release_initial.send(()).unwrap();
-        timeout(Duration::from_secs(5), held)
-            .await
-            .unwrap()
-            .unwrap();
+    timeout(Duration::from_secs(5), opening)
+        .await
+        .expect("wait did not open its Report Reader")
+        .expect("proxy dropped the Report Reader opening");
+    let (reading, mut release_reading) = trace.pause_execute();
+    release_opening.send(()).unwrap();
+    timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("wait did not use its cached Report Reader")
+        .expect("proxy dropped the first cached read");
+    if all_open {
         // Keep the issued Reader in the same Server, but replace its Worker
         // generation before the first continuation reaches the Server.
         let previous = operator
@@ -5923,39 +5926,54 @@ async fn check_wait_replacement(all_open: bool) {
         stop(&mut worker).await;
         (worker, _) = start_worker_after(&fixture, binary, &operator, Some(&previous)).await;
         trace.take();
-        release_held.send(()).unwrap();
-        tokio::select! {
-            result = &mut wait => panic!("wait exited after the Worker reconnected: {:?}", result.unwrap()),
-            () = trace.wait_for_calls_within(EXECUTE_ENTRY, 1, Duration::from_secs(10)) => {}
-        }
+        let (continued, release_continued) = trace.pause_execute();
+        release_reading.send(()).unwrap();
+        timeout(Duration::from_secs(10), continued)
+            .await
+            .expect("cached Report Reader did not continue after the Worker reconnected")
+            .expect("proxy dropped the read after the Worker reconnected");
         assert_eq!(trace.take(), [EXECUTE_ENTRY]);
-    } else {
-        trace.wait_for_calls(EXECUTE_ENTRY, 2).await;
-        trace.take();
+        release_reading = release_continued;
     }
     stop(&mut worker).await;
-    // Force the observation gap on the outgoing Server before replacing it.
+    let (gap, release_gap) = trace.pause_execute();
+    release_reading.send(()).unwrap();
+    timeout(Duration::from_secs(10), gap)
+        .await
+        .expect("cached Report Reader did not continue during the observation gap")
+        .expect("proxy dropped the read during the observation gap");
+
+    // Arm the Prepare before releasing the held read. Requests may reach the
+    // inherited listener while the current Server is draining.
+    let (prepare, release_prepare) = trace.pause_request(PREPARE_ENTRY);
+    release_gap.send(()).unwrap();
+    let replace = async {
+        stop(&mut fixture.server).await;
+        fixture.server = Fixture::spawn(
+            fixture.directory.path(),
+            binary,
+            false,
+            fixture.health,
+            fixture.listeners.as_ref(),
+        )
+        .await;
+        timeout(Duration::from_secs(5), prepare)
+            .await
+            .expect("wait did not send another Prepare across Server replacement")
+            .expect("proxy dropped the Prepare across Server replacement");
+        release_prepare.send(()).unwrap();
+    };
     tokio::select! {
-        result = &mut wait => panic!("wait exited before the replacement: {:?}", result.unwrap()),
-        () = trace.wait_for_calls_within(EXECUTE_ENTRY, 1, Duration::from_secs(10)) => {}
+        result = &mut wait => panic!("task wait exited before Prepare across Server replacement: {:?}", result.unwrap()),
+        result = tokio::time::timeout_at(deadline, replace) => {
+            result.expect("task wait invocation expired during Server replacement")
+        }
     }
-    stop(&mut fixture.server).await;
-    // Clear the old Server requests before the replacement can see Prepare.
-    trace.take();
-    fixture.server = Fixture::spawn(
-        fixture.directory.path(),
-        binary,
-        false,
-        fixture.health,
-        fixture.listeners.as_ref(),
-    )
-    .await;
-    trace.wait_for_calls(PREPARE_ENTRY, 1).await;
     let (mut worker, _) = start_worker(&fixture, binary, &operator).await;
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
     let result = timeout(Duration::from_secs(10), wait)
         .await
-        .unwrap()
+        .expect("task wait did not return the Result after the replacement Worker published")
         .unwrap();
     assert!(result.status.success(), "{result:?}");
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
