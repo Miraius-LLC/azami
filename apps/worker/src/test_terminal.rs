@@ -178,6 +178,8 @@ fn entry() {
                 // Leave only the captured bytes on the control stream.
                 std::process::exit(0);
             }
+            // Keep accepted peers alive until teardown so the observer can read their credentials.
+            let mut peers = Vec::new();
             loop {
                 let control = io::stdin();
                 let mut descriptors = [
@@ -189,7 +191,7 @@ fn entry() {
                     break;
                 }
                 while let Ok((stream, _)) = listener.accept() {
-                    drop(stream);
+                    peers.push(stream);
                 }
             }
         }
