@@ -33,6 +33,20 @@ pub struct FixtureOperator {
 }
 
 impl FixtureOperator {
+    #[cfg(not(windows))]
+    #[allow(dead_code)]
+    pub fn save_worker(root: &Path, origin: &str, bearer: azami_config::SecretString) {
+        let store = azami_config::CredentialStore::new(
+            Some(root.join("data/azami/credentials")),
+            FixtureKeyring,
+        );
+        let target =
+            azami_config::CredentialTarget::new(origin, azami_config::CredentialScope::Worker)
+                .unwrap();
+        store.save_enrollment(&target, Ok(bearer)).unwrap();
+        azami_config::save_worker_origin(&root.join("config/azami/worker-origin"), origin).unwrap();
+    }
+
     #[allow(dead_code)] // This fixture module also serves fake RPC peers.
     pub async fn register(database_url: &str, origin: &str, bearer: &str) {
         use sha2::{Digest as _, Sha256};
