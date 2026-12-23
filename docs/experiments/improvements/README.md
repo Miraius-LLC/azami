@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | check | Replace shell startup in the Windows provider shutdown fixture | Adopted | Approval arrived sooner in all three paired Windows trials and the same disconnect and job reaping checks passed. | [Record](../check/windows-provider-fixture.md) |
 | 2026-12-24 | cli | Reuse the Formation connection for seated Member changes | Adopted | Seated changes used one connection and two RPCs, and median PostgreSQL exchanges fell from 108 to 47 for add and from 86 to 34 for move and delete. | [Record](../cli/member/seated-seating-entry.md#results) |
 | 2026-12-24 | cli | Read sent Message placement Events with the current seats | Adopted | Sent-list preparation eliminated one placement SELECT per invocation while preserving results. | [Record](../cli/read-path-snapshots.md#results) |
 | 2026-12-24 | cli | Wake Team close when a notice receipt commits | Adopted | Receipt wakeup reduced prompt-handoff median from 172.042 to 121.632 ms and unconfirmed closure from 152 to 60 median SQL exchanges while retaining the wait. | [Record](../cli/team/team-close-receipt-signal.md) |
