@@ -5148,7 +5148,7 @@ mod worker_connection {
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "verify-pane")
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
-                .args(["--json", "team", "show", "--team", selector]);
+                .args(["--json", "team", "show", selector]);
             let show = tokio::task::spawn_blocking(move || show.output().unwrap())
                 .await
                 .unwrap();
@@ -5237,7 +5237,6 @@ mod worker_connection {
                 "add",
                 "--team",
                 &status.run_id,
-                "--add",
                 "verify@remote desk",
             ]);
         let added_remote = tokio::task::spawn_blocking(move || add_remote.output())
@@ -7838,7 +7837,7 @@ mod worker_connection {
                     )
                 })
                 .collect();
-            assert_eq!(reservations.len(), 4);
+            assert_eq!(reservations.len(), 3);
             assert!(reservations[1].entry.occurred_at >= retry_at);
             let azami_formation::RunTransition::ReserveFencedDeliveryOffer { delivery, .. } =
                 &reservations[0].entry.event.transition

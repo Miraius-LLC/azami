@@ -966,7 +966,10 @@ impl RpcTrace {
                                         if let Some(paused) = paused {
                                             let _ = paused.arrived.send(());
                                             let _ = paused.resume.await;
-                                            let _ = capture.take().unwrap().send(paused.response);
+                                            if !paused.response.is_closed() {
+                                                let _ =
+                                                    capture.take().unwrap().send(paused.response);
+                                            }
                                         }
                                         continue;
                                     }
@@ -4289,7 +4292,8 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
     .await;
     // Keep the initial Message's acknowledgement in flight while checking that
     // rejected commands do not append Events to either Team.
-    let (reserved, resume, _response) = trace.pause_deferral();
+    let (reserved, resume, response) = trace.pause_deferral();
+    drop(response);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     {
         trace.take();
@@ -7936,7 +7940,8 @@ async fn check_member_rebind(database: Option<&str>) {
         })
     })
     .await;
-    let (reserved, resume, _response) = fixture.trace.as_ref().unwrap().pause_deferral();
+    let (reserved, resume, response) = fixture.trace.as_ref().unwrap().pause_deferral();
+    drop(response);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let (message, _) = seed_message(&fixture, binary).await;
     let read = ["message", "read", &message, "--team", TEAM];
