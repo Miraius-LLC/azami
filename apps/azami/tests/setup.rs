@@ -799,7 +799,13 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
         managed["next_command"],
         "herdr plugin list --plugin azami --json"
     );
-    assert_eq!(managed["outcome"], "preserved");
+    assert_eq!(managed["outcome"], "ready");
+    assert_eq!(managed["registration"], "preserved");
+    assert_eq!(managed["preserved_registration_enabled"], true);
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/source")).unwrap(),
+        "github\n"
+    );
 
     let external = root.path().join("external-herdr.toml");
     fs::write(&external, "# externally managed link").unwrap();
@@ -809,6 +815,8 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     )
     .unwrap();
     fs::remove_file(root.path().join("home/source")).unwrap();
+    fs::write(root.path().join("home/enabled"), "false\n").unwrap();
+    fs::remove_file(&config).unwrap();
     let mut command = setup_command();
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     let checklist = terminal.wait_output(&mut child, "Esc Cancel");
@@ -828,11 +836,67 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
         output.contains("existing registration preserved"),
         "{output}"
     );
-    assert!(output.contains(external.to_str().unwrap()), "{output}");
+    assert!(
+        output.contains("The existing registration is enabled."),
+        "{output}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/manifest"))
+            .unwrap()
+            .trim(),
+        external.to_str().unwrap()
+    );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = true")
+    );
+    let again = result(&install());
+    assert_eq!(again["outcome"], "ready");
+    assert_eq!(again["registration"], "preserved");
+    assert_eq!(again["preserved_registration_enabled"], true);
     assert_eq!(
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
-        "--enabled\nenable\n"
+        "--enabled\nenable\nenable\nenable\n"
     );
+}
+
+#[test]
+#[cfg(all(unix, feature = "bundled-herdr"))]
+fn bundled_herdr_manifest_invokes_supported_azami_entries() {
+    let root = setup_root();
+    let manifest: toml::Value = toml::from_str(include_str!(
+        "../../../plugins/herdr/popup/herdr-plugin.toml"
+    ))
+    .unwrap();
+    let entries = ["actions", "panes"]
+        .into_iter()
+        .flat_map(|group| manifest[group].as_array().unwrap());
+    for entry in entries {
+        let command = entry["command"].as_array().unwrap();
+        let argv: Vec<_> = command.iter().map(|arg| arg.as_str().unwrap()).collect();
+        let ["azami", args @ ..] = argv.as_slice() else {
+            continue;
+        };
+        let mut command = env(root.path(), &[]);
+        command.args(["--lang", "en"]).args(args);
+        if args == [azami_plugin_herdr::picker::POPUP_ENTRY] {
+            // The private popup has no help, but reaches its plugin-approval
+            // check when invoked with a terminal.
+            let mut terminal = pairing_terminal::Terminal::new();
+            let mut child = command
+                .stdin(terminal.slave.try_clone().unwrap())
+                .stdout(terminal.slave.try_clone().unwrap())
+                .stderr(terminal.slave.try_clone().unwrap())
+                .spawn()
+                .unwrap();
+            terminal.wait_output(&mut child, "plugin_unavailable");
+            assert!(!child.wait().unwrap().success());
+        } else {
+            let output = command.arg("--help").output().unwrap();
+            assert!(output.status.success(), "{argv:?}: {output:?}");
+        }
+    }
 }
 
 #[cfg(unix)]

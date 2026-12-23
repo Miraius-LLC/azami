@@ -215,6 +215,12 @@ activate or refresh an integration and `azami plugin uninstall <id>`
 (`remove`) to deactivate it and remove its managed registration.
 `azami setup` SHALL use the same installation operation after confirmation.
 
+#### Scenario: Install with an existing registration from another source
+
+- **WHEN** the user installs the integration and Herdr already has a registration for it
+- **THEN** Azami keeps the existing registration source, enables it if needed, and saves the Worker approval
+- **AND** it reports the preserved registration and the installation result separately
+
 #### Scenario: Uninstall while the adapter is serving a running Worker
 
 - **WHEN** the user uninstalls a plugin with an active subscription
