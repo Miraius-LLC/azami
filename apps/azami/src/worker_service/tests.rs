@@ -296,9 +296,8 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
                 InstallOutcome::LeftStopped
             })
         );
-        assert_eq!(read_manifest(&paths).unwrap().unwrap().plan, plan);
-        assert!(status.plan.as_ref().unwrap().provider_socket.is_none());
-        assert_eq!(status.provider_availability, None);
+        assert_eq!(status.plan.as_ref(), Some(&plan));
+        assert_eq!(status.provider_availability, Some("unknown"));
         assert!(manager.actions.borrow().is_empty());
     }
     assert_eq!(fs::read(&paths.plist).unwrap(), definition);
@@ -1172,7 +1171,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
     register(&paths, &plan, &manager);
-    let mut status = describe_registration(&paths, &manager, false)
+    let mut status = describe_registration(&paths, &manager, RegistrationView::Inspect)
         .await
         .unwrap();
     for (language, outcomes) in [
@@ -1292,9 +1291,10 @@ fn delivery_executable_uses_the_supervisors_pinned_child() {
 #[tokio::test]
 async fn worker_status_distinguishes_delivery_and_supervisor_builds() {
     let (_temp, paths, _) = fixture();
-    let mut status = describe_registration(&paths, &FakeManager::default(), false)
-        .await
-        .unwrap();
+    let mut status =
+        describe_registration(&paths, &FakeManager::default(), RegistrationView::Inspect)
+            .await
+            .unwrap();
     status.running_build = Some(Build {
         version: "0.0.3-dev".into(),
         commit: "older".into(),

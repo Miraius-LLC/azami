@@ -320,8 +320,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
             "a running manager PID did not confirm the new child setting"
         );
         set_adapter(&mut expected, None, "plugin").unwrap();
-        assert_eq!(read_update(&paths).unwrap().unwrap().next.plan, expected);
-        assert!(stale.plan.unwrap().provider_socket.is_none());
+        assert_eq!(stale.plan.unwrap(), expected);
         manager.actions.borrow_mut().clear();
         let (waiting, ()) =
             tokio::join!(status(&paths, &manager), reply_status(&socket, Some(&new)));
@@ -340,7 +339,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
         );
         let removed = removed.unwrap();
         assert_eq!(removed.adapter_settings, Some(AdapterSettings::Applied));
-        assert_eq!(removed.provider_availability, None);
+        assert_eq!(removed.provider_availability, Some("absent"));
         assert!(manager.actions.borrow().is_empty());
         assert!(!paths.adapter_update().exists());
 
@@ -853,7 +852,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
     .await
     .unwrap();
     assert!(installed.installed && installed.loaded);
-    assert_eq!(installed.provider_availability, None);
+    assert_eq!(installed.provider_availability, Some("absent"));
     assert_eq!(installed.plan.unwrap().provider_socket, None);
     assert!(systemd::validate_managed_start(&paths).is_ok());
     if let Some(listener) = listener {
@@ -1118,8 +1117,7 @@ async fn rollback_unloads_the_stopped_new_launchd_job_before_restoring_the_old_d
     let restored = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
         .await
         .unwrap();
-    assert_eq!(read_manifest(&paths).unwrap().unwrap().plan, plan);
-    assert!(restored.plan.unwrap().provider_socket.is_none());
+    assert_eq!(restored.plan.unwrap(), plan);
     assert_eq!(
         manager.actions.borrow().as_slice(),
         ["bootout", "bootstrap"]

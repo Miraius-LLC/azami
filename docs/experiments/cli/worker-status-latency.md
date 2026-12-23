@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "diagnosis"
 title = "Attribute live Worker status latency"
 status = "Adopted"
-reason = "Skip a disabled terminal adapter and use one availability read for an enabled adapter. On the live Mac with the adapter disabled, warm status p95 was 150 ms, down from 1,026 and 1,184 ms in the paired controls."
+reason = "Skip a disabled terminal adapter and use one availability read for an enabled adapter. On the live Mac with the adapter disabled, final warm status p95 was 161 ms, down from 954 and 752 ms in the paired controls."
 +++
 
 # Attribute live Worker status latency
@@ -498,6 +498,28 @@ had a median of 318.995 ms and p95 of 701.836 ms. The candidate's
 warm maximum was below both control minima despite the baseline
 variation. The enabled endpoint used an isolated correctness fixture,
 so the p95 result applies to the live disabled configuration.
+
+The first workspace check caught four service-plan assertions affected
+by the initial candidate. It had redacted endpoint details from service
+action results as well as status. The final candidate limits redaction
+to the status command. The intermediate check also caught two test
+callers that still passed the previous view selector.
+
+The final release binaries were compared again with the same procedure.
+Load was 37.62–44.26. All 63 invocations exited 0, and all 21 rounds
+preserved the same ready Worker and equivalent non-adapter JSON.
+
+| Final release arm | First (ms) | Warm n | p50 (ms) | p95 (ms) | Warm min–max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 | 565.255 | 20 | 518.751 | 953.931 | 202.977–1,192.168 |
+| A2 | 521.796 | 20 | 440.654 | 752.019 | 230.072–1,021.606 |
+| B | 146.472 | 20 | 136.327 | 161.389 | 111.713–218.272 |
+
+The final candidate was faster than both controls in all 20 warm pairs.
+The paired median was −379.189 ms. The absolute A/A difference had a
+median of 218.481 ms and a p95 of 512.305 ms. [Final raw samples and
+digests](fixtures/worker-status-latency/implementation/final) retain
+the run separately from the first candidate.
 
 | Status path | Server connections / RPC / SQL | Worker IPC | Adapter requests from the CLI | macOS manager subprocesses | Azami version subprocesses |
 | --- | --- | ---: | --- | ---: | ---: |

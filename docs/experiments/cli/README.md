@@ -19,7 +19,7 @@ Experiments for the command-line interface in `apps/cli`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Diagnosis | Attribute live Worker status latency | Adopted | Skip a disabled terminal adapter and use one availability read for an enabled adapter. On the live Mac with the adapter disabled, warm status p95 was 150 ms, down from 1,026 and 1,184 ms in the paired controls. | [Record](../cli/worker-status-latency.md) |
+| 2026-12-24 | Diagnosis | Attribute live Worker status latency | Adopted | Skip a disabled terminal adapter and use one availability read for an enabled adapter. On the live Mac with the adapter disabled, final warm status p95 was 161 ms, down from 954 and 752 ms in the paired controls. | [Record](../cli/worker-status-latency.md) |
 | 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/picker-overlay-opening.md) |
 | 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/picker-staged-opening.md) |
 | 2026-12-21 | Latency | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/tcp-nodelay-routine-reads.md) |

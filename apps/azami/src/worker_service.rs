@@ -1736,17 +1736,25 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
     if read_update(paths)?.is_some()
         && let Ok(operation) = lock(paths)
     {
-        return status_locked(paths, manager, &operation).await;
+        return status_locked(paths, manager, &operation, RegistrationView::Status).await;
     }
-    describe_registration(paths, manager, true).await
+    describe_registration(paths, manager, RegistrationView::Status).await
+}
+
+#[derive(Clone, Copy)]
+enum RegistrationView {
+    Status,
+    Action,
+    Inspect,
 }
 
 async fn status_locked(
     paths: &Paths,
     manager: &impl Manager,
     _operation: &ExclusiveFileLock,
+    view: RegistrationView,
 ) -> Result<Status, Error> {
-    let status = describe_registration(paths, manager, true).await?;
+    let status = describe_registration(paths, manager, view).await?;
     if status.adapter_settings == Some(AdapterSettings::Applied) && read_update(paths)?.is_some() {
         fs::remove_file(paths.adapter_update()).map_err(|_| Error::OperationFailed)?;
     }
@@ -1756,7 +1764,7 @@ async fn status_locked(
 async fn describe_registration(
     paths: &Paths,
     manager: &impl Manager,
-    probe_provider: bool,
+    view: RegistrationView,
 ) -> Result<Status, Error> {
     validate_paths(paths)?;
     let update = read_update(paths)?;
@@ -1812,31 +1820,35 @@ async fn describe_registration(
         };
         (Some(settings), enabled)
     });
-    let provider_availability = if adapter_enabled {
-        let endpoint = plan
-            .as_ref()
-            .and_then(|plan| plan.provider_socket.as_deref());
-        Some(
-            match (probe_provider, crate::worker_service_adapter(), endpoint) {
-                (true, Some(adapter), Some(endpoint)) if adapter.responds(endpoint).await => {
-                    "available"
-                }
-                (true, Some(_), Some(_)) => "unavailable",
-                (_, _, None) => "absent",
-                _ => "unknown",
-            },
-        )
-    } else {
-        if let Some(plan) = &mut plan {
-            plan.provider_socket = None;
-            plan.provider_source.clear();
-            plan.environment.remove(WORKER_PROVIDER_SOCKET_ENV);
-            plan.environment.remove(ADAPTER_DISABLED);
+    let endpoint = plan
+        .as_ref()
+        .and_then(|plan| plan.provider_socket.as_deref());
+    let provider_availability = match view {
+        RegistrationView::Status if adapter_enabled => {
+            Some(match (crate::worker_service_adapter(), endpoint) {
+                (Some(adapter), Some(endpoint)) if adapter.responds(endpoint).await => "available",
+                (_, Some(_)) => "unavailable",
+                (_, None) => "absent",
+            })
         }
-        if let Some(managed) = &mut managed {
-            managed.adapter = None;
+        RegistrationView::Status => {
+            if let Some(plan) = &mut plan {
+                plan.provider_socket = None;
+                plan.provider_source.clear();
+                plan.environment.remove(WORKER_PROVIDER_SOCKET_ENV);
+                plan.environment.remove(ADAPTER_DISABLED);
+            }
+            if let Some(managed) = &mut managed {
+                managed.adapter = None;
+            }
+            None
         }
-        None
+        RegistrationView::Action if plan.is_some() => Some(match endpoint {
+            Some(endpoint) if provider_available(endpoint).await => "available",
+            Some(_) => "unavailable",
+            None => "absent",
+        }),
+        RegistrationView::Action | RegistrationView::Inspect => Some("unknown"),
     };
     Ok(Status {
         component: "worker",
@@ -2228,7 +2240,7 @@ pub(super) async fn setup_adapter_pending() -> bool {
         return false;
     };
     let manager = systemd::NativeManager(paths.platform);
-    describe_registration(&paths, &manager, false)
+    describe_registration(&paths, &manager, RegistrationView::Inspect)
         .await
         .is_ok_and(|status| status.adapter_settings == Some(AdapterSettings::Pending))
 }
@@ -2440,9 +2452,10 @@ async fn apply_action_with_adapter(
                 if let Some(path) = path_update {
                     save_worker_path(paths, manifest, path).map_err(Failure::Service)?;
                     if has_definition {
-                        let mut result = describe_registration(paths, manager, false)
-                            .await
-                            .map_err(Failure::Service)?;
+                        let mut result =
+                            describe_registration(paths, manager, RegistrationView::Inspect)
+                                .await
+                                .map_err(Failure::Service)?;
                         result.path_updated = true;
                         return Ok(result);
                     }
@@ -2485,7 +2498,7 @@ async fn apply_action_with_adapter(
                 } else {
                     InstallOutcome::Unconfirmed
                 };
-                let mut result = describe_registration(paths, manager, false)
+                let mut result = describe_registration(paths, manager, RegistrationView::Inspect)
                     .await
                     .map_err(Failure::Service)?;
                 result.install_outcome = Some(outcome);
@@ -2500,7 +2513,7 @@ async fn apply_action_with_adapter(
         }
         _ => return Err(Failure::InvalidArguments),
     }
-    let mut result = status_locked(paths, manager, &operation)
+    let mut result = status_locked(paths, manager, &operation, RegistrationView::Action)
         .await
         .map_err(Failure::Service)?;
     result.retained_files = retained_files;
