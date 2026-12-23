@@ -447,3 +447,193 @@ async fn capacity_burst(
         assert_eq!(scheduled, 0);
     }
 }
+
+#[tokio::test]
+async fn sqlite_reconnect_preserves_reserved_task_registration_order() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    reconnect_preserves_reserved_task_registration_order(fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_reconnect_preserves_reserved_task_registration_order() {
+    let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
+    reconnect_preserves_reserved_task_registration_order(fixture.url()).await;
+}
+
+async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
+    use azami_application::RunCommand;
+    use azami_formation::{Task, TaskId};
+
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
+    storage
+        .migrate(azami_storage::MigrationMode::Explicit)
+        .await
+        .unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let node = "reserved-order-node";
+    let origin = "https://reserved-order.example";
+    let credential = digest("reserved-order-fixture");
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
+    let transport = WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+        crate::config::TokenHashes::default(),
+    );
+    let binding = SeatBinding {
+        node_id: node.into(),
+        window_id: Some("window".into()),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let member = MemberId("member".into());
+    let role = RoleId("lead".into());
+    let connect = |generation: &str| {
+        transport.connections.connect(
+            node,
+            generation,
+            WorkerResources::default(),
+            [
+                WORKER_OBSERVATIONS_CAPABILITY,
+                WORKER_DELIVERY_REOFFER_CAPABILITY,
+                WORKER_DELIVERY_OFFERS_CAPABILITY,
+                WORKER_DELIVERY_INPUT_CAPABILITY,
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+                azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY,
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        );
+        transport
+            .connections
+            .report_observations(
+                node,
+                ReportObservationsRequest {
+                    connection_generation: generation.into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        azami_protocol::azami::v1::ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: binding.pane_id.clone(),
+                                window_id: binding.window_id.clone(),
+                                session: ObservedSession {
+                                    session_id: binding.session_id.clone(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        transport
+            .subscribe_node_deliveries(
+                node,
+                generation,
+                (origin, credential),
+                Duration::from_secs(2),
+            )
+            .unwrap()
+    };
+    let old = connect("old");
+    let tasks = [("team-z", "first"), ("team-a", "second")];
+    for (team, command) in tasks {
+        let run = RunId(team.into());
+        transport.lifecycle.start_with_seating(
+            &SeatingCommand {
+                run: &run, command_id: &format!("start-{team}"), occurred_at: 1,
+                actor: &SeatingActor::Operator { operator_id: "operator".into() },
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                    ).unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "0.0.3".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add { role: role.clone(), member: member.clone(), binding: binding.clone() }],
+            },
+            |_| true,
+        ).await.unwrap();
+        let write = transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id: command,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Member {
+                    placement_event: None,
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                Task {
+                    id: TaskId(format!("assignment:{command}")),
+                    member: member.clone(),
+                    summary: command.into(),
+                    touching: vec![],
+                    acceptance: vec!["Deliver once".into()],
+                },
+                |_, previous| {
+                    assert!(previous.is_none());
+                    Ok(("old".into(), true))
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            write
+                .projection
+                .fenced_delivery_generation(&DeliveryId(format!("delivery:{command}"))),
+            Some("old")
+        );
+    }
+
+    drop(old);
+    let mut replacement = connect("replacement");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    for (team, command) in tasks {
+        let delivery = DeliveryId(format!("delivery:{command}"));
+        let offer = tokio::time::timeout_at(deadline, replacement.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(offer.run_id, team);
+        assert_eq!(offer.delivery_id, delivery.0);
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        transport
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery: &delivery,
+                    command_id: &format!("received-{command}"),
+                    occurred_at: 3,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+    }
+}
