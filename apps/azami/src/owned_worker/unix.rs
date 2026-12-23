@@ -239,14 +239,16 @@ impl Launches {
         (peers, window): (Peers, Option<String>),
         (owner, tool): (&mut UnixStream, &mut UnixStream),
         mut restart: Option<RestartReservation<'a>>,
+        recheck: impl AsyncFnOnce(&str) -> bool,
     ) -> Result<Registration<'a>, HostUnavailable> {
         let mut pid = self.reserve_pid(peers.owner, peers.uid)?;
         acknowledge_registration(owner, tool, restart.is_some()).await?;
-        if restart
-            .as_ref()
-            .is_some_and(|reserved| !reserved.record.as_ref().is_some_and(RestartRecord::pending))
-        {
-            return Err(HostUnavailable);
+        if let Some(reserved) = &restart {
+            let record = reserved.record.as_ref().ok_or(HostUnavailable)?;
+            // The peers may have taken up to CHECK_BUDGET to confirm.
+            if !recheck(&record.window).await || !record.pending() {
+                return Err(HostUnavailable);
+            }
         }
         let registration = self.publish(pane, launch, peers, window)?;
         pid.published = true;
@@ -714,6 +716,7 @@ impl Launches {
                 (peers, window),
                 (&mut owner, &mut tool),
                 restart,
+                async |window| verifier.window_matches(window).await && verifier.verify().await,
             )
             .await?;
         self.callers.lock().expect("owned terminal callers").insert(
@@ -740,6 +743,7 @@ impl Launches {
 #[cfg(all(test, feature = "bundled-herdr"))]
 mod tests {
     use std::{
+        cell::Cell,
         path::Path,
         sync::{
             Arc,
@@ -871,11 +875,13 @@ mod tests {
             reserve(issued + 60).is_none(),
             "expired records cannot be reserved"
         );
-        for disconnected in [true, false] {
+        for (disconnected, window_changed) in [(true, false), (false, true), (false, false)] {
             let reservation = reserve(issued + 59).expect("unexpired record is available");
             assert!(reserve(issued).is_none(), "the reservation is exclusive");
             let (mut owner, mut owner_peer) = UnixStream::pair().unwrap();
             let (mut tool, mut tool_peer) = UnixStream::pair().unwrap();
+            let window = Cell::new("window");
+            let observations = launches.subscribe();
             let (registration, ()) = tokio::join!(
                 launches.complete_registration(
                     &pane,
@@ -883,6 +889,7 @@ mod tests {
                     (peers, Some("window".into())),
                     (&mut owner, &mut tool),
                     Some(reservation),
+                    async |expected| window.get() == expected,
                 ),
                 async {
                     assert_eq!(tool_peer.read_u8().await.unwrap(), 1);
@@ -895,14 +902,28 @@ mod tests {
                     if disconnected {
                         drop(tool_peer);
                     } else {
+                        if window_changed {
+                            window.set("replacement-window");
+                        }
                         tool_peer.write_u8(1).await.unwrap();
                     }
                 },
             );
-            if disconnected {
-                assert!(registration.is_err());
+            if disconnected || window_changed {
+                assert!(
+                    registration.is_err(),
+                    "an interrupted or stale launch cannot register"
+                );
+                assert!(
+                    !observations.has_changed().unwrap(),
+                    "no launch was published"
+                );
                 assert!(launches.panes.borrow().is_empty());
                 assert!(!launches.used.lock().unwrap().contains_key(&peers.owner.pid));
+                assert!(
+                    reserve(issued + 59).is_some(),
+                    "the valid record was not consumed"
+                );
             } else {
                 let registration = registration.unwrap();
                 assert_eq!(launches.panes.borrow()[&pane.0], launch);
