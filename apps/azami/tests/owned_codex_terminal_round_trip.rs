@@ -215,8 +215,9 @@ struct Launch {
 impl Launch {
     async fn wait_output(&mut self, expected: &str) {
         let mut output = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
         until(expected, async || {
-            output.extend(self.terminal.read_output());
+            self.terminal.read_output(&mut output, deadline);
             let display = String::from_utf8_lossy(&output);
             assert!(self.process.0.try_wait().unwrap().is_none(), "{display}");
             display.contains(expected).then_some(())
@@ -438,7 +439,12 @@ supports_websockets = false
                 quote(&done)
             ),
         );
-        launch.terminal.read_output();
+        assert!(
+            launch
+                .terminal
+                .read_output(&mut Vec::new(), Instant::now() + TIMEOUT),
+            "PTY output did not drain before {name}"
+        );
         launch.terminal.send(format!("{marker}\r").as_bytes());
         let status = until(name, async || {
             fs::read_to_string(&done).ok().filter(|s| !s.is_empty())

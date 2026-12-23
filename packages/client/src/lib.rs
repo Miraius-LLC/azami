@@ -735,7 +735,6 @@ pub struct Client {
     delivery_offers: bool,
     direct_delivery: bool,
     worker_display_name: Option<String>,
-    coordinator_guides: bool,
     seating_notices: bool,
     owned_observations: bool,
     owned_task_delivery: bool,
@@ -1907,7 +1906,6 @@ impl Client {
             delivery_offers: false,
             direct_delivery: false,
             worker_display_name: None,
-            coordinator_guides: false,
             seating_notices: false,
             owned_observations: false,
             owned_task_delivery: false,
@@ -2075,13 +2073,6 @@ impl Client {
         self
     }
 
-    /// Advertise coordinator guide support when connecting an input Worker.
-    #[must_use]
-    pub fn with_coordinator_guides(mut self) -> Self {
-        self.coordinator_guides = true;
-        self
-    }
-
     /// Advertise a terminal provider that can submit a fixed seating notice.
     #[must_use]
     pub fn with_seating_notices(mut self) -> Self {
@@ -2169,9 +2160,6 @@ impl Client {
         // Fenced Task input and retirement still require the Unix Worker path.
         if cfg!(unix) && self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
-            if self.coordinator_guides {
-                optional.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY);
-            }
             optional.push(WORKER_DELIVERY_REOFFER_CAPABILITY);
             optional.push(WORKER_RETIREMENT_CAPABILITY);
             optional.push(azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY);

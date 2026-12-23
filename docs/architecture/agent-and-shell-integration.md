@@ -135,8 +135,11 @@ publishes Linux and macOS archives.
    `azami task close TASK_ID --team TEAM_ID`. Use `/exit` to leave the
    Windows conversation.
 
-This workflow uses manual Task tools and issues no native input permits or
-Delivery Receipts. See the
+Task pickup uses the manual tools. The seated Windows conversation also
+receives ordinary Messages through the verified owner connection. A Message
+starts a turn when Codex is idle or joins the current steerable turn when
+Codex is working. Azami records receipt after matching evidence from that
+turn. See the
 [Windows acceptance checks](../../openspec/changes/support-native-windows-worker/tasks.md)
 and the
 [common owned-conversation checks](../../openspec/changes/own-member-sessions/tasks.md).

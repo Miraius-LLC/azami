@@ -4383,13 +4383,7 @@ mod worker_connection {
         if test_pending_seats {
             formation.push_str("[[roles]]\nid = 'observe'\n");
         }
-        if localized_pending
-            || disband
-            || matches!(
-                popup,
-                Some(picker::Scenario::Create("en", picker::Guide::Supported))
-            )
-        {
+        if localized_pending || disband || matches!(popup, Some(picker::Scenario::Create("en"))) {
             fixture.directory.write(
                 ".azami.toml",
                 "version = 1\n[language]\ncommunication = 'ja'\n",
@@ -4436,17 +4430,6 @@ mod worker_connection {
         let worker_client = fixture.worker_client();
         let worker = if popup.is_some() {
             let client = worker_client.clone().with_delivery_offers();
-            let client = if matches!(
-                popup,
-                Some(picker::Scenario::Create(
-                    _,
-                    picker::Guide::Supported | picker::Guide::Downgrade
-                ))
-            ) {
-                client.with_coordinator_guides()
-            } else {
-                client
-            };
             let client = if localized_pending || disband {
                 client.with_direct_delivery().with_seating_notices()
             } else {
@@ -4511,11 +4494,7 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let proxy = if matches!(
-            popup,
-            Some(picker::Scenario::Create("ja", _))
-                | Some(picker::Scenario::Create("en", picker::Guide::Supported))
-        ) {
+        let proxy = if matches!(popup, Some(picker::Scenario::Create(_))) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
                     .await;
@@ -4614,12 +4593,12 @@ mod worker_connection {
         });
         if let Some(scenario) = popup {
             match scenario {
-                picker::Scenario::Create(language, guide) => {
+                picker::Scenario::Create(language) => {
                     picker::exercise(
                         &fixture,
                         &socket,
                         &operator,
-                        (language, guide),
+                        language,
                         &worker,
                         proxy.as_ref(),
                         (

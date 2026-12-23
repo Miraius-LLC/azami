@@ -1,13 +1,15 @@
 //! Prepare Task delivery and cancellation Events inside the command transaction.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use azami_formation::{DeliveryDeferralReason, DeliveryId, Run, RunEvent, RunTransition};
+use azami_formation::{
+    DeliveryDeferralReason, DeliveryId, Run, RunEvent, RunTransition, WindowTaskOrder,
+};
 
 use super::{
     DeliveryReservation, FENCED_OFFER_VERSION, GatedEventKind, LedgerActor, LedgerError,
     LedgerWriteTx, NewLedgerEvent, SCHEMA_VERSION, cancellation, compatible_deferral_reason,
-    is_gated, require_active, transition_fields, transition_schema_version,
+    is_gated, recovery, require_active, transition_fields, transition_schema_version,
 };
 
 pub(super) async fn prepare_task_delivery(
@@ -19,7 +21,6 @@ pub(super) async fn prepare_task_delivery(
     kinds: &mut HashSet<(&'static str, i64)>,
 ) -> Result<[NewLedgerEvent; 2], LedgerError> {
     for event in [
-        GatedEventKind::DeliveryRegistered,
         GatedEventKind::DeliveryDeferred,
         GatedEventKind::DeliveryOfferReserved,
     ] {
@@ -41,7 +42,25 @@ pub(super) async fn prepare_task_delivery(
         generation: None,
         reason,
     };
-    let transition = match reserve(destination, None) {
+    // Check registration and the current window's other seats in one read.
+    let other_team_waiting = recovery::other_team_has_earlier_window_task(
+        transaction.connection(),
+        projection.id(),
+        destination,
+        None,
+        kinds.insert((GatedEventKind::DeliveryRegistered.name(), SCHEMA_VERSION)),
+        WindowTaskOrder::Capacity,
+        &mut HashMap::new(),
+    )
+    .await?;
+    let reservation = if other_team_waiting
+        || projection.has_earlier_window_task(destination, None, WindowTaskOrder::Capacity)
+    {
+        Err(DeliveryDeferralReason::WorkerQueueFull)
+    } else {
+        (reserve.reserve)(destination, None)
+    };
+    let transition = match reservation {
         Ok((generation, fenced)) => {
             match require_active(
                 transaction,

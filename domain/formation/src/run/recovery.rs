@@ -36,6 +36,37 @@ pub enum DeliveryRecoveryProof {
     ConfirmedNonSubmission,
 }
 
+/// Current Worker evidence about an earlier intent. The boolean is true when
+/// the intent still needs a reservation, false while its current fence may be
+/// in publication.
+pub type WindowTaskProbe<'a> =
+    &'a (dyn Fn(&str, &DeliveryId, &SeatBinding, bool) -> bool + Send + Sync);
+
+/// Which pending intents must keep their place when offering a Task.
+#[derive(Clone, Copy)]
+pub enum WindowTaskOrder<'a> {
+    /// New Tasks wait for existing capacity deferrals.
+    Capacity,
+    /// Recovery includes older reservations and current offers in publication.
+    Recovery(&'a str, Option<WindowTaskProbe<'a>>),
+}
+
+impl WindowTaskOrder<'_> {
+    fn includes(
+        self,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        needs_reservation: bool,
+    ) -> bool {
+        match self {
+            Self::Recovery(generation, Some(probe)) => {
+                probe(generation, delivery, destination, needs_reservation)
+            }
+            _ => needs_reservation,
+        }
+    }
+}
+
 impl Run {
     /// The original identity of a handoff intent.
     pub fn delivery_root(&self, delivery: &DeliveryId) -> Option<&DeliveryId> {
@@ -193,6 +224,73 @@ impl Run {
                         .is_some_and(|prior| prior.destination != state.destination)
                 })
         })
+    }
+
+    /// Original identities of pending Task intents in the same window.
+    pub fn pending_window_task_roots<'a>(
+        &'a self,
+        destination: &'a SeatBinding,
+        order: WindowTaskOrder<'a>,
+    ) -> impl Iterator<Item = &'a DeliveryId> + 'a {
+        self.deliveries.iter().filter_map(move |(head, state)| {
+            if state.successor.is_some()
+                || !self.is_task_work_delivery(head)
+                || !state.destination.same_delivery_window(destination)
+            {
+                return None;
+            }
+
+            let reserved = self.delivery_reoffer_target(head);
+            if let WindowTaskOrder::Recovery(generation, _) = order
+                && let Some((destination, offered)) = reserved
+            {
+                let needs_reservation =
+                    self.delivery_reoffer_target_for(head, generation).is_some();
+                if (offered == generation || needs_reservation)
+                    && order.includes(head, destination, needs_reservation)
+                {
+                    return self.delivery_root(head);
+                }
+                return None;
+            }
+            if reserved.is_none()
+                && (self.delivery_recovery_target(head).is_none()
+                    || !order.includes(head, &state.destination, true))
+            {
+                return None;
+            }
+
+            let mut id = head;
+            let mut at_capacity = false;
+            loop {
+                let ancestor = self.deliveries.get(id)?;
+                at_capacity |= matches!(
+                    ancestor.deferred,
+                    Some(
+                        DeliveryDeferralReason::WorkerQueueFull
+                            | DeliveryDeferralReason::WorkerAtCapacity
+                    )
+                );
+                match &ancestor.predecessor {
+                    Some(parent) => id = parent,
+                    None => return at_capacity.then_some(id),
+                }
+            }
+        })
+    }
+
+    /// Whether a pending window Task precedes this offer in the Team.
+    pub fn has_earlier_window_task(
+        &self,
+        destination: &SeatBinding,
+        before: Option<&DeliveryId>,
+        order: WindowTaskOrder<'_>,
+    ) -> bool {
+        let before = before
+            .and_then(|delivery| self.delivery_root(delivery))
+            .map_or(usize::MAX, |root| self.deliveries[root].registered_at);
+        self.pending_window_task_roots(destination, order)
+            .any(|root| self.deliveries[root].registered_at < before)
     }
 
     /// A deferred or newly rebound head that can be inspected without sending input.

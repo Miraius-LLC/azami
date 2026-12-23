@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use azami_formation::{
@@ -91,6 +92,15 @@ pub(crate) enum LedgerConnection<'a> {
     Postgres(&'a mut PgConnection),
 }
 
+impl LedgerConnection<'_> {
+    fn reborrow(&mut self) -> LedgerConnection<'_> {
+        match self {
+            Self::Sqlite(connection) => LedgerConnection::Sqlite(connection),
+            Self::Postgres(connection) => LedgerConnection::Postgres(connection),
+        }
+    }
+}
+
 enum DatabaseTransaction {
     Sqlite(Transaction<'static, Sqlite>),
     Postgres(Transaction<'static, Postgres>),
@@ -113,6 +123,12 @@ impl LedgerTransaction {
     }
 
     async fn complete(self, commit: bool) -> Result<(), LedgerError> {
+        self.complete_with_database_error(commit)
+            .await
+            .map_err(|_| LedgerError::Write)
+    }
+
+    async fn complete_with_database_error(self, commit: bool) -> Result<(), sqlx::Error> {
         let Self {
             database,
             writer,
@@ -131,8 +147,7 @@ impl LedgerTransaction {
         match writer {
             Some(writer) => writer.complete(commit, finish).await,
             None => finish.await,
-        }
-        .map_err(|_| LedgerError::Write)?;
+        }?;
         if commit && let Some(history) = writer_history {
             history.publish();
         }
@@ -894,6 +909,27 @@ impl Storage {
         &self,
         entry: &NewLedgerEvent,
         expected: &SeatBinding,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_task_fenced_delivery_ordered(
+            entry,
+            expected,
+            TaskOfferChecks::default(),
+            reserve,
+        )
+        .await
+    }
+
+    /// Issue a fenced Task using the Worker's current publication order.
+    pub async fn append_task_fenced_delivery_ordered(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        checks: TaskOfferChecks<'_>,
         mut reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -908,7 +944,10 @@ impl Storage {
             CommandWrite::BoundMember {
                 expected,
                 content: None,
-                reserve_delivery: Some(&mut reserve),
+                reserve_delivery: Some(DeliveryReservation {
+                    reserve: &mut reserve,
+                    checks,
+                }),
                 close_lease: None,
             },
         )
@@ -2560,6 +2599,14 @@ pub struct DeliveryReoffer {
     previous_generation: String,
 }
 
+/// Result of rechecking a replacement offer under the Ledger writer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeliveryReofferReservation {
+    Reserved(Task),
+    WaitingForEarlierTask,
+    Obsolete,
+}
+
 impl Storage {
     /// Find replacement candidates registered or re-reserved since the last scan.
     ///
@@ -2763,8 +2810,9 @@ impl Storage {
         candidate: &DeliveryReoffer,
         generation: &str,
         credential: (&str, &[u8; 32]),
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<Task>, LedgerError> {
+    ) -> Result<DeliveryReofferReservation, LedgerError> {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &candidate.destination.node_id;
@@ -2780,10 +2828,25 @@ impl Storage {
             let Some((destination, previous)) =
                 projection.delivery_reoffer_target_for(&candidate.delivery, generation)
             else {
-                return Ok(None);
+                return Ok(DeliveryReofferReservation::Obsolete);
             };
             if destination != &candidate.destination || previous != candidate.previous_generation {
-                return Ok(None);
+                return Ok(DeliveryReofferReservation::Obsolete);
+            }
+            let order = azami_formation::WindowTaskOrder::Recovery(generation, order_probe);
+            if projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
+                || recovery::other_team_has_earlier_window_task(
+                    transaction.connection(),
+                    &candidate.run,
+                    destination,
+                    projection.delivery_root(&candidate.delivery),
+                    false,
+                    order,
+                    &mut HashMap::new(),
+                )
+                .await?
+            {
+                return Ok(DeliveryReofferReservation::WaitingForEarlierTask);
             }
             let previous = previous.to_owned();
             let task = projection
@@ -2802,7 +2865,7 @@ impl Storage {
             )
             .await?;
             confirm_binding()?;
-            Ok(Some(task))
+            Ok(DeliveryReofferReservation::Reserved(task))
         }
         .await;
         transaction.finish(result).await
@@ -2894,17 +2957,24 @@ async fn validate_receipt_admission(
     else {
         return Err(LedgerError::InvalidCommand);
     };
-    let invalid_evidence = LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence);
+    let invalid_evidence = |reason: &'static str| {
+        tracing::warn!(
+            event = "delivery_receipt_rejected",
+            stage = "input_admission",
+            reason,
+            delivery_id = %delivery.0,
+        );
+        LedgerError::DeliveryTransition(TransitionError::InvalidReceiptEvidence)
+    };
     if let Some(proof) = owned_evidence {
-        let bind = active_delivery_bind(rows, delivery).ok_or(LedgerError::DeliveryTransition(
-            TransitionError::InvalidReceiptEvidence,
-        ))?;
+        let bind = active_delivery_bind(rows, delivery)
+            .ok_or_else(|| invalid_evidence("active_bind_missing"))?;
         let RunTransition::BindDeliverySession {
             evidence: DeliveryBindEvidence::Owned { session_id, .. },
             ..
         } = &bind.event.transition
         else {
-            return Err(invalid_evidence);
+            return Err(invalid_evidence("bind_kind_mismatch"));
         };
         if hook_evidence.is_some()
             || proof.session_id != *session_id
@@ -2922,18 +2992,18 @@ async fn validate_receipt_admission(
                                 && admission.generation == proof.admission_generation)
             })
         {
-            return Err(invalid_evidence);
+            return Err(invalid_evidence("admission_evidence_mismatch"));
         }
         return Ok(());
     }
     if require_input_admission && hook_evidence.is_none() {
-        return Err(invalid_evidence);
+        return Err(invalid_evidence("hook_evidence_required"));
     }
     // Match the active Bind independent of the ID form in the receipt request.
     // A reference for a retired Bind grants no authority over a replacement Bind.
     let Some(bind) = active_delivery_bind(rows, delivery) else {
         return if require_input_admission {
-            Err(invalid_evidence)
+            Err(invalid_evidence("active_bind_missing"))
         } else {
             Ok(())
         };
@@ -2948,7 +3018,7 @@ async fn validate_receipt_admission(
         ..
     } = &bind.event.transition
     else {
-        return Err(invalid_evidence);
+        return Err(invalid_evidence("bind_kind_mismatch"));
     };
     const SQL: &str = "SELECT EXISTS (SELECT 1 FROM azami_delivery_references
         WHERE digest = $1 AND delivery_id = $2 AND bind_command_id = $3)";
@@ -2994,7 +3064,7 @@ async fn validate_receipt_admission(
     {
         Ok(())
     } else {
-        Err(invalid_evidence)
+        Err(invalid_evidence("admission_evidence_mismatch"))
     }
 }
 
@@ -3510,10 +3580,22 @@ type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError>
 type CloseLeaseCheck<'a> =
     &'a (dyn Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync);
 
-type DeliveryReservation<'a> = &'a mut (
-            dyn FnMut(&SeatBinding, Option<&str>) -> Result<(String, bool), DeliveryDeferralReason>
-                + Send
-        );
+type ReserveTaskOffer<'a> = dyn FnMut(&SeatBinding, Option<&str>) -> Result<(String, bool), DeliveryDeferralReason>
+    + Send
+    + 'a;
+
+/// Server evidence for ordering and tracking a Task's fenced publication.
+#[derive(Clone, Copy, Default)]
+pub struct TaskOfferChecks<'a> {
+    pub order_probe: Option<azami_formation::WindowTaskProbe<'a>>,
+    /// Set when a transaction is about to commit a new input fence.
+    pub fence_commit: Option<&'a AtomicBool>,
+}
+
+struct DeliveryReservation<'a> {
+    reserve: &'a mut ReserveTaskOffer<'a>,
+    checks: TaskOfferChecks<'a>,
+}
 
 /// Classify the transaction's original Delivery destination using Server evidence.
 pub type DeliveryRouteCheck<'a> =
@@ -3841,6 +3923,13 @@ async fn append_command_with_admission(
         return Err(LedgerError::InvalidCommand);
     }
 
+    let fence_commit = match &write {
+        CommandWrite::BoundMember {
+            reserve_delivery: Some(reservation),
+            ..
+        } => reservation.checks.fence_commit,
+        _ => None,
+    };
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = crate::ledger::ledger_write!(storage).await?;
     let mut commit_guard = None;
@@ -3943,6 +4032,23 @@ async fn append_command_with_admission(
         let _ = committed;
         false
     };
+    // Mark only a new fence, once all checks have passed and before handing
+    // COMMIT to either this request or the task holding its admission guard.
+    if let Some(fence_commit) = fence_commit
+        && match &outcome {
+            Ok(CommandAppend::TaskReplay {
+                reoffer: Ok(true), ..
+            }) => true,
+            Ok(CommandAppend::Recorded(result, false)) => result
+                .projection
+                .fenced_delivery_generation(&DeliveryId(format!("delivery:{command}")))
+                .is_some(),
+            _ => false,
+        }
+    {
+        fence_commit.store(true, Ordering::Release);
+    }
+
     let outcome = match outcome {
         Ok(CommandAppend::TaskReplay {
             mut recorded,
@@ -4277,7 +4383,7 @@ async fn append_in_transaction(
                 expected,
             )?;
         }
-        let replay = replay_result(
+        let mut replay = replay_result(
             transaction,
             command,
             entries,
@@ -4292,8 +4398,15 @@ async fn append_in_transaction(
             ..
         } = write
         {
-            let reoffer =
-                reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await;
+            let reoffer = reoffer_unadmitted_delivery(
+                transaction,
+                first,
+                command,
+                expected,
+                reserve,
+                &mut replay.projection,
+            )
+            .await;
             return Ok(CommandAppend::TaskReplay {
                 recorded: replay,
                 reoffer,
@@ -4549,6 +4662,18 @@ async fn record_command_range(
 fn apply_delivery_event(mut projection: Run, event: &RunEvent) -> Result<Run, LedgerError> {
     projection
         .apply(event)
+        .inspect_err(|error| {
+            if matches!(error, TransitionError::InvalidReceiptEvidence)
+                && let RunTransition::RecordDeliveryReceipt { delivery, .. } = &event.transition
+            {
+                tracing::warn!(
+                    event = "delivery_receipt_rejected",
+                    stage = "ledger_binding",
+                    reason = "invalid_receipt_evidence",
+                    delivery_id = %delivery.0,
+                );
+            }
+        })
         .map_err(LedgerError::DeliveryTransition)?;
     Ok(projection)
 }
@@ -4858,6 +4983,7 @@ async fn reoffer_unadmitted_delivery(
     command: &str,
     caller: &SeatBinding,
     reserve: DeliveryReservation<'_>,
+    recorded_projection: &mut Run,
 ) -> Result<bool, LedgerError> {
     let mut projection = load_reoffer_run(transaction, &original.event.run).await?;
     let delivery = DeliveryId(format!("delivery:{command}"));
@@ -4888,13 +5014,28 @@ async fn reoffer_unadmitted_delivery(
         Err(LedgerError::EventKindUnavailable) => return Ok(false),
         Err(error) => return Err(error),
     }
-    let Ok((generation, fenced)) = reserve(destination, Some(previous)) else {
+    let Ok((generation, fenced)) = (reserve.reserve)(destination, Some(previous)) else {
         return Ok(false);
     };
     if !fenced {
         return Err(LedgerError::DeliveryTransition(
             TransitionError::DeliveryOfferGenerationMismatch,
         ));
+    }
+    let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.checks.order_probe);
+    if projection.has_earlier_window_task(destination, Some(&delivery), order)
+        || recovery::other_team_has_earlier_window_task(
+            transaction.connection(),
+            projection.id(),
+            destination,
+            projection.delivery_root(&delivery),
+            false,
+            order,
+            &mut HashMap::new(),
+        )
+        .await?
+    {
+        return Ok(false);
     }
     let node = destination.node_id.clone();
     let previous = previous.to_owned();
@@ -4907,6 +5048,7 @@ async fn reoffer_unadmitted_delivery(
         previous,
     )
     .await?;
+    *recorded_projection = projection;
     Ok(true)
 }
 
@@ -5857,15 +5999,14 @@ fn delivery_scan_result<T>(
 // Keep each result, including unreadable Teams, only for this scan page.
 async fn restore_delivery_scan_team<'a>(
     teams: &'a mut HashMap<RunId, Option<Run>>,
-    transaction: &mut LedgerReadTx,
+    connection: LedgerConnection<'_>,
     run: &RunId,
     skipped: &mut HashSet<RunId>,
 ) -> Result<Option<&'a Run>, LedgerError> {
     let projection = match teams.entry(run.clone()) {
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
-            let projection =
-                scan_delivery_history(transaction.connection(), run, i64::MAX, skipped).await?;
+            let projection = scan_delivery_history(connection, run, i64::MAX, skipped).await?;
             entry.insert(projection)
         }
     };
@@ -7425,7 +7566,7 @@ async fn worker_delivery_fence_contract(url: &str) {
     let before_reoffer = storage.read_run_events(&run).await.unwrap();
     assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "replacement", (origin, &[99; 32]), || {
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &[99; 32]), None, || {
                 panic!("unregistered credentials must not reach the live check")
             })
             .await,
@@ -7433,7 +7574,7 @@ async fn worker_delivery_fence_contract(url: &str) {
     );
     assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), || {
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), None, || {
                 Err(LedgerError::WorkerDeliveryConnectionExpired)
             })
             .await,
@@ -7444,18 +7585,22 @@ async fn worker_delivery_fence_contract(url: &str) {
         candidate,
         "replacement",
         (origin, &digest),
+        None,
         || Ok(()),
     ))
     .await;
-    assert!(offer.unwrap().is_some());
+    assert!(matches!(
+        offer.unwrap(),
+        DeliveryReofferReservation::Reserved(_)
+    ));
     assert!(rows <= 1, "Task reoffer decoded {rows} history rows");
     assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), || {
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), None, || {
                 panic!("a stale reservation must not reach the live check")
             })
             .await,
-        Ok(None)
+        Ok(DeliveryReofferReservation::Obsolete)
     );
     let after_reoffer = storage.read_run_events(&run).await.unwrap();
     assert_eq!(
@@ -7566,20 +7711,30 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         drop(connection);
 
         tokio::pin!(rejected);
-        let returned_early = tokio::select! {
-            biased;
-            value = &mut rejected => Some(value),
-            () = rollback_entered.notified() => {
-                poll_fn(|cx| Poll::Ready(match rejected.as_mut().poll(cx) {
-                    Poll::Ready(value) => Some(value),
-                    Poll::Pending => None,
-                })).await
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let returned_early = tokio::time::timeout_at(deadline, async {
+            tokio::select! {
+                biased;
+                value = &mut rejected => Some(value),
+                () = rollback_entered.notified() => {
+                    poll_fn(|cx| Poll::Ready(match rejected.as_mut().poll(cx) {
+                        Poll::Ready(value) => Some(value),
+                        Poll::Pending => None,
+                    })).await
+                }
             }
-        };
+        })
+        .await
+        .expect("timed out waiting for the rejected-writer rollback hook");
         finish_rollback.send(()).unwrap();
         match returned_early {
             Some(result) => (true, result),
-            None => (false, rejected.await),
+            None => (
+                false,
+                tokio::time::timeout_at(deadline, rejected)
+                    .await
+                    .expect("timed out waiting for the rejected writer to finish rolling back"),
+            ),
         }
     }
 

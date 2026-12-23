@@ -617,7 +617,9 @@ impl LedgerReaderLease {
                 return Err(LedgerError::ReaderLeaseExpired);
             }
             attempt.stage = RenewalStage::ActivateVersions;
-            activate(transaction.connection(), now, ReaderChange::Renewed).await
+            activate(transaction.connection(), now, ReaderChange::Renewed)
+                .await
+                .map_err(|_| LedgerError::Write)
         }
         .await;
         attempt.finish(transaction, outcome, finish).await
@@ -629,6 +631,19 @@ impl LedgerReaderLease {
     ///
     /// Returns an error if the database cannot remove the registration.
     pub async fn retire(&self) -> Result<(), LedgerError> {
+        self.retire_with_error(|stage, error| {
+            #[cfg(feature = "test-fixtures")]
+            eprintln!("Ledger reader retirement failed at {stage}: {error}");
+            #[cfg(not(feature = "test-fixtures"))]
+            let _ = (stage, error);
+        })
+        .await
+    }
+
+    async fn retire_with_error(
+        &self,
+        mut report: impl FnMut(&'static str, &sqlx::Error) + Send,
+    ) -> Result<(), LedgerError> {
         *self
             .local_deadline
             .write()
@@ -636,21 +651,52 @@ impl LedgerReaderLease {
         if let Pool::Postgres(pool) = &self.storage.pool {
             return retire_postgres(pool, &self.id).await;
         }
-        let mut transaction = crate::ledger::ledger_write!(self.storage).await?;
+        let mut transaction = crate::ledger::ledger_write!(self.storage, |error, _| {
+            report("acquire_writer", error);
+            LedgerError::Write
+        })
+        .await?;
         let outcome = async {
             let LedgerConnection::Sqlite(connection) = transaction.connection() else {
                 unreachable!("PostgreSQL retirement uses its own transaction");
             };
             sqlx::query(DELETE_READER)
                 .bind(&self.id)
-                .execute(connection)
+                .execute(&mut *connection)
                 .await
-                .map_err(|_| LedgerError::Write)?;
-            let now = database_time_ms(&mut transaction).await?;
-            activate(transaction.connection(), now, ReaderChange::Membership).await
+                .map_err(|error| {
+                    report("delete_reader", &error);
+                    LedgerError::Write
+                })?;
+            let now = sqlx::query_scalar(super::SQLITE_DATABASE_TIME)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| {
+                    report("database_time", &error);
+                    LedgerError::Read
+                })?;
+            activate(
+                LedgerConnection::Sqlite(connection),
+                now,
+                ReaderChange::Membership,
+            )
+            .await
+            .map_err(|error| {
+                report("activate_versions", &error);
+                LedgerError::Write
+            })
         }
         .await;
-        transaction.finish(outcome).await
+        let commit = outcome.is_ok();
+        transaction
+            .0
+            .complete_with_database_error(commit)
+            .await
+            .map_err(|error| {
+                report(if commit { "commit" } else { "rollback" }, &error);
+                LedgerError::Write
+            })?;
+        outcome
     }
 }
 
@@ -683,7 +729,8 @@ async fn retire_postgres(pool: &PgPool, id: &str) -> Result<(), LedgerError> {
                 now,
                 ReaderChange::Membership,
             )
-            .await?;
+            .await
+            .map_err(|_| LedgerError::Write)?;
         }
         Ok(())
     }
@@ -774,7 +821,9 @@ async fn advertise(
         }
         .map_err(|_| LedgerError::Write)?;
         progress("activate_event_versions");
-        activate(transaction.connection(), now, ReaderChange::Membership).await?;
+        activate(transaction.connection(), now, ReaderChange::Membership)
+            .await
+            .map_err(|_| LedgerError::Write)?;
         progress("commit");
         Ok(id)
     }
@@ -807,7 +856,7 @@ async fn activate(
     connection: LedgerConnection<'_>,
     now: i64,
     change: ReaderChange,
-) -> Result<(), LedgerError> {
+) -> Result<(), sqlx::Error> {
     const PRUNE: &str = "DELETE FROM azami_ledger_readers WHERE expires_at <= $1";
 
     // Activate only the intersection of live reader advertisements.
@@ -817,8 +866,7 @@ async fn activate(
             let pruned = sqlx::query(PRUNE)
                 .bind(now)
                 .execute(&mut *connection)
-                .await
-                .map_err(|_| LedgerError::Write)?;
+                .await?;
             // Renewal changes only the expiry. SQLite registration and
             // retirement already recompute activation in their transaction.
             if matches!(change, ReaderChange::Renewed) && pruned.rows_affected() == 0 {
@@ -832,8 +880,7 @@ async fn activate(
                  HAVING COUNT(DISTINCT reader.id) = (SELECT COUNT(*) FROM azami_ledger_readers)",
             )
             .execute(connection)
-            .await
-            .map_err(|_| LedgerError::Write)?;
+            .await?;
         }
         LedgerConnection::Postgres(connection) => {
             // A PostgreSQL retirement may have deleted a reader without
@@ -841,8 +888,7 @@ async fn activate(
             sqlx::query(PRUNE)
                 .bind(now)
                 .execute(&mut *connection)
-                .await
-                .map_err(|_| LedgerError::Write)?;
+                .await?;
             sqlx::query(
                 "INSERT INTO azami_ledger_active_events (event_type, schema_version)
                  SELECT supported.pair ->> 0, (supported.pair ->> 1)::bigint
@@ -853,8 +899,7 @@ async fn activate(
                  ON CONFLICT (event_type, schema_version) DO NOTHING",
             )
             .execute(connection)
-            .await
-            .map_err(|_| LedgerError::Write)?;
+            .await?;
         }
     }
     Ok(())
@@ -1047,6 +1092,35 @@ mod tests {
     #[tokio::test]
     async fn retired_reader_stops_serving_and_cannot_be_renewed() {
         with_sqlite_file(reader_lease_lifecycle).await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_reader_retirement_retains_the_database_error() {
+        with_sqlite_file(async |storage| {
+            let reader = storage.register_ledger_reader().await.unwrap();
+            let mut tx = storage.begin_ledger_write().await.unwrap();
+            let LedgerConnection::Sqlite(connection) = tx.connection() else {
+                unreachable!();
+            };
+            sqlx::query("DROP TABLE azami_ledger_active_events")
+                .execute(connection)
+                .await
+                .unwrap();
+            tx.finish(Ok(())).await.unwrap();
+
+            let mut errors = Vec::new();
+            let outcome = reader
+                .retire_with_error(|stage, error| {
+                    let database = error.as_database_error().unwrap();
+                    errors.push((stage, database.message().to_owned()));
+                })
+                .await;
+            assert!(matches!(outcome, Err(LedgerError::Write)));
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].0, "activate_versions");
+            assert!(errors[0].1.contains("azami_ledger_active_events"));
+        })
+        .await;
     }
 
     #[tokio::test]

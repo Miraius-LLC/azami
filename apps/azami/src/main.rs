@@ -3937,11 +3937,7 @@ async fn run_worker(
                     azami_worker::run_foreground_worker(
                         &client,
                         timing,
-                        (
-                            host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
-                            // Qualify the shared clock and real Codex Receipt on Windows before advertising.
-                            false,
-                        ),
+                        host.map(|host| Box::new(host) as Box<dyn azami_plugin::WorkerHost>),
                         async {
                             if let Some(managed) = managed {
                                 managed.shutdown().await;

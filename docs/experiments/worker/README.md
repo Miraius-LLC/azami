@@ -25,7 +25,6 @@ Experiments for the Worker in `apps/worker`.
 | 2026-12-21 | Latency | Probe earlier after an established Worker connection drops | Adopted | A bounded probe saved 103.0 ms paired median to the first fenced reoffer after short replacement. | [Record](../worker/established-reconnect-first-probe.md#preregistration) |
 | 2026-12-21 | Latency | Measure managed Worker image pinning on Linux | Adopted | The repeat after the reservation found a 1.40 ms paired median difference within A/A variation. Keep direct copying under the existing supervisor ordering. | [Record](../worker/managed-image-pin.md) |
 | 2026-12-21 | Memory | Measure native Codex launcher registration footprint | Adopted | Busy delivery and one Receipt passed in both topologies. The launcher footprint change was within the baseline repeat spread. | [Record](../worker/native-codex-launch-registration.md) |
-| 2026-12-21 | Memory | Measure the managed single-process Worker | Adopted | Linux median Worker PSS fell from 33.19 to 13.60 MiB. Bounded hook retry preserved all 240 submitted hooks across the completed Linux and macOS retry cohorts. | [Record](../worker/single-worker-stage1.md) |
 | 2026-12-20 | CPU | Measure native Claude terminal discovery with 30 windows | Adopted | A single-window recheck used 55 microseconds of CPU; 30-window polling stayed below the preregistered threshold. | [Record](../worker/ordinary-claude-terminal-discovery-cpu.md) |
 | 2026-12-18 | Latency | Measure managed Worker reconnection stages | Adopted | Remove one retirement check RPC from ordinary managed reconnection while preserving the replacement check and fresh observation. | [Record](../worker/managed-reconnect-stages.md#results) |
 | 2026-12-17 | Latency | Verify Codex thread lookup on the queue endpoint | Adopted | Only the live queue endpoint found the fresh thread. Its warm reads completed within the probe budget without starting another Codex process. | [Record](../worker/codex-store-route-probe.md#preregistration) |
@@ -37,6 +36,7 @@ Experiments for the Worker in `apps/worker`.
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Memory | Compare managed and single-process Workers | Declined | Single-process PSS fell by 17.02 MiB, but a stopped Worker lost all six Receipts offered during replacement. | [Record](../worker/single-process-worker.md) |
+| 2026-12-21 | Memory | Measure the managed single-process Worker | Declined | Reverted in 57301d8f to restore the managed parent and delivery child. | [Record](../worker/single-worker-stage1.md) |
 
 ## On hold
 
@@ -70,6 +70,7 @@ Experiments for the Worker in `apps/worker`.
 - **Measure Worker delivery, seating, and return paths** — Repeat the same SQLite fixture with five or more samples per condition after changing the owning wait. ([Record](../worker/end-to-end-wait-survey.md))
 - **Transfer Worker Receipt intake through a same-PID exec** — A real Worker preserves validated intake and direct delivery reconciliation through both successful replacement and a candidate crash. ([Record](../worker/in-place-worker-exec.md))
 - **Compare managed and single-process Workers** — A candidate can accept and durably acknowledge new Receipts inside the existing hook deadline throughout an update, including candidate failure. ([Record](../worker/single-process-worker.md))
+- **Measure the managed single-process Worker** — A same-PID replacement preserves validated Receipt intake on success and on candidate failure. ([Record](../worker/single-worker-stage1.md))
 - **Compare Codex attention during an active turn** — Repeat paired queue and steer trials on the same shared daemon and verify the Worker and receipt path with an explicit ordering policy. ([Record](../worker/codex-active-turn-attention.md))
 - **Establish the active-turn observation fixture** — Repeat the same gated tool and response fixture with confirmed thread history before measuring input visibility. ([Record](../worker/codex-active-turn-attention.md#preliminary-attempts))
 - **Attribute stock Codex first-delivery timeouts** — Correlate the original Delivery with bounded stage diagnostics before changing the permit or route. ([Record](../worker/stock-codex-first-delivery-timeout.md#preregistration))

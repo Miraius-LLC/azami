@@ -8609,7 +8609,6 @@ pub(super) mod tests {
         "worker.delivery-input",
         "worker.delivery-reoffer",
         "worker.delivery_recovery",
-        "worker.coordinator-guide",
     ];
 
     pub(crate) async fn connect_fixture_worker(
@@ -8734,8 +8733,7 @@ pub(super) mod tests {
             azami_client::Credential::Worker("fixture-worker".into()),
         )
         .unwrap()
-        .with_delivery_offers()
-        .with_coordinator_guides();
+        .with_delivery_offers();
         let direct = capabilities.contains(&azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY);
         let client = if direct {
             client.with_direct_delivery()
