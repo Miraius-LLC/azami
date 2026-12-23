@@ -74,7 +74,6 @@ pub struct WorkflowOptions {
 #[derive(Default)]
 pub struct ServerDefaults {
     pub shipping: ShippingDefaults,
-    pub allow_herdr: Option<bool>,
     pub locked_keys: Vec<String>,
 }
 
@@ -131,8 +130,6 @@ pub struct ResolvedSettings<'a> {
     pub delivery_deadline_ms: Resolved<'a, NonZeroU64>,
     /// Worker-selected socket. An unset value leaves discovery to the provider.
     pub worker_provider_socket: Option<Resolved<'a, PathBuf>>,
-    /// The host's eligibility input. Message Delivery checks the route guarantee.
-    pub allow_herdr: Resolved<'a, bool>,
     pub workflow: WorkflowValues<'a>,
 }
 
@@ -223,7 +220,6 @@ pub fn resolve<'a>(
         workflow.set_definition(&config.formation, layer);
         workflow.set_locks(&config.policy.locked_keys, layer);
     }
-    let mut allow_herdr = default_value(false);
     if let Some(file) = deployment {
         let config = &file.settings;
         let layer = Origin::File(FileLayer::Deployment, &file.path);
@@ -233,12 +229,6 @@ pub fn resolve<'a>(
             layer,
         );
         workflow.set_locks(&config.locked_keys, layer);
-        if let Some(value) = config.allow_herdr {
-            allow_herdr = Resolved {
-                value,
-                origin: layer,
-            };
-        }
     }
     if let Some(file) = inputs.repository {
         let config = &file.settings;
@@ -292,7 +282,6 @@ pub fn resolve<'a>(
         unary_deadline_ms: client.unary_deadline_ms,
         delivery_deadline_ms: client.delivery_deadline_ms,
         worker_provider_socket: None,
-        allow_herdr,
         workflow,
     })
 }
