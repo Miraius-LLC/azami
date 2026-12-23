@@ -905,6 +905,9 @@ impl Failure {
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
                 }
+                Self::WorkerSavedCredentialRejected => {
+                    vec!["azami worker forget --help", next_command]
+                }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
@@ -1157,15 +1160,10 @@ impl Failure {
             Self::WorkerEnrollmentMissing => {
                 "cli-error-worker-enrollment-missing-windows".to_owned()
             }
-            #[cfg(windows)]
-            Self::WorkerSavedCredentialRejected => {
-                "cli-error-worker-saved-credential-rejected-windows".to_owned()
-            }
             #[cfg(not(windows))]
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             #[cfg(not(windows))]
             Self::WorkerEnrollmentMissing => "cli-error-worker-enrollment-missing".to_owned(),
-            #[cfg(not(windows))]
             Self::WorkerSavedCredentialRejected => {
                 "cli-error-worker-saved-credential-rejected".to_owned()
             }

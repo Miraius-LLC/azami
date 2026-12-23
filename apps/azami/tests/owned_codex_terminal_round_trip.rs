@@ -1,6 +1,10 @@
 //! Opt-in macOS acceptance using the real Codex CLI and a local Responses endpoint.
 #![cfg(target_os = "macos")]
 
+#[path = "support/enrolled_worker.rs"]
+mod enrolled_worker;
+#[path = "support/fixture_operator.rs"]
+mod fixture_operator;
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
@@ -20,19 +24,21 @@ use std::{
 
 use axum::{Json, Router, body::Body, extract::State, http::Response, routing::get};
 use azami_cli::quote_shell_word as shell;
+use azami_config::{CredentialScope, CredentialStore, CredentialTarget, OsKeyring};
 use azami_formation::{DeliveryReceiptSource, DeliveryReceiptStage, RunId, RunTransition};
 use azami_storage::{MigrationMode, Storage, test_fixtures::fixture_ledger_write_counts};
 use pairing_terminal::Terminal;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::{TcpListener, TcpStream, UnixStream},
+    net::{TcpListener, UnixStream},
     process::Command as AsyncCommand,
     time::{sleep, timeout},
 };
 
 const TEAM: &str = "fixture";
+const OPERATOR: &str = "fixture-codex-operator";
+const BOOTSTRAP: &str = "fixture-codex-bootstrap";
 const COMMAND_ID: &str = "native-owned-fixture-task";
 const TASK: &str = "task:native-owned-fixture-task";
 const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
@@ -295,11 +301,10 @@ supports_websockets = false
             .unwrap()
     }
 
-    fn start(&self, name: &str, args: &[&str]) -> Process {
+    fn start(&self, name: &str, command: &mut Command) -> Process {
         let log = File::create(self.root.join(name)).unwrap();
         Process(
-            self.command(&self.azami)
-                .args(args)
+            command
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().unwrap())
                 .stderr(log)
@@ -557,28 +562,6 @@ fn check(output: std::process::Output) {
     );
 }
 
-async fn pair(port: u16, token: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request = format!(
-        "POST /worker/pairing HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    timeout(TIMEOUT, stream.read_to_string(&mut response))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(response.starts_with("HTTP/1.1 201 "));
-    response
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find_map(|(key, value)| {
-            key.eq_ignore_ascii_case("azami-enrollment-credential")
-                .then(|| value.trim().to_owned())
-        })
-        .expect("Worker pairing credential")
-}
-
 async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerEvent> {
     storage
         .read_run_events(team)
@@ -640,16 +623,22 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
     let health_port = health.local_addr().unwrap().port();
     let origin = format!("http://127.0.0.1:{port}");
     let database_url = format!("sqlite://{}/ledger.db?mode=rwc", root.path().display());
-    let mut secret = [0_u8; 32];
-    getrandom::fill(&mut secret).unwrap();
-    let token = hex::encode(secret);
-    let digest = hex::encode(Sha256::digest(token.as_bytes()));
     let settings = root.path().join("server.toml");
-    fs::write(&settings, format!("listen = '127.0.0.1:{port}'\nhealth_port = {health_port}\ndatabase_url = '{database_url}'\nclient_token_sha256 = '{digest}'\n")).unwrap();
+    fs::write(&settings, format!("listen = '127.0.0.1:{port}'\nhealth_port = {health_port}\ndatabase_url = '{database_url}'\n")).unwrap();
     let settings = settings.to_str().unwrap();
     drop((api, health));
-    let _server = fixture.start("server.log", &["server", "start", "--config", settings]);
+    let mut server = fixture.start(
+        "server.log",
+        fixture
+            .command(&fixture.azami)
+            .args(["server", "start", "--config", settings]),
+    );
     until("Server ready", async || {
+        assert!(
+            server.0.try_wait().unwrap().is_none(),
+            "Server exited before readiness: {}",
+            fs::read_to_string(root.path().join("server.log")).unwrap()
+        );
         fixture
             .cli(&["server", "check-ready", "--config", settings], None)
             .await
@@ -670,15 +659,49 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
     } else {
         None
     };
-    let pairing = pair(port, &token).await;
-    check(
-        fixture
-            .cli(&["worker", "join", &origin], Some(&format!("{pairing}\n")))
-            .await,
-    );
-    let _worker = fixture.start("worker.log", &["worker", "start"]);
+    let home = fixture.root.join("h");
+    // Enroll through the registry so this delivery fixture can use loopback HTTP.
+    let worker = enrolled_worker::register(&database_url, &origin, BOOTSTRAP).await;
+    let target = CredentialTarget::new(&origin, CredentialScope::Worker).unwrap();
+    CredentialStore::new(Some(home.join("data/azami/credentials")), OsKeyring)
+        .save_enrollment(&target, Ok(worker.credential))
+        .unwrap();
+    azami_config::save_worker_origin(&home.join("config/azami/worker-origin"), &origin).unwrap();
+    fixture_operator::FixtureOperator::register(&database_url, &origin, OPERATOR).await;
+    let _operator = fixture_operator::FixtureOperator::save(&home, &origin, OPERATOR);
+    let mut worker_command = fixture.command(&fixture.azami);
+    worker_command.args(["worker", "start"]);
+    #[cfg(feature = "bundled-herdr")]
+    if let Some(herdr) = &herdr {
+        // Keep the stale Herdr hints on agent launches, not the Worker.
+        let output = herdr
+            .command(&fixture, &["status", "server", "--json"])
+            .await;
+        assert!(output.status.success(), "{output:?}");
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let socket = Path::new(status["socket"].as_str().expect("isolated Herdr socket"));
+        assert!(
+            socket
+                .canonicalize()
+                .unwrap()
+                .starts_with(root.path().canonicalize().unwrap())
+        );
+        worker_command.env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket);
+    }
+    let _worker = fixture.start("worker.log", &mut worker_command);
     let relay = fixture.root.join("h/runtime/azami-hooks/owned.sock");
     until("Worker relay ready", async || {
+        let server_log = fs::read_to_string(root.path().join("server.log")).ok()?;
+        if !server_log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| {
+                line["fields"]["event"] == "worker_connected"
+                    && line["fields"]["node_id"] == worker.node_id
+            })
+        {
+            return None;
+        }
         timeout(Duration::from_millis(300), async {
             let mut stream = UnixStream::connect(&relay).await.ok()?;
             let hello = br#"{"kind":"probe"}"#;
@@ -706,12 +729,11 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
         let reviewer = herdr.empty_pane(&fixture).await;
         let lead = until("coordinator and empty recipient window", async || {
             let mut operator = fixture.command(&fixture.azami);
-            operator
-                .env("AZAMI_TOKEN", &token)
-                .env("AZAMI_SERVER_URL", &origin);
+            operator.env("AZAMI_SERVER_URL", &origin);
             let output = fixture
                 .cli_from(operator, &["pane", "list", "--operator"], None)
                 .await;
+            assert!(output.status.success(), "{output:?}");
             let listing: Value = serde_json::from_slice(&output.stdout).ok()?;
             let panes = listing["result"]["panes"].as_array()?;
             panes
