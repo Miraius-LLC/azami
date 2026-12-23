@@ -20,7 +20,10 @@ use std::{
     os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -63,8 +66,16 @@ type Steps = Arc<Mutex<HashMap<String, String>>>;
 struct BusyTurn {
     entered: Notify,
     release: Notify,
+    released: AtomicBool,
     received: Notify,
     idle_received: Notify,
+}
+
+impl BusyTurn {
+    fn resume(&self) {
+        self.released.store(true, Ordering::Relaxed);
+        self.release.notify_one();
+    }
 }
 
 async fn response(
@@ -81,6 +92,7 @@ async fn response(
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
+    let holding = user_text.contains(&BUSY_PROMPT);
     if user_text.iter().any(|text| {
         text.contains(IDLE_MESSAGE)
             || text.contains(REBOUND_MESSAGE)
@@ -89,7 +101,7 @@ async fn response(
         busy.idle_received.notify_one();
     } else if user_text.iter().any(|text| text.contains(BUSY_MESSAGE)) {
         busy.received.notify_one();
-    } else if user_text.contains(&BUSY_PROMPT) {
+    } else if holding && !busy.released.load(Ordering::Relaxed) {
         busy.entered.notify_one();
         busy.release.notified().await;
     }
@@ -111,7 +123,10 @@ async fn response(
             } else {
                 text
             })
-        });
+        })
+        // The Worker logs its submission before the owner writes to Codex.
+        // Keep the same turn alive while Codex takes up that input.
+        .or_else(|| holding.then(|| "/usr/bin/true".to_owned()));
     drop(commands);
 
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -156,6 +171,19 @@ async fn until<T>(label: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
     })
     .await
     .unwrap_or_else(|_| panic!("Timed out waiting for {label}"))
+}
+
+async fn wait_for_owned_submission(fixture: &Fixture, log: &str, message_id: &str) {
+    let log = fixture.root.join(log);
+    let submission = format!("Submitting owned Message delivery:{message_id}");
+    until("Worker submits to the working Codex", async || {
+        fs::read_to_string(&log)
+            .ok()?
+            .lines()
+            .any(|line| line == submission)
+            .then_some(())
+    })
+    .await;
 }
 
 struct Process(Child);
@@ -1230,17 +1258,8 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             )
             .await;
         let busy_id = busy_message["result"]["message_id"].as_str().unwrap();
-        until(
-            "replacement Worker offers to the original owned turn",
-            async || {
-                fs::read_to_string(fixture.root.join("replacement-worker.log"))
-                    .ok()?
-                    .contains(busy_id)
-                    .then_some(())
-            },
-        )
-        .await;
-        busy.release.notify_one();
+        wait_for_owned_submission(&fixture, "replacement-worker.log", busy_id).await;
+        busy.resume();
         timeout(TIMEOUT, busy.received.notified()).await.unwrap();
         let busy_delivery = format!("delivery:{busy_id}");
         until(
@@ -1333,7 +1352,6 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     }
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
-        let previous = fs::read_to_string(fixture.root.join("worker.log")).unwrap();
         reviewer
             .terminal
             .send(format!("{BUSY_PROMPT}\r").as_bytes());
@@ -1349,14 +1367,8 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             )
             .await;
         let message_id = sent["result"]["message_id"].as_str().expect("Message ID");
-        until("a delivery attempt before the model response", async || {
-            let logs = fs::read_to_string(fixture.root.join("worker.log")).ok()?;
-            logs.get(previous.len()..)?
-                .contains(message_id)
-                .then_some(())
-        })
-        .await;
-        busy.release.notify_one();
+        wait_for_owned_submission(&fixture, "worker.log", message_id).await;
+        busy.resume();
         timeout(TIMEOUT, busy.received.notified())
             .await
             .expect("the real Codex receives the Message body");
