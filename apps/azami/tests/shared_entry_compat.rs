@@ -8993,7 +8993,7 @@ async fn current_worker_delivers_on_the_previous_server() {
     await_fixture_native_input(&capture, "New Worker on the previous Server").await;
 
     let current = Path::new(CURRENT);
-    let sent_args = ["message", "list", "--sent", "--team", TEAM];
+    let sent_args = ["message", "list", "--team", TEAM];
     let recorded_count = || async {
         let list = successful_member(&fixture, current, PANE, &sent_args, None).await;
         list["messages"].as_array().unwrap().len()
@@ -9111,7 +9111,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         let message_id = format!("message:{command}");
         let delivery_id = format!("delivery:{message_id}");
         let notice_id = format!("non-delivery:{delivery_id}");
-        let list = ["message", "list", "--sent", "--team", TEAM];
+        let list = ["message", "list", "--team", TEAM];
         if provider == "codex" && !lose_reply {
             timeout(Duration::from_secs(10), async {
                 loop {

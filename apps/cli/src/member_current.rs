@@ -28,7 +28,6 @@ pub enum MemberCommand {
     #[command(name = "show")]
     Current(ShowArgs),
     /// List authorized Member rows in the selected Team.
-    #[command(alias = "ls")]
     List(ListArgs),
 }
 

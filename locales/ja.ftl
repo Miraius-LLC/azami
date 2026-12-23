@@ -847,7 +847,6 @@ cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見�
 cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
 cli-command-message-list = 自分が送った Message と、記録されている最新の配送状況を表示します。
-cli-option-message-list-sent = 送信済みの Message を一覧表示します。
 cli-option-message-list-undelivered = 配送待ちか、配送の成否が不明な Message だけを表示します。
 cli-command-message-read = 受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
@@ -1411,7 +1410,7 @@ formation-delivery-action-codex-awaiting-pickup = 宛先の人に元の Codex �
 formation-delivery-action-wait-for-window = 受け手の窓がつながったら azami が届けます。送り直しは要りません。急ぐ場合は別の手段で連絡してください。
 formation-delivery-action-window = 宛先の人に席を確かめてもらってください。元の配送は待機中です。
 formation-delivery-action-confirm = 送り直さず、宛先の人に届いたか確かめてください。
-formation-delivery-action-message-status = 最新の配送状況は azami message list --sent で確認できます。
+formation-delivery-action-message-status = 最新の配送状況は azami message list で確認できます。
 formation-delivery-action-shorter = 元の便りが届かず、配送の待機も終わったと確かめた場合だけ、短くして送り直してください。
 formation-delivery-action-resolved = その後、元の配送は窓に渡りました。操作は不要です。
 

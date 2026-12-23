@@ -51,24 +51,14 @@ are outside this Stage 1 implementation and must not be advertised as available.
 
 ## Hidden input aliases and object help (Stage 1)
 
-Accept only these additional input spellings:
-
-| Canonical input | Hidden alias |
-| --- | --- |
-| team / member / task / pane | teams / members / tasks / panes |
-| list on each of those four objects | ls |
-
-Aliases compose: `azami teams ls` has exactly the same parser, authority, defaults,
-output and exit behavior as `azami team list`. Alias normalization occurs before
-command intent construction, so alias spelling cannot change a replay fingerprint.
-No delete alias (including rm), broad abbreviation matching, removed-command alias
-or plural forms for other objects are introduced. This is an explicit finite list.
+Accept the singular object names and the canonical `list` spelling.
+The parser rejects plural object names and `ls` before dispatch.
 
 `azami help OBJECT` and `azami OBJECT --help` use the same localized clap-derived
 object help and exit successfully without probing services or credentials. This
 applies to all shipped object groups, including setup objects and skills; `help
-setup` remains the dedicated human preparation topic. Accepted plurals work here
-too: `azami help members` renders canonical member help. Global --lang/--json
+setup` remains the dedicated human preparation topic. Help topics also use
+the singular object name. Global --lang/--json
 placement and display behavior remain the same for both equivalent forms.
 Unknown topics are ordinary usage errors. A bare object, singular or plural,
 returns missing-subcommand usage/help with the normal usage-error status; it never

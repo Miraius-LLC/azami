@@ -3134,7 +3134,6 @@ impl ReseatSelection {
 #[derive(Debug, Subcommand)]
 pub enum RunSubcommand {
     /// List active Teams owned by the authorized Operator across machines.
-    #[command(alias = "ls")]
     List(crate::team_directory::ListArgs),
     /// Inspect the current state of a Team.
     #[command(name = "show")]

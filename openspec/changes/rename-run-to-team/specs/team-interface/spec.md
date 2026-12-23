@@ -121,28 +121,24 @@ The operational CLI SHALL use the shared twelve verb meanings. team create/show/
 - **WHEN** member show coordinator is invoked
 - **THEN** it resolves the symbolic target under the same rules as --member coordinator and never sends content
 
-### Requirement: Hidden finite aliases
-The CLI SHALL accept ls for list on team/member/task/pane and plural teams/members/tasks/panes for those objects. Aliases SHALL compose and preserve normalized command intent, authority and results. No rm or removed-command compatibility aliases SHALL be added. User-facing generated surfaces SHALL use only canonical singular objects and verbs.
+### Requirement: Canonical directory commands
+The CLI SHALL use the singular object names for team, member, task and pane
+and the canonical list verb. The parser SHALL reject plural objects and ls
+before dispatch. Generated surfaces SHALL use the canonical spelling.
 
-#### Scenario: Combined aliases
-- **WHEN** azami teams ls is parsed
-- **THEN** it selects the same operation and permissions as azami team list
-- **AND** output and generated follow-up commands use the canonical spelling
-
-#### Scenario: Hidden completion entries
-- **WHEN** help, command documentation or completion suggestions are generated
-- **THEN** no plural-object or ls alias entries are emitted
-- **AND** completion after an explicitly typed alias still supplies canonical child options
+#### Scenario: Reject a directory alias
+- **WHEN** a caller invokes a plural object or the `ls` verb
+- **THEN** parsing fails before dispatch
 
 ### Requirement: Object help equivalence and no implicit operation
-help OBJECT SHALL render the same localized object help as OBJECT --help, including accepted plural inputs, without remote access. A bare object SHALL return a missing-subcommand usage error without performing an operation. Removed commands SHALL NOT receive dedicated migration routing or destination guidance.
+help OBJECT SHALL render the same localized object help as OBJECT --help without remote access. A bare object SHALL return a missing-subcommand usage error without performing an operation. Removed commands SHALL NOT receive dedicated migration routing or destination guidance.
 
 #### Scenario: Plural object help
 - **WHEN** azami help members is invoked
-- **THEN** it renders canonical member --help content and successful help exit status without seat discovery
+- **THEN** the parser rejects the topic before dispatch
 
 #### Scenario: Bare object
-- **WHEN** azami tasks is invoked without a verb
+- **WHEN** azami task is invoked without a verb
 - **THEN** it returns missing-subcommand usage/help and does not list Tasks or select a seat
 
 #### Scenario: Removed command

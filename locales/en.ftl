@@ -847,7 +847,6 @@ cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
 cli-command-message-list = List Messages you sent and their latest recorded delivery status.
-cli-option-message-list-sent = List sent Messages.
 cli-option-message-list-undelivered = Show only Messages still waiting or with an unknown delivery outcome.
 cli-command-message-read = Read the latest received Message. Use --history to browse received Messages or give a Message ID for an exact read. Output may remain in transcripts and saved files after the server deletes the body.
 cli-example-message-write =
@@ -1411,7 +1410,7 @@ formation-delivery-action-codex-awaiting-pickup = Ask the recipient to reopen th
 formation-delivery-action-wait-for-window = Azami will deliver it when the recipient’s window reconnects. There’s no need to resend. If it’s urgent, contact the recipient another way.
 formation-delivery-action-window = Ask the recipient to check their seat. Leave the original pending.
 formation-delivery-action-confirm = Ask the recipient whether it arrived. Do not resend yet.
-formation-delivery-action-message-status = Check azami message list --sent for the latest status.
+formation-delivery-action-message-status = Check azami message list for the latest status.
 formation-delivery-action-shorter = Send a shorter Message only after confirming the original did not arrive and is no longer pending.
 formation-delivery-action-resolved = The original has since reached the window. No action needed.
 

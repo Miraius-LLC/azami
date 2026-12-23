@@ -47,9 +47,6 @@ pub struct MessageWriteArgs {
 
 #[derive(Args)]
 pub struct MessageListArgs {
-    /// List sent Messages.
-    #[arg(long, required = true)]
-    pub sent: bool,
     /// List only Messages still waiting or with an unknown delivery outcome.
     #[arg(long)]
     pub undelivered: bool,
@@ -441,11 +438,10 @@ mod tests {
             ][..],
             &["message", "read", "message:fixture"][..],
             &["message", "read", "--page-size", "10"][..],
-            &["message", "list", "--sent"][..],
+            &["message", "list"][..],
             &[
                 "message",
                 "list",
-                "--sent",
                 "--undelivered",
                 "--team",
                 "run:source",
@@ -475,8 +471,7 @@ mod tests {
                 "command",
             ][..],
             &["message", "read", "message:fixture", "--page-size", "5"][..],
-            &["message", "list", "--undelivered"][..],
-            &["message", "list", "--sent", "--team", "Invalid-Team"][..],
+            &["message", "list", "--team", "Invalid-Team"][..],
         ] {
             let parsed =
                 crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()));
@@ -487,6 +482,7 @@ mod tests {
                 assert!(command.validate().is_err());
             }
         }
+        assert!(crate::Cli::try_parse_from(["azami", "message", "list", "--sent"]).is_err());
         for language in [Language::English, Language::Japanese] {
             let mut command = crate::help::command(language);
             let help = command

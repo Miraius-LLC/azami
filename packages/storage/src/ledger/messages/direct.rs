@@ -85,7 +85,10 @@ const TASK_FAILURE_PREFIX: &str = "non-delivery:task-notice:";
 const NON_DELIVERY_REASON: &str = " is waiting. It could not reach the recipient's window: ";
 const NON_DELIVERY_EXPIRED: &str = ": ";
 const NON_DELIVERY_UNCONFIRMED: &str = ": delivery could not be confirmed. ";
-const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list --sent for the latest status.";
+const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list for the latest status.";
+// Earlier Ledger rows contain the complete notice, including the old spelling.
+const RETAINED_NON_DELIVERY_STATUS_HINT: &str =
+    " Check azami message list --sent for the latest status.";
 
 /// Metadata for rendering the Report header at dispatch.
 pub struct DirectReport {
@@ -188,9 +191,10 @@ impl WaitingRow {
         let reason = message
             .strip_prefix(NON_DELIVERY_REASON)
             .or_else(|| {
-                message
-                    .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
+                let unconfirmed = message.strip_prefix(NON_DELIVERY_UNCONFIRMED)?;
+                unconfirmed
                     .strip_suffix(NON_DELIVERY_STATUS_HINT)
+                    .or_else(|| unconfirmed.strip_suffix(RETAINED_NON_DELIVERY_STATUS_HINT))
             })
             .or_else(|| {
                 message

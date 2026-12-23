@@ -665,7 +665,7 @@ recipient list to find the intended Member ID. Use
 Reply commands use this form so a reply fails if its original sender no
 longer has a seat on the Team. This form requires an updated Server.
 
-Use `azami message list --sent` to see the latest 20 recipients of Messages
+Use `azami message list` to see the latest 20 recipients of Messages
 sent from your current Member seat. An announcement has one row per recipient.
 Each row shows when the delivery last changed and whether it is waiting, handed
 off to the window, started, or unknown. An older delivery may be unconfirmed
@@ -673,10 +673,10 @@ in this list when its input was permitted but the list finds no receipt. The
 body preview is limited to its first 240 bytes and is omitted once the body
 expires.
 
-`azami message list --sent --undelivered` looks across unfinished deliveries,
+`azami message list --undelivered` looks across unfinished deliveries,
 including older ones, and shows how many matching recipients follow the first
 20. It lists recipients with a recorded delivery or notice.
-`azami message list --sent --json` includes the same stages, delivery timestamps
+`azami message list --json` includes the same stages, delivery timestamps
 in Unix milliseconds, and reasons when available. Use `--team TEAM` to choose
 the acting seat when several Teams match.
 

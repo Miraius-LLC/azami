@@ -112,10 +112,10 @@ pub enum Command {
         topic: Option<String>,
     },
     /// Discover the current local Member seats.
-    #[command(subcommand, alias = "members")]
+    #[command(subcommand)]
     Member(member_current::MemberCommand),
     /// Create Tasks, read reports, cancel work, or accept results.
-    #[command(subcommand, alias = "tasks")]
+    #[command(subcommand)]
     Task(TaskCommand),
     /// Exchange private text between verified Member seats.
     #[command(subcommand)]
@@ -145,7 +145,7 @@ pub enum Command {
         action: ServerCommand,
     },
     /// Manage a Team.
-    #[command(name = "team", alias = "teams")]
+    #[command(name = "team")]
     Run {
         #[command(subcommand)]
         action: formation::RunSubcommand,
@@ -157,7 +157,6 @@ pub enum Command {
         action: AgentCommand,
     },
     /// Inspect observed panes.
-    #[command(alias = "panes")]
     Pane {
         #[command(subcommand)]
         action: PaneCommand,
@@ -254,7 +253,6 @@ pub enum TaskCommand {
     /// Record progress or a result for a Task.
     Write(ReportArgs),
     /// Read assigned work and cancellation notices.
-    #[command(alias = "ls")]
     List(InboxArgs),
     /// Wait for a report from one or more Tasks and read its body.
     Wait(task_wait::TaskWaitArgs),
@@ -286,7 +284,6 @@ pub enum HooksCommand {
 #[derive(Subcommand)]
 pub enum PaneCommand {
     /// List observed panes before choosing seats.
-    #[command(alias = "ls")]
     List {
         /// Limit panes to this immutable machine ID.
         #[arg(long, value_parser = parse_machine_id)]
@@ -783,10 +780,10 @@ mod tests {
     fn directory_and_member_reads_keep_targets_separate_from_authority() {
         for args in [
             vec!["azami", "team", "list"],
-            vec!["azami", "teams", "ls", "--operator"],
+            vec!["azami", "team", "list", "--operator"],
             vec!["azami", "member", "show", "coordinator"],
             vec!["azami", "member", "list", "run:a"],
-            vec!["azami", "members", "ls", "--team", "run:a", "--operator"],
+            vec!["azami", "member", "list", "--team", "run:a", "--operator"],
         ] {
             assert!(
                 parse_invocation(args.into_iter().map(OsString::from).collect())
@@ -833,7 +830,7 @@ mod tests {
     fn pane_inventory_has_explicit_operator_and_id_only_machine_filter() {
         for args in [
             vec!["azami", "pane", "list"],
-            vec!["azami", "panes", "ls", "--operator"],
+            vec!["azami", "pane", "list", "--operator"],
         ] {
             let parsed = Cli::try_parse_from(args).unwrap();
             assert!(matches!(parsed.command, Command::Pane { .. }));
@@ -858,14 +855,11 @@ mod tests {
     }
 
     #[test]
-    fn stage_one_object_paths_and_hidden_aliases() {
+    fn canonical_object_paths_replace_plural_and_list_aliases() {
         for args in [
             vec!["azami", "member", "show"],
-            vec!["azami", "members", "show"],
             vec!["azami", "task", "list"],
-            vec!["azami", "tasks", "ls"],
             vec!["azami", "pane", "list"],
-            vec!["azami", "panes", "ls"],
         ] {
             assert!(Cli::try_parse_from(args.clone()).is_ok(), "{args:?}");
         }
@@ -876,10 +870,28 @@ mod tests {
             vec!["azami", "report"],
             vec!["azami", "inbox"],
             vec!["azami", "task", "reports"],
-            vec!["azami", "members"],
-            vec!["azami", "tasks", "rm"],
         ] {
             assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
+        for (object, plural) in [
+            ("team", "teams"),
+            ("member", "members"),
+            ("task", "tasks"),
+            ("pane", "panes"),
+        ] {
+            for args in [
+                ["azami", plural, "list"],
+                ["azami", plural, "ls"],
+                ["azami", object, "ls"],
+                ["azami", "help", plural],
+            ] {
+                assert!(
+                    parse_invocation(args.into_iter().map(OsString::from).collect())
+                        .command
+                        .is_err(),
+                    "{args:?}"
+                );
+            }
         }
         let mut cli = Cli::command();
         let help = cli.render_long_help().to_string();
@@ -892,7 +904,7 @@ mod tests {
     fn stage_one_member_batches_normalize_once_and_reject_mixing() {
         for args in [
             vec!["azami", "member", "add", "builder@a", "reviewer@b"],
-            vec!["azami", "members", "delete", "member-2", "member-3"],
+            vec!["azami", "member", "delete", "member-2", "member-3"],
             vec![
                 "azami",
                 "member",

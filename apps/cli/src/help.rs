@@ -58,10 +58,6 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("plugin"),
         PossibleValue::new("operator"),
         PossibleValue::new("setup"),
-        PossibleValue::new("teams").hide(true),
-        PossibleValue::new("members").hide(true),
-        PossibleValue::new("tasks").hide(true),
-        PossibleValue::new("panes").hide(true),
     ])
 }
 
@@ -289,7 +285,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             _ if parent == Some("task") && name == "read" && id == "history" => "task-read-history",
             _ if parent == Some("worker") && name == "join" && id == "code" => "worker-join-code",
-            _ if parent == Some("message") && name == "list" && id == "sent" => "message-list-sent",
             _ if parent == Some("message") && name == "list" && id == "undelivered" => {
                 "message-list-undelivered"
             }
@@ -370,14 +365,7 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
         text.push_str("azami team abandon-input --help\n");
         return text;
     }
-    let canonical = match topic {
-        Some("teams") => Some("team"),
-        Some("members") => Some("member"),
-        Some("tasks") => Some("task"),
-        Some("panes") => Some("pane"),
-        value => value,
-    };
-    if let Some(child) = canonical.and_then(|name| root.find_subcommand_mut(name)) {
+    if let Some(child) = topic.and_then(|name| root.find_subcommand_mut(name)) {
         child.render_long_help().to_string()
     } else {
         root.render_long_help().to_string()
