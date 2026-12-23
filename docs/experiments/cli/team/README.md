@@ -36,3 +36,15 @@ subscribed rows include waiting for the notice receipt.
 
 The [command census](../startup/all-commands-census.md#results) includes
 Team create, show, rename, and close. Its tail column is the observed maximum.
+
+## PostgreSQL exchanges
+
+[PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
+
+| Command | PostgreSQL exchanges per invocation |
+| --- | ---: |
+| `team create` | 47–55 |
+| `team list` | 12–13 |
+| `team show` | 15–16 |
+| `team rename` | 20–25 |
+| `team close, one unconfirmed notice` | 445–466 |

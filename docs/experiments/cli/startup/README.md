@@ -15,7 +15,7 @@
 
 ## PostgreSQL exchange baseline
 
-[PostgreSQL round trips by CLI command](postgres-command-round-trips.md#results)
+[PostgreSQL round trips by CLI command](../postgres-command-round-trips.md#results)
 records SQL statements, explicit transactions, PostgreSQL exchanges,
 Server connections, and RPCs for the measured command forms.
 

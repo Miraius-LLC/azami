@@ -62,12 +62,12 @@ and auxiliary Teams can grow the Ledger across rounds, even though the
 operation inputs and occupied-role forms stay equivalent. The first round
 warms the same cases. Alternating rounds reverse the independent group.
 
-The direct counter in [the probe](../fixtures/postgres-command-round-trips/pg-wire.ts)
+The direct counter in [the probe](fixtures/postgres-command-round-trips/pg-wire.ts)
 observes a simple Query or extended Sync and the corresponding
 ReadyForQuery on the physical PostgreSQL connection. This is a
 protocol exchange, independent of TCP packet boundaries. A prepared
 statement can require a separate Sync before it executes. The
-[temporary attribution in the disposable SQLx source](../fixtures/postgres-command-round-trips/instrument.ts)
+[temporary attribution in the disposable SQLx source](fixtures/postgres-command-round-trips/instrument.ts)
 associates the RPC of origin with the backend PID, per-connection
 ordinal and message kind. Each counted SQL statement matches both the
 proxy's completed command and the server's `log_statement=all` output
@@ -79,12 +79,12 @@ each outgoing RPC attempt, including Handshake. The database probe
 uses plaintext loopback only and excludes PostgreSQL startup
 authentication and the sample markers. No milliseconds were collected.
 
-The [fixture samples](../fixtures/postgres-command-round-trips/attributed-samples.tsv)
-include the warm-up (round 00). The [checksums](../fixtures/postgres-command-round-trips/SHA256SUMS)
+The [fixture samples](fixtures/postgres-command-round-trips/attributed-samples.tsv)
+include the warm-up (round 00). The [checksums](fixtures/postgres-command-round-trips/SHA256SUMS)
 cover the fixture and publishable numeric records. Server SQL, wire and
 test-journal originals are retained privately because they contain
 machine-local paths and deployment addresses. Use
-[the original hashes](../fixtures/postgres-command-round-trips/ORIGINAL-SHA256SUMS)
+[the original hashes](fixtures/postgres-command-round-trips/ORIGINAL-SHA256SUMS)
 to request them from the project maintainers.
 
 <a id="results"></a>
@@ -95,7 +95,7 @@ Both the 20-round interval cohort and the later 20-round RPC-attributed
 cohort exited zero. For the latter, 420 measured calls succeeded and 20
 `server node list` calls returned the same unknown-command diagnostic.
 That command is absent from the
-[Server CLI definition](../../../../apps/cli/src/lib.rs#L309); its zeroes
+[Server CLI definition](../../../apps/cli/src/lib.rs#L309); its zeroes
 show that parsing stopped before connecting. The table reports the
 attributed 20 calls for each form. The range is the observed minimum
 and maximum. Transaction counts are explicit transaction starts. The
@@ -127,12 +127,12 @@ sample journal separates commits and rollbacks.
 | `team show` | 11 | 2 | 15–16 | 1 | 2 |
 
 Seated Team, Member and Pane list retained the December 16 improvement
-from [3 connections and 7 RPCs to 1 connection and 2 RPCs](../team/seated-list-entry.md#results).
+from [3 connections and 7 RPCs to 1 connection and 2 RPCs](team/seated-list-entry.md#results).
 They now measure 12–13 PostgreSQL exchanges in this fixture. The
-[December 16 census](all-commands-census.md#results) counted SQLx
+[December 16 census](startup/all-commands-census.md#results) counted SQLx
 statements and used a different ledger size and revision. Its statement
 counts and timings are distinct from the PostgreSQL exchange counts
-above. The [earlier SQL budget](../../../research/database-round-trips.md)
+above. The [earlier SQL budget](../../research/database-round-trips.md)
 inferred exchanges from statements and transaction control. Here, for
 example, Task list uses 11 statements and 14–15 exchanges because
 statement preparation can add a protocol cycle.
@@ -144,7 +144,7 @@ background work in the marked intervals. Four samples had activity
 crossing an interval boundary. Member delete reached 205 exchanges in
 that cohort, versus 86–88 inside the request path in the attributed
 cohort. Preserve the
-[interval-only samples](../fixtures/postgres-command-round-trips/interval-samples.tsv)
+[interval-only samples](fixtures/postgres-command-round-trips/interval-samples.tsv)
 as evidence of the distinction. One attributed close sample had
 pipelining observed in its interval and one explicit rollback; the
 table counts completed protocol cycles, which need not impose separate
@@ -157,9 +157,9 @@ Keep this baseline. Areas worth checking next, in order of measured
 cost:
 
 1. **Team close with one unconfirmed notice.**
-   [EndRun](../../../../apps/server/src/run_commands.rs#L1872) enters the
-   [per-recipient polling loop](../../../../apps/server/src/workers/direct_delivery.rs#L165).
-   [Each check opens a Ledger read transaction](../../../../packages/storage/src/ledger/messages.rs#L2041).
+   [EndRun](../../../apps/server/src/run_commands.rs#L1872) enters the
+   [per-recipient polling loop](../../../apps/server/src/workers/direct_delivery.rs#L165).
+   [Each check opens a Ledger read transaction](../../../packages/storage/src/ledger/messages.rs#L2041).
    The 20 calls executed the notice lookup 964 times, around 48 per
    close, with 2 RPCs per call. With multiple unconfirmed recipients the
    inner loop performs a status read per recipient. Test one grouped
@@ -167,22 +167,21 @@ cost:
    instead of polling SQL while an unchanged notice is waiting. Keep
    refusal behavior and the correct list of unconfirmed Roles.
 2. **Member add, move and delete.**
-   [Seating reads the picker and then applies its reviewed plan](../../../../apps/cli/src/formation.rs#L4107).
+   [Seating reads the picker and then applies its reviewed plan](../../../apps/cli/src/formation.rs#L4107).
    The measured route also performs discovery and credential exchange.
    The same worker-registration lookup ran 160 times in 20 calls of
    each form. The same indexed Ledger range statement ran 180 times
    for add and 160 times each for move and delete, across the 20 calls.
    Compare a shared seated preparation and commit using the existing
-   [Formation entry](../../../../apps/azami/src/formation_entry.rs) and
+   [Formation entry](../../../apps/azami/src/formation_entry.rs) and
    reuse the scoped history within each authorization snapshot. Keep
    final revision and writer checks when the seat changes.
 3. **Message write.**
-   [Message preparation and submission](../../../../packages/storage/src/ledger/messages.rs#L944)
+   [Message preparation and submission](../../../packages/storage/src/ledger/messages.rs#L944)
    use 45 statements across 2 RPCs. The same
-   [Team-start Event read](../../../../packages/storage/src/ledger.rs#L5513)
-   ran 80 times in 20 sends. Carry a Team-start result through lookups
-   sharing the same transaction, or read source and destination
-   together when they differ. Keep the writer's current-seat and
+   [placement Event read](../../../packages/storage/src/ledger.rs#L5511)
+   ran 80 times in 20 sends. The fixture seats both Members in the same Team-start Event. Reuse the
+   decoded placement Event within the transaction. Keep the writer's current-seat and
    eligibility checks, and compare cross-Team sends separately.
 
 ## Revisit conditions
