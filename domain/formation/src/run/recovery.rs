@@ -36,13 +36,35 @@ pub enum DeliveryRecoveryProof {
     ConfirmedNonSubmission,
 }
 
+/// Current Worker evidence about an earlier intent. The boolean is true when
+/// the intent still needs a reservation, false while its current fence may be
+/// in publication.
+pub type WindowTaskProbe<'a> =
+    &'a (dyn Fn(&str, &DeliveryId, &SeatBinding, bool) -> bool + Send + Sync);
+
 /// Which pending intents must keep their place when offering a Task.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum WindowTaskOrder<'a> {
     /// New Tasks wait for existing capacity deferrals.
     Capacity,
-    /// Recovery also waits for older reservations eligible in this generation.
-    Recovery(&'a str),
+    /// Recovery includes older reservations and current offers in publication.
+    Recovery(&'a str, Option<WindowTaskProbe<'a>>),
+}
+
+impl WindowTaskOrder<'_> {
+    fn includes(
+        self,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        needs_reservation: bool,
+    ) -> bool {
+        match self {
+            Self::Recovery(generation, Some(probe)) => {
+                probe(generation, delivery, destination, needs_reservation)
+            }
+            _ => needs_reservation,
+        }
+    }
 }
 
 impl Run {
@@ -218,16 +240,23 @@ impl Run {
                 return None;
             }
 
-            let reserved = match order {
-                WindowTaskOrder::Recovery(generation) => {
-                    self.delivery_reoffer_target_for(head, generation).is_some()
+            let reserved = self.delivery_reoffer_target(head);
+            if let WindowTaskOrder::Recovery(generation, _) = order
+                && let Some((destination, offered)) = reserved
+            {
+                let needs_reservation =
+                    self.delivery_reoffer_target_for(head, generation).is_some();
+                if (offered == generation || needs_reservation)
+                    && order.includes(head, destination, needs_reservation)
+                {
+                    return self.delivery_root(head);
                 }
-                WindowTaskOrder::Capacity => self.delivery_reoffer_target(head).is_some(),
-            };
-            if reserved && !matches!(order, WindowTaskOrder::Capacity) {
-                return self.delivery_root(head);
+                return None;
             }
-            if !reserved && self.delivery_recovery_target(head).is_none() {
+            if reserved.is_none()
+                && (self.delivery_recovery_target(head).is_none()
+                    || !order.includes(head, &state.destination, true))
+            {
                 return None;
             }
 

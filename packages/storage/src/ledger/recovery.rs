@@ -299,6 +299,7 @@ impl Storage {
         &self,
         node: &str,
         generation: &str,
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryRecoveryCandidate>), LedgerError> {
@@ -324,7 +325,7 @@ impl Storage {
                     let mut candidate = DeliveryRecoveryCandidate {
                         registration_sequence,
                         waiting_for_earlier_work: projection.has_earlier_window_task(
-                            destination, Some(&delivery), WindowTaskOrder::Recovery(generation),
+                            destination, Some(&delivery), WindowTaskOrder::Recovery(generation, order_probe),
                         ),
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
@@ -336,7 +337,7 @@ impl Storage {
                     if !candidate.waiting_for_earlier_work {
                         candidate.waiting_for_earlier_work = other_team_has_earlier_window_task(
                             tx.connection(), &candidate.run, &candidate.destination,
-                            Some(&candidate.root), false, WindowTaskOrder::Recovery(generation), &mut teams,
+                            Some(&candidate.root), false, WindowTaskOrder::Recovery(generation, order_probe), &mut teams,
                         ).await?;
                     }
                     candidates.push(candidate);
@@ -355,7 +356,8 @@ impl Storage {
         outcome: DeliveryRecoveryOutcome,
         generation: &str,
         credential: (&str, &[u8; 32]),
-        confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
+        mut confirm_binding: impl FnMut(Option<&DeliveryId>) -> Result<(), LedgerError> + Send,
     ) -> Result<
         (
             Option<DeliveryId>,
@@ -387,7 +389,7 @@ impl Storage {
                 || projection.has_earlier_window_task(
                     &candidate.destination,
                     Some(&candidate.delivery),
-                    WindowTaskOrder::Recovery(generation),
+                    WindowTaskOrder::Recovery(generation, order_probe),
                 )
                 || other_team_has_earlier_window_task(
                     tx.connection(),
@@ -395,14 +397,14 @@ impl Storage {
                     &candidate.destination,
                     Some(&candidate.root),
                     false,
-                    WindowTaskOrder::Recovery(generation),
+                    WindowTaskOrder::Recovery(generation, order_probe),
                     &mut HashMap::new(),
                 )
                 .await?
             {
                 return Ok((None, None));
             }
-            confirm_binding()?;
+            confirm_binding(None)?;
             let now = database_time_ms(&mut tx).await?;
             if projection.delivery_recovery_outcome(&candidate.delivery) != Some(outcome) {
                 let sequence: i64 = match tx.connection() {
@@ -480,6 +482,7 @@ impl Storage {
                 .apply(&event.event)
                 .map_err(LedgerError::DeliveryTransition)?;
             append_worker_event_in_write(&mut tx, &event).await?;
+            confirm_binding(Some(&delivery))?;
             Ok((Some(delivery), None))
         }
         .await;

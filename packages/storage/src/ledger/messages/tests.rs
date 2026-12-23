@@ -5912,6 +5912,7 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
                     storage
                         .append_prepared_task_fenced_delivery(
                             &proposed,
+                            None,
                             |_, _| Ok(("trial-generation".into(), true)),
                             admission,
                         )

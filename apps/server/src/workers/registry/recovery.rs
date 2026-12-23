@@ -15,6 +15,7 @@ pub(super) struct RecoveryCheck {
     pub result: Option<Option<Delivery>>,
     pub processing: bool,
     pub capacity_destination: Option<SeatBinding>,
+    pub(super) publication: Option<Arc<TaskPublication>>,
 }
 
 #[derive(Default)]
@@ -135,8 +136,30 @@ impl WorkerConnections {
             .then_some(())
             .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
         };
+        let probe = self.task_order_probe();
+        let mut publication = None;
         let (successor, notice) = match storage
-            .recover_deferred_delivery(&check.candidate, outcome, generation, credential, confirm)
+            .recover_deferred_delivery(
+                &check.candidate,
+                outcome,
+                generation,
+                credential,
+                Some(&probe),
+                |delivery| {
+                    confirm()?;
+                    if let Some(delivery) = delivery {
+                        publication = Some(Arc::new(
+                            self.track_task_publication(
+                                delivery,
+                                &check.candidate.destination,
+                                generation,
+                            )
+                            .ok_or(LedgerError::WorkerDeliveryConnectionExpired)?,
+                        ));
+                    }
+                    Ok(())
+                },
+            )
             .await
         {
             Ok(successor) => {
@@ -192,6 +215,7 @@ impl WorkerConnections {
             {
                 let ready = offer.is_some();
                 current.result = Some(offer);
+                current.publication = publication;
                 current.processing = false;
                 ready
             } else {
@@ -277,6 +301,7 @@ impl DeliveryRecovery {
                 connection.capacity_reoffer =
                     Some((DeliveryId(offer.delivery_id.clone()), destination));
             }
+            self.publication = check.publication;
             self.in_flight = Some(InFlightReoffer {
                 run: RunId(offer.run_id.clone()),
                 delivery: DeliveryId(offer.delivery_id.clone()),
@@ -322,11 +347,13 @@ impl DeliveryRecovery {
             .deferred
             .capacity_scan_after
             .unwrap_or(self.deferred.cursor);
+        let probe = self.connections.task_order_probe();
         let (mut cursor, mut candidates) = self
             .storage
             .deferred_delivery_candidates(
                 &self.node,
                 &self.generation,
+                Some(&probe),
                 start,
                 &mut self.unreadable_teams,
             )
@@ -338,6 +365,7 @@ impl DeliveryRecovery {
                 .deferred_delivery_candidates(
                     &self.node,
                     &self.generation,
+                    Some(&probe),
                     0,
                     &mut self.unreadable_teams,
                 )
@@ -370,11 +398,20 @@ impl DeliveryRecovery {
                         | DeliveryDeferralReason::WorkerAtCapacity
                 )
             );
-            let queued_before = is_capacity_wait
-                && current(&mut self.connections.nodes(), &self.node, &self.generation)?
+            let queued_before = is_capacity_wait && {
+                let mut nodes = self.connections.nodes();
+                current(&mut nodes, &self.node, &self.generation)?;
+                let node = &nodes[&self.node];
+                node.connection
+                    .as_ref()
+                    .expect("live Worker connection")
                     .queued_task_windows
                     .values()
-                    .any(|destination| destination.same_delivery_window(&candidate.destination));
+                    .any(|destination| {
+                        destination.same_delivery_window(&candidate.destination)
+                            && !node.projection.task_destination_changed(destination)
+                    })
+            };
             let waits_for_order = candidate.waiting_for_earlier_work || queued_before;
             if queued_before || (subscription_full && !subscription_has_room && !waits_for_order) {
                 // Revisit this page on the next stream-slot or post-commit wake.
@@ -478,6 +515,7 @@ impl DeliveryRecovery {
                     result: None,
                     processing: false,
                     capacity_destination,
+                    publication: None,
                 },
             );
             self.deferred.advance_cursor(scanning_capacity, next_cursor);

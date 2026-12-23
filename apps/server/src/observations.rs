@@ -380,6 +380,36 @@ impl ObservationProjection {
                 || pane.observation.can_seat_or_deliver(self.stock_codex_retired))
     }
 
+    /// Whether the current layout positively identifies a different Task destination.
+    pub(crate) fn task_destination_changed(&self, destination: &SeatBinding) -> bool {
+        if !self.is_current() || self.node_id != destination.node_id {
+            return false;
+        }
+        let pane = if let Some(window) = &destination.window_id {
+            let mut matching = self
+                .panes()
+                .filter(|pane| pane.observation.window_id.as_ref() == Some(window));
+            match (matching.next(), matching.next()) {
+                (Some(pane), None) => pane,
+                _ => return false,
+            }
+        } else {
+            let PaneView::Current(pane) = self.pane(&destination.pane_id) else {
+                return false;
+            };
+            pane
+        };
+        let observation = &pane.observation;
+        let different_pane = observation.pane_id != destination.pane_id;
+        if let Some(launch) = observation.owned_codex() {
+            return different_pane || launch.session() != destination.session_id;
+        }
+        observation.can_seat_or_deliver(self.stock_codex_retired)
+            && observation.session.as_ref().is_some_and(|session| {
+                different_pane || session.session_id != destination.session_id
+            })
+    }
+
     /// Resolve a fresh binding for the expected Node, pane and session.
     pub(crate) fn current_binding_revision(
         &self,
@@ -691,6 +721,46 @@ mod tests {
             ReportOutcome::Accepted
         );
         projection
+    }
+
+    #[test]
+    fn task_destination_change_requires_positive_current_evidence() {
+        let binding = SeatBinding {
+            node_id: NODE.into(),
+            pane_id: PANE.into(),
+            session_id: SESSION.into(),
+            window_id: Some("window".into()),
+        };
+        let mut projection = ObservationProjection::new(NODE, GENERATION);
+        let mut pane = observed_pane(SESSION);
+        pane.window_id = binding.window_id.clone();
+        let mut missing = pane.clone();
+        missing.session = None;
+        let mut changed = observed_pane("new-session");
+        changed.window_id = binding.window_id.clone();
+
+        for (sequence, panes, displaced) in [
+            (1, vec![pane], false),
+            (2, vec![missing], false),
+            (3, Vec::new(), false),
+            (4, vec![changed], true),
+        ] {
+            assert_eq!(
+                projection.report(
+                    NODE,
+                    GENERATION,
+                    sequence,
+                    ObservationReport::Snapshot(panes)
+                ),
+                ReportOutcome::Accepted
+            );
+            assert_eq!(projection.task_destination_changed(&binding), displaced);
+        }
+        assert_eq!(
+            projection.report(NODE, GENERATION, 5, ObservationReport::ContinuityLost),
+            ReportOutcome::SnapshotRequired
+        );
+        assert!(!projection.task_destination_changed(&binding));
     }
 
     #[test]

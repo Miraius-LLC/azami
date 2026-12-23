@@ -452,6 +452,23 @@ impl RunLifecycle {
         ) -> Result<(String, bool), DeliveryDeferralReason>
         + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
+        self.create_task_with_fenced_delivery_ordered(command, principal, task, None, reserve)
+            .await
+    }
+
+    /// Issue a fenced Task using the Worker's current publication order.
+    pub async fn create_task_with_fenced_delivery_ordered(
+        &self,
+        command: &RunCommand<'_>,
+        principal: &RunPrincipal,
+        task: Task,
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, RunCommandError> {
         // Authorize the current coordinator independently of the supplied
         // assignee. The ledger compares retries before resolving the target.
         let actor = self
@@ -473,7 +490,7 @@ impl RunLifecycle {
         event.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         match self
             .storage
-            .append_task_fenced_delivery(&event, binding, reserve)
+            .append_task_fenced_delivery_ordered(&event, binding, order_probe, reserve)
             .await
         {
             Err(LedgerError::DeliveryTransition(
@@ -1079,6 +1096,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         task: Task,
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
         reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -1100,7 +1118,7 @@ impl RunLifecycle {
         );
         match self
             .storage
-            .append_prepared_task_fenced_delivery(&entry, reserve, admission)
+            .append_prepared_task_fenced_delivery(&entry, order_probe, reserve, admission)
             .await
         {
             Err(LedgerError::DeliveryTransition(

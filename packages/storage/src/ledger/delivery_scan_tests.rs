@@ -80,6 +80,7 @@ async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
     let (page, restores) = counted(storage.deferred_delivery_candidates(
         &binding.node_id,
         "generation",
+        None,
         0,
         &mut skipped,
     ))
@@ -91,6 +92,7 @@ async fn a_page_of_cancelled_recoveries_replays_its_team_once() {
     let (page, restores) = counted(storage.deferred_delivery_candidates(
         &binding.node_id,
         "generation",
+        None,
         cursor,
         &mut skipped,
     ))
@@ -167,6 +169,7 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
     let (result, deferred_restores) = counted(storage.deferred_delivery_candidates(
         &binding.node_id,
         "generation",
+        None,
         0,
         &mut skipped,
     ))
@@ -271,7 +274,7 @@ async fn candidate_pages_restore_each_team_once_in_registration_order() {
     );
     assert!(
         storage
-            .deferred_delivery_candidates(&binding.node_id, "generation", 0, &mut skipped)
+            .deferred_delivery_candidates(&binding.node_id, "generation", None, 0, &mut skipped)
             .await
             .unwrap()
             .1

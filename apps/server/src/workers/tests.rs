@@ -3274,6 +3274,7 @@ id = 'lead'
                 candidate,
                 "competing-generation",
                 (origin, &credential),
+                None,
                 || { panic!("a later Task cannot reserve before older Tasks") }
             )
             .await
@@ -3288,6 +3289,7 @@ id = 'lead'
                 candidate,
                 "competing-generation",
                 (origin, &credential),
+                None,
                 || Ok(())
             )
             .await
@@ -3347,18 +3349,26 @@ id = 'lead'
         .unwrap();
     assert!(matches!(
         storage
-            .reserve_delivery_reoffer(candidate, "next-generation", (origin, &credential), || Ok(
-                ()
-            ))
+            .reserve_delivery_reoffer(
+                candidate,
+                "next-generation",
+                (origin, &credential),
+                None,
+                || Ok(())
+            )
             .await
             .unwrap(),
         DeliveryReofferReservation::Reserved(_)
     ));
     assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "other-generation", (origin, &credential), || Ok(
-                ()
-            ))
+            .reserve_delivery_reoffer(
+                candidate,
+                "other-generation",
+                (origin, &credential),
+                None,
+                || Ok(())
+            )
             .await
             .unwrap(),
         DeliveryReofferReservation::Obsolete,
@@ -5269,6 +5279,7 @@ id = 'other'
             .deferred_delivery_candidates(
                 node,
                 generation,
+                None,
                 cursor,
                 &mut std::collections::HashSet::new(),
             )
@@ -5289,7 +5300,8 @@ id = 'other'
                 DeliveryRecoveryOutcome::Ready,
                 generation,
                 (origin, &credential),
-                || Ok(()),
+                None,
+                |_| Ok(()),
             )
             .await
             .unwrap();
@@ -5389,7 +5401,8 @@ id = 'other'
             DeliveryRecoveryOutcome::Unavailable,
             generation,
             (origin, &credential),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         )
         .await
         .unwrap();
@@ -5400,7 +5413,8 @@ id = 'other'
             DeliveryRecoveryOutcome::Unavailable,
             generation,
             (origin, &credential),
-            || Ok(()),
+            None,
+            |_| Ok(()),
         )
         .await
         .unwrap();

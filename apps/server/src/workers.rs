@@ -328,6 +328,17 @@ impl WorkerTransport {
                 receive.recv().await.map(|offer| (offer, (receive, None)))
             },
         );
+        let connections = Arc::clone(&self.connections);
+        let (node, generation) = (node.to_owned(), generation.to_owned());
+        let recovery = recovery.inspect(move |offer| {
+            if let Ok(offer) = offer {
+                connections.finish_task_publication(
+                    &node,
+                    &generation,
+                    &DeliveryId(offer.delivery_id.clone()),
+                );
+            }
+        });
         let stream = futures_util::stream::select(subscription, Box::pin(recovery));
         if let Some(mut phase) = self.server_phase.clone() {
             // A normal stream end lets existing Workers reconnect before

@@ -948,7 +948,7 @@ fn expected_seating_revision(
 
 async fn create_task(
     lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
+    workers: &Arc<WorkerConnections>,
     hashes: TokenHashes,
     context: RequestContext,
     request: CreateAssignmentRequest,
@@ -973,7 +973,7 @@ fn legacy_delivery_slot(
 
 pub(super) async fn create_task_with_authority(
     lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
+    workers: &Arc<WorkerConnections>,
     principal: RunPrincipal,
     request: CreateAssignmentRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
@@ -1001,8 +1001,11 @@ pub(super) async fn create_task_with_authority(
         command_id: &request.command_id,
         occurred_at,
     };
+    let delivery = DeliveryId(format!("delivery:{}", request.command_id));
+    let order_probe = workers.task_order_probe();
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
-        let reserved = workers.reserve_task_offer(destination, previous_generation)?;
+        let reserved =
+            workers.reserve_tracked_task_offer(&delivery, destination, previous_generation)?;
         let capability = (reserved.generation.clone(), true);
         reservation = Some((reserved, destination.clone()));
         Ok(capability)
@@ -1010,16 +1013,28 @@ pub(super) async fn create_task_with_authority(
     let result = match admission {
         Some(admission) => {
             lifecycle
-                .create_task_with_entry(&command, &principal, task, reserve, admission)
+                .create_task_with_entry(
+                    &command,
+                    &principal,
+                    task,
+                    Some(&order_probe),
+                    reserve,
+                    admission,
+                )
                 .await
         }
         None => {
             lifecycle
-                .create_task_with_fenced_delivery(&command, &principal, task, reserve)
+                .create_task_with_fenced_delivery_ordered(
+                    &command,
+                    &principal,
+                    task,
+                    Some(&order_probe),
+                    reserve,
+                )
                 .await
         }
     };
-    let delivery = DeliveryId(format!("delivery:{}", request.command_id));
     let (projection, reoffer_error, commit_unknown, first_sequence) = match result {
         Ok(result) => (
             result.projection,

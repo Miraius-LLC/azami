@@ -116,6 +116,34 @@ pub(crate) struct TaskOfferReservation {
     destination: SeatBinding,
     revision: BindingRevision,
     permit: mpsc::OwnedPermit<Delivery>,
+    publication: Option<TaskPublication>,
+}
+
+/// Keeps the delivery in the subscription's ordering state until it is queued
+/// or the reservation is dropped. It does not own a Ledger lock.
+struct TaskPublication {
+    connections: std::sync::Weak<WorkerConnections>,
+    node: String,
+    generation: String,
+    delivery: Option<DeliveryId>,
+    binding: Arc<SeatBinding>,
+}
+
+// A canceled attempt may still be unwinding after a new attempt claimed the slot.
+impl Drop for TaskPublication {
+    fn drop(&mut self) {
+        if let Some(delivery) = &self.delivery
+            && let Some(connections) = self.connections.upgrade()
+            && let Ok(connection) = current(&mut connections.nodes(), &self.node, &self.generation)
+            && connection
+                .queued_task_windows
+                .get(delivery)
+                .is_some_and(|binding| Arc::ptr_eq(binding, &self.binding))
+        {
+            connection.queued_task_windows.remove(delivery);
+            connection.observations_changed.send_replace(());
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -180,7 +208,7 @@ struct Connection {
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
     capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
-    queued_task_windows: HashMap<DeliveryId, SeatBinding>,
+    queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
     ordered_capacity_waiting: bool,
     worker_capacity: WorkerCapacity,
@@ -680,6 +708,7 @@ impl WorkerConnections {
             unreadable_teams: HashSet::new(),
             next_scan: Instant::now(),
             in_flight: None,
+            publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
             next_cancellation_scan: Instant::now(),
@@ -1003,6 +1032,81 @@ impl WorkerConnections {
         Ok(active)
     }
 
+    pub(crate) fn reserve_tracked_task_offer(
+        self: &Arc<Self>,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        previous: Option<&str>,
+    ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
+        let mut reservation = self.reserve_task_offer(destination, previous)?;
+        reservation.publication = Some(
+            self.track_task_publication(delivery, destination, &reservation.generation)
+                .ok_or(DeliveryDeferralReason::WorkerUnavailable)?,
+        );
+        Ok(reservation)
+    }
+
+    fn track_task_publication(
+        self: &Arc<Self>,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        generation: &str,
+    ) -> Option<TaskPublication> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, &destination.node_id, generation).ok()?;
+        let binding = Arc::new(destination.clone());
+        connection
+            .queued_task_windows
+            .insert(delivery.clone(), Arc::clone(&binding));
+        Some(TaskPublication {
+            connections: Arc::downgrade(self),
+            node: destination.node_id.clone(),
+            generation: generation.to_owned(),
+            delivery: Some(delivery.clone()),
+            binding,
+        })
+    }
+
+    pub(super) fn finish_task_publication(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &DeliveryId,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && connection.queued_task_windows.remove(delivery).is_some()
+        {
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(crate) fn task_order_probe(
+        &self,
+    ) -> impl Fn(&str, &DeliveryId, &SeatBinding, bool) -> bool + Send + Sync + '_ {
+        |generation, delivery, destination, waiting| {
+            self.task_precedes_in_window(generation, delivery, destination, waiting)
+        }
+    }
+
+    fn task_precedes_in_window(
+        &self,
+        generation: &str,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        needs_reservation: bool,
+    ) -> bool {
+        let mut nodes = self.nodes();
+        let Ok(connection) = current(&mut nodes, &destination.node_id, generation) else {
+            return false;
+        };
+        if !needs_reservation && !connection.queued_task_windows.contains_key(delivery) {
+            return false;
+        }
+        !nodes[&destination.node_id]
+            .projection
+            .task_destination_changed(destination)
+    }
+
     pub(crate) fn reserve_task_offer(
         &self,
         destination: &SeatBinding,
@@ -1070,7 +1174,10 @@ impl WorkerConnections {
         if connection
             .capacity_reoffer
             .as_ref()
-            .is_some_and(|(_, waiting)| waiting.same_delivery_window(destination))
+            .is_some_and(|(_, waiting)| {
+                waiting.same_delivery_window(destination)
+                    && !node.projection.task_destination_changed(waiting)
+            })
         {
             return Err(DeliveryDeferralReason::WorkerQueueFull);
         }
@@ -1094,6 +1201,7 @@ impl WorkerConnections {
             destination: destination.clone(),
             revision,
             permit,
+            publication: None,
         })
     }
 
@@ -1109,7 +1217,7 @@ impl WorkerConnections {
             generation,
             revision,
             permit,
-            ..
+            mut publication,
         } = reservation;
         let delivery = DeliveryId(offer.delivery_id.clone());
         let reason = {
@@ -1150,7 +1258,12 @@ impl WorkerConnections {
                         if permit.send(offer).is_closed() {
                             return TaskOfferDispatch::WorkerConnectionEnded;
                         }
-                        connection.queued_task_windows.insert(delivery, destination);
+                        connection
+                            .queued_task_windows
+                            .insert(delivery, Arc::new(destination));
+                        if let Some(publication) = &mut publication {
+                            publication.delivery = None;
+                        }
                         return TaskOfferDispatch::Queued;
                     }
                     Ok(_) if ExternalSession::classify(&destination.session_id).is_native() => {
@@ -2331,6 +2444,7 @@ struct DeliveryRecovery {
     unreadable_teams: HashSet<RunId>,
     next_scan: Instant,
     in_flight: Option<InFlightReoffer>,
+    publication: Option<Arc<TaskPublication>>,
     deferred: DeferredRecovery,
     cancellation_cursor: i64,
     next_cancellation_scan: Instant,
@@ -2413,6 +2527,7 @@ impl DeliveryRecovery {
                 continue;
             }
             if let Some(prior) = self.in_flight.take() {
+                self.publication = None;
                 self.connections.release_capacity_offer(
                     &self.node,
                     &self.generation,
@@ -2489,17 +2604,32 @@ impl DeliveryRecovery {
                     .then_some(())
                     .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
                 };
+                let probe = self.connections.task_order_probe();
+                let mut publication = None;
                 let result = self
                     .storage
                     .reserve_delivery_reoffer(
                         &candidate,
                         &self.generation,
                         (&self.credential.0, &self.credential.1),
-                        confirm,
+                        Some(&probe),
+                        || {
+                            confirm()?;
+                            publication = self.connections.track_task_publication(
+                                &candidate.delivery,
+                                destination,
+                                &self.generation,
+                            );
+                            publication
+                                .as_ref()
+                                .map(|_| ())
+                                .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
+                        },
                     )
                     .await;
                 match result {
                     Ok(DeliveryReofferReservation::Reserved(task)) => {
+                        self.publication = publication.map(Arc::new);
                         let short_reference = self
                             .lifecycle
                             .task_delivery_reference(
@@ -2701,6 +2831,7 @@ mod tests {
             unreadable_teams: HashSet::new(),
             next_scan: now + Duration::from_secs(2),
             in_flight: None,
+            publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
             next_cancellation_scan: now + Duration::from_secs(2),

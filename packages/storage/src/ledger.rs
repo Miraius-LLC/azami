@@ -901,6 +901,22 @@ impl Storage {
         &self,
         entry: &NewLedgerEvent,
         expected: &SeatBinding,
+        reserve: impl FnMut(
+            &SeatBinding,
+            Option<&str>,
+        ) -> Result<(String, bool), DeliveryDeferralReason>
+        + Send,
+    ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_task_fenced_delivery_ordered(entry, expected, None, reserve)
+            .await
+    }
+
+    /// Issue a fenced Task using the Worker's current publication order.
+    pub async fn append_task_fenced_delivery_ordered(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
         mut reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -915,7 +931,10 @@ impl Storage {
             CommandWrite::BoundMember {
                 expected,
                 content: None,
-                reserve_delivery: Some(&mut reserve),
+                reserve_delivery: Some(DeliveryReservation {
+                    reserve: &mut reserve,
+                    order_probe,
+                }),
                 close_lease: None,
             },
         )
@@ -2719,6 +2738,7 @@ impl Storage {
         candidate: &DeliveryReoffer,
         generation: &str,
         credential: (&str, &[u8; 32]),
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
     ) -> Result<DeliveryReofferReservation, LedgerError> {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
@@ -2741,7 +2761,7 @@ impl Storage {
             if destination != &candidate.destination || previous != candidate.previous_generation {
                 return Ok(DeliveryReofferReservation::Obsolete);
             }
-            let order = azami_formation::WindowTaskOrder::Recovery(generation);
+            let order = azami_formation::WindowTaskOrder::Recovery(generation, order_probe);
             if projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
                 || recovery::other_team_has_earlier_window_task(
                     transaction.connection(),
@@ -3475,10 +3495,16 @@ type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError>
 type CloseLeaseCheck<'a> =
     &'a (dyn Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync);
 
-type DeliveryReservation<'a> = &'a mut (
-            dyn FnMut(&SeatBinding, Option<&str>) -> Result<(String, bool), DeliveryDeferralReason>
-                + Send
-        );
+struct DeliveryReservation<'a> {
+    reserve: &'a mut (
+                dyn FnMut(
+        &SeatBinding,
+        Option<&str>,
+    ) -> Result<(String, bool), DeliveryDeferralReason>
+                    + Send
+            ),
+    order_probe: Option<azami_formation::WindowTaskProbe<'a>>,
+}
 
 /// Classify the transaction's original Delivery destination using Server evidence.
 pub type DeliveryRouteCheck<'a> =
@@ -4873,7 +4899,7 @@ async fn reoffer_unadmitted_delivery(
         Err(LedgerError::EventKindUnavailable) => return Ok(false),
         Err(error) => return Err(error),
     }
-    let Ok((generation, fenced)) = reserve(destination, Some(previous)) else {
+    let Ok((generation, fenced)) = (reserve.reserve)(destination, Some(previous)) else {
         return Ok(false);
     };
     if !fenced {
@@ -4881,7 +4907,7 @@ async fn reoffer_unadmitted_delivery(
             TransitionError::DeliveryOfferGenerationMismatch,
         ));
     }
-    let order = azami_formation::WindowTaskOrder::Recovery(&generation);
+    let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.order_probe);
     if projection.has_earlier_window_task(destination, Some(&delivery), order)
         || recovery::other_team_has_earlier_window_task(
             transaction.connection(),
@@ -7395,7 +7421,7 @@ async fn worker_delivery_fence_contract(url: &str) {
     let before_reoffer = storage.read_run_events(&run).await.unwrap();
     assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "replacement", (origin, &[99; 32]), || {
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &[99; 32]), None, || {
                 panic!("unregistered credentials must not reach the live check")
             })
             .await,
@@ -7403,7 +7429,7 @@ async fn worker_delivery_fence_contract(url: &str) {
     );
     assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), || {
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), None, || {
                 Err(LedgerError::WorkerDeliveryConnectionExpired)
             })
             .await,
@@ -7414,6 +7440,7 @@ async fn worker_delivery_fence_contract(url: &str) {
         candidate,
         "replacement",
         (origin, &digest),
+        None,
         || Ok(()),
     ))
     .await;
@@ -7424,7 +7451,7 @@ async fn worker_delivery_fence_contract(url: &str) {
     assert!(rows <= 1, "Task reoffer decoded {rows} history rows");
     assert_eq!(
         storage
-            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), || {
+            .reserve_delivery_reoffer(candidate, "replacement", (origin, &digest), None, || {
                 panic!("a stale reservation must not reach the live check")
             })
             .await,

@@ -748,7 +748,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
             let mut reservation = None;
             let replay = transport
                 .lifecycle
-                .create_task_with_fenced_delivery(
+                .create_task_with_fenced_delivery_ordered(
                     &RunCommand {
                         run: &run,
                         command_id: "first",
@@ -768,10 +768,13 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                         touching: vec![],
                         acceptance: vec!["Deliver once".into()],
                     },
+                    Some(&transport.connections.task_order_probe()),
                     |destination, previous| {
-                        let reserved = transport
-                            .connections
-                            .reserve_task_offer(destination, previous)?;
+                        let reserved = transport.connections.reserve_tracked_task_offer(
+                            &first,
+                            destination,
+                            previous,
+                        )?;
                         let generation = reserved.generation.clone();
                         reservation = Some(reserved);
                         Ok((generation, true))

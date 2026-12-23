@@ -58,7 +58,7 @@ pub(super) async fn prepare_task_delivery(
     {
         Err(DeliveryDeferralReason::WorkerQueueFull)
     } else {
-        reserve(destination, None)
+        (reserve.reserve)(destination, None)
     };
     let transition = match reservation {
         Ok((generation, fenced)) => {
