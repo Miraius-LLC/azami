@@ -600,6 +600,11 @@ pub(super) async fn run(
             .await
             .map_err(|_| Error::OwnedWorker)?
     };
+    #[cfg(target_os = "macos")]
+    let _executable_pin = member_launch
+        .as_ref()
+        .and_then(|_| std::env::current_exe().ok())
+        .and_then(|path| std::fs::File::open(path).ok());
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let automatic = io::stdout().is_terminal()
         && azami_client::suspend_aware_now().is_some()
@@ -692,7 +697,8 @@ pub(super) async fn run(
                 let pid = lifetime.read_u32().await?;
                 #[cfg(windows)]
                 let pid = child.id().ok_or(io::ErrorKind::NotConnected)?;
-                launch.register(&random, pid, automatic).await
+                let stream = launch.register(&random, pid, automatic).await?;
+                Ok::<_, io::Error>((stream, pid))
             })
             .await
             .map_err(|_| Error::OwnedWorker)?
@@ -704,7 +710,7 @@ pub(super) async fn run(
         let thread = timeout_at(deadline, connection.start())
             .await
             .map_err(|_| Error::Startup)??;
-        if let Some(worker) = &mut worker {
+        if let Some((worker, _)) = &mut worker {
             timeout_at(deadline, connection.verify_member_tools(&thread))
                 .await
                 .map_err(|_| Error::OwnedWorker)??;
@@ -729,21 +735,37 @@ pub(super) async fn run(
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
-            if (automatic
+            if (cfg!(unix)
+                || automatic
                 || member_launch
                     .as_ref()
                     .is_some_and(crate::owned_mcp::Launch::message_delivery_supported))
-                && let Some(stream) = worker.take()
+                && let Some((stream, provider_pid)) = worker.take()
             {
-                interact_with_worker(&mut connection, &thread, &mut output, stream, language)
-                    .await?;
+                #[cfg(windows)]
+                let _ = provider_pid;
+                interact_with_worker(
+                    &mut connection,
+                    &thread,
+                    &mut output,
+                    stream,
+                    language,
+                    #[cfg(unix)]
+                    (
+                        member_launch.as_ref().expect("attached owner has a launch"),
+                        &random,
+                        provider_pid,
+                        automatic,
+                    ),
+                )
+                .await?;
                 return Ok(thread);
             }
             interact(
                 &mut connection,
                 &thread,
                 &mut output,
-                worker_disconnected(worker),
+                worker_disconnected(worker.map(|(stream, _)| stream)),
                 language,
             )
             .await?;
@@ -994,6 +1016,7 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     display: &mut impl Write,
     stream: crate::owned_mcp::Stream,
     language: azami_i18n::Language,
+    #[cfg(unix)] (launch, id, pid, tasks): (&crate::owned_mcp::Launch, &[u8; 16], u32, bool),
 ) -> Result<(), Error> {
     let (offers, deliveries) = mpsc::channel(1);
     let input = open_console_input(
@@ -1006,8 +1029,21 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
         thread,
         display,
         input,
+        #[cfg(windows)]
         async {
             let _ = relay_worker_delivery(stream, offers).await;
+        },
+        #[cfg(unix)]
+        async {
+            let mut stream = stream;
+            let mut generation = launch.epoch().to_owned();
+            loop {
+                let _ = relay_worker_delivery(stream, offers.clone()).await;
+                stream = match launch.reattach(id, pid, tasks, &mut generation).await {
+                    Ok(next) => next,
+                    Err(_) => std::future::pending().await,
+                };
+            }
         },
         deliveries,
         azami_client::suspend_aware_now,
@@ -1435,7 +1471,13 @@ async fn write_turn(
     timeout_at(
         write.deadline,
         std::future::poll_fn(|context| {
-            if write.expired(suspend_now) {
+            if write.expired(suspend_now)
+                || (write.offset == 0
+                    && write
+                        .admitted
+                        .as_ref()
+                        .is_some_and(|admitted| admitted.outcome.is_closed()))
+            {
                 return std::task::Poll::Ready(None);
             }
             Pin::new(&mut *input)

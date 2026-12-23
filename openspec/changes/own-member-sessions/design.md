@@ -172,9 +172,12 @@ tool ancestry, terminal foreground and the original window, and consumes the
 record once in its new generation for those peers. The predecessor does
 not need to know the new Server generation. Before implementing reattachment,
 test in isolation which kernel process and executable evidence remains
-usable on macOS after replacing the installed binary. Looking up the current
-installed path after replacement
-cannot identify an already running process. Owner-supplied paths, old
+usable on macOS after replacing the installed binary. The owner and MCP
+adapter keep close-on-exec descriptors for their original Azami executable.
+In the isolated check, the kernel still reported the original vnode after
+replacing the path, and the descriptors disappeared on an exec within the
+same PID. The Worker verifies these descriptors against the old image and
+checks the provider and process ancestry separately. Owner-supplied paths, old
 launch IDs, saved records alone and a repeated provider thread ID do not
 qualify a launch. Expire unused records. Offer reattachment only when the
 local owner, adapter and replacement Worker support it. A launch started

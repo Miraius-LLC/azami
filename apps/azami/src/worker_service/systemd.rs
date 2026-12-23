@@ -306,6 +306,9 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
         return Err(Error::ForegroundWorker);
     }
     if job.is_some() {
+        if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
+            let _ = super::write_owned_restart_request(paths, pid);
+        }
         stop(paths, manager).await?;
     }
     if receipt_running(&socket)? {

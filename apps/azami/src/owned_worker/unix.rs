@@ -42,6 +42,7 @@ pub(super) struct Launches {
     used: Mutex<HashMap<u32, NonZeroU64>>,
     callers: Mutex<HashMap<TargetId, (OwnedLaunch, OwnedLaunchVerifier)>>,
     previous: Mutex<VecDeque<WindowOwner>>,
+    restarts: Mutex<Vec<RestartRecord>>,
 }
 
 struct WindowOwner {
@@ -50,6 +51,28 @@ struct WindowOwner {
     launch: [u8; 16],
     owner: Process,
     provider: Process,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct RestartRecord {
+    node: String,
+    origin: String,
+    pane: String,
+    window: String,
+    launch: [u8; 16],
+    generation: String,
+    boot: u64,
+    issued: u64,
+    peers: Peers,
+}
+
+impl RestartRecord {
+    fn pending(&self) -> bool {
+        sysinfo::System::boot_time().is_ok_and(|boot| self.boot == boot)
+            && azami_client::suspend_aware_now()
+                .and_then(|now| now.as_secs().checked_sub(self.issued))
+                .is_some_and(|age| age < 60)
+    }
 }
 
 impl Launches {
@@ -67,11 +90,59 @@ impl Launches {
             used: Mutex::default(),
             callers: Mutex::default(),
             previous: Mutex::default(),
+            restarts: Mutex::default(),
         })
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<PaneLaunches> {
         self.panes.subscribe()
+    }
+
+    pub(super) fn prepare_restart(
+        &self,
+        node: &str,
+        origin: &str,
+        generation: &str,
+        close_admission: impl FnOnce(),
+    ) {
+        if !crate::worker_service::take_owned_restart_request() {
+            return;
+        }
+        let Some(issued) = azami_client::suspend_aware_now() else {
+            return;
+        };
+        let Ok(boot) = sysinfo::System::boot_time() else {
+            return;
+        };
+        let records = self
+            .callers
+            .lock()
+            .expect("owned terminal callers")
+            .iter()
+            .filter_map(|(pane, (launch, verifier))| {
+                if launch.connection_generation.as_ref() != generation || !verifier.peers.current()
+                {
+                    return None;
+                }
+                #[cfg(target_os = "macos")]
+                verifier.peers.pinned?;
+                Some(RestartRecord {
+                    node: node.to_owned(),
+                    origin: origin.to_owned(),
+                    pane: pane.0.clone(),
+                    window: verifier.launch_window.clone()?,
+                    launch: launch.id,
+                    generation: generation.to_owned(),
+                    boot,
+                    issued: issued.as_secs(),
+                    peers: verifier.peers,
+                })
+            })
+            .collect::<Vec<_>>();
+        close_admission();
+        if let Ok(bytes) = serde_json::to_vec(&records) {
+            let _ = crate::worker_service::save_owned_restart_records(&bytes);
+        }
     }
 
     pub(super) async fn caller(&self, stream: &UnixStream) -> Option<(String, String, String)> {
@@ -193,7 +264,7 @@ impl Drop for Registration<'_> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Process {
     pid: u32,
     birth: NonZeroU64,
@@ -250,7 +321,7 @@ impl Process {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Peers {
     uid: u32,
     owner: Process,
@@ -258,10 +329,12 @@ struct Peers {
     tool: Process,
     executable: (u64, u64),
     provider_image: (u64, u64),
+    #[cfg(target_os = "macos")]
+    pinned: Option<[i32; 2]>,
 }
 
 #[cfg(target_os = "linux")]
-fn process_images_match(processes: [(u32, (u64, u64)); 3]) -> bool {
+fn process_images_match<const N: usize>(processes: [(u32, (u64, u64)); N]) -> bool {
     processes.into_iter().all(|(pid, expected)| {
         std::fs::metadata(format!("/proc/{pid}/exe"))
             .is_ok_and(|file| (file.dev(), file.ino()) == expected)
@@ -269,7 +342,7 @@ fn process_images_match(processes: [(u32, (u64, u64)); 3]) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn process_images_match(processes: [(u32, (u64, u64)); 3]) -> bool {
+fn process_images_match<const N: usize>(processes: [(u32, (u64, u64)); N]) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
     let ids = processes.map(|(pid, _)| Pid::from_u32(pid));
@@ -288,6 +361,37 @@ fn process_images_match(processes: [(u32, (u64, u64)); 3]) -> bool {
             .and_then(|path| std::fs::metadata(path).ok())
             .is_some_and(|file| (file.dev(), file.ino()) == expected)
     })
+}
+
+#[cfg(target_os = "macos")]
+fn pinned_image_matches(pid: u32, fd: i32, image: (u64, u64)) -> bool {
+    use proc_pidinfo::{Fd, Pid, VnodeFdInfo, proc_pidfdinfo};
+
+    // The vnode stays identifiable after the path is atomically replaced.
+    // Checking the close-on-exec flag excludes an in-place process exec.
+    const PROC_FP_CLEXEC: u32 = 2;
+    proc_pidfdinfo::<VnodeFdInfo>(Pid(pid), Fd(fd))
+        .ok()
+        .flatten()
+        .is_some_and(|info| {
+            info.pfi.fi_status & PROC_FP_CLEXEC != 0
+                && (
+                    u64::from(info.pvi.vi_stat.vst_dev),
+                    info.pvi.vi_stat.vst_ino,
+                ) == image
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn image_pin(pid: u32, image: (u64, u64)) -> Option<i32> {
+    use proc_pidinfo::{Pid, ProcFDInfo, ProcFDType, proc_pidinfo_list};
+
+    proc_pidinfo_list::<ProcFDInfo>(Pid(pid))
+        .ok()?
+        .into_iter()
+        .filter(|fd| fd.fd_type().is_ok_and(|kind| kind == ProcFDType::VNODE))
+        .map(|fd| fd.proc_fd.0)
+        .find(|&fd| pinned_image_matches(pid, fd, image))
 }
 
 impl Peers {
@@ -309,8 +413,20 @@ impl Peers {
             tool,
             executable,
             provider_image,
+            #[cfg(target_os = "macos")]
+            pinned: None,
         };
-        peers.current().then_some(peers)
+        if !peers.current() {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        let peers = Self {
+            pinned: image_pin(owner.pid, executable)
+                .zip(image_pin(tool.pid, executable))
+                .map(|(owner, tool)| [owner, tool]),
+            ..peers
+        };
+        Some(peers)
     }
 
     fn current(&self) -> bool {
@@ -318,14 +434,24 @@ impl Peers {
             self.provider.session() == Some(session) && self.tool.session() == Some(session)
         }) && self.provider.below(self.owner, self.uid)
             && self.tool.below(self.provider, self.uid)
-            && process_images_match([
-                (self.owner.pid, self.executable),
-                (self.tool.pid, self.executable),
-                (self.provider.pid, self.provider_image),
-            ])
+            && self.images_match()
             && [self.owner, self.provider, self.tool]
                 .into_iter()
                 .all(|p| Process::read(p.pid, self.uid) == Some(p))
+    }
+
+    fn images_match(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some([owner, tool]) = self.pinned {
+            return pinned_image_matches(self.owner.pid, owner, self.executable)
+                && pinned_image_matches(self.tool.pid, tool, self.executable)
+                && process_images_match([(self.provider.pid, self.provider_image)]);
+        }
+        process_images_match([
+            (self.owner.pid, self.executable),
+            (self.tool.pid, self.executable),
+            (self.provider.pid, self.provider_image),
+        ])
     }
 }
 
@@ -337,6 +463,7 @@ pub(super) struct OwnedLaunchVerifier {
     pane: TargetId,
     peers: Peers,
     instance: (u32, NonZeroU64),
+    launch_window: Option<String>,
 }
 
 async fn foreground_instance(
@@ -394,8 +521,8 @@ impl Launches {
         pane: &TargetId,
         launch: OwnedLaunch,
         provider: (u32, (u64, u64)),
-        mut owner: UnixStream,
-        mut tool: UnixStream,
+        (mut owner, mut tool): (UnixStream, UnixStream),
+        restart: Option<(&str, &str)>,
         dispatch: impl FnOnce(UnixStream, UnixStream, watch::Receiver<bool>, OwnedLaunchVerifier) -> F
         + Send,
     ) -> Result<(), HostUnavailable>
@@ -403,18 +530,61 @@ impl Launches {
         F: std::future::Future<Output = ()> + Send,
     {
         let (provider_pid, provider_image) = provider;
-        let peers = Peers::read(&owner, provider_pid, &tool, self.executable, provider_image)
-            .ok_or(HostUnavailable)?;
+        let restart = if let Some((node, origin)) = restart {
+            let uid = worker_effective_uid().ok_or(HostUnavailable)?;
+            let owner = Process::from_peer(&owner, uid).ok_or(HostUnavailable)?;
+            let tool = Process::from_peer(&tool, uid).ok_or(HostUnavailable)?;
+            let mut records = self.restarts.lock().expect("owned restart records");
+            let matches = |record: &RestartRecord| {
+                record.pending()
+                    && record.node == node
+                    && record.origin == origin
+                    && record.pane == pane.0
+                    && record.launch == launch.id
+                    && record.generation != launch.connection_generation.as_ref()
+                    && record.peers.owner == owner
+                    && record.peers.tool == tool
+                    && record.peers.provider.pid == provider_pid
+                    && record.peers.provider_image == provider_image
+                    && record.peers.uid == uid
+            };
+            if records.is_empty()
+                && let Some(bytes) = crate::worker_service::take_owned_restart_records(|bytes| {
+                    serde_json::from_slice::<Vec<RestartRecord>>(bytes)
+                        .is_ok_and(|records| records.iter().any(&matches))
+                })
+            {
+                *records = serde_json::from_slice(&bytes).unwrap_or_default();
+            }
+            Some(
+                records
+                    .iter()
+                    .find(|record| matches(record))
+                    .cloned()
+                    .ok_or(HostUnavailable)?,
+            )
+        } else {
+            None
+        };
+        let peers = match &restart {
+            Some(record) => record.peers,
+            None => Peers::read(&owner, provider_pid, &tool, self.executable, provider_image)
+                .ok_or(HostUnavailable)?,
+        };
         let instance = foreground_instance(&self.foreground, pane, peers.owner.pid).await?;
-        let verifier = OwnedLaunchVerifier {
+        let mut verifier = OwnedLaunchVerifier {
             foreground: Arc::clone(&self.foreground),
             windows: Arc::clone(&self.windows),
             pane: pane.clone(),
             peers,
             instance,
+            launch_window: None,
         };
         let window = verifier.window_id().await;
-        if !verifier.verify().await
+        if restart
+            .as_ref()
+            .is_some_and(|record| window.as_deref() != Some(record.window.as_str()))
+            || !verifier.verify().await
             || [&owner, &tool].into_iter().any(|socket| {
                 !socket
                     .try_read(&mut [0])
@@ -422,6 +592,15 @@ impl Launches {
             })
         {
             return Err(HostUnavailable);
+        }
+        verifier.launch_window.clone_from(&window);
+        if let Some(record) = restart {
+            let mut records = self.restarts.lock().expect("owned restart records");
+            let index = records
+                .iter()
+                .position(|candidate| candidate.launch == record.launch && candidate.pending())
+                .ok_or(HostUnavailable)?;
+            records.swap_remove(index);
         }
         let registration = self.publish(pane, launch, peers, window)?;
         self.callers.lock().expect("owned terminal callers").insert(
@@ -619,8 +798,8 @@ mod tests {
                             ended_launch_id: None,
                         },
                         (provider_pid, image),
-                        worker,
-                        tool,
+                        (worker, tool),
+                        None,
                         async move |mut owner, mut tool, live, verifier| {
                             assert!(*live.borrow());
                             assert!(verifier.verify().await);

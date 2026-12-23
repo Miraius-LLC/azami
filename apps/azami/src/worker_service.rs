@@ -373,6 +373,80 @@ fn create_new_file(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+const OWNED_RESTART_REQUEST: &str = "owned-restart-request";
+const OWNED_RESTART_RECORDS: &str = "owned-restart-launches";
+
+fn write_owned_restart_request(paths: &Paths, pid: u32) -> Result<(), Error> {
+    let (birth, _) =
+        azami_plugin::unix_process::process_stamp(pid, paths.uid).ok_or(Error::OperationFailed)?;
+    let recovery = paths.state.join("recovery");
+    directory(&paths.state, paths.uid, true)?;
+    directory(&recovery, paths.uid, true)?;
+    let issued = azami_client::suspend_aware_now().ok_or(Error::OperationFailed)?;
+    atomic_write(
+        &recovery.join(OWNED_RESTART_REQUEST),
+        &serde_json::to_vec(&(issued.as_secs(), pid, birth)).map_err(|_| Error::OperationFailed)?,
+    )
+}
+
+fn take_owned_restart_file(name: &str, accept: impl FnOnce(&[u8]) -> bool) -> Option<Vec<u8>> {
+    let paths = service_paths().ok()?;
+    let recovery = paths.state.join("recovery");
+    if !safe_path(&paths.state, paths.uid, true, true).ok()?
+        || !safe_path(&recovery, paths.uid, true, true).ok()?
+    {
+        return None;
+    }
+    let path = recovery.join(name);
+    let data = read_private(&path, paths.uid).ok()??;
+    if !accept(&data) {
+        return None;
+    }
+    fs::remove_file(path).ok()?;
+    Some(data)
+}
+
+pub(super) fn take_owned_restart_request() -> bool {
+    take_owned_restart_file(OWNED_RESTART_REQUEST, |data| {
+        let Ok((issued, host, expected_birth)) =
+            serde_json::from_slice::<(u64, u32, std::num::NonZeroU64)>(data)
+        else {
+            return false;
+        };
+        let recent = azami_client::suspend_aware_now()
+            .and_then(|now| now.as_secs().checked_sub(issued))
+            .is_some_and(|age| age < 60);
+        if !recent {
+            return false;
+        }
+        let uid = nix::unistd::Uid::effective().as_raw();
+        let mut pid = std::process::id();
+        for _ in 0..8 {
+            let Some((birth, parent)) = azami_plugin::unix_process::process_stamp(pid, uid) else {
+                return false;
+            };
+            if pid == host {
+                return birth == expected_birth;
+            }
+            pid = parent;
+        }
+        false
+    })
+    .is_some()
+}
+
+pub(super) fn take_owned_restart_records(accept: impl FnOnce(&[u8]) -> bool) -> Option<Vec<u8>> {
+    take_owned_restart_file(OWNED_RESTART_RECORDS, accept)
+}
+
+pub(super) fn save_owned_restart_records(bytes: &[u8]) -> Result<(), Failure> {
+    let paths = service_paths()?;
+    let recovery = paths.state.join("recovery");
+    directory(&paths.state, paths.uid, true).map_err(Failure::Service)?;
+    directory(&recovery, paths.uid, true).map_err(Failure::Service)?;
+    atomic_write(&recovery.join(OWNED_RESTART_RECORDS), bytes).map_err(Failure::Service)
+}
+
 /// Retain the moved file permanently: even an edit through an open descriptor
 /// after the move must survive. Never inspect and then delete a retired file.
 fn retain_file(paths: &Paths, original: &Path) -> Result<Option<PathBuf>, Error> {
@@ -1256,6 +1330,9 @@ async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
         return Err(Error::ForegroundWorker);
     }
     prepare_logs(paths)?;
+    if let Some(pid) = job.as_ref().and_then(|job| job.pid) {
+        let _ = write_owned_restart_request(paths, pid);
+    }
     stop_process(paths, manager, STOP_BUDGET).await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);

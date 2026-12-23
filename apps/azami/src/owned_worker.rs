@@ -526,6 +526,8 @@ enum Hello {
         task_delivery_supported: bool,
         #[serde(default)]
         message_delivery_supported: bool,
+        #[serde(default)]
+        resume: bool,
     },
     Tool {
         key: Key,
@@ -535,6 +537,33 @@ enum Hello {
 #[cfg(unix)]
 pub(super) fn socket_path(receipt: &Path) -> PathBuf {
     receipt.with_file_name("owned.sock")
+}
+
+#[cfg(unix)]
+pub(super) struct UnixDispatch {
+    _tasks: JoinSet<()>,
+    launches: Arc<LaunchHost>,
+    origin: String,
+}
+
+#[cfg(unix)]
+impl UnixDispatch {
+    pub(super) fn prepare_restart(
+        &self,
+        active: &watch::Sender<Option<azami_client::ConnectedWorker>>,
+    ) {
+        let previous = active.borrow().clone();
+        if let Some(previous) = previous {
+            self.launches.prepare_restart(
+                previous.node_id(),
+                &self.origin,
+                previous.generation(),
+                || {
+                    active.send_replace(None);
+                },
+            );
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -549,12 +578,18 @@ pub(super) fn start_dispatch(
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: Arc<OwnedTaskRelay>,
-) -> Option<JoinSet<()>> {
+) -> Option<UnixDispatch> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
     let (enable_observations, foreground, windows) = terminal;
     let launches = Arc::new(LaunchHost::new(executable, foreground, windows).ok()?);
     enable_observations(launches.subscribe()).ok()?;
-    Some(dispatch(listener, launches, worker, generation, deliveries))
+    let origin = worker.origin().to_string();
+    let tasks = dispatch(listener, launches.clone(), worker, generation, deliveries);
+    Some(UnixDispatch {
+        _tasks: tasks,
+        launches,
+        origin,
+    })
 }
 
 #[cfg(windows)]
@@ -688,7 +723,11 @@ async fn attach(
                     current.generation() == epoch && current.supports_owned_message_delivery()
                 });
                 // The first flag is unchanged for older owners.
-                if task_delivery || messages {
+                if cfg!(unix) {
+                    stream
+                        .write_all(&[u8::from(task_delivery), u8::from(messages), 1])
+                        .await?;
+                } else if task_delivery || messages {
                     stream.write_u8(u8::from(task_delivery)).await?;
                     if messages {
                         stream.write_u8(1).await?;
@@ -709,12 +748,17 @@ async fn attach(
             member,
             task_delivery_supported,
             message_delivery_supported,
+            resume,
         } => {
             if pane.is_empty() || pane.len() > 256 || provider_pid == 0 {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             if owned_epoch(&generation).as_deref() != Some(epoch.as_str()) {
                 return Err(io::ErrorKind::NotConnected.into());
+            }
+            #[cfg(windows)]
+            if resume {
+                return Err(io::ErrorKind::Unsupported.into());
             }
             let (send, receive) = oneshot::channel();
             {
@@ -765,6 +809,16 @@ async fn attach(
             #[cfg(unix)]
             let automatic = launch.task_delivery_supported;
             let message_delivery = launch.message_delivery_supported;
+            #[cfg(unix)]
+            let (streams, restart_origin, restart_node) = (
+                (stream, tool),
+                worker.origin().to_string(),
+                generation
+                    .borrow()
+                    .as_ref()
+                    .map(|current| current.node_id().to_owned())
+                    .ok_or(io::ErrorKind::NotConnected)?,
+            );
             let revoke = async {
                 let _ = generation
                     .wait_for(|connected| {
@@ -778,7 +832,13 @@ async fn attach(
                 &pane,
                 launch,
                 (provider_pid, provider_image),
+                #[cfg(unix)]
+                streams,
+                #[cfg(unix)]
+                resume.then_some((restart_node.as_str(), restart_origin.as_str())),
+                #[cfg(windows)]
                 stream,
+                #[cfg(windows)]
                 tool,
                 {
                     let pane = pane.clone();
