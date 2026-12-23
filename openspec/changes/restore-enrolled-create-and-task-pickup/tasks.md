@@ -8,4 +8,4 @@
 - [x] 2.1 Apply the smallest Team creation change at the reproduced refusal boundary. Verify that mismatched, occupied, and unverified sources still cannot create, and that recovered Command IDs do not duplicate creation.
 - [x] 2.2 Attach proven pickup to the original admission through the existing Receipt path. Verify no second input and no inferred Receipt for queue acceptance or mismatched evidence.
 - [x] 2.3 Run the focused regressions before and after the product edits. Synchronize through explicit signals under absolute deadlines.
-- [ ] 2.4 Run `mise run check` once after both fixes and report its actual outcome.
+- [x] 2.4 Run `mise run check` once after both fixes and report its actual outcome.
