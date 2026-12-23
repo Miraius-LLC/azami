@@ -45,10 +45,23 @@ pub struct Delete {
 pub struct Move {
     #[command(flatten)]
     context: MembershipContext,
-    #[arg(value_name = "ROLE=MEMBER", required_unless_present = "moves")]
+    #[arg(value_name = "ROLE=MEMBER", required_unless_present_any = ["moves", "here"])]
     entries: Vec<ReseatSelection>,
     #[arg(long = "move", value_name = "ROLE=MEMBER", num_args = 1.., action = clap::ArgAction::Append)]
     moves: Vec<ReseatSelection>,
+    /// Restore the named coordinator to this registered window.
+    #[arg(long, value_name = "MEMBER", conflicts_with_all = ["entries", "moves", "operator"])]
+    here: Option<String>,
+    /// Look up an earlier move from this window without writing to the Ledger.
+    #[arg(long, requires_all = ["here", "command_id"])]
+    reconcile: bool,
+}
+
+pub struct MoveHere {
+    pub team: String,
+    pub member: String,
+    pub command_id: String,
+    pub reconcile: bool,
 }
 
 fn entries<T: PartialEq>(positional: Vec<T>, named: Vec<T>) -> Result<Vec<T>, Failure> {
@@ -103,6 +116,27 @@ impl Delete {
     }
 }
 impl Move {
+    pub fn moves_here(&self) -> bool {
+        self.here.is_some()
+    }
+
+    pub fn into_here(self) -> Result<MoveHere, Failure> {
+        let member = self.here.ok_or(Failure::InvalidArguments)?;
+        let team = self.context.actor.run;
+        if !team.strip_prefix("run:").is_some_and(|id| !id.is_empty()) {
+            return Err(Failure::InvalidArguments);
+        }
+        Ok(MoveHere {
+            team,
+            member,
+            command_id: self
+                .context
+                .command_id
+                .unwrap_or_else(|| crate::formation::new_command_id("member-move")),
+            reconcile: self.reconcile,
+        })
+    }
+
     pub(crate) fn command(self) -> Result<RunSubcommand, Failure> {
         Ok(self
             .context

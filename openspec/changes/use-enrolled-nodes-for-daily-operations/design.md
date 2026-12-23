@@ -128,28 +128,21 @@ same recipient rules and Message delivery. Remove public Operator rebind
 and its lookup. Keep verified same-seat reconnect and its placement and
 delivery fences.
 
-Use the existing protected Server socket for coordinator recovery.
-Apply its peer UID, deployment, origin, and running instance checks.
-
-`server member move TEAM MEMBER --node NODE --pane PANE` reviews one
-immutable Team ID, the named coordinator's placement, and an exact current replacement. The
-administrator can explicitly select another enrolled Node and pane even
-when the old machine is offline. Bind confirmation to both placements,
-require a current destination, and reject an old binding that is still
-current. Record this explicit recovery in a gated Event version so an
-older reader cannot accept a placement on a different Node. The new
-version is eligible for activation at reader registration. Retain the
-Member, Role, work and delivery fences. The replacement can read earlier
-Messages and Tasks, including deliveries whose input outcome is still
-unknown. Changes in placement or insufficient evidence require a fresh
-review. Use `server member move TEAM MEMBER --command-id ID` for read-only
-lookup of the original result.
+`member move --here MEMBER --team TEAM` moves the named coordinator to
+the caller's current window. The Server derives the destination Node from
+the enrolled Worker credential and verifies the window and session against
+its observations. It requires current source observations that establish
+the old session has ended. A missing or stale source view is insufficient.
+The Ledger writer rechecks the credential and previous placement and pins
+the source and destination observations through commit. The move preserves
+the Member, Role, work, delivery fences, and gated Event version.
+Read-only reconciliation uses the original Command ID and caller binding.
 
 ### Delivery order
 
 First make Worker-only enrollment and Node reads work with an isolated
 new checkout, preserving the existing behavior of authorized seats.
-Qualify the native Windows Node-only path and protected coordinator recovery
+Qualify the native Windows Node-only path and enrolled coordinator recovery
 before shipping. Release the Server, Worker, and CLI at the same version.
 Update ADR 0003 and the release instructions to reflect the same-version
 requirement. Remove old CLI commands,

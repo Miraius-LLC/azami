@@ -53,6 +53,9 @@ service WorkerService {
   // Reconnect one stale same-pane placement or inspect its recorded outcome.
   rpc ReconnectMemberSeat(ReconnectMemberSeatRequest) returns (ReconnectMemberSeatResponse);
 
+  // Restore a coordinator to a current window on the authenticated Node.
+  rpc MoveCoordinator(MoveCoordinatorRequest) returns (MemberRebindResult);
+
   // Remember the session and token digest before sending input.
   rpc BindDeliverySession(BindDeliverySessionRequest) returns (BindDeliverySessionResponse);
 
@@ -1896,6 +1899,15 @@ message ExecuteFormationEntryRequest {
     RebindMember rebind_member = 19;
     RequestManagedRestartRequest restart_member = 20;
   }
+}
+
+message MoveCoordinatorRequest {
+  string team_id = 1;
+  string member_id = 2;
+  string pane_id = 3;
+  string session_id = 4;
+  string command_id = 5;
+  bool lookup = 6;
 }
 
 message PreviewMemberRebind {

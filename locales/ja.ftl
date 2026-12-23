@@ -21,14 +21,9 @@ cli-option-trust-import-file = サーバー管理者から受け取った信頼�
 cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーのアドレスを復元します。
 cli-option-recover-origin = Worker の資格情報を保存した元のサーバーのアドレス。方式、ホスト名、既定以外のポートまで指定し、パスは付けないでください。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
+cli-option-move-here = 現在の登録済みの窓で司令塔を復旧します。Member ID とチームの不変 ID を指定します。
+cli-option-move-reconcile = 同じ窓から、元の Command ID で移動の結果を照合します。
 cli-command-server-admin = このサーバーを専用のローカルソケットから管理します。
-cli-command-server-member = このサーバーの専用ローカルソケットから席を管理します。
-cli-command-server-member-move = 移動先を確認し、登録済みの窓で司令塔を復旧します。
-cli-option-server-member-move-team = チームの不変 ID を指定します。
-cli-option-server-member-move-member = 現在の司令塔の Member ID を指定します。
-cli-option-server-member-move-node = 移動先の登録済み Node の ID を指定します。
-cli-option-server-member-move-pane = 移動先の Node にある窓の ID を指定します。
-cli-option-server-member-move-command-id = チームを変更せず、過去の移動結果を照合します。
 cli-command-server-admin-approve = 確認した端末からの登録内容を確認し、承認します。
 cli-command-server-admin-client-status = 登録済みのクライアントの現在の状態を読み取ります。
 cli-command-server-admin-revoke-client = このサーバーに登録されたクライアントの資格情報を失効させます。
@@ -686,7 +681,7 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
-cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをまとめて移します。未完了の Task があれば移せません。Task の引継ぎや会話の復旧ではありません。
+cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをまとめて移します。未完了の Task があれば移せません。Task の引継ぎや会話の復旧ではありません。 司令塔を復旧するには、移動先の窓で --here MEMBER を指定します。
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
 
@@ -1142,7 +1137,7 @@ cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認�
 cli-member-rebind-registered = 後継の Delivery を登録しました。登録時点では入力は未確認です。現在の配送状態を確認してください
 cli-option-reconcile = 元の Command ID と確認済みの TARGET で、書き込みをせずに結果を確かめます。不変のチーム ID を指定してください。
 cli-member-rebind-messages = 立て直したコーディネーターの席から、保持されている非公開 Message を確認してください
-cli-error-coordinator-recovery-needs-admin = 司令塔が席を失った場合は、Server の管理者に復旧を依頼してください。
+cli-error-coordinator-recovery-needs-move = 新しい登録済みの窓で司令塔を復旧するには、azami member move --help を参照してください。
 cli-option-rebind-target = 候補一覧が示す 8 桁の確認用参照を 5 分以内に指定します。省くと候補を表示します。
 cli-option-rebind-team = チームを名前か不変の ID で指定します。--operator では不変の ID が必要です。
 cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
@@ -1581,9 +1576,7 @@ cli-window-loss-notice = 窓の消失の通知 { $id } — { $state ->
 }
 cli-window-loss-pending-work = Member { $member } の未完了 Task { $count } 件（{ $tasks }）
 
-cli-service-coordinator-recovery-review = 司令塔の復旧を確認するチーム
-cli-service-coordinator-recovery-confirm = 確認した窓で司令塔を復旧しますか？ [y/N]
 cli-service-coordinator-recovery-recorded = 司令塔を復旧しました。
-cli-error-coordinator-recovery-ineligible = この窓で司令塔を引き継ぐ会話を確認できません。
-cli-error-coordinator-recovery-changed = 席・確認内容・観測が変わりました。今の司令塔の席を確認し直してください。
+cli-error-coordinator-recovery-ineligible = 元の会話の終了を確認できないか、この窓を移動先にできません。
+cli-error-coordinator-recovery-changed = 席または観測が変わりました。司令塔と移動先の窓を確認してください。
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。

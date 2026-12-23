@@ -9,6 +9,7 @@ mod help;
 pub use failure::EnrollmentFailure;
 mod hook_settings;
 mod member_commands;
+pub use member_commands::MoveHere;
 pub mod member_current;
 pub mod member_selection;
 mod output;
@@ -326,46 +327,11 @@ pub enum ServerCommand {
     },
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
-    /// Manage Team Members through the server's private local socket.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Member {
-        #[command(subcommand)]
-        action: ServerMemberCommand,
-    },
     /// Administer the selected server through its private local socket.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Admin {
         #[command(subcommand)]
         action: EnrollmentAdminCommand,
-    },
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Subcommand)]
-pub enum ServerMemberCommand {
-    /// Review and restore the coordinator in a registered window.
-    Move {
-        /// Immutable Team ID.
-        team: String,
-        /// Member ID of the current coordinator.
-        member: String,
-        /// Registered replacement Node ID.
-        #[arg(
-            long,
-            required_unless_present = "command_id",
-            conflicts_with = "command_id"
-        )]
-        node: Option<String>,
-        /// Exact replacement pane ID on that Node.
-        #[arg(
-            long,
-            required_unless_present = "command_id",
-            conflicts_with = "command_id"
-        )]
-        pane: Option<String>,
-        /// Look up an earlier recovery without changing the Team.
-        #[arg(long)]
-        command_id: Option<String>,
     },
 }
 
@@ -719,9 +685,11 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Member(member_current::MemberCommand::Delete(args)) => Command::Run {
             action: args.command()?,
         },
-        Command::Member(member_current::MemberCommand::Move(args)) => Command::Run {
-            action: args.command()?,
-        },
+        Command::Member(member_current::MemberCommand::Move(args)) if !args.moves_here() => {
+            Command::Run {
+                action: args.command()?,
+            }
+        }
         command => command,
     };
     if let Command::Run { action } = &mut command {

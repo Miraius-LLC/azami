@@ -6,6 +6,7 @@ pub mod formation_entry;
 pub mod team_messages;
 
 pub use azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
+pub use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
 use std::{
     error::Error,
@@ -1835,6 +1836,36 @@ impl ManagedLaunchChannel {
 }
 
 impl Client {
+    /// Move the coordinator to the calling Worker window or look up that move.
+    pub async fn move_coordinator(
+        &self,
+        request: azami_protocol::azami::v1::MoveCoordinatorRequest,
+    ) -> Result<azami_protocol::azami::v1::MemberRebindResult, ClientError> {
+        if !matches!(self.credential, Credential::Worker(_)) {
+            return Err(ClientError::AuthenticationFailed);
+        }
+        let (transport, config, bearer) = self.prepare()?;
+        let deadline = deadline_after(self.unary_budget)?;
+        let worker = WorkerServiceClient::new(transport, config);
+        let response = timeout_at(
+            deadline,
+            worker.move_coordinator_with_options(request, call_options(&bearer, deadline)?),
+        )
+        .await
+        .map_err(|_| ClientError::DeadlineExceeded)?;
+        response
+            .map(|response| response.into_owned())
+            .map_err(|error| {
+                if error.code == ErrorCode::Unimplemented {
+                    ClientError::ProtocolIncompatible
+                } else if error.message.as_deref() == Some("formation_outcome_unknown") {
+                    ClientError::OutcomeUnknown
+                } else {
+                    self.classify_run_rpc_error(error)
+                }
+            })
+    }
+
     /// Open a channel using the saved Worker credential without owning the delivery subscription.
     pub async fn managed_launch_channel(&self) -> Result<ManagedLaunchChannel, ClientError> {
         if !matches!(self.credential, Credential::Worker(_)) {

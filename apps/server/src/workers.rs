@@ -1406,6 +1406,18 @@ impl WorkerService for WorkerTransport {
         )
     }
 
+    async fn move_coordinator<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::MoveCoordinatorRequest>,
+    ) -> ServiceResult<impl Encodable<azami_protocol::azami::v1::MemberRebindResult> + Send + use<'a>>
+    {
+        Response::ok(
+            self.move_enrolled_coordinator(&ctx, request.to_owned_message())
+                .await?,
+        )
+    }
+
     async fn bind_delivery_session<'a>(
         &'a self,
         ctx: RequestContext,

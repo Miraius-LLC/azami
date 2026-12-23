@@ -201,7 +201,7 @@ pub enum Failure {
         member: String,
         error: Box<Failure>,
     },
-    CoordinatorRecoveryNeedsAdmin(Box<Failure>),
+    CoordinatorRecoveryNeedsMove(Box<Failure>),
     SelectedActor {
         mode: &'static str,
         error: Box<Failure>,

@@ -138,27 +138,19 @@ pub enum RebindAuthority<'a> {
         admission: Option<MemberWriteAdmission<'a>>,
     },
     Owner(&'a str),
-    LocalRecovery {
+    EnrolledCoordinator {
         origin: &'a str,
-        bootstrap: &'a [u8; 32],
-        relocate: bool,
+        digest: &'a [u8; 32],
     },
 }
 
 impl RebindAuthority<'_> {
     pub fn requires_same_pane(&self) -> bool {
-        matches!(
-            self,
-            Self::Owner(_)
-                | Self::LocalRecovery {
-                    relocate: false,
-                    ..
-                }
-        )
+        matches!(self, Self::Owner(_))
     }
 
     pub fn relocates_coordinator(&self) -> bool {
-        matches!(self, Self::LocalRecovery { relocate: true, .. })
+        matches!(self, Self::EnrolledCoordinator { .. })
     }
 
     fn permits(&self, run: &Run, rows: HistoryEvents<'_>, target: &MemberId) -> bool {
@@ -166,7 +158,7 @@ impl RebindAuthority<'_> {
         let occupant = run.occupant(role);
         match self {
             Self::Owner(owner) => run.operator_id() == Some(*owner) && occupant == Some(target),
-            Self::LocalRecovery { .. } => occupant == Some(target),
+            Self::EnrolledCoordinator { .. } => occupant == Some(target),
             Self::Coordinator { placement, .. } => {
                 placement.seat.run == *run.id()
                     && &placement.seat.role == role
@@ -181,21 +173,9 @@ impl RebindAuthority<'_> {
     fn reference_authority(&self) -> String {
         match self {
             Self::Owner(owner) => format!("owner:{owner}"),
-            Self::LocalRecovery {
-                origin,
-                relocate: true,
-                ..
-            } => format!("server-admin-relocate:{origin}"),
-            Self::LocalRecovery { origin, .. } => format!("server-admin:{origin}"),
+            Self::EnrolledCoordinator { origin, .. } => format!("enrolled-coordinator:{origin}"),
             Self::Coordinator { placement, .. } => format!("coordinator:{}", placement.event_id),
         }
-    }
-
-    async fn confirm_administrator(&self, tx: &mut LedgerWriteTx) -> Result<(), LedgerError> {
-        if let Self::LocalRecovery { bootstrap, .. } = self {
-            crate::workers::require_bootstrap_worker_authority(tx, bootstrap).await?;
-        }
-        Ok(())
     }
 
     fn confirm_live(&self) -> Result<(), LedgerError> {
@@ -207,7 +187,7 @@ impl RebindAuthority<'_> {
             Self::Coordinator {
                 admission: None, ..
             } => Err(LedgerError::RunActorRequired),
-            Self::Owner(_) | Self::LocalRecovery { .. } => Ok(()),
+            Self::Owner(_) | Self::EnrolledCoordinator { .. } => Ok(()),
         }
     }
 }
@@ -436,7 +416,6 @@ impl Storage {
         }
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
-            authority.confirm_administrator(&mut tx).await?;
             let now = database_time_ms(&mut tx).await?;
             let expires = now
                 .checked_add(REBIND_REFERENCE_MS)
@@ -517,57 +496,42 @@ impl Storage {
         .ok_or(LedgerError::RunActorRequired)?
     }
 
-    /// Resolve the current coordinator by immutable Team ID for the local admin endpoint.
-    pub async fn local_recovery_coordinator(&self, team: &RunId) -> Result<MemberId, LedgerError> {
-        self.with_run_history(team, |run, _| {
-            if run.is_ended() {
-                return Err(LedgerError::RunActorRequired);
-            }
-            run.occupant(&run.start_facts().definition.coordinator)
-                .cloned()
-                .ok_or(LedgerError::RunActorRequired)
-        })
-        .await?
-        .ok_or(LedgerError::RunActorRequired)?
-    }
-
-    /// Find the committed local recovery without requiring a live placement or writing to the Ledger.
-    pub async fn recorded_local_recovery(
+    /// Read the committed move for the same authenticated window and Member.
+    pub async fn recorded_coordinator_move(
         &self,
         team: &RunId,
-        origin: &str,
+        member: &MemberId,
+        credential: (&str, &[u8; 32]),
+        destination: &SeatBinding,
         command: &str,
-    ) -> Result<(MemberId, RebindOutcome), LedgerError> {
+    ) -> Result<RebindOutcome, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
-            let member = reference_query!(
-                &mut tx,
-                |conn| sqlx::query_scalar::<_, String>(
-                    "SELECT member_id FROM azami_rebind_references
-                     WHERE command_id = $1 AND run_id = $2 AND authority IN ($3, $4)"
-                )
-                .bind(command)
-                .bind(&team.0)
-                .bind(format!("server-admin:{origin}"))
-                .bind(format!("server-admin-relocate:{origin}"))
-                .fetch_optional(conn),
-                LedgerError::Read
-            )?
-            .map(MemberId)
-            .ok_or(LedgerError::CommitUnknown)?;
+            crate::workers::require_worker_on_connection(
+                tx.connection(),
+                &destination.node_id,
+                credential.0,
+                credential.1,
+            )
+            .await?;
             let range = recorded_range(tx.connection(), command)
                 .await?
                 .filter(|range| range.run_id == team.0)
                 .ok_or(LedgerError::CommitUnknown)?;
-            let rows = read_run_events_through(tx.connection(), team, i64::MAX).await?;
-            let actor = rows
-                .iter()
-                .find(|row| row.sequence == range.first_sequence)
-                .and_then(|row| row.seating_actor.as_ref())
-                .filter(|actor| matches!(actor, SeatingActor::EnrolledWorker { .. }))
-                .ok_or(LedgerError::CommandConflict)?;
-            let outcome = recorded_rebind(&rows, &range, actor, &member, None)?;
-            Ok((member, outcome))
+            let rows = read_run_events_through(tx.connection(), team, range.last_sequence).await?;
+            let actor = SeatingActor::EnrolledWorker {
+                node_id: destination.node_id.clone(),
+            };
+            let outcome = recorded_rebind(&rows, &range, &actor, member, None)?;
+            let binding = outcome.projection.seat_binding(member);
+            if !binding.is_some_and(|saved| {
+                saved.node_id == destination.node_id
+                    && saved.pane_id == destination.pane_id
+                    && saved.session_id == destination.session_id
+            }) {
+                return Err(LedgerError::RunActorRequired);
+            }
+            Ok(outcome)
         }
         .await;
         tx.finish(result).await
@@ -672,8 +636,8 @@ impl Storage {
             RebindAuthority::Coordinator {
                 admission: None, ..
             } => return Err(LedgerError::RunActorRequired),
-            RebindAuthority::LocalRecovery { .. } => {
-                if reference.is_none() {
+            RebindAuthority::EnrolledCoordinator { .. } => {
+                if reference.is_some() {
                     return Err(LedgerError::TargetSessionIneligible);
                 }
                 (
@@ -692,7 +656,15 @@ impl Storage {
         };
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
-            authority.confirm_administrator(&mut tx).await?;
+            if let RebindAuthority::EnrolledCoordinator { origin, digest } = &authority {
+                crate::workers::require_worker(
+                    &mut tx,
+                    &request.destination.node_id,
+                    origin,
+                    digest,
+                )
+                .await?;
+            }
             if let RebindAuthority::Coordinator {
                 admission: Some(admission),
                 ..
@@ -774,7 +746,7 @@ impl Storage {
                 || !crate::workers::active_enrolled_node(
                     tx.connection(),
                     match authority {
-                        RebindAuthority::LocalRecovery { origin, .. } => Some(origin),
+                        RebindAuthority::EnrolledCoordinator { origin, .. } => Some(origin),
                         _ => None,
                     },
                     &request.destination.node_id,
@@ -808,28 +780,15 @@ impl Storage {
                     delivery,
                     matches!(
                         authority,
-                        RebindAuthority::Owner(_) | RebindAuthority::LocalRecovery { .. }
+                        RebindAuthority::Owner(_) | RebindAuthority::EnrolledCoordinator { .. }
                     ) && old.node_id == request.destination.node_id,
                     None,
                 ),
             )
             .await?;
-            let old_window = old.window_id.clone();
             let (guard, checked) = confirm(old).await?;
             let finalize = async {
                 let window = checked?;
-                if matches!(
-                    authority,
-                    RebindAuthority::LocalRecovery {
-                        relocate: false,
-                        ..
-                    }
-                ) && old_window
-                    .as_ref()
-                    .is_some_and(|old| window.as_ref() != Some(old))
-                {
-                    return Err(LedgerError::TargetSessionIneligible);
-                }
                 authority.confirm_live()?;
                 if let Some(window) = &window {
                     messages::direct::record_seating_window(

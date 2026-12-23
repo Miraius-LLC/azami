@@ -162,17 +162,19 @@ The current coordinator can inspect the recorded result without writing.
 
 ### Restore the coordinator’s seat
 
-A Server administrator can restore the coordinator through the private
-administration socket on the Server host. Use the deployment configuration
-and the immutable Team ID. Review the previous placement and the replacement
-session before confirming. If the original machine is unavailable, supply the
-registered replacement Node and its exact pane with `--node NODE-ID --pane PANE-ID`.
-Choose a window with a current Worker observation. Open a fresh review if
-the placement or observation changes.
+From the destination's registered window, run:
+
+```sh
+azami member move --here leader --team 'run:example' --command-id move-leader-1
+```
+
+Use the coordinator's Member ID and the immutable Team ID. Azami requires
+a current observation that establishes the old session has ended. If the
+old Node is unreachable, recovery waits for evidence of its session ending.
 
 The restored coordinator keeps their Role, Tasks, Reports, and access to
-unexpired private Messages. If confirmation had an uncertain outcome, use
-the printed Command ID to look up the recorded result on the Server host.
+unexpired private Messages. If the result is uncertain, run the same command
+with `--reconcile` and the original Command ID from the same window.
 
 ## Close and recover
 

@@ -341,7 +341,7 @@ async fn run_invocation(
         || matches!(
             invocation.command,
             Ok(Some(Command::Server {
-                action: ServerCommand::Admin { .. } | ServerCommand::Member { .. },
+                action: ServerCommand::Admin { .. },
                 ..
             }))
         );
@@ -757,13 +757,20 @@ fn formation_configuration_failure(error: impl std::fmt::Display) -> Failure {
 }
 
 async fn run_with_context(
-    mut command: Command,
+    command: Command,
     json: bool,
     language: Language,
     language_option: Option<OsString>,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     let mut binding = None;
+    let mut command = match command {
+        #[cfg(any(unix, windows))]
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args)) => {
+            return move_coordinator(args.into_here()?, &mut binding, json, language).await;
+        }
+        other => other,
+    };
     #[cfg(unix)]
     let mut report_input = None;
     #[cfg(unix)]
@@ -1385,20 +1392,6 @@ async fn run_command(
         } => {
             code_enrollment::admin::run(config.as_deref(), action, json, language, &mut *output)
                 .await
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        Command::Server {
-            config,
-            action: ServerCommand::Member { action },
-        } => {
-            code_enrollment::admin::run_member(
-                config.as_deref(),
-                action,
-                json,
-                language,
-                &mut *output,
-            )
-            .await
         }
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {
@@ -2638,6 +2631,126 @@ async fn write_seated_team_list(
         json,
         serde_json::json!({"mode":"member","contexts":contexts}),
     )
+}
+
+#[cfg(unix)]
+async fn move_coordinator(
+    args: azami_cli::MoveHere,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let configuration = MemberConfiguration::capture().await?;
+    let settings = configuration.resolve()?;
+    let (_, caller) = configured_member_binding(&configuration, &settings, binding).await?;
+    let client = enrolled_worker_client(
+        &caller.origin,
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    move_enrolled_coordinator(
+        &client,
+        args,
+        caller.pane.0,
+        caller.session.0,
+        json,
+        language,
+    )
+    .await
+}
+
+#[cfg(windows)]
+async fn move_coordinator(
+    args: azami_cli::MoveHere,
+    _: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let (pane, session, _) = owned_mcp::native_caller()
+        .await
+        .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::NoPaneContext,
+        )))?;
+    let configuration = LocalWorkerConfiguration::load()?;
+    let settings = configuration.resolve()?;
+    let origin = settings
+        .server_url
+        .as_ref()
+        .ok_or(Failure::WorkerEnrollmentMissing)?;
+    let client = enrolled_worker_client(
+        origin.value.as_str(),
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    move_enrolled_coordinator(&client, args, pane, session, json, language).await
+}
+
+#[cfg(any(unix, windows))]
+async fn move_enrolled_coordinator(
+    client: &Client,
+    args: azami_cli::MoveHere,
+    pane: String,
+    session: String,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    use azami_cli::{CoordinatorRecoveryFailure, quote_shell_word};
+
+    let id = args.command_id;
+    let command = format!(
+        "azami member move --here {} --team {} --command-id {}",
+        quote_shell_word(&args.member),
+        quote_shell_word(&args.team),
+        quote_shell_word(&id),
+    );
+    let failure = |error, next| Failure::CoordinatorRecovery {
+        error,
+        next,
+        command_id: Some(id.clone()),
+    };
+    let response = client
+        .move_coordinator(azami_client::MoveCoordinatorRequest {
+            team_id: args.team,
+            member_id: args.member,
+            pane_id: pane,
+            session_id: session,
+            command_id: id.clone(),
+            lookup: args.reconcile,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| match error {
+            ClientError::DeadlineExceeded
+            | ClientError::Unavailable
+            | ClientError::OutcomeUnknown
+            | ClientError::ServerErrorUnknown => failure(
+                CoordinatorRecoveryFailure::Unknown,
+                format!("{command} --reconcile"),
+            ),
+            _ if error.code() == "target_session_ineligible" => {
+                failure(CoordinatorRecoveryFailure::Ineligible, command.clone())
+            }
+            _ if error.code() == "seat_binding_changed" => {
+                failure(CoordinatorRecoveryFailure::Changed, command.clone())
+            }
+            _ => Failure::MemberConnection(error),
+        })?;
+    let restored = response.restored.as_option().ok_or_else(|| {
+        failure(
+            CoordinatorRecoveryFailure::Unknown,
+            format!("{command} --reconcile"),
+        )
+    })?;
+    let mut output = io::stdout().lock();
+    if json {
+        write_json(output, &SuccessReport { result: serde_json::json!({
+            "command_id": id,
+            "restored": { "member": restored.member_id, "pane": restored.pane_id, "session": restored.session_id },
+            "commands_waiting": response.unsent_task_ids.len(),
+        }) })
+    } else {
+        writeln!(output, "{} {} @ {} ({}), Command ID: {id}",
+            azami_cli::service_message(language, "coordinator-recovery-recorded"),
+            restored.member_id.escape_debug(), restored.pane_id.escape_debug(), restored.session_id.escape_debug())
+    }.map_err(Failure::OutputFailed)
 }
 
 #[cfg(unix)]

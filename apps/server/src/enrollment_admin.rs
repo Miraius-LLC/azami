@@ -57,23 +57,6 @@ pub enum Request {
         node_id: String,
     },
     Reset,
-    CoordinatorRecoveryPreview {
-        team: String,
-        member: String,
-        replacement: Option<(String, String)>,
-    },
-    CoordinatorRecoveryConfirm {
-        team: String,
-        member: String,
-        reference: String,
-        command: String,
-        relocate: bool,
-    },
-    CoordinatorRecoveryLookup {
-        team: String,
-        member: String,
-        command: String,
-    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,40 +66,8 @@ pub enum Response {
     Attempt(enrollment::Attempt),
     ClientStatus(ClientStatus),
     Changed,
-    CoordinatorRecoveryReview(CoordinatorRecoveryReview),
-    CoordinatorRecoveryRecorded(CoordinatorRecoveryRecorded),
-    CoordinatorRecoveryRefused(RecoveryRefusal),
     Refused(enrollment::Refusal),
     OutcomeUnknown,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct CoordinatorRecoveryReview {
-    pub member: String,
-    pub role: String,
-    pub node: String,
-    pub pane: String,
-    pub before_session: String,
-    pub replacement_node: String,
-    pub replacement_pane: String,
-    pub after_session: String,
-    pub reference: String,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct CoordinatorRecoveryRecorded {
-    pub member: String,
-    pub pane: String,
-    pub session: String,
-    pub commands_waiting: usize,
-}
-
-#[derive(Copy, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecoveryRefusal {
-    Ineligible,
-    Changed,
-    Unknown,
 }
 
 /// Use the same attempt projection as the HTTPS approval path.
@@ -530,75 +481,6 @@ async fn execute(
             );
         }
         Request::Reset => return change(storage.reset_enrollment_registry(&authority).await),
-        Request::CoordinatorRecoveryPreview {
-            team,
-            member,
-            replacement,
-        } => {
-            if !recovery_identifier(member)
-                || replacement.as_ref().is_some_and(|(node, pane)| {
-                    !recovery_identifier(node) || !recovery_identifier(pane)
-                })
-            {
-                return Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible);
-            }
-            let replacement = replacement
-                .as_ref()
-                .map(|(node, pane)| (node.as_str(), pane.as_str()));
-            return match recovery_team(team) {
-                Some(team) => review_recovery(
-                    workers
-                        .preview_local_coordinator_recovery(config, &team, member, replacement)
-                        .await,
-                ),
-                None => Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible),
-            };
-        }
-        Request::CoordinatorRecoveryConfirm {
-            team,
-            member,
-            reference,
-            command,
-            relocate,
-        } => {
-            if recovery_team(team).is_none()
-                || !recovery_identifier(member)
-                || !recovery_identifier(command)
-            {
-                return Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible);
-            }
-            return recorded_recovery(
-                workers
-                    .confirm_local_coordinator_recovery(
-                        config,
-                        azami_protocol::azami::v1::RebindMember {
-                            team_id: team.clone(),
-                            member_id: member.clone(),
-                            target: reference.clone(),
-                            command_id: command.clone(),
-                            ..Default::default()
-                        },
-                        *relocate,
-                    )
-                    .await,
-            );
-        }
-        Request::CoordinatorRecoveryLookup {
-            team,
-            member,
-            command,
-        } => {
-            return match recovery_team(team)
-                .filter(|_| recovery_identifier(member) && recovery_identifier(command))
-            {
-                Some(team) => recorded_recovery(
-                    workers
-                        .lookup_local_coordinator_recovery(origin, &team, member, command)
-                        .await,
-                ),
-                None => Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible),
-            };
-        }
         Request::Preview { code } => enrollment::Request::Preview { authority, code },
         Request::Decide { handle, phrase } => enrollment::Request::Decide {
             authority,
@@ -634,65 +516,6 @@ async fn execute(
         Ok(Err(error)) => Response::Refused(error),
         Err(LedgerError::CommitUnknown) => Response::OutcomeUnknown,
         _ => Response::Refused(Refusal::RegistryUnavailable),
-    }
-}
-
-fn recovery_identifier(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
-}
-
-fn recovery_team(team: &str) -> Option<azami_formation::RunId> {
-    let id = team.strip_prefix("run:")?;
-    (!id.is_empty() && recovery_identifier(team)).then(|| azami_formation::RunId(team.into()))
-}
-
-fn review_recovery(
-    result: Result<azami_protocol::azami::v1::MemberRebindPreview, connectrpc::ConnectError>,
-) -> Response {
-    let Ok(result) = result else {
-        return Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible);
-    };
-    let (Some(before), [after]) = (result.previous.into_option(), result.candidates.as_slice())
-    else {
-        return Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible);
-    };
-    Response::CoordinatorRecoveryReview(CoordinatorRecoveryReview {
-        member: before.member_id,
-        role: before.role_id,
-        node: before.node_id,
-        pane: before.pane_id,
-        before_session: before.session_id,
-        replacement_node: after.node_id.clone(),
-        replacement_pane: after.target_id.clone(),
-        after_session: after.short_session_id.clone(),
-        reference: after.target.clone(),
-    })
-}
-
-fn recorded_recovery(
-    result: Result<azami_protocol::azami::v1::MemberRebindResult, connectrpc::ConnectError>,
-) -> Response {
-    match result {
-        Ok(result) => {
-            let Some(restored) = result.restored.into_option() else {
-                return Response::CoordinatorRecoveryRefused(RecoveryRefusal::Unknown);
-            };
-            Response::CoordinatorRecoveryRecorded(CoordinatorRecoveryRecorded {
-                member: restored.member_id,
-                pane: restored.pane_id,
-                session: restored.session_id,
-                commands_waiting: result.unsent_task_ids.len(),
-            })
-        }
-        Err(error) if error.message.as_deref() == Some("formation_outcome_unknown") => {
-            Response::CoordinatorRecoveryRefused(RecoveryRefusal::Unknown)
-        }
-        Err(error) => Response::CoordinatorRecoveryRefused(match error.code {
-            connectrpc::ErrorCode::Unavailable
-            | connectrpc::ErrorCode::DeadlineExceeded
-            | connectrpc::ErrorCode::Internal => RecoveryRefusal::Unknown,
-            _ => RecoveryRefusal::Changed,
-        }),
     }
 }
 

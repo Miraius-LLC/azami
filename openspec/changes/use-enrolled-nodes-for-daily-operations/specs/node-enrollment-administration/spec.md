@@ -83,24 +83,23 @@ delivery evidence.
 #### Scenario: The original coordinator seat cannot be proved
 
 - **WHEN** a caller loses the original seat and continuity cannot be established
-- **THEN** the CLI explains the failed continuity check and directs the caller to the protected Server administrator when a current replacement window is available
+- **THEN** the CLI explains the failed continuity check and directs the caller to `member move --here` when a current replacement window is available
 - **AND** the reconnect attempt transfers no placement or delivery authority
 
-### Requirement: Recover a coordinator through the protected local entry
+### Requirement: Move a coordinator to the current enrolled window
 
-`server member move TEAM MEMBER --node NODE --pane PANE` SHALL require
-confirmation of the named coordinator's previous placement and replacement
-binding for one immutable Team ID. The writer SHALL verify the reviewed
-revision of a current replacement on an active Node at the Server origin.
-Recovery SHALL preserve the Member, Role, work, and delivery fences.
-The Command ID SHALL permit read-only lookup for the same Team and Member.
+`member move --here MEMBER --team TEAM` SHALL verify the caller as the
+current destination, require evidence that the original session has ended,
+and recheck the credential, observations, and original placement at the
+Ledger writer. The move SHALL preserve the Member, Role, work, and delivery
+fences. The Command ID SHALL permit read-only lookup for the same caller.
 
-#### Scenario: The previous Node is offline
+#### Scenario: The original session has ended
 
-- **WHEN** the Server administrator confirms the current replacement on an explicitly selected enrolled Node and pane
-- **THEN** the writer moves the coordinator to that window without evidence from the previous Node
+- **WHEN** a registered Node requests the move from its verified current window and a current source observation establishes that the old session ended
+- **THEN** the writer moves the coordinator to the caller's window
 
-#### Scenario: A recovery request has stale or insufficient proof
+#### Scenario: A move has stale or insufficient proof
 
-- **WHEN** the request comes from a remote peer, names a Member other than the current coordinator, refers to a changed replacement, or the old session is still current or the replacement is unavailable or occupied
-- **THEN** the Server grants no recovery authority and records no change in placement
+- **WHEN** the original session is still observed or its end cannot be established, the Member is not the coordinator, or the destination is unavailable, occupied, or no longer current
+- **THEN** the Server records no change in placement

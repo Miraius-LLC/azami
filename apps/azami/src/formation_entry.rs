@@ -1964,7 +1964,7 @@ fn rebind_coordinator_failure(error: Failure) -> Failure {
             MemberBindingFailure::NoPaneContext
             | MemberBindingFailure::CallerSessionMismatch
             | MemberBindingFailure::BindingChanged,
-        )) => Failure::CoordinatorRecoveryNeedsAdmin(Box::new(error)),
+        )) => Failure::CoordinatorRecoveryNeedsMove(Box::new(error)),
         other => other,
     }
 }

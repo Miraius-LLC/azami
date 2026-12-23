@@ -107,7 +107,7 @@ impl Failure {
                 ("member_rebind_target_not_found", false, inspect.as_str(), 2)
             }
             Self::TaskWaitContext { .. }
-            | Self::CoordinatorRecoveryNeedsAdmin(_)
+            | Self::CoordinatorRecoveryNeedsMove(_)
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
             Self::OpenTaskWaitCoordinator => {

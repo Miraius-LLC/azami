@@ -1669,7 +1669,27 @@ impl WorkerConnections {
         replacement: &SeatBinding,
         revision: &str,
     ) -> Result<Option<String>, LedgerError> {
-        if old == replacement || self.enrolled_directory_binding(old).is_some() {
+        let source_ended = self.with_active_projection(&old.node_id, |_, projection| {
+            projection.is_current()
+                && !projection.panes().any(|pane| {
+                    let observed = &pane.observation;
+                    observed
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.session_id == old.session_id)
+                        || observed
+                            .owned_codex()
+                            .is_some_and(|launch| launch.session() == old.session_id)
+                        || ((observed.pane_id == old.pane_id
+                            || old
+                                .window_id
+                                .as_ref()
+                                .is_some_and(|window| observed.window_id.as_ref() == Some(window)))
+                            && observed.owned_codex().is_none()
+                            && !observed.can_seat_or_deliver(self.stock_codex_retired()))
+                })
+        });
+        if old == replacement || source_ended != Some(true) {
             return Err(LedgerError::TargetSessionIneligible);
         }
         self.with_active_projection(&replacement.node_id, |_, projection| {
@@ -1873,7 +1893,7 @@ impl WorkerConnections {
             connection.generation == generation && connection.is_live(Instant::now())
         }) && matches!(node.projection.pane(&binding.pane_id), PaneView::Current(pane)
                 if pane.observation.window_id == binding.window_id
-                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired())
+                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired()) || pane.observation.owned_codex().is_some()
                     && pane.observation.session.as_ref().is_some_and(|current| current.session_id == session))
             && node
                 .projection

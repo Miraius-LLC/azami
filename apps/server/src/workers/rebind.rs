@@ -200,16 +200,6 @@ impl WorkerTransport {
         authority: &RebindAuthority<'_>,
         member: String,
     ) -> Result<MemberRebindPreview, LedgerError> {
-        self.preview_rebind_at(team, authority, member, None).await
-    }
-
-    async fn preview_rebind_at(
-        &self,
-        team: &RunId,
-        authority: &RebindAuthority<'_>,
-        member: String,
-        replacement: Option<(&str, &str)>,
-    ) -> Result<MemberRebindPreview, LedgerError> {
         let member = MemberId(member);
         let (run, event) = self
             .storage
@@ -227,8 +217,7 @@ impl WorkerTransport {
             .find(|seat| seat.member_id == member.0 && seat.pane_id == old.pane_id)
             .and_then(|seat| seat.window_id.as_deref())
             .or(old.window_id.as_deref());
-        let node = replacement.map_or(old.node_id.as_str(), |(node, _)| node);
-        let observations = self.connections.rebind_observations(node);
+        let observations = self.connections.rebind_observations(&old.node_id);
         let team_workspaces: HashSet<_> = observations
             .iter()
             .filter_map(|observation| observation.pane.as_option())
@@ -268,8 +257,7 @@ impl WorkerTransport {
                 server_epoch: epoch.clone(),
             };
             let binding = target.binding();
-            if replacement.is_none_or(|(_, pane)| pane == binding.pane_id)
-                && (!same_pane || old.pane_id == binding.pane_id)
+            if (!same_pane || old.pane_id == binding.pane_id)
                 && run.rebind_target_is_vacant(&member, &binding)
                 && let Ok(window) = self.check_replacement(
                     authority.relocates_coordinator(),
@@ -367,7 +355,6 @@ impl WorkerTransport {
         authority: RebindAuthority<'_>,
     ) -> Result<MemberRebindResult, ConnectError> {
         let same_pane = authority.requires_same_pane();
-        let relocate = authority.relocates_coordinator();
         let team = RunId(request.team_id);
         let member = MemberId(request.member_id);
         let reference = ShortReference::parse(&request.target)
@@ -383,14 +370,30 @@ impl WorkerTransport {
             .read_rebind_reference(&team, &member, &authority, reference)
             .await
             .map_err(rebind_error)?;
-        if matches!(authority, RebindAuthority::LocalRecovery { .. })
-            && self.rebind_epoch.as_deref() != Some(saved.server_epoch.as_str())
-        {
-            return Err(rebind_error(LedgerError::TargetSessionIneligible));
-        }
         let target = self
             .confirm_saved_target(&team, &member, saved)
             .map_err(rebind_error)?;
+        self.commit_rebind(
+            &team,
+            &member,
+            &request.command_id,
+            authority,
+            Some(reference),
+            target,
+        )
+        .await
+    }
+
+    async fn commit_rebind(
+        &self,
+        team: &RunId,
+        member: &MemberId,
+        command: &str,
+        authority: RebindAuthority<'_>,
+        reference: Option<ShortReference>,
+        target: Target,
+    ) -> Result<MemberRebindResult, ConnectError> {
+        let relocate = authority.relocates_coordinator();
         let destination = target.binding();
         let delivery = match ExternalSession::classify(&destination.session_id) {
             ExternalSession::Native => RebindDelivery::Native,
@@ -414,16 +417,16 @@ impl WorkerTransport {
             .storage
             .rebind_member_with_reference(
                 MemberRebind {
-                    run: &team,
-                    member: &member,
+                    run: team,
+                    member,
                     previous_placement: &target.previous,
                     destination: &destination,
                     binding_revision: &target.revision,
-                    command_id: &request.command_id,
+                    command_id: command,
                     occurred_at: super::now_ms()?,
                 },
                 authority,
-                Some(reference),
+                reference,
                 delivery,
                 async |old| {
                     let guard = self
@@ -457,77 +460,94 @@ impl WorkerTransport {
             )
             .await
             .map_err(rebind_error)?;
-        self.withdraw_moved_direct_offers(&team).await;
+        self.withdraw_moved_direct_offers(team).await;
         self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
             .await;
-        rebind_result(outcome, &member)
+        rebind_result(outcome, member)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) async fn preview_local_coordinator_recovery(
+    pub(super) async fn move_enrolled_coordinator(
         &self,
-        admin: &crate::config::EnrollmentAdmin,
-        team: &RunId,
-        requested_member: &str,
-        replacement: Option<(&str, &str)>,
-    ) -> Result<MemberRebindPreview, ConnectError> {
-        let member = self
+        context: &connectrpc::RequestContext,
+        request: azami_protocol::azami::v1::MoveCoordinatorRequest,
+    ) -> Result<MemberRebindResult, ConnectError> {
+        let invalid = || ConnectError::invalid_argument("invalid_arguments");
+        if !request
+            .team_id
+            .strip_prefix("run:")
+            .is_some_and(|id| !id.is_empty())
+            || [
+                &request.team_id,
+                &request.member_id,
+                &request.pane_id,
+                &request.session_id,
+                &request.command_id,
+            ]
+            .iter()
+            .any(|value| {
+                value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
+            })
+        {
+            return Err(invalid());
+        }
+        let (origin, digest) = super::request_credential(context)?;
+        let node = self.authenticate_credential(origin, &digest).await?;
+        let team = RunId(request.team_id);
+        let member = MemberId(request.member_id);
+        let destination = SeatBinding {
+            node_id: node,
+            pane_id: request.pane_id,
+            session_id: request.session_id,
+            window_id: None,
+        };
+        let unobserved = || rebind_error(LedgerError::TargetSessionIneligible);
+        let observation = self
+            .connections
+            .enrolled_directory_binding(&destination)
+            .ok_or_else(unobserved)?;
+        if request.lookup {
+            let outcome = self
+                .storage
+                .recorded_coordinator_move(
+                    &team,
+                    &member,
+                    (origin, &digest),
+                    &destination,
+                    &request.command_id,
+                )
+                .await
+                .map_err(rebind_error)?;
+            let _guard = self.connections.create_observations.read().await;
+            if self
+                .connections
+                .enrolled_directory_binding(&destination)
+                .as_ref()
+                != Some(&observation)
+            {
+                return Err(unobserved());
+            }
+            return rebind_result(outcome, &member);
+        }
+        let authority = RebindAuthority::EnrolledCoordinator {
+            origin,
+            digest: &digest,
+        };
+        let (_, previous) = self
             .storage
-            .local_recovery_coordinator(team)
+            .read_rebind_placement(&team, &authority, &member)
             .await
             .map_err(rebind_error)?;
-        if member.0 != requested_member {
-            return Err(rebind_error(LedgerError::RunActorRequired));
-        }
-        self.preview_rebind_at(
-            team,
-            &RebindAuthority::LocalRecovery {
-                origin: &admin.origin,
-                bootstrap: &admin.bootstrap,
-                relocate: replacement.is_some(),
-            },
-            member.0,
-            replacement,
-        )
-        .await
-        .map_err(rebind_error)
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) async fn confirm_local_coordinator_recovery(
-        &self,
-        admin: &crate::config::EnrollmentAdmin,
-        request: RebindMember,
-        relocate: bool,
-    ) -> Result<MemberRebindResult, ConnectError> {
-        self.execute_rebind(
-            request,
-            RebindAuthority::LocalRecovery {
-                origin: &admin.origin,
-                bootstrap: &admin.bootstrap,
-                relocate,
-            },
-        )
-        .await
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) async fn lookup_local_coordinator_recovery(
-        &self,
-        origin: &str,
-        team: &RunId,
-        requested_member: &str,
-        command: &str,
-    ) -> Result<MemberRebindResult, ConnectError> {
-        let (member, outcome) = self
-            .storage
-            .recorded_local_recovery(team, origin, command)
+        let target = Target {
+            team: team.0.clone(),
+            member: member.0.clone(),
+            previous,
+            node: destination.node_id,
+            target: destination.pane_id,
+            session: destination.session_id,
+            revision: observation.1,
+        };
+        self.commit_rebind(&team, &member, &request.command_id, authority, None, target)
             .await
-            .map_err(rebind_error)?;
-        if member.0 != requested_member {
-            return Err(rebind_error(LedgerError::RunActorRequired));
-        }
-        rebind_result(outcome, &member)
     }
 
     fn confirm_saved_target(
