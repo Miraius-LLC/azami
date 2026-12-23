@@ -128,3 +128,53 @@ statuses alongside the counts. It makes no live writes.
 run-heavy-check -- sh "$fixture/run-formation-transport.sh" \
     "$seat_cli" "$TEAM" "$probe" "$RESULTS/formation-transport"
 ```
+
+### Attribution of cases at or above 100 ms
+
+Build the wait diagnostic CLI with `instrument-wait.sh` as above, then
+apply `instrument-delay.sh cli` before building. Keep the resulting
+binary at `$delay_cli`. Apply `instrument-fixture.sh` and
+`instrument-delay.sh server` to the disposable fixture checkout
+before compiling `cli_smoke`. The Server overlay records the notice
+push and receipt-wait endpoints while the CLI records the outstanding
+Task wait request and local Worker status probes.
+
+```sh
+rustc --edition=2024 "$fixture/run-delay-live.rs" -o "$RESULTS/run-delay-live"
+rustc --edition=2024 "$fixture/summarize-delay.rs" -o "$RESULTS/summarize-delay"
+run-heavy-check -- "$RESULTS/run-delay-live" "$delay_cli" "$TEAM" "$REPORTED_TASK" "$PENDING_TASK" \
+    > "$RESULTS/delay-live.raw"
+run-heavy-check -- env AZAMI_DELAY_PROFILE=1 sh "$fixture/run-isolated.sh" \
+    "$delay_cli" "$probe" "$DOCKER_CONTEXT" 4 "$RESULTS/delay-formation"
+run-heavy-check -- env AZAMI_DELAY_PROFILE=1 AZAMI_LATENCY_MODE=subscribed-close sh "$fixture/run-isolated.sh" \
+    "$delay_cli" "$probe" "$DOCKER_CONTEXT" 4 "$RESULTS/delay-subscribed"
+```
+
+The two isolated runs each use a separate disposable PostgreSQL 19
+service and remove it on exit. Keep only `DELAY_SAMPLE`, `DELAY_PHASE`
+and `DELAY_WAIT` lines from their private per-backend outputs. The
+published rows retain the flagged cases together with their Server wait
+intervals. Merge the live traces with the paired existing-Result wait
+trace before summarizing. The first live pass is indexed from five.
+Its timeout rows are excluded because the canceled RPC lacked a span.
+
+```sh
+ev="$fixture/evidence"
+summary="$RESULTS/summarize-delay"
+{
+    cat "$ev/delay-live.raw"
+    awk '($1=="DELAY_SAMPLE" || $1=="DELAY_PHASE") && $2!="task-wait-timeout" {$3+=5; print}' \
+        "$ev/pilot-delay-live.raw"
+    awk '$1=="sample" && $3=="probe" {print "DELAY_SAMPLE task-wait-existing",$2,$4,$5,$6}
+         $1=="phase" {i=$2; $1=""; $2=""; sub(/^ +/,""); print "DELAY_PHASE task-wait-existing",i,$0}' \
+        "$ev/wait-phase.raw"
+} | "$summary" | awk '{print "live\t" $0}' > "$RESULTS/delay-cohort-live.tsv"
+for case in formation-sqlite formation-postgres subscribed-sqlite subscribed-postgres; do
+    cohort=$case
+    case "$case" in subscribed-*) cohort="subscribed-close-${case#subscribed-}";; esac
+    "$summary" < "$ev/delay-$case.raw" | awk -v cohort="$cohort" '{print cohort "\t" $0}' \
+        > "$RESULTS/delay-cohort-$case.tsv"
+done
+sh "$fixture/select-delay.sh" "$ev/summary.tsv" "$RESULTS"/delay-cohort-*.tsv \
+    > "$RESULTS/delay-selected.tsv"
+```

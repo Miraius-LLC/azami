@@ -21,7 +21,7 @@ awk -v overlay="$fixture/fixture-reports.rs" '
       print "                if std::env::var_os(\"AZAMI_LATENCY_SEAT_PROFILE\").is_some() {"
       print "                    command.env(\"AZAMI_SEAT_PHASE_PROBE\", \"1\");"
       print "                }"
-      print "                if std::env::var_os(\"AZAMI_LATENCY_TRANSPORT_INDEX\").is_some() {"
+      print "                if std::env::var_os(\"AZAMI_LATENCY_TRANSPORT_INDEX\").is_some() || std::env::var_os(\"AZAMI_DELAY_PROFILE\").is_some() {"
       print "                    command.env(\"AZAMI_WAIT_PHASE_PROBE\", \"1\");"
       print "                }"
       next
@@ -36,6 +36,11 @@ awk -v overlay="$fixture/fixture-reports.rs" '
   }
 ' "$smoke" > "$smoke.baseline"
 mv "$smoke.baseline" "$smoke"
+{
+    printf '\nmod delay_trace {\n'
+    cat "$fixture/delay-trace.rs"
+    printf '}\n'
+} >> "$smoke"
 private_ca=apps/azami/tests/worker_connection/private_ca.rs
 grep -q 'let database = format!("sqlite://' "$private_ca"
 awk '

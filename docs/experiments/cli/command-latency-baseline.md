@@ -83,18 +83,21 @@ within-run variability. A/A across independent deployments is unmeasured.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Root help | 5.833 | 20 | 6.569 / 7.681 | 5.673–7.908 | 0 |
 | Version | 5.252 | 20 | 5.634 / 6.862 | 5.031–7.473 | 0 |
-| Team show | 23.446 | 20 | 22.299 / 138.773 | 17.776–230.986 | 0 |
-| Team list, Member refusal | 45.819 | 20 | 23.953 / 136.004 | 18.487–231.134 | 6 |
-| Member show | 132.645 | 20 | 17.915 / 124.960 | 15.518–129.738 | 0 |
-| Member list | 16.428 | 20 | 19.472 / 129.706 | 16.735–129.758 | 0 |
-| Pane list | 16.168 | 20 | 15.777 / 123.240 | 15.120–124.184 | 0 |
-| Task list | 16.883 | 20 | 17.501 / 235.333 | 15.079–237.356 | 0 |
-| Task read | 22.922 | 20 | 22.838 / 126.462 | 19.995–240.139 | 0 |
-| Task wait, existing Result | 150.918 | 20 | 143.726 / 560.403 | 30.867–592.070 | 0 |
-| Task wait, deliberate 1 s timeout | 1,009.281 | 20 | 1,009.380 / 1,013.662 | 1,008.099–1,014.492 | 7 |
-| Message history | 20.903 | 20 | 18.468 / 133.357 | 16.159–134.246 | 0 |
-| Sent Message list | 122.773 | 20 | 17.503 / 128.758 | 15.512–129.365 | 0 |
-| Worker status | 302.067 | 20 | 490.585 / 765.514 | 185.005–812.090 | 0 |
+| **†** Team show | 23.446 | 20 | 22.299 / 138.773 | 17.776–230.986 | 0 |
+| **†** Team list, Member refusal | 45.819 | 20 | 23.953 / 136.004 | 18.487–231.134 | 6 |
+| **†** Member show | 132.645 | 20 | 17.915 / 124.960 | 15.518–129.738 | 0 |
+| **†** Member list | 16.428 | 20 | 19.472 / 129.706 | 16.735–129.758 | 0 |
+| **†** Pane list | 16.168 | 20 | 15.777 / 123.240 | 15.120–124.184 | 0 |
+| **†** Task list | 16.883 | 20 | 17.501 / 235.333 | 15.079–237.356 | 0 |
+| **†** Task read | 22.922 | 20 | 22.838 / 126.462 | 19.995–240.139 | 0 |
+| **†** Task wait, existing Result | 150.918 | 20 | 143.726 / 560.403 | 30.867–592.070 | 0 |
+| **†** Task wait, deliberate 1 s timeout | 1,009.281 | 20 | 1,009.380 / 1,013.662 | 1,008.099–1,014.492 | 7 |
+| **†** Message history | 20.903 | 20 | 18.468 / 133.357 | 16.159–134.246 | 0 |
+| **†** Sent Message list | 122.773 | 20 | 17.503 / 128.758 | 15.512–129.365 | 0 |
+| **†** Worker status | 302.067 | 20 | 490.585 / 765.514 | 185.005–812.090 | 0 |
+
+**†** marks an improvement candidate with warm p50 or p95 of at least 100 ms.
+The flag applies to the measured case. An unmeasured route has no threshold verdict.
 
 The read results show substantial variation between calls, including
 successes above 120 ms in several command families. This series
@@ -114,15 +117,15 @@ evidence summaries.
 
 | Operation | SQLite | PostgreSQL 19 |
 | --- | ---: | ---: |
-| Task create | 10.459 / 14.409 | 24.416 / 101.464 |
-| Task write, Progress | 9.258 / 16.294 | 23.777 / 120.754 |
+| **†** Task create | 10.459 / 14.409 | 24.416 / 101.464 |
+| **†** Task write, Progress | 9.258 / 16.294 | 23.777 / 120.754 |
 | Task write, Result | 10.150 / 16.991 | 25.114 / 98.273 |
 | Task close | 9.368 / 21.502 | 23.784 / 59.078 |
 | Task cancel | 9.688 / 24.287 | 25.546 / 66.126 |
 | Message write to Member | 10.595 / 25.867 | 34.981 / 80.318 |
 | Team create | 10.121 / 19.963 | 32.692 / 65.770 |
-| Team close, no subscription | 5,014.677 / 5,021.233 | 5,043.686 / 5,109.525 |
-| Team close, subscribed window and receipt | 116.727 / 118.530 | 160.719 / 211.420 |
+| **†** Team close, no subscription | 5,014.677 / 5,021.233 | 5,043.686 / 5,109.525 |
+| **†** Team close, subscribed window and receipt | 116.727 / 118.530 | 160.719 / 211.420 |
 | Server start to Ready | 18.650 / 18.931 | 39.016 / 42.267 |
 | Worker start to authenticated Node marker | 32.584 / 33.094 | 33.661 / 34.727 |
 
@@ -426,3 +429,105 @@ passed an unsupported Team filter to Team list and reached an invalid
 Team rename missing its required command ID. The successful series
 fixed both arguments and kept product code, parameters of the other
 commands and protocol timing unchanged.
+
+## Cases at or above 100 ms
+
+The threshold applies when either the warm median or p95 in the
+[original summary](fixtures/command-latency-baseline/evidence/summary.tsv)
+is at least 100 ms. It flags 17 of 63 commands, or 21 case and backend
+rows. The [full coverage table](fixtures/command-latency-baseline/coverage.tsv)
+marks the command families, including the five PostgreSQL-specific
+flags. Commands without a measured runtime result remain unclassified.
+
+Each row below is the slowest comparable diagnostic invocation with
+the original exit status. The live reads have ten traces each across
+two serial passes, the deliberate timeout has five traced executions,
+and the existing-Result wait reuses its 21 paired observations.
+The isolated write and closure cohorts have five traces each, including
+the first invocation. These diagnostic maxima attribute individual
+calls. The baseline median and p95 remain the decision threshold.
+
+Startup ends at entry to main. Connect is the outbound Server TCP/TLS
+connector time. RPC is completed request time with connect and the
+measured closure wait removed. Local is fresh Member verification or,
+for Worker status, the traced local service and adapter probes. Wait
+is the incomplete held RPC cut off by an explicit Task wait deadline,
+or the Server's notice push and receipt wait inside Team close. Other
+is elapsed time outside those probes. Figures are milliseconds.
+
+| Case | Baseline p50 / p95 | Trace wall | Startup | Connect | RPC | Local | Wait | Other |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **†** `member-list` | 19.47 / 129.71 | 132.04 | 3.94 | 7.03 | 4.76 | 113.81 | 0.00 | 2.51 |
+| **†** `member-show` | 17.91 / 124.96 | 126.78 | 4.94 | 7.25 | 4.93 | 106.60 | 0.00 | 3.06 |
+| **†** `message-list` | 17.50 / 128.76 | 156.30 | 7.25 | 26.01 | 7.79 | 111.03 | 0.00 | 4.23 |
+| **†** `message-read` | 18.47 / 133.36 | 466.77 | 7.91 | 130.41 | 99.25 | 222.20 | 0.00 | 7.00 |
+| **†** `pane-list` | 15.78 / 123.24 | 128.43 | 3.76 | 5.95 | 3.79 | 112.42 | 0.00 | 2.52 |
+| **†** `task-list` | 17.50 / 235.33 | 232.84 | 3.63 | 6.77 | 5.36 | 214.64 | 0.00 | 2.44 |
+| **†** `task-read` | 22.84 / 126.46 | 240.10 | 4.40 | 6.09 | 7.98 | 218.40 | 0.00 | 3.24 |
+| **†** `task-wait-existing` | 143.73 / 560.40 | 466.18 | 3.95 | 25.10 | 9.51 | 424.65 | 0.00 | 2.98 |
+| **†** `task-wait-timeout` | 1009.38 / 1013.66 | 1007.90 | 4.54 | 6.60 | 6.55 | 109.32 | 878.02 | 2.87 |
+| **†** `team-list` | 23.95 / 136.00 | 317.12 | 5.01 | 71.72 | 17.45 | 216.59 | 0.00 | 6.34 |
+| **†** `team-show` | 22.30 / 138.77 | 428.28 | 10.77 | 58.42 | 106.94 | 222.97 | 0.00 | 29.17 |
+| **†** `worker-status` | 490.58 / 765.51 | 1214.31 | 4.80 | 0.00 | 0.00 | 1154.90 | 0.00 | 54.60 |
+| **†** `team-close (SQLite)` | 5014.68 / 5021.23 | 5018.02 | 6.25 | 0.15 | 4.38 | 0.00 | 5000.90 | 6.34 |
+| **†** `member-add (PG)` | 67.25 / 135.97 | 62.02 | 5.30 | 0.51 | 50.17 | 0.39 | 0.00 | 5.66 |
+| **†** `member-delete (PG)` | 56.44 / 132.84 | 45.46 | 5.48 | 0.48 | 33.04 | 0.37 | 0.00 | 6.09 |
+| **†** `member-move (PG)` | 58.06 / 229.68 | 58.93 | 6.06 | 0.50 | 45.11 | 0.60 | 0.00 | 6.66 |
+| **†** `task-create (PG)` | 24.42 / 101.46 | 21.87 | 5.17 | 0.14 | 11.05 | 0.54 | 0.00 | 4.96 |
+| **†** `task-write-progress (PG)` | 23.78 / 120.75 | 23.97 | 5.51 | 0.14 | 6.27 | 0.43 | 0.00 | 11.62 |
+| **†** `team-close (PG)` | 5043.69 / 5109.52 | 5054.35 | 4.30 | 0.15 | 42.43 | 0.00 | 5003.68 | 3.78 |
+| **†** `team-close-subscribed (SQLite)` | 116.73 / 118.53 | 119.07 | 6.11 | 0.16 | 3.48 | 0.00 | 104.22 | 5.09 |
+| **†** `team-close-subscribed (PG)` | 160.72 / 211.42 | 142.63 | 4.11 | 0.14 | 20.18 | 0.00 | 114.38 | 3.83 |
+
+- **Local Member verification.** It is the largest measured interval
+  in all nine successful live Member read variants and the Team list
+  refusal. In the selected Message read and Team show, connect plus
+  RPC also ran long. Those probes do not distinguish thread scheduling,
+  network latency and Server work within the RPC. Team list preserves
+  the Member refusal and still verifies that caller's authority.
+- **Worker status.** The provider-availability probe accounted for
+  1,085.20 ms of the 1,214.31 ms trace. It calls the Herdr adapter's
+  `probe` without an expected target, which opens the ordinary
+  observation and reads its initial view. The process made zero Server
+  RPCs. Registration, service-manager queries, provider executable
+  discovery and managed-child IPC were measured separately. The
+  probe needs to report adapter availability. A smaller check needs
+  to preserve the distinction between an available observation and a
+  listening but unusable socket.
+- **PostgreSQL write tails.** The five flagged write shapes stayed
+  below 100 ms in their five diagnostic runs. Member add, move and
+  delete still used four connections and nine RPCs each, including
+  seat discovery, credential preparation and exchange, Picker view
+  and seating-plan application. Their selected traces spent 33–50 ms
+  in RPCs. This is a candidate for the same connection and request
+  consolidation used on the seated list and completion paths, subject
+  to the existing authority and placement checks. Task create and
+  Progress report each used one connection and two RPCs. Their
+  original tails were not reproduced. The traces do not identify a
+  PostgreSQL cause for either tail.
+- **Waits with a product reason.** The deliberate Task wait timed out
+  as requested. In the selected trace its final held request occupied
+  878.02 ms until cancellation. This includes in-flight time within
+  the wait and preserves the caller's one-second budget. The subscribed
+  Team close notice and its maximum five-second wait are retained by
+  product decision. The observed notice push and receipt wait took
+  104.22 ms on SQLite and 114.38 ms on PostgreSQL. The poll interval in
+  the tested Server is 100 ms. This measures the real waiting path with
+  a scripted receipt and does not assign the entire measured interval
+  to the poll alone.
+- **Wait already addressed by R27.** The sampled no-subscription
+  runs spent about five seconds in the notice phase. This baseline
+  predates the R27 merge candidate `a6ee8c60`, which skips waiting for
+  recipients with no eligible subscribing Worker. It preserves
+  the path for a subscribed window. The original R27 controlled
+  comparison reduced the no-subscription median from 5,036.09 to
+  30.45 ms. Retain the pre-R27 flag as the before measurement.
+
+The [selected trace rows](fixtures/command-latency-baseline/evidence/delay-selected.tsv)
+and [reproduction steps](fixtures/command-latency-baseline/README.md#attribution-of-cases-at-or-above-100-ms)
+retain the exact counts and subphases. The first live pass did not
+instrument cancellation of the outstanding wait RPC. A second pass
+added that diagnostic without changing the budget. The initial build
+of the standalone runner failed to locate the hyphenated module
+filename. It produced no observation. All traced reads used the
+existing seat. Every measured write used a disposable Server.

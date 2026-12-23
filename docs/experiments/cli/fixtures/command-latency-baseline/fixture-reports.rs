@@ -4,6 +4,7 @@
                 "version = 1\nid = 'aux'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n");
             let call = |round: usize, key: &str, pane: &str, args: Vec<&str>, body: Option<&str>| {
                 let key = key.to_owned();
+                let began = crate::delay_trace::epoch();
                 let started = std::time::Instant::now();
                 let invocation = invoke(pane, &args, body);
                 async move {
@@ -13,6 +14,9 @@
                     if key.starts_with("seed-") {
                         assert!(output.status.success(), "{key} failed: {output:?}");
                     } else {
+                        if std::env::var_os("AZAMI_DELAY_PROFILE").is_some() {
+                            crate::delay_trace::trace(&key, round, began, started, &output);
+                        }
                         println!("{key}\t{round}\t{code}\t{elapsed}");
                         if code != 0 {
                             eprintln!("FIXTURE {key} {round}: {output:?}");
