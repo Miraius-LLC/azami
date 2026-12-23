@@ -14,11 +14,6 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-join =
-    コード承認: 承認コードに対応する HTTPS サーバーには、端末で azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。JSON モードは使用できません。既存の登録を置き換えるには --replace が必要です。
-
-    従来のペアリング: 一度だけ使える登録用の文字列（ペアリング入力）を標準入力で渡します。端末での入力は表示せず、パイプやファイルでは最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えは端末で確認するか、--replace を付けてください。
-cli-command-pairing = Operator として Worker のペアリング入力を発行します。標準入力から Client トークンを読み、端末の標準出力に Node ID とペアリング入力を見出し付きで表示し、標準エラー出力に次の join コマンドを示します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-trust-export = サーバーの CA 証明書と HTTPS オリジン（方式、ホスト名、ポート）を書き出します。
 cli-option-trust-export-origin = Worker と Operator が使う HTTPS オリジン（例: https://server.example.com:7420）。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
@@ -84,7 +79,6 @@ cli-option-task-wait-after = 通常の待機と --progress のどちらでも ne
 cli-option-task-wait-timeout = 待機全体の期限を秒で指定します。取り消された Task に Report がなければ、期限切れになることがあります。
 cli-option-task-wait-progress = 未確認の Progress があれば、その時点で返ります。Task の完了は別に確認してください。
 cli-option-task-read-history = Report の履歴を台帳の記録順に読みます。
-cli-option-worker-join-code = 承認コードを使って Worker を登録します。
 cli-option-after = 前のページが返したシーケンスの次から読み取ります。
 cli-option-task-list-after = 同じ席の前のページが返したカーソルで続きを読む。
 cli-option-task-list-all = 終了済み・取り消し済みの Task と、取り消しや配送の履歴を表示します。
@@ -224,7 +218,6 @@ cli-example =
     初めて使うとき（必要な設定と引数は各 help で確認できます）:
       azami server start --help
       azami login --help
-      azami worker join --help
       azami worker start --help
       azami pane list --help
       azami team create --help
@@ -287,11 +280,11 @@ cli-error-server-configuration-invalid = サーバーを起動する前に設定
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
-cli-error-worker-enrollment-missing = 起動に使える保存済みの Worker 登録がありません。設定されたサーバーと、このアカウントの HOME または XDG_DATA_HOME を確認してください。HTTPS のコード登録は azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。従来方式では一度だけ使える登録用の文字列（ペアリング入力）を受け取り、azami worker join SERVER を実行してください。
-cli-error-worker-saved-credential-rejected = サーバーがこの Worker の保存済み資格情報を拒否しました。サーバーを切り替えた場合などは、Worker の起動時に使うサーバーのアドレスと設定を確認してください。資格情報が失効していれば、Operator に azami worker pairing SERVER で新しいペアリング入力を発行してもらってください。azami worker join --help で手順を確認し、その入力で azami worker join SERVER を実行してください。
+cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで azami login SERVER を実行し、サーバー管理者に承認を依頼してください。
+cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、azami login SERVER で登録をやり直してください。
 cli-error-worker-credential-store-windows = Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。
-cli-error-worker-enrollment-missing-windows = 起動に使える保存済みの Worker 登録がありません。この Windows アカウントで azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。
-cli-error-worker-saved-credential-rejected-windows = サーバーがこの Worker の保存済み資格情報を拒否しました。起動時の接続先が登録に使ったサーバーか確認してください。資格情報が失効していれば、azami worker join SERVER --code で新しい登録の承認を依頼してください。
+cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで azami login SERVER を実行し、サーバー管理者に承認を依頼してください。
+cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、azami login SERVER で登録をやり直してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
@@ -1220,6 +1213,12 @@ cli-message-notice-short-expired-codex-thread-missing = 期限切れ（Codex セ
 cli-message-notice-short-deferred-codex-thread-missing = Codex セッションなし
 
 cli-command-setup = ローカルのエージェント連携と Worker サービスを準備します。
+cli-details-setup =
+    ローカルの連携を準備し、azami login SERVER で機械を登録します。
+    管理者が azami server admin approve でコードを承認します。
+    アドレスの例は https://server.example.com:7420 です。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
+    プライベート CA を使う場合は、管理者が azami server trust-export を実行します。
+    受け取った信頼情報のファイルは azami worker trust-import で取り込みます。
 cli-option-setup-yes = 確認せずにローカルの設定を適用します。
 cli-option-setup-agent = 指定したエージェントのスキルとフックに絞ります。
 cli-option-hooks-install-agent = 指定したエージェントに絞って導入します。
@@ -1237,7 +1236,7 @@ cli-setup-disabled = インストール済み（無効）
 cli-setup-deferred = Worker の登録待ち
 cli-setup-failed = 失敗
 cli-setup-next = 次のコマンド
-cli-setup-registration = 任意の登録  ·  役割別の次のコマンド
+cli-setup-registration = この機械を登録
 cli-error-setup-terminal-required = setup の一覧表示と入力には端末が必要です。対話せずに設定する場合は --yes を指定してください。
 cli-error-setup-input-closed = 入力が終了したためセットアップを中断しました。端末からやり直してください。導入済みの部品はそのまま使えます。
 cli-error-setup-agent-unavailable = 指定したエージェントが見つかりませんでした。
@@ -1293,8 +1292,8 @@ cli-enrollment-approved = 承認しました。要求端末で登録を完了で
 cli-enrollment-registered = { $origin } への登録が完了しました。
 cli-error-enrollment-terminal-required = この登録コマンドは対話端末で実行してください。
 cli-error-enrollment-origin-mismatch = 有効なサーバーのアドレスを登録先と一致させてから再実行してください。
-cli-error-enrollment-https-required = コード登録には HTTPS の Server URL を指定してください。ローカルの HTTP Server を試す場合は、docs/getting-started.md の「Try a local SQLite server」にある従来のペアリング手順に従ってください。
-cli-error-enrollment-https-required-windows = HTTPS のサーバー URL を使い、azami worker join SERVER --code で Operator に登録の承認を依頼してください。
+cli-error-enrollment-https-required = この機械を登録するには HTTPS の Server URL を指定してください。
+cli-error-enrollment-https-required-windows = azami login SERVER には HTTPS のサーバー URL を指定してください。
 cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
 cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
 cli-error-enrollment-worker-credential-save-unconfirmed = 資格情報マネージャーで Worker の資格情報を確認できませんでした。この Windows アカウントでのアクセスを確認し、同じ登録コマンドで再開してください。
@@ -1308,7 +1307,7 @@ cli-error-enrollment-inactive = サーバーはこの登録を有効にしませ
 cli-error-enrollment-code-expired = コードの期限が切れました。登録コマンドをもう一度実行して、新しいコードを取得してください。
 cli-error-enrollment-approval-pending = 承認はまだ保留です。要求端末を確認してください。
 cli-error-code-enrollment-unsupported = このサーバーは承認コードによる登録に対応していません。
-cli-error-code-enrollment-unsupported-windows = サーバーが承認コード登録に対応していません。Operator とサーバーの版を確認し、対応する HTTPS サーバーに対して azami worker join SERVER --code を実行してください。
+cli-error-code-enrollment-unsupported-windows = サーバーとこの機械の Azami を同じ版に揃え、azami login SERVER を実行してください。
 cli-error-code-enrollment-invalid-request = サーバーが登録要求を拒否しました。
 cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録要求を確認できませんでした。
 cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
@@ -1321,20 +1320,8 @@ cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を
 cli-error-code-enrollment-retry-allocation = サーバーがコードを発行できませんでした。同じコマンドを再実行してください。
 cli-error-code-enrollment-registry-unavailable = 登録情報を利用できません。サーバーを確認してください。
 
-cli-setup-registration-title = Server に登録する · 任意
-cli-setup-register-operator = Operator ログイン
-cli-setup-register-worker = Worker の登録
-cli-setup-register-both = Operator と Worker · 1 回の承認
-cli-setup-register-choice = 番号を選んで進むか、Enter でスキップします。
-cli-setup-register-invalid-choice = 一覧の番号を選ぶか、Enter でスキップしてください。
-cli-setup-register-origin = Server の URL · Enter で既定値を確定、- を入力するとスキップ
-cli-setup-register-origin-empty = Server の HTTPS URL · Enter でスキップ
-cli-setup-register-resume = 単独で実行・再開するコマンド
-cli-setup-register-interrupted = 登録を中断しました。インストール済みの部品はそのまま使えます。
 cli-setup-review-resize = 端末を広げて確認。Esc で中止。
 cli-setup-preserved = 既存の登録を維持
-cli-setup-register-complete = この Server には両方の役割が登録済みです。
-cli-setup-register-resuming = 登録を再開
 cli-setup-not-applicable = この環境では利用できません
 cli-setup-left-stopped = インストール済み・停止のまま
 cli-setup-unconfirmed = Worker サービスの状態を確認できません

@@ -73,9 +73,8 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
 
         for args in [
             &["login", &origin][..],
-            &["login", &origin, "--with-worker"],
+            &["login", &origin, "--replace"],
             &["approve", &origin],
-            &["worker", "join", &origin],
         ] {
             let mut request = command(root, &origin);
             request.args(args);
@@ -85,7 +84,7 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
             assert_eq!(report["retry_safe"], false);
         }
         let mut invalid = command(root, &origin);
-        invalid.args(["worker", "join"]);
+        invalid.args(["login", &origin, "--with-worker"]);
         let (exit, report) = diagnostic(invalid).await;
         assert_eq!(exit, Some(2), "{report}");
         assert_eq!(report["code"], "invalid_arguments");

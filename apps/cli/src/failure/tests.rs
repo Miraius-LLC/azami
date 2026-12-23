@@ -96,7 +96,7 @@ fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     assert_eq!(japanese.retry_safe, english.retry_safe);
     assert_eq!(japanese.next_commands, english.next_commands);
     assert_eq!(english.code, "client_authentication_failed");
-    assert_eq!(english.next_commands, ["azami worker join --help"]);
+    assert_eq!(english.next_commands, ["azami login --help"]);
     assert!(japanese.message.contains("資格情報"));
     assert!(english.message.contains("credential"));
 
@@ -276,11 +276,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
         ),
         (
             Failure::WorkerInputTooLong {
-                next_command: "azami worker join --help",
+                next_command: "azami login --help",
             },
             "client_authentication_failed",
             false,
-            "azami worker join --help",
+            "azami login --help",
             12,
             "The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.",
             "Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。",
@@ -298,7 +298,7 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             Failure::WorkerCredentialStore,
             "invalid_configuration",
             false,
-            "azami worker join --help",
+            "azami login --help",
             78,
             if cfg!(windows) {
                 "The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA."
@@ -768,7 +768,7 @@ fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
             assert_eq!(report.code, code);
             assert_eq!(report.exit_code, exit);
             assert!(report.retry_safe);
-            assert_eq!(report.next_commands, ["azami worker join --help"]);
+            assert_eq!(report.next_commands, ["azami login --help"]);
             assert!(!report.message.is_empty());
         }
     }
@@ -1386,7 +1386,7 @@ fn macos_keychain_save_distinguishes_authentication_from_permissions() {
 
 #[test]
 fn missing_default_keychain_guides_registration_back_to_the_same_command() {
-    let command = "azami login https://fixture.example --with-worker";
+    let command = "azami login https://fixture.example";
     let failure = Failure::OperatorCredentialSave {
         error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
             stage: azami_config::MacKeychainStage::Open,

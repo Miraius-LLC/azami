@@ -553,7 +553,7 @@ fn executable_and_server_help_are_available() {
         (&["--version"][..], &["azami"][..]),
         (
             &["worker", "--help"][..],
-            &["join", "recover", "revoke"][..],
+            &["start", "recover", "revoke"][..],
         ),
         (
             &["server", "--help"][..],
@@ -1080,7 +1080,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
         "client_authentication_failed",
         "No saved Worker enrollment is available for startup.",
         "起動に使える保存済みの Worker 登録がありません。",
-        "azami worker join --help",
+        "azami login --help",
     );
     #[cfg(not(any(unix, windows)))]
     let (status, code, english, japanese, next) = (
@@ -1501,7 +1501,7 @@ fn executable_reports_argument_and_worker_authentication_failures() {
                 "local_protected_state_unsupported"
             },
             if cfg!(any(unix, windows)) {
-                "azami worker join --help"
+                "azami login --help"
             } else {
                 "azami worker start --help"
             },
@@ -2836,8 +2836,6 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
             );
             assert!(!diagnostic.contains("private-value"), "{diagnostic}");
         };
-        #[cfg(unix)]
-        assert_rejected(&["worker", "--config", "worker.toml", "join", origin]);
         assert_rejected(&["worker", "revoke", origin, "abcd"]);
     }
     #[cfg(unix)]
@@ -2848,7 +2846,7 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
     ] {
         let output = fixture
             .azami()
-            .args(["--json", "worker", "join", origin])
+            .args(["--json", "login", origin])
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -2857,14 +2855,14 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
 }
 
 #[test]
-fn noninteractive_worker_join_requires_a_registration_terminal() {
+fn noninteractive_login_requires_a_registration_terminal() {
     let fixture = ServerConfigFixture::new("noninteractive-worker-join");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let output = fixture
         .azami()
-        .args(["--json", "worker", "join", &origin])
+        .args(["--json", "login", &origin])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -2936,7 +2934,8 @@ fn worker_start_and_join_reject_invalid_timing_before_using_credentials() {
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
-    for action in [&["start"][..], &["join", "http://127.0.0.1:1"][..]] {
+    {
+        let action = ["start"];
         let output = fixture
             .azami()
             .env("XDG_RUNTIME_DIR", runtime.path())
@@ -4012,7 +4011,7 @@ mod worker_connection {
                 .unwrap()
                 .contains("No saved Worker enrollment")
         );
-        assert_eq!(report["next_commands"][0], "azami worker join --help");
+        assert_eq!(report["next_commands"][0], "azami login --help");
         assert!(report["diagnostic"].is_null());
 
         // A stale credential present at the selected origin is a different failure.
@@ -4031,7 +4030,7 @@ mod worker_connection {
                 .unwrap()
                 .contains("server rejected this Worker's saved credential")
         );
-        assert_eq!(report["next_commands"][0], "azami worker join --help");
+        assert_eq!(report["next_commands"][0], "azami login --help");
         for target in [old, selected] {
             assert!(
                 store

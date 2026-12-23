@@ -276,7 +276,7 @@ impl Fixture {
         output.connect().await.unwrap();
         let mut command = self.command();
         command
-            .args(["worker", "join", &self.peer.origin, "--code"])
+            .args(["login", &self.peer.origin])
             .stdin(Stdio::from(child_input))
             .stderr(Stdio::from(child_output))
             .stdout(Stdio::null());

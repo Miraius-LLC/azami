@@ -493,7 +493,7 @@ pub(super) async fn activate_enrollment(
 }
 
 #[tokio::test]
-async fn both_login_spellings_reuse_the_same_node_credential_without_a_client() {
+async fn repeated_login_reuses_the_same_node_credential_without_a_client() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let home = scratch.path().join("requester");
     fs::create_dir_all(&home).unwrap();
@@ -517,7 +517,7 @@ async fn both_login_spellings_reuse_the_same_node_credential_without_a_client() 
     let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
     let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
     store.save_enrollment(&worker, Ok(bearer.into())).unwrap();
-    for with_worker in [false, true] {
+    for _ in 0..2 {
         let request_home = home.clone();
         let request_origin = origin.clone();
         let output = tokio::task::spawn_blocking(move || {
@@ -526,9 +526,6 @@ async fn both_login_spellings_reuse_the_same_node_credential_without_a_client() 
             command
                 .env_remove("AZAMI_TOKEN")
                 .args(["--lang", "en", "login", &request_origin]);
-            if with_worker {
-                command.arg("--with-worker");
-            }
             let child = command
                 .stdin(terminal.slave.try_clone().unwrap())
                 .stderr(terminal.slave.try_clone().unwrap())
@@ -561,141 +558,7 @@ async fn both_login_spellings_reuse_the_same_node_credential_without_a_client() 
 }
 
 #[tokio::test]
-async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operator_override() {
-    let scratch = tempfile::tempdir_in("/tmp").unwrap();
-    let home = scratch.path().join("requester");
-    let bin = home.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("claude"), "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
-
-    let ca = FixtureCa::new();
-    let server = Server::start(&scratch.path().join("server"), &ca, false).await;
-    let origin = &server.origin;
-    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
-    let client = CodeEnrollmentClient::new(origin, 4_000)
-        .unwrap()
-        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
-        .unwrap();
-    let operator_bearer = "fixture-combined-operator-bearer-value";
-    let worker_bearer = "fixture-combined-worker-bearer-value";
-    let start_id = "resume-combined-worker";
-    let active = activate_enrollment(
-        &client,
-        &server,
-        start_id,
-        &[
-            (EnrollmentScope::Client, operator_bearer),
-            (EnrollmentScope::Worker, worker_bearer),
-        ],
-    )
-    .await;
-    let config = home.join("config/azami/config.toml");
-    fs::write(&config, format!("version = 1\nserver_url = '{origin}'\n")).unwrap();
-
-    // The Client was saved previously. The Worker still needs local promotion.
-    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
-    store.save_client(origin, operator_bearer.into()).unwrap();
-    let effects: Vec<_> = active
-        .effects
-        .iter()
-        .map(|effect| {
-            serde_json::json!({
-                "worker": effect.scope.as_known() == Some(EnrollmentScope::Worker),
-                "node_id": effect.node_id,
-                "credential_id": effect.credential_id,
-            })
-        })
-        .collect();
-    let pending = serde_json::json!({
-        "scopes": "Both", "replace": false, "start_id": start_id,
-        "proof": null, "operator": operator_bearer, "worker": worker_bearer,
-        "replace_node": null, "attempt_id": active.attempt_id, "effects": effects,
-        "complete_started": true, "active": true
-    });
-    store
-        .lock_pending_enrollment(origin)
-        .unwrap()
-        .save(&pending.to_string().into())
-        .unwrap();
-    let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
-    assert!(store.resolve(&worker).unwrap().is_none());
-
-    let plan = success(
-        azami(&home)
-            .env("PATH", &bin)
-            .env("AZAMI_TOKEN", OPERATOR)
-            .args(["setup", "--yes", "--agent", "claude"])
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        plan["result"]["registration_commands"],
-        serde_json::json!([format!("azami login '{origin}' --with-worker")])
-    );
-    assert_eq!(
-        plan["result"]["registration_diagnostics"][0]["code"],
-        "enrollment_credential_override"
-    );
-
-    let requester_home = home.clone();
-    let origin_arg = origin.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        let mut terminal = Terminal::new();
-        let child = super::azami_command(&requester_home)
-            .env("AZAMI_TOKEN", OPERATOR)
-            .args(["--lang", "en", "login", &origin_arg, "--with-worker"])
-            .stdin(terminal.slave.try_clone().unwrap())
-            .stderr(terminal.slave.try_clone().unwrap())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = finish(child);
-        (output.status, terminal.output())
-    })
-    .await
-    .unwrap();
-    assert_eq!(output.0.code(), Some(78), "{}", output.1);
-    assert!(
-        output.1.contains("legacy_operator_token_configured"),
-        "{}",
-        output.1
-    );
-    assert!(store.resolve(&worker).unwrap().is_none());
-    assert!(store.pending_enrollment(origin).unwrap().is_some());
-    let requester_home = home.clone();
-    let origin_arg = origin.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        let terminal = Terminal::new();
-        let child = super::azami_command(&requester_home)
-            .env_remove("AZAMI_TOKEN")
-            .args(["--lang", "en", "login", &origin_arg, "--with-worker"])
-            .stdin(terminal.slave.try_clone().unwrap())
-            .stderr(terminal.slave.try_clone().unwrap())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        finish(child)
-    })
-    .await
-    .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let worker_value = store.resolve(&worker).unwrap().unwrap();
-    assert!(worker_value.secret.expose_secret() == worker_bearer);
-    assert_eq!(
-        azami_config::load_worker_origin(&home.join("config/azami/worker-origin")).unwrap(),
-        *origin
-    );
-    let operator = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
-    let operator_value = store.resolve(&operator).unwrap().unwrap();
-    assert!(operator_value.secret.expose_secret() == operator_bearer);
-    assert!(store.pending_enrollment(origin).unwrap().is_none());
-}
-
-#[tokio::test]
-async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing_server() {
+async fn pending_worker_login_refuses_before_redisplaying_the_code_after_changing_server() {
     use azami_config::{OsKeyring, load_worker_origin, save_worker_origin};
 
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
@@ -714,7 +577,7 @@ async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal| {
         super::azami_command(home)
-            .args(["--lang", "en", "worker", "join", origin, "--code"])
+            .args(["--lang", "en", "login", origin])
             .stdin(terminal.slave.try_clone().unwrap())
             .stderr(terminal.slave.try_clone().unwrap())
             .stdout(Stdio::null())
@@ -825,7 +688,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal, replace: bool| {
         let mut command = super::azami_command(home);
-        command.args(["--lang", "en", "worker", "join", origin, "--code"]);
+        command.args(["--lang", "en", "login", origin]);
         if replace {
             command.arg("--replace");
         }
@@ -864,7 +727,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             .await
             .unwrap(),
     );
-    let next = format!("azami worker join '{origin}' --code");
+    let next = format!("azami login '{origin}'");
     assert_eq!(forgotten["result"]["origin"], *origin);
     assert_eq!(forgotten["result"]["next_command"], next);
     assert!(store.resolve(&worker).unwrap().is_none());

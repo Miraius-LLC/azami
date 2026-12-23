@@ -176,9 +176,9 @@ pub enum Command {
     /// Register this machine using an approval code, or verify its saved Node.
     Login {
         server: String,
-        /// Compatibility spelling for the same Node registration.
+        /// Replace the saved credential while keeping the same Node.
         #[arg(long)]
-        with_worker: bool,
+        replace: bool,
     },
     /// Review and approve a registration from a verified device.
     Approve { server: Option<String> },
@@ -380,22 +380,12 @@ pub enum WorkerCommand {
     /// Remove the owned login service, retaining enrollment and logs.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Uninstall,
-    /// Register a Worker with a live approval code.
-    Join {
-        server: String,
-        /// Use a live approval code.
-        #[arg(long)]
-        code: bool,
-        /// Explicitly replace an existing local Worker enrollment.
-        #[arg(long)]
-        replace: bool,
-    },
     /// Restore the server origin using the saved Worker credential.
     Recover { server: String },
     /// Remove this machine's saved Worker credential for the given origin.
     ///
-    /// After a Ledger rebuild, use this before joining as a new Node.
-    /// Use join --replace to keep an existing Node.
+    /// After a Ledger rebuild, use this before registering a new Node.
+    /// Use login --replace to keep an existing Node.
     Forget { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
@@ -809,11 +799,11 @@ mod tests {
         for example in [
             "azami setup",
             "azami setup --yes",
-            "azami login https://server.example.com:7420 --with-worker",
+            "azami login https://server.example.com:7420",
             "azami approve https://server.example.com:7420",
             "azami server trust-export https://server.example.com:7420 --config server.toml",
             "azami worker trust-import azami-trust.json",
-            "azami worker join https://server.example.com:7420 --code",
+            "azami login https://server.example.com:7420 --replace",
             "azami --json pane list --operator",
         ] {
             Cli::try_parse_from(example.split_whitespace())
@@ -1173,7 +1163,7 @@ mod tests {
             );
         }
         assert!(
-            Cli::try_parse_from(["azami", "worker", "join", "https://example.invalid"]).is_ok()
+            Cli::try_parse_from(["azami", "worker", "join", "https://example.invalid"]).is_err()
         );
         assert!(Cli::try_parse_from(["azami", "worker", "install", "--token", "example"]).is_err());
     }
@@ -1326,7 +1316,6 @@ mod tests {
                 [
                     "azami server start --help",
                     "azami login --help",
-                    "azami worker join --help",
                     "azami worker start --help",
                     "azami pane list --help",
                     "azami team create --help",
@@ -1703,7 +1692,7 @@ mod noun_command_tests {
             vec!["server", "check-ready", "--config", "with spaces.toml"],
             vec!["server", "migrate", "--config", "with spaces.toml"],
             vec!["worker", "start", "--config", "with spaces.toml"],
-            vec!["worker", "join", "--", "https://example.test"],
+            vec!["login", "--", "https://example.test"],
             vec!["hooks", "install"],
             vec!["hooks", "uninstall"],
             vec!["task", "list", "--team", "fixture"],

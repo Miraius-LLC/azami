@@ -144,7 +144,7 @@ Use `azami operator revoke-self` to revoke that Client on the Server.
 Forgetting does not revoke it.
 
 Workers have their own saved credentials from
-`azami worker join SERVER --code`. Start the Worker with the same account
+`azami login SERVER`. Start the Worker with the same account
 and profile used for enrollment. See the
 [Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
 

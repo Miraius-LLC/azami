@@ -22,11 +22,13 @@ async fn retired_worker_pairing_and_piped_credentials_leave_local_state_untouche
     let origin = format!("https://{}", listener.local_addr().unwrap());
     for (args, exit, code) in [
         (&["worker", "pairing", &origin][..], 2, "invalid_arguments"),
+        (&["worker", "join", &origin][..], 2, "invalid_arguments"),
         (
-            &["worker", "join", &origin][..],
+            &["login", &origin, "--with-worker"][..],
             2,
-            "enrollment_terminal_required",
+            "invalid_arguments",
         ),
+        (&["login", &origin][..], 2, "enrollment_terminal_required"),
         (
             &["worker", "revoke", &origin, "1234"][..],
             12,

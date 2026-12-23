@@ -49,16 +49,12 @@ impl Scopes {
     fn worker(self) -> bool {
         self != Self::Operator
     }
+}
 
-    pub(crate) fn command(self, origin: &str, replace: bool) -> String {
-        let server = azami_cli::quote_shell_word(origin);
-        match self {
-            Self::Operator => format!("azami login {server}"),
-            Self::Worker if replace => format!("azami worker join {server} --code --replace"),
-            Self::Worker => format!("azami worker join {server} --code"),
-            Self::Both => format!("azami login {server} --with-worker"),
-        }
-    }
+pub(crate) fn login_command(origin: &str, replace: bool) -> String {
+    let server = azami_cli::quote_shell_word(origin);
+    let option = if replace { " --replace" } else { "" };
+    format!("azami login {server}{option}")
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -173,73 +169,20 @@ fn canonical_hint(server: &str) -> Option<String> {
     Some(target.origin().origin().ascii_serialization())
 }
 
-pub(crate) async fn register(
-    server: &str,
-    scopes: Scopes,
-    replace: bool,
-    json: bool,
-    language: Language,
-) -> std::result::Result<(), Failure> {
-    register_with_resume(server, scopes, replace, None, json, language).await
-}
-
 pub(crate) async fn login(
     server: &str,
-    with_worker: bool,
-    json: bool,
-    language: Language,
-) -> std::result::Result<(), Failure> {
-    let previous_scope = if with_worker {
-        Scopes::Both
-    } else {
-        Scopes::Operator
-    };
-    register_with_resume(
-        server,
-        Scopes::Worker,
-        false,
-        Some(previous_scope),
-        json,
-        language,
-    )
-    .await
-}
-
-async fn register_with_resume(
-    server: &str,
-    scopes: Scopes,
     replace: bool,
-    previous_login_scope: Option<Scopes>,
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
     Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
-    {
-        Failure::require_local_protected_state(if scopes == Scopes::Worker {
-            "azami worker join --help"
-        } else {
-            "azami login --help"
-        })?;
-    }
-    let origin_hint = canonical_hint(server);
-    let next = if let Some(previous) = previous_login_scope {
-        origin_hint.as_deref().map_or_else(
-            || "azami login --help".into(),
-            |origin| previous.command(origin, false),
-        )
-    } else {
-        origin_hint.as_deref().map_or_else(
-            || {
-                if scopes == Scopes::Worker {
-                    "azami worker join --help".into()
-                } else {
-                    "azami login --help".into()
-                }
-            },
-            |origin| scopes.command(origin, replace),
-        )
-    };
+    Failure::require_local_protected_state("azami login --help")?;
+    let next = canonical_hint(server).as_deref().map_or_else(
+        || "azami login --help".into(),
+        |origin| login_command(origin, replace),
+    );
+    let scopes = Scopes::Worker;
     let run = async {
         require_terminal(json)?;
         let paths = Paths::capture()?;
@@ -248,32 +191,16 @@ async fn register_with_resume(
         client.check_capabilities().await?;
         let origin = client.origin();
         let store = CredentialStore::from_environment();
-        let _worker_lock = if scopes.worker() {
-            Some(
-                crate::worker_registration::lock_enrollment(paths.worker()?).map_err(
-                    |failure| {
-                        if matches!(failure, Failure::WorkerEnrollmentBusy) {
-                            LocalError::Busy
-                        } else {
-                            LocalError::Store
-                        }
-                    },
-                )?,
-            )
-        } else {
-            None
-        };
+        let _worker_lock =
+            crate::worker_registration::lock_enrollment(paths.worker()?).map_err(|failure| {
+                if matches!(failure, Failure::WorkerEnrollmentBusy) {
+                    LocalError::Busy
+                } else {
+                    LocalError::Store
+                }
+            })?;
         let slot = store.lock_pending_enrollment(origin)?;
         let saved = load_pending(&slot)?;
-        // A previous login may have committed already. Reconcile that
-        // attempt with its original scope, preserving its exact candidates.
-        let scopes = saved.as_ref().map_or(scopes, |pending| {
-            if previous_login_scope == Some(pending.scopes) && pending.may_have_completed() {
-                pending.scopes
-            } else {
-                scopes
-            }
-        });
         let local = LocalStores {
             store: &store,
             paths: &paths,
@@ -291,7 +218,7 @@ async fn register_with_resume(
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
                 local.check_origin()?;
-                if previous_login_scope.is_some() && local.reuse_worker().await? {
+                if !replace && local.reuse_worker().await? {
                     terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
                     return Ok(());
                 }
@@ -562,19 +489,16 @@ impl Pending {
 
 /// Read the same local origin and scope constraints used when starting or
 /// resuming registration, without taking a lock or contacting the Server.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) fn check_setup_registration(
-    origin: Option<&str>,
-    scopes: Scopes,
-) -> std::result::Result<(), Failure> {
+#[cfg(any(unix, windows))]
+pub(super) fn check_setup_registration(origin: &str) -> std::result::Result<(), Failure> {
     let check = || -> Result<()> {
-        Paths::capture()?.check_registration_origin(origin, scopes)?;
+        Paths::capture()?.check_registration_origin(Some(origin), Scopes::Worker)?;
         Ok(())
     };
     check().map_err(setup_registration_failure)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(unix, windows))]
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
         Error::Local(LocalError::Origin) => "azami config explain",
@@ -582,53 +506,6 @@ fn setup_registration_failure(error: Error) -> Failure {
         _ => "azami setup",
     };
     error.failure(next.into())
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) struct SetupResume {
-    pub(super) scopes: Scopes,
-    pub(super) replace: bool,
-    pub(super) available: bool,
-    pub(super) diagnostics: Vec<Failure>,
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(super) fn pending_setup(origin: &str) -> std::result::Result<Option<SetupResume>, Failure> {
-    let inspect = || -> Result<_> {
-        let record = CredentialStore::from_environment().pending_enrollment(origin)?;
-        let Some(pending) = parse_pending(record)? else {
-            return Ok(None);
-        };
-        let paths = Paths::capture()?;
-        // Once Complete may have committed, activation reconciles each
-        // saved candidate independently. Keep the original attempt scopes
-        // in the resume command, even when one candidate is blocked locally.
-        let checks = if pending.may_have_completed() {
-            [
-                pending.operator.as_ref().map(|_| Scopes::Operator),
-                pending.worker.as_ref().map(|_| Scopes::Worker),
-            ]
-        } else {
-            [Some(pending.scopes), None]
-        };
-        let mut resume = SetupResume {
-            scopes: pending.scopes,
-            replace: pending.replace,
-            available: false,
-            diagnostics: Vec::new(),
-        };
-        for scope in checks.into_iter().flatten() {
-            match paths.check_registration_origin(Some(origin), scope) {
-                Ok(_) => resume.available = true,
-                Err(error) => resume.diagnostics.push(setup_registration_failure(error)),
-            }
-        }
-        if !resume.available && resume.diagnostics.is_empty() {
-            return Err(LocalError::Store.into());
-        }
-        Ok(Some(resume))
-    };
-    inspect().map_err(setup_registration_failure)
 }
 
 fn load_pending(slot: &PendingEnrollmentSlot) -> Result<Option<Pending>> {

@@ -16,10 +16,7 @@ pub fn write_worker_forget(
     language: Language,
     origin: &str,
 ) -> io::Result<()> {
-    let next_command = format!(
-        "azami worker join {} --code",
-        crate::quote_shell_word(origin)
-    );
+    let next_command = format!("azami login {}", crate::quote_shell_word(origin));
     if json {
         let result = serde_json::json!({
             "origin": origin, "operation": "forgotten", "next_command": next_command,

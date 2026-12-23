@@ -295,7 +295,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
 }
 
 #[tokio::test]
-async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_worker() {
+async fn setup_guides_to_login_and_saved_private_tls_credential_starts_worker() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
@@ -347,6 +347,7 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         let mut setup = spawn(
             azami_command(&fixture_home)
                 .env("PATH", &fixture_bin)
+                .env("AZAMI_SERVER_URL", &origin)
                 .args(["--lang", "en", "setup", "--agent", "claude"]),
             &requester,
         );
@@ -355,50 +356,35 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         requester.wait_output(&mut setup, "Enter Install and save");
         assert!(!fixture_home.join(".claude/settings.json").exists());
         requester.send(b"\r");
-        let review = requester.wait_output(&mut setup, "Server HTTPS URL");
+        let command = format!("azami login '{origin}'");
+        let review = requester.wait_output(&mut setup, &command);
         assert!(review.contains("Hooks (claude): ready"), "{review}");
-        assert!(fixture_home.join(".claude/settings.json").is_file());
-        assert!(!fixture_home.join("data/azami/credentials").exists());
-        requester.send(format!("{origin}\r").as_bytes());
-        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
-        assert!(menu.contains("1. Worker registration"), "{menu}");
-        assert!(!menu.contains("Operator"), "{menu}");
-        assert!(!fixture_home.join("data/azami/credentials").exists());
-        requester.send(b"1\r");
-        requester.wait_output(&mut setup, "Waiting for approval.");
-        nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(setup.id().try_into().unwrap()),
-            nix::sys::signal::Signal::SIGINT,
-        )
-        .unwrap();
-        let resumed_command = format!("azami worker join '{}' --code", origin);
-        let interruption = requester.wait_output(&mut setup, &resumed_command);
-        assert!(
-            interruption.contains("Registration stopped"),
-            "{interruption}"
-        );
         assert!(finish(setup).status.success());
         assert!(fixture_home.join(".claude/settings.json").is_file());
+        assert!(!fixture_home.join("data/azami/credentials").exists());
 
-        let mut setup = spawn(
-            azami_command(&fixture_home)
-                .env("PATH", &fixture_bin)
-                .args(["--lang", "en", "setup", "--agent", "claude"]),
-            &requester,
-        );
-        requester.wait_output(&mut setup, "Esc Cancel");
-        requester.send(b"\r");
-        requester.wait_output(&mut setup, "Enter Install and save");
-        requester.send(b"\r");
-        requester.wait_output(&mut setup, "Server HTTPS URL");
-        requester.send(format!("{origin}\r").as_bytes());
-        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
-        assert!(
-            menu.contains("1. Resume registration · Worker registration"),
-            "{menu}"
-        );
-        requester.send(b"1\r");
+        let login = |terminal: &Terminal| {
+            spawn(
+                azami_command(&fixture_home).args(["--lang", "en", "login", &origin]),
+                terminal,
+            )
+        };
+        let mut first = Terminal::new();
+        let mut interrupted = login(&first);
+        let initial = first.wait_output(&mut interrupted, "Waiting for approval.");
+        interrupted.kill().unwrap();
+        interrupted.wait().unwrap();
+
+        let mut requester = Terminal::new();
+        let mut setup = login(&requester);
         let issued = requester.wait_output(&mut setup, "Waiting for approval.");
+        let approval_code = |text: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("Approval code "))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(approval_code(&initial), approval_code(&issued));
         let field = |prefix: &str| {
             issued
                 .lines()

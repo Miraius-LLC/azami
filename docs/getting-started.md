@@ -21,8 +21,7 @@ Codex panes and exchange a Task and Result.
 ## Register with a live approval code
 
 Ask the HTTPS Server administrator for its verified origin, including any
-nondefault port. Arrange for an enrolled Operator to approve Worker access
-or a Server administrator to approve Operator access. If you are replacing
+nondefault port. Arrange for the Server administrator to approve the Node. If you are replacing
 an older deployment, follow the [cutover guide](operations/upgrade-v0-0-3.md).
 
 If the server uses a private CA, the administrator exports its
@@ -41,28 +40,25 @@ azami worker trust-import azami-trust.json
 ```
 
 1. Unset `AZAMI_TOKEN` in the shell where you will register, even if its
-   value is empty. Run `azami setup` in that terminal. Select the Codex
-   skills and receipt hooks and the Worker service,
-   then review and apply.
-   At registration, enter the verified HTTPS origin and choose Worker.
+   value is empty. In a terminal, run `azami login https://server.example:8443`
+   with the verified HTTPS origin.
 2. Ask the Server administrator to run
    `azami server admin approve --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
-3. Check the Worker service with `azami worker status`, then
+3. Run `azami setup` to install the local integrations and Worker service.
+   Check the Worker service with `azami worker status`, then
    [start a Team](#start-a-team-with-herdr). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
 Use `azami login https://server.example:8443` to start or resume Node
 registration from a terminal. Running it after registration verifies the
-saved Node. With `azami setup --yes`, setup prints the Worker registration
-command instead of starting registration.
+saved Node. If you open setup before registration, it displays the login
+command. Apply setup again after the administrator approves the Node.
 
-If input ends during setup, the command stops with a nonzero exit status.
-At a registration prompt, press Ctrl+D on an empty input line to stop.
-Components already installed remain in place. If a component installation
-or preference save already failed, setup returns that failure's exit status.
+If you interrupt login while it is waiting for approval, run the same
+command again to continue the request.
 
 ## Try a local SQLite server
 

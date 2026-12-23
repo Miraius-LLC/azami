@@ -104,7 +104,7 @@ publishes Linux and macOS archives.
    Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
    requesting terminal. The approving terminal uses the authority configured
    for that HTTPS origin. Run
-   `azami worker join https://server.example.com:7420 --code`. Ask the
+   `azami login https://server.example.com:7420`. Ask the
    Operator to run `azami approve https://server.example.com:7420` and compare
    the origin and verification phrase with your live terminal. Keep the
    code and phrase out of shell history.

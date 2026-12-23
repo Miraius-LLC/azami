@@ -268,7 +268,7 @@ configuration. Remove or update any `AZAMI_SERVER_URL` override in the
 Worker launch context, management service or wrapper, Operator terminal,
 and agent panes. The environment overrides shared files. An explicit
 setting takes precedence over the saved Worker origin, even after a
-successful `worker join` or `worker recover`.
+successful `azami login SERVER` or `azami worker recover SERVER`.
 [Configuration precedence](../configuration.md)
 
 Use the intended binary and the actual user, HOME, and XDG context on each

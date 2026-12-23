@@ -46,8 +46,9 @@ async function check() {
   if (copy.exitCode !== 0) throw new Error("Could not stage the CA export for import");
   await checked(["worker", "trust-import", trustPath]);
   const first = await enroll(["login", origin], ["server", "admin", "approve", "--config", config]);
+  const [, node] = await first.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
   await first.complete();
-  console.log("Client enrollment and protected selection succeeded");
+  console.log("Node enrollment succeeded");
 
   const restart = Bun.spawnSync(["docker", "restart", "--timeout", "12", container], { timeout: 20_000 });
   if (restart.exitCode !== 0) throw new Error("Server restart failed");
@@ -56,19 +57,14 @@ async function check() {
     if (attempt === 30) throw new Error("Server did not become ready after restart");
     await Bun.sleep(1_000);
   }
-  const settings = JSON.parse(await checked(["--json", "config", "explain"]));
-  if (settings.result.credential_source !== "protected_file") throw new Error("No saved Client selected");
-  await checked(["--json", "team", "list", "--operator"]);
-  console.log("Noninteractive Operator read succeeded after Server restart");
-
-  const workerRequest = await enroll(["worker", "join", origin], ["approve", origin]);
-  const [, node] = await workerRequest.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
-  await workerRequest.complete();
+  const login = terminal(["login", origin]);
+  await login.expect(/Registration is ready/);
+  await login.complete();
   const worker = terminal(["worker", "start"]);
   await worker.expect(/Worker connected and running\./);
   worker.input("\u0003");
   await worker.complete();
-  await checked(["--json", "worker", "revoke", origin, node]);
+  await checked(["server", "admin", "revoke-worker", node, "--config", config]);
   const refused = await run(["--json", "worker", "start"]);
   const denial = JSON.parse(refused.stderr.trim().split("\n").at(-1)!);
   if (refused.exit !== 12 || denial.diagnostic?.reason !== "remote_credential_rejected") {

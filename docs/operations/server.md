@@ -391,7 +391,7 @@ that will request or approve enrollment or connect to the Server.
    start code enrollment in a terminal for its own account.
 
    ```sh
-   azami worker join https://server.example.com:7420 --code
+   azami login https://server.example.com:7420
    ```
 
    `azami login https://server.example.com:7420` uses the same Node
@@ -683,19 +683,19 @@ revoke another Client by its ID.
 
 Enrollment by approval code requires verified TLS and a Server administrator
 who can approve the request. A server restart expires unapproved codes by default.
-Run the same `azami login` or `azami worker join --code` command again to
+Run the same `azami login SERVER` command again to
 request a fresh code. Requests already approved can still complete, and
 active credentials remain valid.
 
 After deliberately creating a fresh Ledger at the same HTTPS origin,
 run `azami worker forget SERVER` on each affected Worker account. The
 command clears that origin's local Worker credential without contacting
-the Server. Follow the displayed `azami worker join SERVER --code`
+the Server. Follow the displayed `azami login SERVER`
 command and approve the new enrollment. Restart the managed Worker
 after joining. New Receipts use the new Node's queue, and evidence for
 the previous Node remains in its own queue.
 
-Use `azami worker join SERVER --code --replace` for credential replacement
+Use `azami login SERVER --replace` for credential replacement
 on a reused Ledger when the previous credential still proves the Node.
 
 To keep unapproved codes valid across restarts or planned server

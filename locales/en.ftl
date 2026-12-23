@@ -14,11 +14,6 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-join =
-    Code approval: run azami worker join SERVER --code in a terminal if the HTTPS server supports approval codes. Ask an Operator who can approve registrations to approve your request. JSON mode is unavailable. Use --replace to replace an existing enrollment.
-
-    Legacy pairing: supply the single-use registration string (pairing input) on standard input. Terminal input is hidden. Pipes and files supply the first line. JSON mode suppresses prompts. Confirm an existing enrollment's replacement in the terminal or use --replace.
-cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
 cli-command-trust-export = Export the server's CA certificate and HTTPS origin (scheme, host, and port).
 cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator. Specify the scheme and host, and include any nondefault port, for example https://server.example.com:7420. Omit the path.
@@ -84,7 +79,6 @@ cli-option-task-wait-after = Resume a Result or Progress wait from next_cursor. 
 cli-option-task-wait-timeout = Set the overall deadline in seconds. Canceled Tasks without Reports can time out.
 cli-option-task-wait-progress = Also return on unseen Progress. Task completion is separate.
 cli-option-task-read-history = Read Report history in Ledger order.
-cli-option-worker-join-code = Register the Worker with a live approval code.
 cli-option-after = Continue after the sequence returned by the previous page.
 cli-option-task-list-after = Continue with the cursor returned by the previous page for the same seat.
 cli-option-task-list-all = Include closed and canceled Tasks with cancellation and Delivery history.
@@ -224,7 +218,6 @@ cli-example =
     Getting started (help shows required settings and arguments):
       azami server start --help
       azami login --help
-      azami worker join --help
       azami worker start --help
       azami pane list --help
       azami team create --help
@@ -287,11 +280,11 @@ cli-error-server-configuration-invalid = Fix the Server configuration before sta
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
-cli-error-worker-enrollment-missing = No saved Worker enrollment is available for startup. Check the configured Server and this account's HOME or XDG_DATA_HOME. For HTTPS code enrollment, run azami worker join SERVER --code and ask an Operator who can approve registrations to approve it. For legacy enrollment, get a single-use registration string (pairing input) and run azami worker join SERVER.
-cli-error-worker-saved-credential-rejected = The server rejected this Worker's saved credential. Check the server address and the settings used to start the Worker, especially after switching servers. If the credential was revoked, ask an Operator to issue a fresh single-use pairing input with azami worker pairing SERVER. Review azami worker join --help before using it with azami worker join SERVER.
+cli-error-worker-enrollment-missing = No saved Worker enrollment is available. Run azami login SERVER under this account and ask the Server administrator to approve the Node.
+cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with azami login SERVER.
 cli-error-worker-credential-store-windows = The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA.
-cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available for startup. Use azami worker join SERVER --code under this Windows account and ask an Operator who can approve registrations to approve it.
-cli-error-worker-saved-credential-rejected-windows = The Server rejected this Worker's saved credential. Check that the configured Server is the one used for enrollment. If the credential was revoked, use azami worker join SERVER --code to request approval for a new enrollment.
+cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available. Run azami login SERVER under this Windows account and ask the Server administrator to approve the Node.
+cli-error-worker-saved-credential-rejected-windows = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with azami login SERVER.
 cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
@@ -1220,6 +1213,12 @@ cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread mi
 cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing
 
 cli-command-setup = Prepare local agent integrations and the Worker service.
+cli-details-setup =
+    Set up local integrations, then run azami login SERVER to register the machine.
+    The administrator approves the code with azami server admin approve.
+    Example origin: https://server.example.com:7420. Omit the path.
+    For a private CA, have the administrator run azami server trust-export.
+    Import the Trust export file received from the administrator with azami worker trust-import.
 cli-option-setup-yes = Apply the local plan without prompting.
 cli-option-setup-agent = Limit setup to this agent's skills and hooks.
 cli-option-hooks-install-agent = Limit installation to this agent.
@@ -1237,7 +1236,7 @@ cli-setup-disabled = installed but disabled
 cli-setup-deferred = waiting for Worker registration
 cli-setup-failed = failed
 cli-setup-next = Next command
-cli-setup-registration = Optional registration  ·  Next commands by role
+cli-setup-registration = Register this machine
 cli-error-setup-terminal-required = Setup requires terminal input and a terminal for prompts. Use --yes to apply the local plan without prompting.
 cli-error-setup-input-closed = Setup stopped because its input ended. Restart setup in a terminal. Components already installed are kept.
 cli-error-setup-agent-unavailable = The selected agent was not detected.
@@ -1293,8 +1292,8 @@ cli-enrollment-approved = Approved. The requester can finish registration.
 cli-enrollment-registered = Registration is ready on { $origin }.
 cli-error-enrollment-terminal-required = An interactive terminal is required for this registration command.
 cli-error-enrollment-origin-mismatch = Set the effective Server origin to the exact registration origin and repeat the command.
-cli-error-enrollment-https-required = Use an HTTPS Server URL for code registration. To try a local HTTP Server, follow the legacy pairing steps in “Try a local SQLite server” in docs/getting-started.md.
-cli-error-enrollment-https-required-windows = Use an HTTPS Server URL and request Operator approval with azami worker join SERVER --code.
+cli-error-enrollment-https-required = Use an HTTPS Server URL to register this machine.
+cli-error-enrollment-https-required-windows = Use an HTTPS Server URL with azami login SERVER.
 cli-error-enrollment-credential-override = Unset AZAMI_TOKEN before registering an Operator credential.
 cli-error-enrollment-store-unconfirmed = Check the local credential store and repeat the same command to resume registration.
 cli-error-enrollment-worker-credential-save-unconfirmed = Credential Manager could not confirm the Worker credential. Check access under this Windows account and repeat the same registration command to resume.
@@ -1308,7 +1307,7 @@ cli-error-enrollment-inactive = The Server did not activate this registration.
 cli-error-enrollment-code-expired = The approval code expired. To request a new code, repeat the registration command.
 cli-error-enrollment-approval-pending = Approval is still pending. Check the requesting terminal.
 cli-error-code-enrollment-unsupported = This Server does not support approval-code enrollment.
-cli-error-code-enrollment-unsupported-windows = The Server does not support approval-code enrollment. Check the Server version with your Operator, then use azami worker join SERVER --code against a compatible HTTPS Server.
+cli-error-code-enrollment-unsupported-windows = Use matching Azami builds on the Server and this machine, then run azami login SERVER.
 cli-error-code-enrollment-invalid-request = The Server rejected the enrollment request.
 cli-error-code-enrollment-lookup-rejected = The Server could not verify this approval or enrollment attempt.
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
@@ -1321,20 +1320,8 @@ cli-error-code-enrollment-slow-down = Wait before repeating this enrollment oper
 cli-error-code-enrollment-retry-allocation = The Server could not allocate a code. Repeat the same command.
 cli-error-code-enrollment-registry-unavailable = The enrollment registry is unavailable. Check the Server.
 
-cli-setup-registration-title = Register with a Server · Optional
-cli-setup-register-operator = Operator login
-cli-setup-register-worker = Worker registration
-cli-setup-register-both = Operator and Worker · One approval
-cli-setup-register-choice = Choose a number to continue, or press Enter to skip.
-cli-setup-register-invalid-choice = Choose one of the listed numbers, or press Enter to skip.
-cli-setup-register-origin = Server URL · Enter confirms the default, or type - to skip
-cli-setup-register-origin-empty = Server HTTPS URL · Press Enter to skip
-cli-setup-register-resume = Standalone registration or resume
-cli-setup-register-interrupted = Registration stopped. Installed components remain available.
 cli-setup-review-resize = Enlarge terminal to review. Esc cancels.
 cli-setup-preserved = existing registration preserved
-cli-setup-register-complete = Both roles are already registered for this Server.
-cli-setup-register-resuming = Resume registration
 cli-setup-not-applicable = unavailable in this environment
 cli-setup-left-stopped = installed and still stopped
 cli-setup-unconfirmed = Worker service status unconfirmed

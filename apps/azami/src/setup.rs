@@ -18,7 +18,7 @@ use serde::Serialize;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod preferences;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(unix, windows))]
 mod registration;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod terminal;
@@ -1061,34 +1061,11 @@ pub(super) async fn run(
             Err((operation, error)) => step.fail(operation, *error),
         }
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let mut default_origin = registration::default_origin();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if yes {
-        match &default_origin {
-            Ok(origin) => {
-                let plan = match origin {
-                    Some(origin) => {
-                        registration::Registration::inspect(origin, registration::Inspection::Local)
-                            .await
-                    }
-                    None => registration::Registration::without_origin(),
-                };
-                report.registration_commands = plan.commands(origin.as_deref());
-                report.registration_diagnostics = plan.diagnostics;
-            }
-            Err(_) => {
-                if let Err(error) = std::mem::replace(&mut default_origin, Ok(None)) {
-                    report.registration_diagnostics.push(error);
-                }
-            }
-        }
+    #[cfg(any(unix, windows))]
+    match registration::command() {
+        Ok(command) => report.registration_commands.extend(command),
+        Err(error) => report.registration_diagnostics.push(error),
     }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let worker_deferred = report.steps.iter().any(|step| {
-        matches!(step.component, Component::WorkerService)
-            && matches!(step.outcome, Outcome::Deferred)
-    });
     report
         .steps
         .retain(|step| step.offer.is_none() || !matches!(step.outcome, Outcome::Skipped));
@@ -1100,18 +1077,6 @@ pub(super) async fn run(
             && !next_commands.contains(command)
         {
             next_commands.push(command.clone());
-        }
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    for error in report
-        .registration_diagnostics
-        .iter()
-        .filter(|error| !registration::blocks_registration(error))
-    {
-        for command in error.report().next_commands {
-            if !next_commands.iter().any(|next| next == command) {
-                next_commands.push(command.into());
-            }
         }
     }
     let failure = if next_commands.is_empty() {
@@ -1148,56 +1113,17 @@ pub(super) async fn run(
         )
         .map_err(Failure::OutputFailed)?;
     }
+    if !report.registration_commands.is_empty() {
+        writeln!(output, "\n{}", setup_message(language, "registration"))
+            .map_err(Failure::OutputFailed)?;
+        for command in &report.registration_commands {
+            writeln!(output, "  {command}").map_err(Failure::OutputFailed)?;
+        }
+    }
     output.flush().map_err(Failure::OutputFailed)?;
     drop(output);
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let registration_result = if yes {
-        Ok(registration::Offer::Commands(report.registration_commands))
-    } else {
-        match default_origin {
-            Ok(origin) => registration::Registration::offer(origin.as_deref(), language).await,
-            Err(error) => Err(error),
-        }
-    };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     for error in &report.registration_diagnostics {
         eprintln!("{}", error.terminal_report(language));
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let registration_result = match registration_result {
-        Ok(registration::Offer::Commands(commands)) if !commands.is_empty() => {
-            let mut output = io::stdout().lock();
-            writeln!(output, "\n{}", setup_message(language, "registration"))
-                .map_err(Failure::OutputFailed)?;
-            for command in commands {
-                writeln!(output, "  {command}").map_err(Failure::OutputFailed)?;
-            }
-            Ok(())
-        }
-        Ok(registration::Offer::Registered(
-            crate::code_enrollment::Scopes::Worker | crate::code_enrollment::Scopes::Both,
-        )) if worker_deferred => {
-            let step = install_worker_after_registration(language, discover_adapter).await;
-            if let Some(error) = step.diagnostic {
-                Err(error)
-            } else {
-                Ok(())
-            }
-        }
-        Ok(_) => Ok(()),
-        Err(Failure::SetupInputClosed { .. }) => {
-            Err(Failure::SetupInputClosed { next: Some(resume) })
-        }
-        Err(error) => Err(error),
-    };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let Err(error) = registration_result {
-        if failure.is_some() || preference_failure.is_some() {
-            // Keep the original installation failure if the terminal is gone.
-            let _ = writeln!(io::stderr().lock(), "{}", error.terminal_report(language));
-        } else {
-            return Err(error);
-        }
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(error) = preference_failure {
@@ -1209,33 +1135,6 @@ pub(super) async fn run(
         return Err(failure.unwrap_or(error));
     }
     failure.map_or(Ok(()), Err)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-async fn install_worker_after_registration(language: Language, discover_adapter: bool) -> Step {
-    let mut step = Step::new(Component::WorkerService);
-    match step
-        .component
-        .install(false, language, discover_adapter)
-        .await
-    {
-        Ok(result) => step.applied(result),
-        Err((operation, error)) => step.fail(operation, *error),
-    }
-    println!(
-        "{}: {}",
-        step.component.label(language),
-        setup_message(language, step.outcome.key())
-    );
-    if let Some(status) = &step.worker_status
-        && let Err(error) = status.write(io::stdout().lock(), language)
-    {
-        step.fail(Operation::Install, Failure::OutputFailed(error));
-    }
-    if let Some(next) = &step.next_command {
-        println!("  {}: {next}", setup_message(language, "next"));
-    }
-    step
 }
 
 fn show_detection(report: &Report, language: Language) {

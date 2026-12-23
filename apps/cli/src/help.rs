@@ -264,7 +264,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "task-wait-progress"
             }
             _ if parent == Some("task") && name == "read" && id == "history" => "task-read-history",
-            _ if parent == Some("worker") && name == "join" && id == "code" => "worker-join-code",
             _ if parent == Some("message") && name == "list" && id == "sent" => "message-list-sent",
             _ if parent == Some("message") && name == "list" && id == "undelivered" => {
                 "message-list-undelivered"
@@ -406,7 +405,7 @@ mod tests {
             ),
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
-            ("worker join", &["承認コードを使って"]),
+            ("login", &["承認コード"]),
             ("config plugin enable", &["有効にするか、設定を修復"]),
             ("config plugin disable", &["登録は保持"]),
             ("config plugin remove", &["管理対象の登録を削除"]),

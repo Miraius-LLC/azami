@@ -328,23 +328,20 @@ impl Failure {
                 retry_command,
             } => client_classification(*error, *retry_command, |action| match action {
                 RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
-                RecoveryAction::RestoreEnrollment => "azami worker join --help",
+                RecoveryAction::RestoreEnrollment => "azami login --help",
                 RecoveryAction::InspectConfiguration
                 | RecoveryAction::RestoreMember
                 | RecoveryAction::RetrySameOperation
                 | RecoveryAction::InspectOutcome
                 | RecoveryAction::InteractWithAgent => "azami worker --help",
             }),
-            Self::WorkerCredentialStore => (
-                "invalid_configuration",
-                false,
-                "azami worker join --help",
-                78,
-            ),
+            Self::WorkerCredentialStore => {
+                ("invalid_configuration", false, "azami login --help", 78)
+            }
             Self::WorkerEnrollmentMissing | Self::WorkerSavedCredentialRejected => (
                 ClientError::AuthenticationFailed.code(),
                 false,
-                "azami worker join --help",
+                "azami login --help",
                 ClientError::AuthenticationFailed.exit_code(),
             ),
             Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
@@ -378,12 +375,9 @@ impl Failure {
                 None,
                 |_| "azami worker revoke --help",
             ),
-            Self::WorkerEnrollmentBusy => (
-                "worker_enrollment_busy",
-                true,
-                "azami worker join --help",
-                75,
-            ),
+            Self::WorkerEnrollmentBusy => {
+                ("worker_enrollment_busy", true, "azami login --help", 75)
+            }
             Self::EmptyWorkerInput { next_command } => {
                 ("worker_input_empty", true, *next_command, 2)
             }
@@ -416,15 +410,10 @@ impl Failure {
                 None,
                 |_| "azami worker revoke --help",
             ),
-            Self::WorkerInputCancelled => (
-                "worker_input_cancelled",
-                true,
-                "azami worker join --help",
-                130,
-            ),
-            Self::WorkerInputFailed => {
-                ("worker_input_failed", true, "azami worker join --help", 74)
+            Self::WorkerInputCancelled => {
+                ("worker_input_cancelled", true, "azami login --help", 130)
             }
+            Self::WorkerInputFailed => ("worker_input_failed", true, "azami login --help", 74),
             Self::SetupLanguageSave { .. } => {
                 ("setup_language_save", false, "azami config explain", 78)
             }
@@ -553,7 +542,7 @@ impl Failure {
             ),
             Self::MemberConnection(error) => {
                 client_classification(*error, None, |action| match action {
-                    RecoveryAction::RestoreEnrollment => "azami worker join --help",
+                    RecoveryAction::RestoreEnrollment => "azami login --help",
                     RecoveryAction::RestoreMember
                     | RecoveryAction::RetrySameOperation
                     | RecoveryAction::InspectOutcome

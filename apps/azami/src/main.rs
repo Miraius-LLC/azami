@@ -322,8 +322,7 @@ async fn run_invocation(
                 | Command::Task(_)
                 | Command::Message(_)
                 | Command::Worker {
-                    action: WorkerCommand::Join { .. }
-                        | WorkerCommand::Forget { .. }
+                    action: WorkerCommand::Forget { .. }
                         | WorkerCommand::Revoke { .. }
                         | WorkerCommand::TrustImport { .. },
                     ..
@@ -1509,10 +1508,9 @@ async fn run_command(
         Command::Config {
             action: ConfigCommand::Plugin { action },
         } => setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await,
-        Command::Login {
-            server,
-            with_worker,
-        } => code_enrollment::login(&server, with_worker, json, language).await,
+        Command::Login { server, replace } => {
+            code_enrollment::login(&server, replace, json, language).await
+        }
         Command::Approve { server } => {
             code_enrollment::approve(server.as_deref(), json, language).await
         }
@@ -3583,9 +3581,6 @@ async fn run_worker(
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     match &action {
-        WorkerCommand::Join { .. } if !cfg!(windows) => {
-            Failure::require_local_protected_state("azami worker join --help")?;
-        }
         #[cfg(not(windows))]
         WorkerCommand::Recover { .. } => {
             Failure::require_local_protected_state("azami worker recover --help")?;
@@ -3623,9 +3618,7 @@ async fn run_worker(
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match &action {
-            WorkerCommand::Join { server, .. }
-            | WorkerCommand::Recover { server }
-            | WorkerCommand::Revoke { server, .. } => {
+            WorkerCommand::Recover { server } | WorkerCommand::Revoke { server, .. } => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
                 Some(server.clone())
@@ -3635,7 +3628,7 @@ async fn run_worker(
         ..Invocation::default()
     };
     let loaded_deployment = match (&action, deployment) {
-        (WorkerCommand::Start | WorkerCommand::Join { .. }, Some(path)) => {
+        (WorkerCommand::Start, Some(path)) => {
             Some(load_worker_deployment(path).map_err(worker_config_failure)?)
         }
         _ => None,
@@ -3647,7 +3640,7 @@ async fn run_worker(
             .resolve()
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
-    // Enrollment validates timing. Only a running Worker selects a provider
+    // Only a running Worker selects a provider
     // from the deployment file.
     let provider_deployment = deployment
         .filter(|_| matches!(action, WorkerCommand::Start))
@@ -3677,19 +3670,6 @@ async fn run_worker(
         | WorkerCommand::Status
         | WorkerCommand::Restart
         | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join {
-            replace, server, ..
-        } => {
-            timing()?;
-            code_enrollment::register(
-                &server,
-                code_enrollment::Scopes::Worker,
-                replace,
-                json,
-                language,
-            )
-            .await
-        }
         WorkerCommand::Recover { .. } => {
             let origin_path = saved_origin_path()?;
             let _lock = worker_registration::lock_enrollment(origin_path)?;
