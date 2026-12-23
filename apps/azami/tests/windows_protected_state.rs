@@ -52,7 +52,7 @@ async fn plugin_uninstall_preserves_registration_until_manual_worker_exits() {
         return;
     }
 
-    let profile = tempfile::tempdir_in(std::env::var_os("LOCALAPPDATA").unwrap()).unwrap();
+    let profile = azami_config::test_fixtures::windows_profile().unwrap();
     let root = profile.path();
     let config = root.join(".config/azami/config.toml");
     let installed = "version = 1\n[plugins.herdr.worker]\nenabled = true\n";
