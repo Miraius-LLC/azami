@@ -263,16 +263,17 @@ done
     assert!(!requests.exists());
     terminal.send(b"\r");
     terminal.wait_output(&mut owner, "Waiting | Enter to type");
-    let lines = wait_for(|| fs::read_to_string(&requests).ok()).unwrap();
-    let mut requests = lines.lines();
-    let frame: serde_json::Value = serde_json::from_str(requests.next().unwrap()).unwrap();
-    assert_eq!(frame["params"]["input"][0]["text"], "Ente!\nsecond line");
-    assert!(requests.next().is_none());
 
     terminal.send(b"second draft");
     terminal.wait_output(&mut owner, "Typing | Enter to send");
     fs::write(&release, []).unwrap();
     terminal.wait_output(&mut owner, "/approve once");
+    // The provider asks for approval only after writing the complete request.
+    let lines = fs::read_to_string(&requests).unwrap();
+    let mut requests = lines.lines();
+    let frame: serde_json::Value = serde_json::from_str(requests.next().unwrap()).unwrap();
+    assert_eq!(frame["params"]["input"][0]["text"], "Ente!\nsecond line");
+    assert!(requests.next().is_none());
     assert!(!decision.exists());
     terminal.send(b"\x03");
     terminal.wait_output(&mut owner, "Waiting | Enter to type");
