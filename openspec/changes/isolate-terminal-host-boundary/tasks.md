@@ -388,6 +388,8 @@ without waiting for A2 or changing what existing installations do.
     leaving the bundled adapter and old endpoint present. Verify
     no host subprocess, connection or subscription and confirm the
     new Worker reports absence.
+    On Windows, cover a scheduled Worker, a manually started Worker,
+    and retention of registration when the stop cannot be verified.
   - **Shared edits** 4.1 and 4.3 introduce registrations consumed here.
     5.3 enables the permanent gate.
 

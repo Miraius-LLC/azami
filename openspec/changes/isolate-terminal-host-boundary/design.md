@@ -544,6 +544,16 @@ stopped. Report a failed stop or restart through the existing service
 diagnostic. A failed restart must never restore a running adapter
 after deactivation has been saved.
 
+On Windows, plugin uninstall uses the existing scheduled Worker stop
+path when the running process can be verified. When a manually started
+Worker is still running and its exit cannot be confirmed, return a typed
+refusal before removing the plugin registration or its skill. Tell the
+user to stop the Worker in the terminal where it was started and show
+the same `azami plugin uninstall HERDR_ID` invocation to run afterward.
+An unconfirmed scheduled stop also leaves registration unchanged. The
+Windows fixture covers a scheduled Worker, a live manual Worker, and
+registration retention on an unconfirmed stop.
+
 For endpoint changes on an installed plugin, update the managed
 definition through the existing restart path.
 Under the current service lock, validate the loaded job and saved

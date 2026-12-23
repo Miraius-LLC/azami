@@ -62,6 +62,12 @@ SHALL identify the necessary existing operation or configuration source.
 - **THEN** the existing stop and restart operations end the active subscription and adapter operations at deactivation
 - **AND** a restarted Worker ignores the saved endpoint for that plugin and reports the adapter absent
 
+#### Scenario: Windows cannot confirm the running Worker's exit
+
+- **WHEN** plugin uninstall cannot confirm that the Windows Worker has stopped, including a Worker started manually
+- **THEN** the registration and skill remain installed and a typed failure identifies the stop that could not be verified
+- **AND** the CLI tells the user to stop the Worker in its original terminal and gives the same uninstall command
+
 #### Scenario: Restart applies an approved managed Worker plan
 
 - **WHEN** an approved adapter change can be applied and the user restarts the managed Worker
