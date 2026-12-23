@@ -239,3 +239,50 @@ repeat uses the original Team, Command ID and authority. The
 lost-response fixture checks the resulting replay and one End
 Event. The previously measured procedure used a separate
 reconciliation flag.
+
+### Integrated result
+
+The release fixture used `c7c755f8c3d4ba037a40e257e7bd6733221fbba3`,
+with develop `ac17edf416578d4ca6be3b562c836cb0fdd96e22` merged.
+The CLI executable SHA-256 was
+`300f64c08a7f9541dfa8f2859a453e66d2283ddf713ac5f736a9a14140604a62`.
+Only the test harness was overlaid with the CLI latency fixture.
+The shared macOS arm64 host had 18 logical CPUs and one-minute
+load averages of 24.86 and 23.58 at the boundaries. PostgreSQL
+19.0 used an arm64 disposable container on the same host.
+The initial measurements used the installed `8fbcc3d6` binary.
+Their different run order and background load affect the smaller
+timing differences.
+
+| Backend | Recipient subscription | Previous p50 / p95 (ms) | First after merge (ms) | Warm n | After merge p50 / p95 (ms) | Warm range (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | None | 5,014.677 / 5,021.233 | 10.240 | 20 | 9.508 / 12.280 | 8.680–13.015 |
+| PostgreSQL 19 | None | 5,043.686 / 5,109.525 | 39.154 | 20 | 21.446 / 23.350 | 19.257–24.249 |
+| SQLite | Subscribed and acknowledged | 116.727 / 118.530 | 115.889 | 20 | 114.335 / 116.269 | 112.443–117.726 |
+| PostgreSQL 19 | Subscribed and acknowledged | 160.719 / 211.420 | 139.643 | 20 | 136.383 / 139.390 | 134.185–142.700 |
+
+All 84 close calls exited successfully. The subscribed fixture
+verified the advance offer, its receipt and an empty unconfirmed
+Role list. The Server test checks that a subscription on another
+Node cannot extend the wait and that unconfirmed Roles survive.
+The existing Picker tests exercise a subscribed notification with
+a missing acknowledgement and the advance notice before Close.
+The subscribed path retains the original deadline and receipt
+poll. The smaller timing differences in its table are descriptive.
+
+The release lost-reply test verified exit 9 and false automatic
+retry safety, the suggested Team show, and the exact manual repeat
+with the original Command ID. The seated repeat returned the
+recorded result. Its fixture asserted exactly one End Event and
+no additional lifecycle Events. The Operator diagnostics test
+enforces preserving explicit Operator authority in that guidance.
+
+The [unsubscribed SQLite](team-close-notice-wait/integrated-unsubscribed-sqlite.tsv),
+[unsubscribed PostgreSQL](team-close-notice-wait/integrated-unsubscribed-postgres.tsv),
+[subscribed SQLite](team-close-notice-wait/integrated-subscribed-sqlite.tsv)
+and [subscribed PostgreSQL](team-close-notice-wait/integrated-subscribed-postgres.tsv)
+TSVs contain each timed call and exit status. The fixture is in
+the separate baseline commit `726301458`, under
+`docs/experiments/cli/fixtures/command-latency-baseline`. The
+[checksum manifest](team-close-notice-wait/SHA256SUMS) covers
+the original and integration evidence.
