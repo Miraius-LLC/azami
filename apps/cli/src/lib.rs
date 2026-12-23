@@ -986,11 +986,8 @@ mod tests {
             vec!["azami", "member", "add", "builder@a", "reviewer@b"],
             vec!["azami", "member", "delete", "member-2", "member-3"],
             vec![
-                "azami",
-                "member",
-                "move",
-                "reviewer=member-2",
-                "builder=member-3",
+                "azami", "member", "move", "member-2", "member-3", "--role", "reviewer", "--role",
+                "builder",
             ],
         ] {
             let cli = Cli::try_parse_from(args).unwrap();

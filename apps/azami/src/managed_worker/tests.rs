@@ -184,9 +184,9 @@ async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
 
             let proof = serde_json::from_value(serde_json::json!({
                 "command": "test-reconnect", "generation": "old-generation",
-                "team": null, "lookup": true, "pane": "target-pane",
+                "team": null, "member": "lead", "lookup": true, "pane": "target-pane",
                 "binding": "target-binding", "native_session": "test-session",
-                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+                "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
             }))
             .unwrap();
             let (reply, result) = oneshot::channel();
@@ -1430,9 +1430,9 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
         let proof = |lookup| {
             serde_json::from_value(serde_json::json!({
                 "command": "same-command", "generation": "old-generation",
-                "team": null, "lookup": lookup, "pane": "test-pane",
+                "team": null, "member": "lead", "lookup": lookup, "pane": "test-pane",
                 "binding": "test-binding", "native_session": "test-session",
-                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+                "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
             }))
             .unwrap()
         };
