@@ -126,25 +126,11 @@ async fn approve(storage: &Storage, started: &Started) {
     );
 }
 
-async fn enrolled_review(storage: &Storage, request: Request<'_>) -> Verdict {
-    storage
-        .code_enrollment_as(
-            Registry {
-                origin: ORIGIN,
-                source: "enrolled-review",
-                code_key: &KEY,
-            },
-            request,
-            Approver::EnrolledClient,
-        )
-        .await
-        .unwrap()
-}
-
-async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
+async fn check_local_authority(storage: &Storage, current_id: &str) {
     const CLIENT: Digest = [18; 32];
     for (id, candidates) in [
         ("client-only", vec![(Scope::Client, [75; 32])]),
+        ("worker-only-expired", vec![(Scope::Worker, [80; 32])]),
         (
             "combined",
             vec![(Scope::Client, [76; 32]), (Scope::Worker, [77; 32])],
@@ -175,12 +161,9 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
                 id: attempt_id,
             },
         ] {
-            // An unavailable review budget can obscure later checks for the same
-            // credential. Use a fresh budget before exercising the next entry.
-            db::clear_review_fixture_budget(storage, &CLIENT).await;
             assert!(matches!(
-                enrolled_review(storage, request).await,
-                Err(Refusal::LookupRejected)
+                call(storage, "unprivileged-review", request).await,
+                Err(Refusal::AuthorityRejected)
             ));
             let mut tx = storage.begin_ledger_write().await.unwrap();
             let row = db::lookup(&mut tx, ORIGIN, Lookup::Attempt(attempt_id))
@@ -199,7 +182,7 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
         );
     }
 
-    db::clear_review_fixture_budget(storage, &CLIENT).await;
+    db::clear_review_fixture_budget(storage, &OPERATOR).await;
     let credentials = vec![(Scope::Worker, [78; 32])];
     let pending = started(
         call(
@@ -210,21 +193,23 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
         .await,
     );
     let attempt_id = &pending.attempt.id;
-    let Ok(Reply::Preview(preview)) = enrolled_review(
+    let Ok(Reply::Preview(preview)) = call(
         storage,
+        "local-review",
         Request::Preview {
-            authority: CLIENT,
+            authority: OPERATOR,
             code: pending.code.as_deref().unwrap(),
         },
     )
     .await
     else {
-        panic!("an enrolled Client can preview a Worker-only attempt");
+        panic!("the local administrator can preview a Worker-only attempt");
     };
-    let authorized = enrolled_review(
+    let authorized = call(
         storage,
+        "local-review",
         Request::Decide {
-            authority: CLIENT,
+            authority: OPERATOR,
             handle: &preview.handle,
             decision: Decision::Approve(pending.phrase.as_deref().unwrap()),
         },
@@ -243,10 +228,11 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
     let node = activated.effects[0].node_id.as_deref().unwrap();
     assert_eq!(
         attempt(
-            enrolled_review(
+            call(
                 storage,
+                "local-review",
                 Request::ApprovalStatus {
-                    authority: CLIENT,
+                    authority: OPERATOR,
                     handle: &preview.handle,
                 }
             )
@@ -255,7 +241,7 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
         .state,
         State::Active
     );
-    for invalid in [[78; 32], [97; 32], OPERATOR] {
+    for invalid in [[78; 32], [97; 32], CLIENT] {
         for request in [
             Request::Preview {
                 authority: invalid,
@@ -276,28 +262,27 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
             },
         ] {
             assert!(matches!(
-                enrolled_review(storage, request).await,
+                call(storage, "unprivileged-review", request).await,
                 Err(Refusal::AuthorityRejected)
             ));
         }
     }
     assert!(matches!(
         storage
-            .code_enrollment_as(
+            .code_enrollment(
                 Registry {
                     origin: "https://other.example",
                     source: "wrong-origin",
                     code_key: &KEY,
                 },
                 Request::ApprovalStatus {
-                    authority: CLIENT,
+                    authority: OPERATOR,
                     handle: &preview.handle
                 },
-                Approver::EnrolledClient,
             )
             .await
             .unwrap(),
-        Err(Refusal::AuthorityRejected),
+        Err(Refusal::LookupRejected),
     ));
     let cancellable = started(
         call(
@@ -309,10 +294,11 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
     );
     assert_eq!(
         attempt(
-            enrolled_review(
+            call(
                 storage,
+                "local-review",
                 Request::CancelByOperator {
-                    authority: CLIENT,
+                    authority: OPERATOR,
                     id: &cancellable.attempt.id,
                 }
             )
@@ -420,8 +406,9 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
         ClientStatus::Revoked
     );
     assert!(matches!(
-        enrolled_review(
+        call(
             storage,
+            "revoked-review",
             Request::ApprovalStatus {
                 authority: CLIENT,
                 handle: &preview.handle
@@ -430,6 +417,45 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
         .await,
         Err(Refusal::AuthorityRejected),
     ));
+}
+
+async fn check_retired_client_approval(storage: &Storage, client: &str) {
+    const DIGEST: Digest = [83; 32];
+    let credentials = vec![(Scope::Worker, DIGEST)];
+    let source = "retired-client-approval";
+    let pending = started(call(storage, source, start(source, credentials.clone())).await);
+    db::clear_review_fixture_budget(storage, &OPERATOR).await;
+    approve(storage, &pending).await;
+    db::clear_review_fixture_budget(storage, &OPERATOR).await;
+
+    let id = pending.attempt.id.as_str();
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    let mut row = db::lookup(&mut tx, ORIGIN, Lookup::Attempt(id))
+        .await
+        .unwrap()
+        .unwrap();
+    row.record.approved_by_client = Some(client.into());
+    db::save(&mut tx, &row, true).await.unwrap();
+    tx.finish(Ok(())).await.unwrap();
+
+    assert!(matches!(
+        call(storage, source, Request::Complete(proof(id), credentials)).await,
+        Err(Refusal::AuthorityRejected)
+    ));
+    assert_eq!(
+        attempt(call(storage, source, Request::Resume(proof(id))).await).state,
+        State::Cancelled
+    );
+    assert!(
+        storage
+            .authenticate_worker(ORIGIN, &DIGEST)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut tx = storage.begin_ledger_write().await.unwrap();
+    assert!(!db::is_reserved(&mut tx, &DIGEST).await.unwrap());
+    tx.finish(Ok(())).await.unwrap();
 }
 
 async fn check_registry(url: &str) {
@@ -751,7 +777,8 @@ async fn check_registry(url: &str) {
 
     db::set_fixture_deadline(&storage, enrolled_id, active.expires_at_ms).await;
 
-    check_enrolled_scope(&storage, &active.effects[0].credential_id).await;
+    check_retired_client_approval(&storage, &active.effects[0].credential_id).await;
+    check_local_authority(&storage, &active.effects[0].credential_id).await;
 
     let fresh = [90; 32];
     storage

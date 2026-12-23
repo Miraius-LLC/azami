@@ -163,13 +163,6 @@ impl Request<'_> {
     }
 }
 
-/// Source of enrollment review authority. Only the local server may select bootstrap.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Approver {
-    Bootstrap,
-    EnrolledClient,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientStatus {
@@ -221,6 +214,7 @@ struct Record {
     replacement: Option<String>,
     predecessor: Option<Digest>,
     authority: Option<Digest>,
+    // Retained attempts can name a retired approver. They cannot activate a credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     approved_by_client: Option<String>,
     next_poll_at: i64,
@@ -309,16 +303,6 @@ impl Storage {
         registry: Registry<'_>,
         request: Request<'_>,
     ) -> Result<Verdict, LedgerError> {
-        self.code_enrollment_as(registry, request, Approver::Bootstrap)
-            .await
-    }
-
-    pub async fn code_enrollment_as(
-        &self,
-        registry: Registry<'_>,
-        request: Request<'_>,
-        approver: Approver,
-    ) -> Result<Verdict, LedgerError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let now = database_time_ms(&mut tx).await?;
@@ -334,10 +318,9 @@ impl Storage {
                 registry,
                 now,
                 control,
-                approver,
             };
             if let Some(authority) = request.approval_authority() {
-                if !operation.approver_is_current(authority).await? {
+                if !operation.control.authorizes(authority) {
                     return Ok(Err(Refusal::AuthorityRejected));
                 }
             } else {
@@ -439,7 +422,6 @@ struct Operation<'a, 'b> {
     registry: Registry<'b>,
     now: i64,
     control: db::Control,
-    approver: Approver,
 }
 
 impl Operation<'_, '_> {
@@ -468,9 +450,6 @@ impl Operation<'_, '_> {
                 else {
                     return Ok(Err(Refusal::LookupRejected));
                 };
-                if !self.can_review(&row) {
-                    return Ok(Err(Refusal::LookupRejected));
-                }
                 let row = self.expire_reviewed(row).await?;
                 self.cancel(row).await
             }
@@ -482,28 +461,6 @@ impl Operation<'_, '_> {
         db::lookup(self.tx, &row.origin, Lookup::Attempt(&row.id))
             .await?
             .ok_or(LedgerError::InvalidEvent)
-    }
-
-    fn can_review(&self, row: &Row) -> bool {
-        self.approver == Approver::Bootstrap
-            || row
-                .record
-                .candidates
-                .iter()
-                .all(|candidate| candidate.scope == Scope::Worker)
-    }
-
-    async fn approver_is_current(&mut self, authority: &Digest) -> Result<bool, LedgerError> {
-        match self.approver {
-            Approver::Bootstrap => Ok(self.control.authorizes(authority)),
-            Approver::EnrolledClient => {
-                Ok(
-                    db::active_client_id(self.tx, self.registry.origin, authority)
-                        .await?
-                        .is_some(),
-                )
-            }
-        }
     }
 
     async fn budget(
@@ -677,7 +634,7 @@ impl Operation<'_, '_> {
         } else {
             None
         };
-        let Some(row) = row.filter(|row| self.can_review(row)) else {
+        let Some(row) = row else {
             return self.failed_lookup(&authority).await;
         };
         let row = self.expire_reviewed(row).await?;
@@ -730,9 +687,6 @@ impl Operation<'_, '_> {
         let Some(row) = db::lookup(self.tx, origin, Lookup::Attempt(id)).await? else {
             return self.failed_lookup(&authority).await;
         };
-        if !self.can_review(&row) {
-            return self.failed_lookup(&authority).await;
-        }
         let mut row = self.expire_reviewed(row).await?;
         if let Some(decision) = decision
             && row.state == State::Pending
@@ -759,10 +713,6 @@ impl Operation<'_, '_> {
                         .authority
                         .as_deref()
                         .and_then(|id| id.try_into().ok());
-                    if self.approver == Approver::EnrolledClient {
-                        row.record.approved_by_client =
-                            db::active_client_id(self.tx, origin, &authority).await?;
-                    }
                     db::save(self.tx, &row, true).await?;
                 }
                 Decision::Deny => {
@@ -864,11 +814,7 @@ impl Operation<'_, '_> {
             .as_ref()
             .map(|digest| digest.as_slice())
             != self.control.authority.as_deref()
-            || if let Some(id) = row.record.approved_by_client.as_deref() {
-                !db::client_is_active(self.tx, &row.origin, id).await?
-            } else {
-                false
-            }
+            || row.record.approved_by_client.is_some()
         {
             row.state = State::Cancelled;
             db::close(self.tx, &row).await?;
