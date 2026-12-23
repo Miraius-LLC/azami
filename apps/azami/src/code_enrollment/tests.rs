@@ -444,7 +444,7 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
 fn registration_authority_refusal_guides_the_requester_back_to_registration() {
     use azami_client::code_enrollment::Refusal;
 
-    let command = login_command(ORIGIN, true);
+    let command = registration_command(ORIGIN, true);
     let failure = Error::Registry(CodeEnrollmentError::Refused {
         reason: Refusal::AuthorityRejected,
         retry_after_ms: None,
@@ -508,13 +508,13 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
         assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
         assert!(load_pending(&slot).unwrap().is_none());
 
-        let failure = error.failure(login_command(ORIGIN, false));
+        let failure = error.failure(registration_command(ORIGIN, false));
         let advice = failure.terminal_report(Language::Japanese);
         assert_eq!(advice.code, "enrollment_code_expired");
         assert!(advice.message.contains("コードの期限が切れました。"));
         assert_eq!(
             advice.next_commands,
-            ["azami login 'https://registration.example:8443'"]
+            ["azami setup --server 'https://registration.example:8443'"]
         );
     }
 }
@@ -561,11 +561,11 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
     let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
         .await
         .unwrap_err();
-    let failure = error.failure(login_command(ORIGIN, false));
+    let failure = error.failure(registration_command(ORIGIN, false));
     assert_eq!(failure.report().code, "enrollment_code_expired");
     assert_eq!(
         failure.report().next_commands,
-        ["azami login 'https://registration.example:8443'"]
+        ["azami setup --server 'https://registration.example:8443'"]
     );
     assert!(load_pending(&slot).unwrap().is_none());
     assert_eq!(registry.resumes.get(), 1);
@@ -670,7 +670,10 @@ async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it()
             .unwrap_err();
         assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
         assert_eq!(
-            error.failure(login_command(ORIGIN, false)).report().code,
+            error
+                .failure(registration_command(ORIGIN, false))
+                .report()
+                .code,
             "enrollment_code_expired"
         );
         assert!(load_pending(&slot).unwrap().is_none());
@@ -748,7 +751,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
         .await
         .unwrap_err();
-    let command = login_command(ORIGIN, false);
+    let command = registration_command(ORIGIN, false);
     let failure = error.failure(command.clone());
     let report = failure.report();
     assert_eq!(report.code, "operator_credential_save_unconfirmed");

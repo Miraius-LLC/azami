@@ -120,6 +120,12 @@ pub enum Command {
     Message(team_messages::MessageCommand),
     /// Prepare local agent integrations and the Worker service.
     Setup {
+        /// Register the Node at this HTTPS Server origin.
+        #[arg(long, value_name = "SERVER", conflicts_with_all = ["yes", "agent"])]
+        server: Option<String>,
+        /// Replace the saved Node credential at the same origin.
+        #[arg(long, requires = "server")]
+        replace: bool,
         /// Apply the selected local setup plan without prompting.
         #[arg(short = 'y', long)]
         yes: bool,
@@ -170,13 +176,6 @@ pub enum Command {
     Config {
         #[command(subcommand)]
         action: ConfigCommand,
-    },
-    /// Register this machine using an approval code, or verify its saved Node.
-    Login {
-        server: String,
-        /// Replace the saved credential while keeping the same Node.
-        #[arg(long)]
-        replace: bool,
     },
     /// Manage the enrolled Operator credential for the configured server.
     #[command(display_order = 103)]
@@ -379,7 +378,7 @@ pub enum WorkerCommand {
     /// Remove this machine's saved Worker credential for the given origin.
     ///
     /// After a Ledger rebuild, use this before registering a new Node.
-    /// Use login --replace to keep an existing Node.
+    /// Use setup --server SERVER --replace to keep an existing Node.
     Forget { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
@@ -792,10 +791,10 @@ mod tests {
         for example in [
             "azami setup",
             "azami setup --yes",
-            "azami login https://server.example.com:7420",
+            "azami setup --server https://server.example.com:7420",
             "azami server trust-export https://server.example.com:7420 --config server.toml",
             "azami worker trust-import azami-trust.json",
-            "azami login https://server.example.com:7420 --replace",
+            "azami setup --server https://server.example.com:7420 --replace",
             "azami --json pane list --operator",
         ] {
             Cli::try_parse_from(example.split_whitespace())
@@ -1307,7 +1306,7 @@ mod tests {
                 commands,
                 [
                     "azami server start --help",
-                    "azami login --help",
+                    "azami setup --help",
                     "azami worker start --help",
                     "azami pane list --help",
                     "azami team create --help",
@@ -1684,7 +1683,7 @@ mod noun_command_tests {
             vec!["server", "check-ready", "--config", "with spaces.toml"],
             vec!["server", "migrate", "--config", "with spaces.toml"],
             vec!["worker", "start", "--config", "with spaces.toml"],
-            vec!["login", "--", "https://example.test"],
+            vec!["setup", "--server=https://example.test"],
             vec!["hooks", "install"],
             vec!["hooks", "uninstall"],
             vec!["task", "list", "--team", "fixture"],

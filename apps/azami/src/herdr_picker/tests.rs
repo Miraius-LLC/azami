@@ -489,7 +489,7 @@ command = "azami.open"
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(name));
-        assert!(rendered.contains("azami login SERVER"));
+        assert!(rendered.contains("azami setup --server SERVER"));
         assert!(rendered.contains("prefix+f, ctrl+alt+f"));
         assert!(rendered.contains(&label(&catalog, "herdr-picker-shortcut-set")));
         assert!(rendered.contains("azami config explain"));
@@ -538,7 +538,11 @@ async fn node_setup_guidance_precedes_details_in_a_short_popup() {
     let catalog = product_catalog(Language::English).unwrap();
     for (failure, settings_readable, expected) in [
         (Failure::MissingFormationServerOrigin, true, "server_url"),
-        (Failure::WorkerEnrollmentMissing, true, "azami login SERVER"),
+        (
+            Failure::WorkerEnrollmentMissing,
+            true,
+            "azami setup --server SERVER",
+        ),
         (
             Failure::InvalidConfiguration {
                 diagnostic: "private fixture".into(),
@@ -577,8 +581,8 @@ async fn node_setup_guidance_precedes_details_in_a_short_popup() {
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(expected), "{rendered}");
         assert!(!rendered.contains("private fixture"));
-        if expected != "azami login SERVER" {
-            assert!(!rendered.contains("azami login SERVER"));
+        if expected != "azami setup --server SERVER" {
+            assert!(!rendered.contains("azami setup --server SERVER"));
         }
     }
 }

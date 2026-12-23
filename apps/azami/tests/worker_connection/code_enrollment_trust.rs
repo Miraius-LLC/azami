@@ -100,7 +100,7 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
                 let request = StartCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
                 assert!(!request.start_id.is_empty());
                 let [candidate] = request.candidates.as_slice() else {
-                    panic!("login must request exactly one Node credential");
+                    panic!("setup registration must request exactly one Node credential");
                 };
                 assert_eq!(candidate.scope.as_known(), Some(EnrollmentScope::Worker));
                 start_calls.lock().unwrap().push(Call::Start);
@@ -119,7 +119,7 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
         )
 }
 
-fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
+fn run(home: &std::path::Path, args: &[&str]) -> (i32, String) {
     let terminal = Terminal::new();
     let mut diagnostics = Terminal::new();
     let mut child = Command::new(env!("CARGO_BIN_EXE_azami"));
@@ -128,7 +128,8 @@ fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"))
-        .args(["--lang", "en", command, origin])
+        .args(["--lang", "en"])
+        .args(args)
         .stdin(terminal.slave.try_clone().unwrap())
         .stderr(diagnostics.slave.try_clone().unwrap())
         .stdout(Stdio::null());
@@ -160,7 +161,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     let (other_port, other_server) = start();
     let home = home.path();
 
-    let (status, diagnostic) = run(home, "login", &origin);
+    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(
         diagnostic.contains("The server TLS connection could not be verified."),
@@ -172,13 +173,13 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     import(home, &bundle, &origin).await;
     let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
     fs::set_permissions(&trust, fs::Permissions::from_mode(0o644)).unwrap();
-    let (status, diagnostic) = run(home, "login", &origin);
+    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(diagnostic.contains("trust_load_failed"), "{diagnostic}");
     assert!(calls.lock().unwrap().is_empty());
     fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let (status, diagnostic) = run(home, "login", &other_port);
+    let (status, diagnostic) = run(home, &["setup", "--server", &other_port]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(
         diagnostic.contains("The server TLS connection could not be verified."),
@@ -186,7 +187,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
     assert!(calls.lock().unwrap().is_empty());
 
-    let (status, diagnostic) = run(home, "login", &format!("{origin}/"));
+    let (status, diagnostic) = run(home, &["setup", "--server", &format!("{origin}/")]);
     assert_eq!(status, 9, "{diagnostic}");
     assert!(
         diagnostic.contains("client_outcome_unknown"),
@@ -194,10 +195,10 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
     assert_eq!(*calls.lock().unwrap(), [Call::Handshake, Call::Start]);
 
-    let (status, diagnostic) = run(home, "login", &origin);
+    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
     assert_eq!(status, 5, "{diagnostic}");
 
-    let (status, diagnostic) = run(home, "approve", &origin);
+    let (status, diagnostic) = run(home, &["approve", &origin]);
     assert_eq!(status, 2, "{diagnostic}");
     assert_eq!(
         *calls.lock().unwrap(),
@@ -466,7 +467,7 @@ pub(super) async fn activate_enrollment(
 }
 
 #[tokio::test]
-async fn repeated_login_reuses_the_same_node_credential_without_a_client() {
+async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_client() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let home = scratch.path().join("requester");
     fs::create_dir_all(&home).unwrap();
@@ -496,9 +497,13 @@ async fn repeated_login_reuses_the_same_node_credential_without_a_client() {
         let output = tokio::task::spawn_blocking(move || {
             let mut terminal = Terminal::new();
             let mut command = super::azami_command(&request_home);
-            command
-                .env_remove("AZAMI_TOKEN")
-                .args(["--lang", "en", "login", &request_origin]);
+            command.env_remove("AZAMI_TOKEN").args([
+                "--lang",
+                "en",
+                "setup",
+                "--server",
+                &request_origin,
+            ]);
             let child = command
                 .stdin(terminal.slave.try_clone().unwrap())
                 .stderr(terminal.slave.try_clone().unwrap())
@@ -531,7 +536,7 @@ async fn repeated_login_reuses_the_same_node_credential_without_a_client() {
 }
 
 #[tokio::test]
-async fn pending_worker_login_refuses_before_redisplaying_the_code_after_changing_server() {
+async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_changing_server() {
     use azami_config::{OsKeyring, load_worker_origin, save_worker_origin};
 
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
@@ -550,7 +555,7 @@ async fn pending_worker_login_refuses_before_redisplaying_the_code_after_changin
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal| {
         super::azami_command(home)
-            .args(["--lang", "en", "login", origin])
+            .args(["--lang", "en", "setup", "--server", origin])
             .stdin(terminal.slave.try_clone().unwrap())
             .stderr(terminal.slave.try_clone().unwrap())
             .stdout(Stdio::null())
@@ -661,7 +666,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal, replace: bool| {
         let mut command = super::azami_command(home);
-        command.args(["--lang", "en", "login", origin]);
+        command.args(["--lang", "en", "setup", "--server", origin]);
         if replace {
             command.arg("--replace");
         }
@@ -700,7 +705,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             .await
             .unwrap(),
     );
-    let next = format!("azami login '{origin}'");
+    let next = format!("azami setup --server '{origin}'");
     assert_eq!(forgotten["result"]["origin"], *origin);
     assert_eq!(forgotten["result"]["next_command"], next);
     assert!(store.resolve(&worker).unwrap().is_none());

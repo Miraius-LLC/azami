@@ -73,7 +73,7 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
         for expected in [
-            "azami login",
+            "azami setup --server",
             "azami server admin approve",
             "azami server trust-export",
             "azami worker trust-import",

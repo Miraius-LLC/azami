@@ -1077,7 +1077,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
         "client_authentication_failed",
         "No saved Worker enrollment is available for startup.",
         "起動に使える保存済みの Worker 登録がありません。",
-        "azami login --help",
+        "azami setup --help",
     );
     #[cfg(not(any(unix, windows)))]
     let (status, code, english, japanese, next) = (
@@ -1498,7 +1498,7 @@ fn executable_reports_argument_and_worker_authentication_failures() {
                 "local_protected_state_unsupported"
             },
             if cfg!(any(unix, windows)) {
-                "azami login --help"
+                "azami setup --help"
             } else {
                 "azami worker start --help"
             },
@@ -2843,7 +2843,7 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
     ] {
         let output = fixture
             .azami()
-            .args(["--json", "login", origin])
+            .args(["--json", "setup", "--server", origin])
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -2852,14 +2852,14 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
 }
 
 #[test]
-fn noninteractive_login_requires_a_registration_terminal() {
+fn noninteractive_setup_registration_requires_a_terminal() {
     let fixture = ServerConfigFixture::new("noninteractive-worker-join");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let output = fixture
         .azami()
-        .args(["--json", "login", &origin])
+        .args(["--json", "setup", "--server", &origin])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -4008,7 +4008,7 @@ mod worker_connection {
                 .unwrap()
                 .contains("No saved Worker enrollment")
         );
-        assert_eq!(report["next_commands"][0], "azami login --help");
+        assert_eq!(report["next_commands"][0], "azami setup --help");
         assert!(report["diagnostic"].is_null());
 
         // A stale credential present at the selected origin is a different failure.
@@ -4027,7 +4027,7 @@ mod worker_connection {
                 .unwrap()
                 .contains("server rejected this Worker's saved credential")
         );
-        assert_eq!(report["next_commands"][0], "azami login --help");
+        assert_eq!(report["next_commands"][0], "azami setup --help");
         for target in [old, selected] {
             assert!(
                 store

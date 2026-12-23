@@ -104,7 +104,7 @@ publishes Linux and macOS archives.
    Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
    requesting terminal. The approving terminal uses the authority configured
    for that HTTPS origin. Run
-   `azami login https://server.example.com:7420`. Ask the
+   `azami setup --server https://server.example.com:7420`. Ask the
    Operator to run `azami approve https://server.example.com:7420` and compare
    the origin and verification phrase with your live terminal. Keep the
    code and phrase out of shell history.
@@ -425,7 +425,7 @@ Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
 The picker is for human operation. To read Teams as an Operator, first run
-`azami login SERVER` in a terminal under the account that runs Herdr. Use
+`azami setup --server SERVER` in a terminal under the account that runs Herdr. Use
 the same HTTPS origin in Herdr's effective Azami configuration. Reopen the
 picker after enrollment. Opening the picker only reads, and any Operator
 write offered in the picker requires a person to confirm with a key

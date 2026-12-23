@@ -127,8 +127,8 @@ protected directory with mode `0700` and files with mode `0600`.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
-Run `azami login SERVER` to register the Node at the exact HTTPS origin.
-Ask the Server administrator to approve the request. Running login again
+Run `azami setup --server SERVER` to register the Node at the exact HTTPS origin.
+Ask the Server administrator to approve the request. Running the registration command again
 verifies the saved Node. Explicit Operator commands use any existing
 Client credential even with redirected input. Use separate OS accounts
 when isolating access to a retained Client credential.
@@ -145,7 +145,7 @@ A Server administrator can revoke a Client on the Server with
 Forgetting does not revoke it.
 
 Workers have their own saved credentials from
-`azami login SERVER`. Start the Worker with the same account
+`azami setup --server SERVER`. Start the Worker with the same account
 and profile used for enrollment. See the
 [Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
 

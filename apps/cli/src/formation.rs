@@ -5430,7 +5430,7 @@ mod tests {
 
         let report = failure.report();
         assert_eq!(report.code, "client_authentication_failed");
-        assert_eq!(report.next_commands, ["azami login --help"]);
+        assert_eq!(report.next_commands, ["azami setup --help"]);
         assert!(!report.retry_safe);
     }
 }

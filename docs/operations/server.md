@@ -391,10 +391,10 @@ that will request or approve enrollment or connect to the Server.
    start code enrollment in a terminal for its own account.
 
    ```sh
-   azami login https://server.example.com:7420
+   azami setup --server https://server.example.com:7420
    ```
 
-   `azami login https://server.example.com:7420` uses the same Node
+   `azami setup --server https://server.example.com:7420` uses the same Node
    enrollment. In the requesting terminal, unset `AZAMI_TOKEN` if set.
    In PowerShell use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Use [local enrollment administration](#local-enrollment-administration)
@@ -547,9 +547,9 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
 ```
 
 In the new profile's Node shell, run `unset AZAMI_TOKEN` before
-`azami login "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
+`azami setup --server "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
 for rollback. Approve through the local administration endpoint inside the
-running container. Once approved, run the same login command to verify the
+running container. Once approved, run the same registration command to verify the
 saved credential, then start the registered Worker.
 
 ### Docker Compose reference
@@ -681,19 +681,19 @@ The status is active, revoked, or unknown.
 
 Enrollment by approval code requires verified TLS and a Server administrator
 who can approve the request. A server restart expires unapproved codes by default.
-Run the same `azami login SERVER` command again to
+Run the same `azami setup --server SERVER` command again to
 request a fresh code. Requests already approved can still complete, and
 active credentials remain valid.
 
 After deliberately creating a fresh Ledger at the same HTTPS origin,
 run `azami worker forget SERVER` on each affected Worker account. The
 command clears that origin's local Worker credential without contacting
-the Server. Follow the displayed `azami login SERVER`
+the Server. Follow the displayed `azami setup --server SERVER`
 command and approve the new enrollment. Restart the managed Worker
 after joining. New Receipts use the new Node's queue, and evidence for
 the previous Node remains in its own queue.
 
-Use `azami login SERVER --replace` for credential replacement
+Use `azami setup --server SERVER --replace` for credential replacement
 on a reused Ledger when the previous credential still proves the Node.
 
 To keep unapproved codes valid across restarts or planned server

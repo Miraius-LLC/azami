@@ -235,6 +235,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
+            _ if name == "setup" && id == "server" => "setup-server",
+            _ if name == "setup" && id == "replace" => "setup-replace",
             _ if parent == Some("member") && name == "rebind" => match id {
                 "target" => "rebind-target",
                 "team" => "rebind-team",
@@ -324,7 +326,6 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
             ("server", None),
             ("server", Some("trust-export")),
             ("worker", Some("trust-import")),
-            ("login", None),
             ("worker", None),
             ("hooks", None),
             ("config", None),
@@ -404,7 +405,7 @@ mod tests {
             ),
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
-            ("login", &["承認コード"]),
+            ("setup", &["承認コード"]),
             ("config plugin enable", &["有効にするか、設定を修復"]),
             ("config plugin disable", &["登録は保持"]),
             ("config plugin remove", &["管理対象の登録を削除"]),

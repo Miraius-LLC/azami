@@ -1810,7 +1810,7 @@ mod worker_diagnostics {
                 "client_authentication_failed",
                 12,
                 false,
-                "azami login --help",
+                "azami setup --help",
             ),
             (
                 ClientError::MemberCredentialRejected,

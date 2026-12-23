@@ -45,7 +45,7 @@ async function check() {
   );
   if (copy.exitCode !== 0) throw new Error("Could not stage the CA export for import");
   await checked(["worker", "trust-import", trustPath]);
-  const first = await enroll(["login", origin], ["server", "admin", "approve", "--config", config]);
+  const first = await enroll(["setup", "--server", origin], ["server", "admin", "approve", "--config", config]);
   const [, node] = await first.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
   await first.complete();
   console.log("Node enrollment succeeded");
@@ -57,9 +57,9 @@ async function check() {
     if (attempt === 30) throw new Error("Server did not become ready after restart");
     await Bun.sleep(1_000);
   }
-  const login = terminal(["login", origin]);
-  await login.expect(/Registration is ready/);
-  await login.complete();
+  const registration = terminal(["setup", "--server", origin]);
+  await registration.expect(/Registration is ready/);
+  await registration.complete();
   const worker = terminal(["worker", "start"]);
   await worker.expect(/Worker connected and running\./);
   worker.input("\u0003");

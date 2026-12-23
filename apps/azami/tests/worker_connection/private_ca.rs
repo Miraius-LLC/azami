@@ -295,7 +295,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
 }
 
 #[tokio::test]
-async fn setup_guides_to_login_and_saved_private_tls_credential_starts_worker() {
+async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_worker() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
@@ -356,27 +356,27 @@ async fn setup_guides_to_login_and_saved_private_tls_credential_starts_worker() 
         requester.wait_output(&mut setup, "Enter Install and save");
         assert!(!fixture_home.join(".claude/settings.json").exists());
         requester.send(b"\r");
-        let command = format!("azami login '{origin}'");
+        let command = format!("azami setup --server '{origin}'");
         let review = requester.wait_output(&mut setup, &command);
         assert!(review.contains("Hooks (claude): ready"), "{review}");
         assert!(finish(setup).status.success());
         assert!(fixture_home.join(".claude/settings.json").is_file());
         assert!(!fixture_home.join("data/azami/credentials").exists());
 
-        let login = |terminal: &Terminal| {
+        let register = |terminal: &Terminal| {
             spawn(
-                azami_command(&fixture_home).args(["--lang", "en", "login", &origin]),
+                azami_command(&fixture_home).args(["--lang", "en", "setup", "--server", &origin]),
                 terminal,
             )
         };
         let mut first = Terminal::new();
-        let mut interrupted = login(&first);
+        let mut interrupted = register(&first);
         let initial = first.wait_output(&mut interrupted, "Waiting for approval.");
         interrupted.kill().unwrap();
         interrupted.wait().unwrap();
 
         let mut requester = Terminal::new();
-        let mut setup = login(&requester);
+        let mut setup = register(&requester);
         let issued = requester.wait_output(&mut setup, "Waiting for approval.");
         let approval_code = |text: &str| {
             text.lines()

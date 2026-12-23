@@ -40,7 +40,7 @@ azami worker trust-import azami-trust.json
 ```
 
 1. Unset `AZAMI_TOKEN` in the shell where you will register, even if its
-   value is empty. In a terminal, run `azami login https://server.example:8443`
+   value is empty. In a terminal, run `azami setup --server https://server.example:8443`
    with the verified HTTPS origin.
 2. Ask the Server administrator to run
    `azami server admin approve --config server.toml` on the Server host.
@@ -52,13 +52,9 @@ azami worker trust-import azami-trust.json
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
-Use `azami login https://server.example:8443` to start or resume Node
-registration from a terminal. Running it after registration verifies the
-saved Node. If you open setup before registration, it displays the login
-command. Apply setup again after the administrator approves the Node.
-
-If you interrupt login while it is waiting for approval, run the same
-command again to continue the request.
+Run the same registration command to resume an interrupted request or
+to verify a saved Node. Plain setup displays that command when it needs
+a registration.
 
 ## Try a local SQLite server
 
@@ -135,7 +131,7 @@ In the requesting terminal, register the Node.
 azami server check-ready --config server.toml &&
   azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
   azami worker trust-import trust.json &&
-  azami login "$AZAMI_SERVER_URL"
+  azami setup --server "$AZAMI_SERVER_URL"
 ```
 
 From a second terminal in the same directory, run

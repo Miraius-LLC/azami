@@ -71,7 +71,10 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
         assert_eq!(report["code"], "local_protected_state_unsupported");
         assert_eq!(report["retry_safe"], false);
 
-        for args in [&["login", &origin][..], &["login", &origin, "--replace"]] {
+        for args in [
+            &["setup", "--server", &origin][..],
+            &["setup", "--server", &origin, "--replace"],
+        ] {
             let mut request = command(root, &origin);
             request.args(args);
             let (exit, report) = diagnostic(request).await;
@@ -79,11 +82,16 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
             assert_eq!(report["code"], "enrollment_terminal_required");
             assert_eq!(report["retry_safe"], false);
         }
-        let mut invalid = command(root, &origin);
-        invalid.args(["login", &origin, "--with-worker"]);
-        let (exit, report) = diagnostic(invalid).await;
-        assert_eq!(exit, Some(2), "{report}");
-        assert_eq!(report["code"], "invalid_arguments");
+        for args in [
+            &["login", &origin][..],
+            &["setup", "--server", &origin, "--with-worker"],
+        ] {
+            let mut invalid = command(root, &origin);
+            invalid.args(args);
+            let (exit, report) = diagnostic(invalid).await;
+            assert_eq!(exit, Some(2), "{args:?}: {report}");
+            assert_eq!(report["code"], "invalid_arguments");
+        }
 
         if seeded {
             for file in preserved {

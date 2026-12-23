@@ -313,7 +313,6 @@ async fn run_invocation(
                     ..
                 }
                 | Command::Config { .. }
-                | Command::Login { .. }
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
@@ -364,7 +363,15 @@ async fn run_invocation(
         );
     let result = match invocation.command {
         Ok(None) => return 0,
-        Ok(Some(Command::Setup { yes, agent })) => {
+        Ok(Some(Command::Setup {
+            server: Some(server),
+            replace,
+            ..
+        })) => {
+            code_enrollment::register_node(&server, replace, invocation.json, invocation.language)
+                .await
+        }
+        Ok(Some(Command::Setup { yes, agent, .. })) => {
             setup::run(
                 yes,
                 agent,
@@ -1505,9 +1512,6 @@ async fn run_command(
         Command::Config {
             action: ConfigCommand::Plugin { action },
         } => setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await,
-        Command::Login { server, replace } => {
-            code_enrollment::login(&server, replace, json, language).await
-        }
         Command::Operator {
             action: OperatorCommand::Forget,
         } => manage_operator_credential(json, language, output),

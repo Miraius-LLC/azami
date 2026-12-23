@@ -6,7 +6,7 @@ impl Failure {
             Self::LegacyOperatorTokenConfigured => (
                 "legacy_operator_token_configured",
                 false,
-                "azami login --help",
+                "azami setup --help",
                 78,
             ),
             Self::SameCommandRetry { .. } => unreachable!("handled above"),
@@ -328,7 +328,7 @@ impl Failure {
                 retry_command,
             } => client_classification(*error, *retry_command, |action| match action {
                 RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
-                RecoveryAction::RestoreEnrollment => "azami login --help",
+                RecoveryAction::RestoreEnrollment => "azami setup --help",
                 RecoveryAction::InspectConfiguration
                 | RecoveryAction::RestoreMember
                 | RecoveryAction::RetrySameOperation
@@ -336,12 +336,12 @@ impl Failure {
                 | RecoveryAction::InteractWithAgent => "azami worker --help",
             }),
             Self::WorkerCredentialStore => {
-                ("invalid_configuration", false, "azami login --help", 78)
+                ("invalid_configuration", false, "azami setup --help", 78)
             }
             Self::WorkerEnrollmentMissing | Self::WorkerSavedCredentialRejected => (
                 ClientError::AuthenticationFailed.code(),
                 false,
-                "azami login --help",
+                "azami setup --help",
                 ClientError::AuthenticationFailed.exit_code(),
             ),
             Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
@@ -376,7 +376,7 @@ impl Failure {
                 |_| "azami server admin revoke-worker --help",
             ),
             Self::WorkerEnrollmentBusy => {
-                ("worker_enrollment_busy", true, "azami login --help", 75)
+                ("worker_enrollment_busy", true, "azami setup --help", 75)
             }
             Self::EmptyWorkerInput { next_command } => {
                 ("worker_input_empty", true, *next_command, 2)
@@ -395,9 +395,9 @@ impl Failure {
                 ("worker_input_failed", true, *next_command, 74)
             }
             Self::WorkerInputCancelled => {
-                ("worker_input_cancelled", true, "azami login --help", 130)
+                ("worker_input_cancelled", true, "azami setup --help", 130)
             }
-            Self::WorkerInputFailed => ("worker_input_failed", true, "azami login --help", 74),
+            Self::WorkerInputFailed => ("worker_input_failed", true, "azami setup --help", 74),
             Self::SetupLanguageSave { .. } => {
                 ("setup_language_save", false, "azami config explain", 78)
             }
@@ -461,7 +461,7 @@ impl Failure {
                 use azami_config::{CredentialError, KeyringError};
                 let (code, next, exit) = match error {
                     CredentialError::InvalidToken => {
-                        ("operator_token_invalid", "azami login --help", 2)
+                        ("operator_token_invalid", "azami setup --help", 2)
                     }
                     CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
                         "operator_credential_save_unconfirmed",
@@ -473,7 +473,7 @@ impl Failure {
                         "azami operator --help",
                         78,
                     ),
-                    _ => ("operator_credential_save_failed", "azami login --help", 78),
+                    _ => ("operator_credential_save_failed", "azami setup --help", 78),
                 };
                 (code, false, resume.as_deref().unwrap_or(next), exit)
             }
@@ -520,7 +520,7 @@ impl Failure {
             ),
             Self::MemberConnection(error) => {
                 client_classification(*error, None, |action| match action {
-                    RecoveryAction::RestoreEnrollment => "azami login --help",
+                    RecoveryAction::RestoreEnrollment => "azami setup --help",
                     RecoveryAction::RestoreMember
                     | RecoveryAction::RetrySameOperation
                     | RecoveryAction::InspectOutcome

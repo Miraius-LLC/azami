@@ -30,10 +30,9 @@ Users install one executable, `azami`. Run the central server with
 `azami server start` and the Worker with `azami worker start`. The central server
 will also serve the planned web UI.
 
-Provide a JSON output mode. Keep secrets out of argv. Operators use
-`azami login SERVER` to save a Client credential for that origin, and
-`azami operator forget` to remove it from local storage. Member commands obtain
-their Member credentials through the local Worker. See
+Provide a JSON output mode. Keep secrets out of argv. Register a Node with
+`azami setup --server SERVER`. Member commands obtain their Member credentials
+through the local Worker. See
 [Setup and remote access](#setup-and-remote-access) for Worker enrollment.
 
 A verified unseated agent pane on an enrolled machine can run
@@ -190,7 +189,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify the saved credential with `azami worker recover SERVER` before starting a new join. |
-| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami login --help` to explicitly replace it. |
+| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami setup --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
@@ -232,7 +231,7 @@ and Member reports.
 | `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
-| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami login --help`. |
+| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami setup --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
 | `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config explain`. |
 | `team_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Team. |
@@ -449,7 +448,7 @@ for deployment files and listener overrides.
 
 Follow the [Server enrollment procedure](../operations/server.md#connect-a-worker-on-another-machine)
 for TLS configuration, private CA import, and code approval. For
-interactive enrollment on an HTTPS Server, use `azami login SERVER`
+interactive enrollment on an HTTPS Server, use `azami setup --server SERVER`
 to register the Node.
 Code enrollment and private CA trust use the exact HTTPS origin, including
 any nondefault port. Import an updated trusted CA export and restart the
@@ -457,11 +456,11 @@ Worker to apply a CA change with the existing credential and Node ID.
 
 ### Worker registration and recovery
 
-Run `azami login SERVER` from an interactive terminal. Ask the
+Run `azami setup --server SERVER` from an interactive terminal. Ask the
 Server administrator to approve the request with `azami server admin approve`. To keep the current
 Node while repairing its saved origin, run `azami worker recover SERVER`
 with the original registration origin. To rotate an active Worker
-credential at the same origin, use `azami login SERVER --replace`.
+credential at the same origin, use `azami setup --server SERVER --replace`.
 An interrupted approval-code registration resumes with its original
 command. Keep its local pending state when the completion result is unknown.
 
@@ -482,7 +481,7 @@ the review saves a changed language preference in the user configuration. An exp
 For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.
-Setup reports the outcome for each component and displays `azami login SERVER`
+Setup reports the outcome for each component and displays `azami setup --server SERVER`
 when registration is needed. Run the command in a terminal and then run setup
 again to install the Worker service if it was deferred. A component whose status
 cannot be checked stays visible and cannot be selected. A check or

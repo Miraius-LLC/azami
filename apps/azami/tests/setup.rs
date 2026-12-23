@@ -267,7 +267,7 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     assert_eq!(report["steps"][2]["next_command"], "azami worker install");
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!(["azami login 'SERVER'"])
+        serde_json::json!(["azami setup --server 'SERVER'"])
     );
     assert_eq!(
         fs::read_to_string(codex.join("hooks.json")).unwrap(),
@@ -1949,7 +1949,7 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
 
 #[test]
 #[cfg(unix)]
-fn setup_prints_one_login_command_without_contacting_the_server() {
+fn setup_prints_one_registration_command_without_contacting_the_server() {
     let root = setup_root();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1967,7 +1967,9 @@ fn setup_prints_one_login_command_without_contacting_the_server() {
     assert!(output.status.success(), "{output:?}");
     let guidance = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
-        guidance.matches(&format!("azami login '{origin}'")).count(),
+        guidance
+            .matches(&format!("azami setup --server '{origin}'"))
+            .count(),
         1,
         "{guidance}"
     );
@@ -2158,7 +2160,7 @@ fn saved_client_and_retired_pending_do_not_change_setup_guidance() {
     );
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!([format!("azami login '{origin}'")])
+        serde_json::json!([format!("azami setup --server '{origin}'")])
     );
 }
 
@@ -2220,7 +2222,7 @@ fn non_interactive_setup_omits_code_commands_for_loopback_http() {
     assert_eq!(diagnostic["retry_safe"], false);
     assert_eq!(
         diagnostic["next_commands"],
-        serde_json::json!(["azami login --help"])
+        serde_json::json!(["azami setup --help"])
     );
     let message = diagnostic["message"].as_str().unwrap();
     assert!(message.contains("HTTPS"), "{message}");
@@ -2304,7 +2306,7 @@ fn setup_without_a_server_guides_worker_enrollment_only() {
     let report = result(&output);
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!(["azami login 'SERVER'"])
+        serde_json::json!(["azami setup --server 'SERVER'"])
     );
     assert!(report.get("registration_diagnostics").is_none(), "{report}");
 }

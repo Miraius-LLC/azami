@@ -55,10 +55,10 @@ impl Scopes {
     }
 }
 
-pub(crate) fn login_command(origin: &str, replace: bool) -> String {
+pub(crate) fn registration_command(origin: &str, replace: bool) -> String {
     let server = azami_cli::quote_shell_word(origin);
     let option = if replace { " --replace" } else { "" };
-    format!("azami login {server}{option}")
+    format!("azami setup --server {server}{option}")
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -107,7 +107,7 @@ impl Error {
                 diagnostic: error.to_string(),
             },
             Self::ProtectedStorageUnsupported => Failure::LocalProtectedStateUnsupported {
-                next_command: "azami login --help",
+                next_command: "azami setup --help",
             },
             Self::Local(error) => Failure::Enrollment { error, next },
             Self::CredentialSave(error) => Failure::OperatorCredentialSave {
@@ -170,7 +170,7 @@ fn canonical_hint(server: &str) -> Option<String> {
     Some(target.origin().origin().ascii_serialization())
 }
 
-pub(crate) async fn login(
+pub(crate) async fn register_node(
     server: &str,
     replace: bool,
     json: bool,
@@ -178,10 +178,10 @@ pub(crate) async fn login(
 ) -> std::result::Result<(), Failure> {
     Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
-    Failure::require_local_protected_state("azami login --help")?;
+    Failure::require_local_protected_state("azami setup --help")?;
     let next = canonical_hint(server).as_deref().map_or_else(
-        || "azami login --help".into(),
-        |origin| login_command(origin, replace),
+        || "azami setup --help".into(),
+        |origin| registration_command(origin, replace),
     );
     let scopes = Scopes::Worker;
     let run = async {
