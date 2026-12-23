@@ -182,23 +182,22 @@ operation.
 | `agent run PROVIDER` | `agent create PROVIDER` | Create a foreground Azami agent launch. Preserve the existing attach and resume inputs for the provider conversation. |
 | `config explain` | `config show` | Inspect effective settings and their sources, with current redaction. This is the only action under `config`. |
 | `config plugin enable ID` | `plugin install ID` (aliases `add` and `update`) | Install or repair the managed integration through the top-level `plugin` object. |
-| `config plugin remove ID` | `plugin uninstall ID` (alias `delete`) | Remove the managed integration through the top-level `plugin` object. |
+| `config plugin remove ID` | `plugin uninstall ID` | Remove the managed integration through the top-level `plugin` object. |
 | `config plugin disable ID` | Remove (approved) | Use `plugin uninstall ID` and install the integration again when needed. |
-| `hooks install`, `hooks uninstall` | `hooks install` (aliases `add` and `update`), `hooks uninstall` (alias `delete`) | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
+| `hooks install`, `hooks uninstall` | `hooks install` (aliases `add` and `update`), `hooks uninstall` | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
 | No dedicated hook inspection | `hooks show` (new command proposed) | Inspect installed hook entries and ownership without changing settings. |
-| `skills install`, `skills uninstall` | `skills install` (aliases `add` and `update`), `skills uninstall` (alias `delete`) | Add or remove owned skill registrations, preserving user edits. |
+| `skills install`, `skills uninstall` | `skills install` (aliases `add` and `update`), `skills uninstall` | Add or remove owned skill registrations, preserving user edits. |
 | `skills status` | `skills show` | Inspect installation metadata. |
 | `skills show ROLE` | `skills read ROLE` | Read the bundled role guidance offline. |
 | `pane list` and `target list` | `pane list` | Keep the existing pane inventory and authorized, eligible unseated discovery under one listing. |
 
 #### Approved exceptions
 
-For hooks, skills, and configured plugins, `add` and `update` resolve
-to `install`, and `delete` resolves to `uninstall`. Declare them as clap
-aliases on the canonical subcommands. Each action has one implementation
-with identical arguments, authorization, and behavior under every spelling.
-List the aliases on the canonical command's help row, such as
-`install (add, update)` and `uninstall (delete)`. Help prose, examples,
+For hooks, skills, and plugins, declare `add` and `update` as clap aliases
+of `install`. All three spellings use the same implementation, arguments,
+and authorization. The parser accepts `uninstall` without aliases and
+rejects `delete` and `remove` for these objects. The help rows are
+`install (add, update)` and `uninstall`. Help prose, examples,
 and generated next commands use `install` and `uninstall`. Node enrollment
 accepts the hidden `update` alias for `node add` only.
 

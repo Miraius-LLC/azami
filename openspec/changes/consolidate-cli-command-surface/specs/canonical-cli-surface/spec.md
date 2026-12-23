@@ -44,8 +44,8 @@ existing explicit target and immutable-ID requirements.
 
 - **WHEN** a caller uses `add` or `update` for hooks, skills, or a configured plugin
 - **THEN** parsing and execution use the corresponding `install` action with the same arguments and checks
-- **AND** `delete` uses the corresponding `uninstall` action with the same arguments and checks
-- **AND** help shows one row per action as `install (add, update)` and `uninstall (delete)`
+- **AND** the parser accepts `uninstall` without aliases and rejects `delete` and `remove` for these objects
+- **AND** help shows one row per action as `install (add, update)` and `uninstall`
 - **AND** help prose and generated next commands use the canonical `install` and `uninstall` spellings
 
 #### Scenario: Accept the hidden Node update alias
