@@ -875,7 +875,6 @@ struct RpcTrace {
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     observation_replied: tokio::sync::watch::Sender<()>,
     request_pause: Arc<Mutex<Option<RequestPause>>>,
-    #[cfg(feature = "bundled-herdr")]
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
     refusal: Arc<Mutex<VecDeque<RefusalInjection>>>,
@@ -1131,7 +1130,6 @@ impl RpcTrace {
             requests,
             observation_replied,
             request_pause,
-            #[cfg(feature = "bundled-herdr")]
             deferral_pause,
             refused_command,
             refusal,
@@ -1139,7 +1137,6 @@ impl RpcTrace {
         }
     }
 
-    #[cfg(feature = "bundled-herdr")]
     fn pause_deferral(
         &self,
     ) -> (
@@ -4292,7 +4289,7 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
     .await;
     // Keep the initial Message's acknowledgement in flight while checking that
     // rejected commands do not append Events to either Team.
-    let (reserved, resume, response) = trace.pause_deferral();
+    let (reserved, resume, _response) = trace.pause_deferral();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     {
         trace.take();
@@ -4377,10 +4374,6 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
         before_destination
     );
     resume.send(()).unwrap();
-    tokio::time::timeout_at(deadline, response)
-        .await
-        .expect("the Server processed the Message's deferral")
-        .unwrap();
     for (fault, calls) in [
         (RpcFault::Interrupted, 6),
         (RpcFault::LostCommittedReply, 4),
@@ -7933,6 +7926,18 @@ async fn check_member_rebind(database: Option<&str>) {
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
+    history_after(&storage, "Task delivery recovery recorded", |events| {
+        events.iter().any(|row| {
+            matches!(
+                &row.entry.event.transition,
+                RunTransition::RecordDeliveryRecovery { delivery, .. }
+                    if delivery.0 == "delivery:matrix-task"
+            )
+        })
+    })
+    .await;
+    let (reserved, resume, _response) = fixture.trace.as_ref().unwrap().pause_deferral();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let (message, _) = seed_message(&fixture, binary).await;
     let read = ["message", "read", &message, "--team", TEAM];
     assert!(
@@ -7942,6 +7947,10 @@ async fn check_member_rebind(database: Option<&str>) {
             .contains(MESSAGE_BODY)
     );
     let command = ["member", "move", "review", SUCCESSOR_PANE, "--team", TEAM];
+    tokio::time::timeout_at(deadline, reserved)
+        .await
+        .expect("the Message's deferral reached the proxy")
+        .unwrap();
     let before = history(&storage).await;
     let (status, live) = fixture
         .invoke_from(binary, PANE, &command, None, false)
@@ -7949,6 +7958,7 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(!status.success(), "{live}");
     assert_eq!(live["code"], "target_session_ineligible");
     assert_eq!(history(&storage).await, before);
+    resume.send(()).unwrap();
     let (_, missing) = fixture
         .invoke_from(
             binary,

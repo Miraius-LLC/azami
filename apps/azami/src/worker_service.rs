@@ -121,6 +121,9 @@ impl Paths {
         format!("gui/{}/{}", self.uid, self.label)
     }
     fn domain(&self) -> String {
+        if self.label == "org.azami.test.worker" && azami_config::TEST_FIXTURES_ENABLED {
+            return format!("fixture/{}", std::process::id());
+        }
         format!("gui/{}", self.uid)
     }
     fn manifest(&self) -> PathBuf {

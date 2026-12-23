@@ -526,6 +526,10 @@ async fn windows_cli_resumes_the_same_node_across_both_commit_boundaries() {
         let (exit, diagnostic) = fixture.join().await;
         assert!(exit.success(), "{diagnostic}");
         assert!(diagnostic.contains(NODE), "{diagnostic}");
+        assert_eq!(
+            fs::read_to_string(fixture.profile.path().join("scheduler-fixture-task")).unwrap(),
+            "azami-worker-fixture",
+        );
         assert_eq!(fixture.peer.completed.load(Ordering::SeqCst), 1);
         assert_eq!(
             OsKeyring.read(&target).unwrap().unwrap().expose_secret(),

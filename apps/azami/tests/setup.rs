@@ -959,12 +959,12 @@ fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
         #[cfg(target_os = "linux")]
         let (state, label) = (
             home.join(".local/state/azami/worker"),
-            "azami-worker.service",
+            "azami-worker-fixture.service",
         );
         #[cfg(target_os = "macos")]
         let (state, label) = (
-            home.join("Library/Application Support/azami/org.azami.worker"),
-            "org.azami.worker",
+            home.join("Library/Application Support/azami/org.azami.test.worker"),
+            "org.azami.test.worker",
         );
         fs::create_dir_all(&state).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2257,7 +2257,7 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
         "{diagnostic}"
     );
     assert!(diagnostic.contains("HTTPS"), "{diagnostic}");
-    assert_eq!(pairing_terminal::finish(child).status.code(), Some(2));
+    assert!(pairing_terminal::finish(child).status.success());
     assert!(root.path().join("home/.claude/settings.json").is_file());
 }
 
@@ -2267,8 +2267,8 @@ fn interactive_setup_guides_loopback_http_to_https_enrollment() {
     use std::{io::ErrorKind, net::TcpListener};
 
     for (language, cancel, guidance) in [
-        ("en", "Esc Cancel", "use the HTTPS setup"),
-        ("ja", "Esc 中止", "HTTPS の手順に従ってください"),
+        ("en", "Esc Cancel", "Use an HTTPS Server URL"),
+        ("ja", "Esc 中止", "HTTPS の Server URL を指定してください"),
     ] {
         let root = setup_root();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2284,11 +2284,7 @@ fn interactive_setup_guides_loopback_http_to_https_enrollment() {
         review(&mut terminal, &mut child, language);
         terminal.send(b"\r");
         let diagnostic = terminal.wait_output(&mut child, "retry_safe: false");
-        for expected in [
-            "enrollment_https_required",
-            guidance,
-            "docs/getting-started.md",
-        ] {
+        for expected in ["enrollment_https_required", guidance, "next:"] {
             assert!(diagnostic.contains(expected), "{diagnostic}");
         }
         for unavailable in [
@@ -2301,7 +2297,7 @@ fn interactive_setup_guides_loopback_http_to_https_enrollment() {
             assert!(!diagnostic.contains(unavailable), "{diagnostic}");
         }
         let output = pairing_terminal::finish(child);
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.status.success(), "{output:?}");
         assert!(!String::from_utf8_lossy(&output.stdout).contains(&origin));
         assert!(root.path().join("home/.claude/settings.json").is_file());
         assert!(!root.path().join("data/azami/credentials").exists());
@@ -2377,7 +2373,7 @@ fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it
     );
     assert!(!diagnostic.contains("press Enter to skip."), "{diagnostic}");
     let result = pairing_terminal::finish(child);
-    assert_eq!(result.status.code(), Some(5), "{result:?}");
+    assert!(result.status.success(), "{result:?}");
     assert_eq!(
         azami_config::load_worker_origin(&saved).unwrap(),
         configured_origin

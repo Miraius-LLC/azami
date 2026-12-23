@@ -535,7 +535,7 @@ pub(super) async fn exercise(
     if guide != Guide::Supported {
         let mut command = fixture.directory.azami();
         command
-            .env("HERDR_PANE_ID", "verify-pane")
+            .env("HERDR_PANE_ID", pane)
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
             .args([
                 "message",

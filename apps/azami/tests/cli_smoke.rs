@@ -4052,9 +4052,9 @@ mod worker_connection {
             report["message"]
                 .as_str()
                 .unwrap()
-                .contains("server rejected this Worker's saved credential")
+                .contains("using its enrollment origin")
         );
-        assert_eq!(report["next_commands"][0], "azami setup --help");
+        assert_eq!(report["next_commands"][0], "azami node add --help");
         for target in [old, selected] {
             assert!(
                 store
@@ -5052,7 +5052,7 @@ mod worker_connection {
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "operator-pane")
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
-            .args(["--json", "team", "show", "--team", &retained.run_id]);
+            .args(["--json", "team", "show", &retained.run_id]);
         let retained_show = tokio::task::spawn_blocking(move || retained_show.output().unwrap())
             .await
             .unwrap();
@@ -5641,7 +5641,6 @@ mod worker_connection {
             "tester",
             "--role",
             "coordinator",
-            "--operator",
             "--team",
             "fixture-team",
             "--command-id",
@@ -7804,7 +7803,7 @@ mod worker_connection {
                 assert!(pending.status.success(), "{pending:?}");
                 let pending: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
                 assert_eq!(pending["result"]["command_id"], command);
-                assert_eq!(pending["result"]["notice_state"], "pending");
+                assert_eq!(pending["result"]["notice_state"], "input_unknown");
                 finish_receipt(receipt).await;
                 let received = invoke("lead-pane", &lookup, None).await.unwrap();
                 assert!(received.status.success(), "{received:?}");
@@ -11803,8 +11802,7 @@ mod worker_connection {
         assert!(!other_member.status.success(), "{other_member:?}");
         assert!(other_member.stdout.is_empty(), "{other_member:?}");
         assert!(
-            String::from_utf8_lossy(&other_member.stderr)
-                .contains(r#""code":"member_selection_no_match""#),
+            String::from_utf8_lossy(&other_member.stderr).contains(r#""code":"team_not_found""#),
             "{other_member:?}"
         );
         let ended_write = invoke("lead-pane", &assign_input, None).await.unwrap();
@@ -12407,7 +12405,7 @@ mod worker_connection {
         let journal =
             std::fs::read_to_string(fixture.directory.0.join("home/service-fixture.log")).unwrap();
         let expected_action = if cfg!(target_os = "macos") {
-            "bootstrap "
+            "bootstrap fixture/"
         } else {
             "start azami-worker-fixture.service"
         };
@@ -12425,6 +12423,7 @@ mod worker_connection {
         }));
         assert!(!journal.contains("org.azami.worker"));
         assert!(!journal.contains("azami-worker.service"));
+        assert!(!journal.contains("gui/"));
         assert_eq!(
             fixture
                 .worker_client()

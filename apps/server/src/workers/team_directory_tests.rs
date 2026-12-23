@@ -174,17 +174,65 @@ impl Fixture {
         enrolled_create: Option<azami_formation::EnrolledCreate>,
     ) {
         let run = RunId(id.into());
-        let actor = SeatingActor::Operator {
-            operator_id: owner.into(),
+        let actor = if enrolled_create.is_some() {
+            SeatingActor::EnrolledWorker {
+                node_id: "node".into(),
+            }
+        } else {
+            SeatingActor::Operator {
+                operator_id: owner.into(),
+            }
         };
-        self.transport.lifecycle.start_with_seating(
-            &SeatingCommand { run: &run, command_id: &format!("start-{id}"), occurred_at: 1, actor: &actor },
-            InitialSeating {
-                start: RunStart { definition: FormationDefinition::from_toml("version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n").unwrap(), definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(), enrolled_create },
-                operator_id: owner.into(), communication_tag: None, source_run: None,
-                seats: vec![SeatingChange::Add { role: RoleId("lead".into()), member: MemberId("leader".into()), binding: SeatBinding { window_id: None, node_id: "node".into(), pane_id: id.into(), session_id: session.into() } }],
-            }, |_| true,
-        ).await.unwrap();
+        let command = SeatingCommand {
+            run: &run,
+            command_id: &format!("start-{id}"),
+            occurred_at: 1,
+            actor: &actor,
+        };
+        let initial = InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+                )
+                .unwrap(),
+                definition_digest: "fixture".into(),
+                azami_version: "test".into(),
+                policy_version: "1".into(),
+                enrolled_create,
+            },
+            operator_id: owner.into(),
+            communication_tag: None,
+            source_run: None,
+            seats: vec![SeatingChange::Add {
+                role: RoleId("lead".into()),
+                member: MemberId("leader".into()),
+                binding: SeatBinding {
+                    window_id: None,
+                    node_id: "node".into(),
+                    pane_id: id.into(),
+                    session_id: session.into(),
+                },
+            }],
+        };
+        let lifecycle = &self.transport.lifecycle;
+        if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
+            lifecycle
+                .start_enrolled(
+                    &command,
+                    initial,
+                    azami_formation::TeamName::parse(id).unwrap(),
+                    (&self.origin, &digest("directory-worker")),
+                    async { Ok(((), false, None)) },
+                    None,
+                )
+                .await
+                .unwrap();
+        } else {
+            lifecycle
+                .start_with_seating(&command, initial, |_| true)
+                .await
+                .unwrap();
+        }
     }
 
     async fn credential(&self, member: &str, session: &str) -> String {
