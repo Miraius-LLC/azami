@@ -816,7 +816,11 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     .unwrap();
     fs::remove_file(root.path().join("home/source")).unwrap();
     fs::write(root.path().join("home/enabled"), "false\n").unwrap();
-    fs::remove_file(&config).unwrap();
+    fs::write(
+        &config,
+        "version = 1\n[plugins.herdr.worker]\nenabled = false\n",
+    )
+    .unwrap();
     let mut command = setup_command();
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     let checklist = terminal.wait_output(&mut child, "Esc Cancel");
@@ -851,10 +855,16 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
             .unwrap()
             .contains("enabled = true")
     );
+    fs::remove_file(&config).unwrap();
     let again = result(&install());
     assert_eq!(again["outcome"], "ready");
     assert_eq!(again["registration"], "preserved");
     assert_eq!(again["preserved_registration_enabled"], true);
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = true")
+    );
     assert_eq!(
         fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
         "--enabled\nenable\nenable\nenable\n"
