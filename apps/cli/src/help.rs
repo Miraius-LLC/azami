@@ -75,6 +75,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
+        (Some("server"), "show") => "cli-command-server-show".to_owned(),
+        (Some("show"), "config") => "cli-command-check-config".to_owned(),
+        (Some("show"), "trust") => "cli-command-trust-export".to_owned(),
         (Some("server"), "admin") => "cli-command-server-admin".to_owned(),
         (Some("admin"), _) => format!("cli-command-server-admin-{name}"),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
@@ -315,7 +318,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "restart-command-id"
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
-            _ if id == "server" && name == "trust-export" => "trust-export-origin",
+            _ if id == "server" && parent == Some("show") && name == "trust" => {
+                "trust-export-origin"
+            }
             _ if id == "file" && name == "trust-import" => "trust-import-file",
             _ if id == "server" && name == "recover" => "recover-origin",
             _ if id == "yes" && name == "setup" => "setup-yes",
@@ -339,24 +344,23 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
     let mut root = command(language);
     if topic == Some("setup") {
         let mut text = String::new();
-        for (name, verb) in [
-            ("setup", None),
-            ("server", None),
-            ("server", Some("trust-export")),
-            ("worker", Some("trust-import")),
-            ("login", None),
-            ("approve", None),
-            ("worker", None),
-            ("hooks", None),
-            ("config", None),
-            ("plugin", None),
-            ("operator", None),
-            ("skills", None),
+        for path in [
+            &["setup"][..],
+            &["server"],
+            &["server", "show", "trust"],
+            &["worker", "trust-import"],
+            &["login"],
+            &["approve"],
+            &["worker"],
+            &["hooks"],
+            &["config"],
+            &["plugin"],
+            &["operator"],
+            &["skills"],
         ] {
-            let command = root.find_subcommand_mut(name).and_then(|child| match verb {
-                Some(verb) => child.find_subcommand_mut(verb),
-                None => Some(child),
-            });
+            let command = path
+                .iter()
+                .try_fold(&mut root, |command, name| command.find_subcommand_mut(name));
             if let Some(command) = command {
                 text.push_str(&command.render_long_help().to_string());
                 text.push('\n');

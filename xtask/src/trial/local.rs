@@ -398,7 +398,7 @@ impl Trial {
                 return Err(TrialError::Stage("server"));
             }
             let mut cmd = trial.command(binary);
-            cmd.args(["server", "check-ready", "--config"]).arg(&config);
+            cmd.args(["server", "show", "--config"]).arg(&config);
             let (code, _) = trial.call(
                 &mut cmd,
                 "readiness_probe",
@@ -410,7 +410,7 @@ impl Trial {
             Ok(code == 0)
         })?;
         let mut cmd = self.command(binary);
-        cmd.args(["server", "trust-export", &origin, "--config"])
+        cmd.args(["server", "show", "trust", &origin, "--config"])
             .arg(&config);
         let trust = self.checked(&mut cmd, "enrollment_trust_export", None, false)?;
         let trust_file = self.root.join("trust.json");

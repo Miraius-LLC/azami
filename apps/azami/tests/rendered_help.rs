@@ -81,7 +81,7 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
         for expected in [
             "azami login",
             "azami approve",
-            "azami server trust-export",
+            "azami server show trust",
             "azami worker trust-import",
             "azami worker join SERVER --code",
             "azami worker forget SERVER",

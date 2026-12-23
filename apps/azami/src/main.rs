@@ -42,9 +42,9 @@ use std::{
 use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    OperatorCommand, OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand,
-    explain_config, operator_client, quote_shell_word, write_json, write_member_status,
-    write_run_status,
+    OperatorCommand, OperatorRead, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand,
+    WorkerCommand, explain_config, operator_client, quote_shell_word, write_json,
+    write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
@@ -313,9 +313,7 @@ async fn run_invocation(
         Ok(Some(
             Command::Member(_)
                 | Command::Server {
-                    action: ServerCommand::CheckConfig { .. }
-                        | ServerCommand::CheckReady
-                        | ServerCommand::TrustExport { .. },
+                    action: ServerCommand::Show { .. },
                     ..
                 }
                 | Command::Config { .. }
@@ -1352,7 +1350,10 @@ async fn run_command(
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
         Command::Server {
             config,
-            action: ServerCommand::TrustExport { server },
+            action:
+                ServerCommand::Show {
+                    subject: Some(ServerShowSubject::Trust { server }),
+                },
         } => worker_trust::export(config.as_deref(), &server, &mut *output),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Server {
@@ -1368,9 +1369,12 @@ async fn run_command(
                     listen,
                     bind_address,
                 }
-                | ServerCommand::CheckConfig {
-                    listen,
-                    bind_address,
+                | ServerCommand::Show {
+                    subject:
+                        Some(ServerShowSubject::Config {
+                            listen,
+                            bind_address,
+                        }),
                 } => (listen.clone(), *bind_address),
                 _ => (None, None),
             };
@@ -1383,7 +1387,10 @@ async fn run_command(
                 .init();
             let load = if matches!(
                 action,
-                ServerCommand::Start { .. } | ServerCommand::CheckConfig { .. }
+                ServerCommand::Start { .. }
+                    | ServerCommand::Show {
+                        subject: Some(ServerShowSubject::Config { .. })
+                    }
             ) {
                 azami_server::Config::load_for_startup
             } else {
@@ -1393,12 +1400,17 @@ async fn run_command(
                 .map_err(|error| log_server_failure(error, None, None, None))?;
             let config_path = config.deployment_file();
             let configuration_command = server_retry_command(
-                "azami server check-config",
+                "azami server show config",
                 config_path,
                 listen.as_deref(),
                 bind_address,
             );
-            if matches!(action, ServerCommand::CheckConfig { .. }) {
+            if matches!(
+                action,
+                ServerCommand::Show {
+                    subject: Some(ServerShowSubject::Config { .. })
+                }
+            ) {
                 azami_server::check_config(config).await.map_err(|error| {
                     log_server_failure(error, None, None, configuration_command)
                 })?;
@@ -1440,7 +1452,7 @@ async fn run_command(
                 tracing::info!("Ledger migrations are complete");
                 return Ok(());
             }
-            if matches!(action, ServerCommand::CheckReady) {
+            if matches!(action, ServerCommand::Show { subject: None }) {
                 return match azami_server::check_ready(&config).await {
                     Ok(ReadinessStatus::Ready) if json => write_json(
                         &mut *output,
@@ -4308,7 +4320,7 @@ fn worker_config_failure(_: impl std::error::Error) -> Failure {
 }
 
 fn readiness_retry_command(config: Option<&Path>) -> String {
-    server_retry_command("azami server check-ready", config, None, None)
+    server_retry_command("azami server show", config, None, None)
         .unwrap_or_else(|| "azami server --help".to_owned())
 }
 
@@ -4378,7 +4390,7 @@ fn log_server_failure(
         Failure::ServerConfiguration {
             diagnostic: error.to_string(),
             check_command: configuration_command
-                .unwrap_or_else(|| "azami server check-config --help".to_owned()),
+                .unwrap_or_else(|| "azami server show config --help".to_owned()),
         }
     } else if let Some(error) = cause.and_then(|cause| cause.downcast_ref::<StorageError>()) {
         classify_storage_failure(error, retry_command, migration_command)

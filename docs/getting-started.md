@@ -30,7 +30,7 @@ If the server uses a private CA, the administrator exports its
 server host. Replace the example with the verified HTTPS origin:
 
 ```sh
-azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
+azami server show trust https://server.example:8443 --config server.toml > azami-trust.json
 ```
 
 Transfer `azami-trust.json` through a trusted channel. Import it as each
@@ -185,8 +185,8 @@ export AZAMI_SERVER_URL="$(cat origin)"
 In the requesting terminal, register the Operator.
 
 ```sh
-azami server check-ready --config server.toml &&
-  azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
+azami server show --config server.toml &&
+  azami server show trust "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
   azami worker trust-import trust.json &&
   azami login "$AZAMI_SERVER_URL"
 ```

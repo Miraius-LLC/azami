@@ -7,7 +7,7 @@ A slow database operation can exhaust the Ledger reader renewal budget and stop 
 ## What Changes
 
 - Retry known acquisition failures within the confirmed lease. For a fatal renewal failure, log the stage and next action, surface a stable failure code, and preserve a nonzero process exit.
-- Explain current readiness through the existing `azami server check-ready` command and distinguish local Worker service status from a confirmed Worker connection.
+- Explain current readiness through the existing `azami server show` command and distinguish local Worker service status from a confirmed Worker connection.
 - Keep the compatibility fence, existing restart policies, and commands. Revisit unattended recovery after incident frequency and impact are known.
 
 ## Capabilities

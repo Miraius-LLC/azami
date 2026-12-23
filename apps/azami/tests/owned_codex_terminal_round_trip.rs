@@ -684,7 +684,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             fs::read_to_string(root.path().join("server.log")).unwrap()
         );
         fixture
-            .cli(&["server", "check-ready", "--config", settings], None)
+            .cli(&["server", "show", "--config", settings], None)
             .await
             .status
             .success()

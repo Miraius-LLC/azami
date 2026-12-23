@@ -245,7 +245,7 @@ cli-error-invalid-task-report-page-token = Cannot continue reading reports. The 
 cli-error-invalid-task-command-id = The Task command ID must contain a non-whitespace character and must not contain control characters.
 cli-error-server-failed = The server command failed. Check the server log and reuse the same server settings when following the next command.
 -cli-server-repeat-environment = Execute it from the same working directory with the original server environment, including AZAMI_DATABASE_URL if it was set.
--cli-server-check-ready-location = Have the Operator run azami server check-ready where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.
+-cli-server-check-ready-location = Have the Operator run azami server show where the target server is running (inside its container, if applicable), using the server’s effective configuration and health port.
 -cli-ledger-deployment-source = Check the effective database_url in the server deployment file selected by --config or AZAMI_CONFIG, and any AZAMI_DATABASE_URL override in the server environment.
 cli-error-ledger-connect-invalid-configuration = The Ledger URL is invalid. { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = The Ledger endpoint is unreachable. Check the network and the host and port in database_url, then retry with the same server settings. { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -482,7 +482,7 @@ cli-command-list = List observed panes before choosing seats.
 cli-command-server-start = Start the central server.
 cli-command-worker-start = Start the enrolled Node Worker. The optional [worker].display_name setting labels this Node in authorized seat views.
 cli-worker-display-name-invalid = Worker display name ignored. Check [worker].display_name in the selected Worker configuration.
-cli-command-check-ready = Check the loopback readiness endpoint and exit.
+cli-command-server-show = Check loopback readiness, validate startup settings, or export public trust.
 cli-command-check-config = Validate startup settings without starting the server.
 cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
 

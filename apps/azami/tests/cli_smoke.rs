@@ -1762,7 +1762,7 @@ async fn renewal_expiry_keeps_typed_exit_when_reader_retirement_fails() {
     assert_eq!(failure["reason"], "ledger_reader_lease_expired");
     assert_eq!(
         failure["next_action"],
-        "Check database availability and writer contention, restart the server, then run azami server check-ready."
+        "Check database availability and writer contention, restart the server, then run azami server show."
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
     let report: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
@@ -1784,7 +1784,7 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
         "Azami-Readiness: starting\r\n",
         "readiness_starting",
         16,
-        "azami server check-ready --config 'fixture'\\''s server.toml'",
+        "azami server show --config 'fixture'\\''s server.toml'",
     );
     for ((header, code, exit, next), by_flag, cause) in [
         (starting, true, None),
@@ -1841,7 +1841,7 @@ fn readiness_distinguishes_startup_from_an_unavailable_ledger() {
             .unwrap();
         });
         let mut command = fixture.azami();
-        command.args(["--json", "server", "check-ready"]);
+        command.args(["--json", "server", "show"]);
         if by_flag {
             command
                 .args(["--config", config])
@@ -1877,7 +1877,7 @@ fn readiness_probe_failure_is_retry_safe() {
     // Hold an open socket without serving HTTP, so the probe reliably times out.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["server", "check-ready"])
+        .args(["server", "show"])
         .env_remove("PORT")
         .env(
             "AZAMI_HEALTH_PORT",
@@ -1895,14 +1895,14 @@ fn readiness_probe_failure_is_retry_safe() {
         &output.stderr,
         "readiness_check_failed",
         true,
-        "azami server check-ready",
+        "azami server show",
     );
 }
 
 #[test]
 fn readiness_with_invalid_port_is_a_configuration_failure() {
     let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["server", "check-ready"])
+        .args(["server", "show"])
         .env("PORT", "0")
         .output()
         .unwrap();
@@ -2004,7 +2004,7 @@ fn json_success_write_failure_reports_an_english_diagnostic() {
 #[test]
 fn migration_and_readiness_cannot_be_requested_together() {
     let output = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["--lang", "en", "server", "check-ready", "migrate"])
+        .args(["--lang", "en", "server", "show", "migrate"])
         .env("PORT", "0")
         .output()
         .expect("azami should start");
@@ -2012,10 +2012,7 @@ fn migration_and_readiness_cannot_be_requested_together() {
     assert!(output.stdout.is_empty());
     assert_failure(&output.stderr, "invalid_arguments", false, "azami --help");
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains("azami server check-ready --help"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("azami server show --help"), "{stderr}");
 }
 
 #[test]
@@ -2064,7 +2061,7 @@ fn server_config_preflight_reports_all_remote_upgrade_requirements_on_startup() 
     assert_eq!(
         report["next_commands"],
         serde_json::json!([
-            "azami server check-config --config 'deployment.toml' --bind-address 0.0.0.0"
+            "azami server show config --config 'deployment.toml' --bind-address 0.0.0.0"
         ])
     );
     for stream in [&output.stdout, &output.stderr] {
@@ -2096,7 +2093,8 @@ fn server_config_preflight_checks_staged_files_without_starting_the_server() {
             .args([
                 "--json",
                 "server",
-                "check-config",
+                "show",
+                "config",
                 "--config",
                 "deployment.toml",
             ])

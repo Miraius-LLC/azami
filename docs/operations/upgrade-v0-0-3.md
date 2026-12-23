@@ -159,7 +159,7 @@ deployment and origin continues to use its existing credentials.
 
 Install the staged server artifact and the matching Worker and CLI on
 every client host. Update launchers to `server start` and `worker start`
-and probes to `server check-ready`. For a container, keep ENTRYPOINT
+and probes to `server show`. For a container, keep ENTRYPOINT
 `["azami", "server"]` and use CMD `["start", "--bind-address", "0.0.0.0"]`
 unless the deployment supplies its own startup CMD.
 
@@ -214,7 +214,7 @@ Start the matched server and check readiness using the same configuration.
 ```sh
 azami server start --config server-v0.0.3.toml
 # In another terminal on the server host:
-azami server check-ready --config server-v0.0.3.toml
+azami server show --config server-v0.0.3.toml
 ```
 
 For containers, use the staged image and fresh database configuration to

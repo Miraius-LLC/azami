@@ -245,7 +245,7 @@ cli-error-invalid-task-report-page-token = この Task の続きは読めませ�
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
--cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server check-ready を実行してもらってください。
+-cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server show を実行してもらってください。
 -cli-ledger-deployment-source = --config または AZAMI_CONFIG で選んだサーバーの配置設定ファイルの database_url と、サーバー環境で上書きする AZAMI_DATABASE_URL を確認してください。
 cli-error-ledger-connect-invalid-configuration = 台帳 URL が無効です。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = 台帳に接続できません。ネットワークと database_url のホスト・ポートを確認し、同じサーバー設定で再試行してください。 { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -482,7 +482,7 @@ cli-command-list = 配席を決める前に、観測済みのペインを一覧�
 cli-command-server-start = 中央サーバーを起動します。
 cli-command-worker-start = 登録済みの Node Worker を起動します。 [worker].display_name を設定すると、閲覧権限のある席の表示にこの Node の名前が出ます。
 cli-worker-display-name-invalid = Worker の表示名を読み込めませんでした。使用中の Worker 設定の [worker].display_name を確認してください。
-cli-command-check-ready = ループバックの readiness を確認して終了します。
+cli-command-server-show = ループバックの readiness、起動設定、公開の信頼情報を確認します。
 cli-command-check-config = サーバーを起動せずに起動設定を確認します。
 cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 

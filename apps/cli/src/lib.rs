@@ -313,21 +313,10 @@ pub enum ServerCommand {
         #[arg(long, conflicts_with = "listen")]
         bind_address: Option<IpAddr>,
     },
-    /// Validate startup settings without starting the server.
-    CheckConfig {
-        /// Override the configured API listener address.
-        #[arg(long)]
-        listen: Option<String>,
-        /// Override the bind address while preserving the configured port.
-        #[arg(long, conflicts_with = "listen")]
-        bind_address: Option<IpAddr>,
-    },
-    /// Check the loopback readiness endpoint and exit.
-    CheckReady,
-    /// Export the deployment's public CA and exact HTTPS origin.
-    TrustExport {
-        /// HTTPS origin that Workers will use, including any nondefault port.
-        server: String,
+    /// Inspect readiness, startup configuration, or the deployment's public CA.
+    Show {
+        #[command(subcommand)]
+        subject: Option<ServerShowSubject>,
     },
     /// Apply pending ledger migrations using the server's database settings.
     Migrate,
@@ -336,6 +325,24 @@ pub enum ServerCommand {
     Admin {
         #[command(subcommand)]
         action: EnrollmentAdminCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ServerShowSubject {
+    /// Validate startup settings without starting the server.
+    Config {
+        /// Override the configured API listener address.
+        #[arg(long)]
+        listen: Option<String>,
+        /// Override the bind address while preserving the configured port.
+        #[arg(long, conflicts_with = "listen")]
+        bind_address: Option<IpAddr>,
+    },
+    /// Export the deployment's public CA and exact HTTPS origin.
+    Trust {
+        /// HTTPS origin that Workers will use, including any nondefault port.
+        server: String,
     },
 }
 
@@ -816,7 +823,7 @@ mod tests {
             "azami setup --yes",
             "azami login https://server.example.com:7420 --with-worker",
             "azami approve https://server.example.com:7420",
-            "azami server trust-export https://server.example.com:7420 --config server.toml",
+            "azami server show trust https://server.example.com:7420 --config server.toml",
             "azami worker trust-import azami-trust.json",
             "azami worker join https://server.example.com:7420 --code",
             "azami --json pane list --operator",
@@ -1720,7 +1727,17 @@ mod noun_command_tests {
                 "--listen",
                 "127.0.0.1:7420",
             ],
-            vec!["server", "check-ready", "--config", "with spaces.toml"],
+            vec!["server", "show", "--config", "with spaces.toml"],
+            vec![
+                "server",
+                "show",
+                "config",
+                "--config",
+                "with spaces.toml",
+                "--bind-address",
+                "0.0.0.0",
+            ],
+            vec!["server", "show", "trust", "https://example.test"],
             vec!["server", "migrate", "--config", "with spaces.toml"],
             vec!["worker", "start", "--config", "with spaces.toml"],
             vec!["worker", "join", "--", "https://example.test"],
@@ -1744,11 +1761,14 @@ mod noun_command_tests {
             vec!["run", "panes"],
             vec!["server"],
             vec!["server", "--check-ready"],
+            vec!["server", "check-ready"],
+            vec!["server", "check-config"],
+            vec!["server", "trust-export", "https://example.test"],
             vec!["server", "--listen", "127.0.0.1:7420"],
             vec!["worker"],
             vec!["install", "hooks"],
             vec!["uninstall", "hooks"],
-            vec!["server", "check-ready", "--listen", "127.0.0.1:7420"],
+            vec!["server", "show", "--listen", "127.0.0.1:7420"],
             vec!["server", "migrate", "--bind-address", "0.0.0.0"],
             vec!["server", "start", "--", "--json"],
         ] {
@@ -1820,7 +1840,7 @@ mod noun_command_tests {
         for cmd in [
             default,
             vec!["migrate".into()],
-            vec!["check-ready".into()],
+            vec!["show".into()],
             vec!["start".into(), "--listen".into(), "0.0.0.0:8320".into()],
         ] {
             assert!(Cli::try_parse_from(entry.iter().cloned().chain(cmd)).is_ok());
@@ -1836,7 +1856,7 @@ mod noun_command_tests {
         assert_eq!(probe[0], "CMD");
         assert!(Cli::try_parse_from(&probe[1..]).is_ok());
         let workflow = include_str!("../../../.github/workflows/server-image-check.yml");
-        assert!(workflow.contains("docker exec azami-smoke-api azami server check-ready"));
+        assert!(workflow.contains("docker exec azami-smoke-api azami server show"));
         assert!(!workflow.contains("--check-ready"));
     }
 }

@@ -336,7 +336,7 @@ impl ReaderRenewalFailure {
     #[must_use]
     pub fn next_action(&self) -> &'static str {
         if matches!(*self.error, LedgerError::ReaderLeaseExpired) {
-            return "Check database availability and writer contention, restart the server, then run azami server check-ready.";
+            return "Check database availability and writer contention, restart the server, then run azami server show.";
         }
         match self.stage {
             RenewalStage::Commit => {

@@ -191,11 +191,11 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
     for (failure, code, retry_safe, next, exit_code, english, japanese) in [
         (
             Failure::ReadinessStarting {
-                retry_command: "azami server check-ready".into(),
+                retry_command: "azami server show".into(),
             },
             "readiness_starting",
             true,
-            "azami server check-ready",
+            "azami server show",
             16,
             "The server is starting. Wait for Server listening in the server log, then retry with the same settings.",
             "サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。",
@@ -606,7 +606,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             retry_command: "azami server --help".into(),
         },
         Failure::ReadinessStarting {
-            retry_command: "azami server check-ready".into(),
+            retry_command: "azami server show".into(),
         },
         Failure::WorkerInputCancelled,
         Failure::WorkerRevocationOutcomeUnknown,
@@ -1111,7 +1111,7 @@ fn exhausted_reader_wait_keeps_readiness_guidance_when_seat_preparation_has_no_r
     let report = failure.report();
     assert_eq!(report.code, "client_ledger_reader_deadline_exceeded");
     assert!(report.retry_safe);
-    assert_eq!(report.next_commands, ["azami server check-ready"]);
+    assert_eq!(report.next_commands, ["azami server show"]);
 }
 
 #[test]
@@ -1179,10 +1179,7 @@ fn readiness_guidance_points_to_the_target_server_environment() {
             ClientError::LedgerReaderDeadlineExceeded.code(),
         ] {
             let message = product_message(language, &message_key_for_code(code)).unwrap();
-            assert!(
-                message.contains("azami server check-ready"),
-                "{code}: {message}"
-            );
+            assert!(message.contains("azami server show"), "{code}: {message}");
             assert!(message.contains("Operator"), "{code}: {message}");
             for phrase in phrases {
                 assert!(message.contains(phrase), "{code}: {message}");

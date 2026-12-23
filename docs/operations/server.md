@@ -166,7 +166,7 @@ activated and account for writes made since the backup.
 ### Check readiness
 
 Check readiness from the server host with
-`azami server check-ready --config server.toml`. Run the check inside the
+`azami server show --config server.toml`. Run the check inside the
 server container for container deployments. The command calls `/readyz` on
 the loopback health listener. The probe succeeds after startup while the
 server has a current Ledger reader lease and a Ledger query completes
@@ -200,13 +200,13 @@ exit code is missing, the container exit status is unknown. The current state
 of a restarted container only describes the current run.
 See [Docker's event reference](https://docs.docker.com/reference/cli/docker/system/events/).
 
-Run `check-ready` in the target server's loopback environment with its effective
+Run `azami server show` in the target server's loopback environment with its effective
 configuration. `AZAMI_HEALTH_PORT` overrides the file's `health_port`. For
 example, with the container's server configured to listen on health port 17421:
 
 ```sh
 docker exec -e AZAMI_HEALTH_PORT=17421 CONTAINER_ID \
-  azami server check-ready --config /run/azami/server.toml
+  azami server show --config /run/azami/server.toml
 ```
 
 A successful probe confirms the current lease and database response. If the
@@ -259,7 +259,7 @@ for remote databases before deploying.
 Configure [local enrollment administration](#local-enrollment-administration)
 in the same Server configuration before enrolling Workers or using the
 Formation CLI. Start with `azami server start --config server.toml`, then run
-`azami server check-ready --config server.toml` on the server host.
+`azami server show --config server.toml` on the server host.
 
 ### Diagnose a slow Ledger writer
 
@@ -377,7 +377,7 @@ that will request or approve enrollment or connect to the Server.
    export the CA certificate with the canonical HTTPS origin.
 
    ```sh
-   azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
+   azami server show trust https://server.example.com:7420 --config server.toml > azami-trust.json
    ```
 
    Transfer the export over a trusted channel. Import it as each OS
@@ -533,7 +533,7 @@ terminal. Wait for `Server listening` from the current startup, then
 run the readiness probe. Stop following the log with Ctrl+C. If the
 process exits or logs a startup error before listening, investigate
 using the [startup guidance](#check-readiness).
-After a host reboot, run the `azami server check-ready` probe for your
+After a host reboot, run the `azami server show` probe for your
 startup path below from inside the running container.
 
 After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
@@ -550,7 +550,7 @@ ID. Save the output on the host and import it as described in
 [Worker enrollment](#connect-a-worker-on-another-machine).
 
 ```sh
-docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
+docker exec CONTAINER_ID azami server show trust "$AZAMI_SERVER_URL" \
   --config /run/azami/server.toml > azami-trust.json
 ```
 
@@ -640,7 +640,7 @@ compose_server logs --follow server
 After `Server listening` appears, check readiness.
 
 ```sh
-compose_server exec -T server azami server check-ready
+compose_server exec -T server azami server show
 ```
 
 ### Restore a Ledger backup
@@ -840,7 +840,7 @@ docker logs --follow "$container_name"
 After `Server listening` appears, check readiness.
 
 ```sh
-docker exec "$container_name" azami server check-ready
+docker exec "$container_name" azami server show
 ```
 
 ### Replace a container or switch to a published image
@@ -853,14 +853,14 @@ docker exec "$container_name" azami server check-ready
    For the [local image](#build-and-run-from-source), use:
 
    ```sh
-   run_local_image --rm "$image_id" check-config --bind-address 0.0.0.0
+   run_local_image --rm "$image_id" show config --bind-address 0.0.0.0
    ```
 
    For Compose, use the release service with the candidate image and
    deployment inputs selected in `deployment.env`:
 
    ```sh
-   compose_server run --rm --no-deps --pull never -T server check-config --bind-address 0.0.0.0
+   compose_server run --rm --no-deps --pull never -T server show config --bind-address 0.0.0.0
    ```
 
    Correct every reported issue before stopping the old Server. A remote
@@ -870,7 +870,7 @@ docker exec "$container_name" azami server check-ready
    runtime directory to `/run/azami/admin` and mount it as a private tmpfs
    with `uid=10001,gid=10001,mode=0700`. The check reads the settings and
    validates local files without starting listeners or opening the Ledger.
-   Run `check-ready` after starting the replacement to check the live Server.
+   Run `azami server show` after starting the replacement to check the live Server.
 
    Choose the applicable replacement procedure:
    - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client

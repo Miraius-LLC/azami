@@ -37,7 +37,7 @@ async function checked(args: string[]) {
 
 async function check() {
   const config = "/fixture/server.toml";
-  const trust = await checked(["server", "trust-export", origin, "--config", config]);
+  const trust = await checked(["server", "show", "trust", origin, "--config", config]);
   const trustPath = "/fixture/state/trust.json";
   const copy = Bun.spawnSync(
     ["docker", "exec", "-i", container, "sh", "-c", 'umask 077; cat > "$1"', "sh", trustPath],
@@ -52,7 +52,7 @@ async function check() {
   const restart = Bun.spawnSync(["docker", "restart", "--timeout", "12", container], { timeout: 20_000 });
   if (restart.exitCode !== 0) throw new Error("Server restart failed");
   for (let attempt = 0; ; attempt++) {
-    if ((await run(["server", "check-ready", "--config", config])).exit === 0) break;
+    if ((await run(["server", "show", "--config", config])).exit === 0) break;
     if (attempt === 30) throw new Error("Server did not become ready after restart");
     await Bun.sleep(1_000);
   }
