@@ -9199,8 +9199,10 @@ mod worker_connection {
             "member-add replay must not append seats or any source Run event"
         );
         let mut changed_add = add_args.to_vec();
-        let first_selection = if addition == Addition::New { 5 } else { 3 };
-        changed_add[first_selection] = "helper-1@other-label";
+        *changed_add
+            .iter_mut()
+            .find(|argument| **argument == "helper-1@work-a")
+            .unwrap() = "helper-1@other-label";
         let changed = invoke_seated("lead-pane", &changed_add).await.unwrap();
         assert!(!changed.status.success() && changed.stdout.is_empty());
         assert!(String::from_utf8_lossy(&changed.stderr).contains("ledger_command_conflict"));
