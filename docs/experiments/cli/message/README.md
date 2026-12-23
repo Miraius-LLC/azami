@@ -29,6 +29,8 @@ earlier Message read and write timings and request counts.
 [PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
 [Placement Event lookups](write-placement-events.md#results) measure
 the candidate peer write at 45 PostgreSQL exchanges.
+The [read snapshot comparison](../read-path-snapshots.md#results) measures
+the current `message list` with one fewer placement Event SELECT in Prepare.
 
 | Command | PostgreSQL exchanges per invocation |
 | --- | ---: |
