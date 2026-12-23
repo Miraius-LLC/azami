@@ -14,7 +14,7 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-join = Run azami worker join SERVER --code in a terminal against an HTTPS Server and ask an Operator who can approve registrations to approve the request. JSON mode is unavailable. Use --replace to keep the existing Node while replacing its credential. After a verified Ledger rebuild at the same origin, run azami worker forget SERVER before joining as a new Node.
+cli-command-join = To register, run azami worker join SERVER --code in a terminal against an HTTPS Server and ask an Operator to approve the request. JSON mode is unavailable. Use --replace to keep the existing Node while replacing its credential. After a verified Ledger rebuild at the same origin, run azami worker forget SERVER before joining as a new Node.
 cli-command-pairing = Issue a one-time Worker pairing input as an Operator. Read the Client token from stdin; display labeled Node ID and pairing input on terminal stdout, with the next join command on stderr.
 cli-command-revoke = Revoke a Worker registration as an Operator.
 cli-command-trust-export = Export the server's CA certificate and HTTPS origin (scheme, host, and port).
