@@ -68,6 +68,12 @@ is outside that count. A dash marks an unmeasured count.
 | Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/startup/cli-runtime-startup.md#trial-linux-profile) |
 | Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Reuse the Codex queue capability in a running Worker | In progress | Qualification is pending. | [Record](../cli/worker/codex-queue-capability.md) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |

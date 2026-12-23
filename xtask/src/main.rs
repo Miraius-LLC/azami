@@ -308,6 +308,11 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::shared_entry_compat",
         "serve_fixture_with_bound_listeners",
     ),
+    // This trial compares independently built Workers against disposable PostgreSQL.
+    (
+        "azami::shared_entry_compat",
+        "measure_codex_queue_capability",
+    ),
     // The burst trial is a manual measurement, separate from its normal assertions.
     (
         "azami-server",
