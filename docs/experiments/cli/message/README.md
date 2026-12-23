@@ -23,3 +23,13 @@
 [Formation hot paths](../task/formation-hot-path-latency.md#one-successful-invocation)
 and the [command census](../startup/all-commands-census.md#results) record
 earlier Message read and write timings and request counts.
+
+## PostgreSQL exchanges
+
+[PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
+
+| Command | PostgreSQL exchanges per invocation |
+| --- | ---: |
+| `message write` | 49–64 |
+| `message read` | 15–18 |
+| `message list --sent` | 16–18 |

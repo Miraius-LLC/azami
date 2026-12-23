@@ -29,3 +29,15 @@
 
 The [command census](../startup/all-commands-census.md#results) also records
 Member add, move, and delete. It reports medians and observed maxima.
+
+## PostgreSQL exchanges
+
+[PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
+
+| Command | PostgreSQL exchanges per invocation |
+| --- | ---: |
+| `member show` | 20–22 |
+| `member list` | 12 |
+| `member add` | 108–111 |
+| `member delete` | 86–88 |
+| `member move` | 86–92 |
