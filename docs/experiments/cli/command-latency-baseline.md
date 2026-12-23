@@ -206,3 +206,69 @@ seeds the additional Client outside the timed revocation.
 The [evidence checksum manifest](fixtures/command-latency-baseline/evidence/SHA256SUMS)
 covers all published timing files and the help inventory. All
 disposable database containers were removed after the runs.
+
+## Existing-Result wait phase diagnosis
+
+Use the same live Member seat, reported Task, language, JSON and
+one-second command budget as the baseline. Alternate the installed
+binary and a release build from `8fbcc3d6` with client-side timing
+marks. Take one first pair and twenty subsequent pairs. Preserve
+all statuses and require byte-identical successful responses for
+the phase comparison. Record process launch to wait preparation,
+new connection setup, RPC spans, local observation and client idle
+sleep. Separate the report match and body read. The Server's response
+provides the held flag. The fixture only reads the existing Result.
+
+The paired run used the same host with one-minute loads of 32.39
+before and 30.84 afterward. The diagnostic executable SHA-256 was
+`064419794fa244dea5d5dc3c8bd42357cd468ccc02d2993f63e23edad524a71a`.
+All 21 pairs matched byte for byte and exited zero. The first
+installed / diagnostic observation was 378.18 / 240.84 ms. The
+warm distributions below each contain 20 samples. The previous
+baseline's 560 ms p95 did not recur. The installed and diagnostic
+series also have different spreads within this run, so these values
+do not estimate a speed impact from the probe.
+
+| Elapsed interval | p50 (ms) | p95 (ms) | Range (ms) |
+| --- | ---: | ---: | ---: |
+| Installed CLI control, whole process | 200.05 | 270.15 | 22.21–354.22 |
+| Diagnostic CLI, whole process | 135.16 | 349.96 | 25.12–466.18 |
+| Launch through entry to wait preparation | 5.18 | 6.21 | 4.31–6.41 |
+| HTTPS connector setup | 6.29 | 25.10 | 5.53–27.81 |
+| Combined RPC intervals outside connector setup | 8.69 | 32.27 | 6.66–36.08 |
+| Other intervals outside startup and RPC | 115.42 | 327.40 | 6.12–426.68 |
+| Within the other intervals, local seat/terminal verification | 111.83 | 325.62 | 4.30–424.65 |
+
+Connector time is the union of connection spans, including TCP and
+TLS. RPC intervals run from submitting the HTTP call to response
+body release, so their times include network and Server work. The
+summary removes the overlapping connector interval and uses the
+remaining elapsed time as the residual. Whole-process timing uses a
+monotonic clock, and probe intervals use a common wall clock on the
+same host. Percentiles of these per-sample partitions need not sum.
+
+All 21 diagnostic invocations opened one connection, performed one
+Prepare and three Execute RPCs, and matched in the first report
+batch. The Execute after match retrieves the body. The scan Execute
+RPC itself was 1.71 ms median, 2.72 ms p95 and at most 20.81 ms in
+the warm run. The largest total, 466.18 ms, included 424.65 ms across
+the four local verification calls. Local verification exceeded
+100 ms in 14 of 20 warm samples. One or more of the four checks can
+take over 100 ms, in preparation, before matching, or before reading
+the matched body. The probe times the local verification function
+as a whole and leaves the source of the delay within that function
+unresolved.
+
+The Client requested a hold budget for the report batch. The reply's
+held bit indicates that the Server acquired a hold slot. In the
+[current Server reader](../../../apps/server/src/workers/formation_entry/read.rs)
+the initial nonempty snapshot can return through that path immediately.
+No client idle-sleep marker appeared and the first batch already
+contained the Result. The long invocations spent their additional
+time outside the report RPC, primarily in local verification.
+
+See the [paired trace](fixtures/command-latency-baseline/evidence/wait-phase.raw),
+[phase summary](fixtures/command-latency-baseline/evidence/wait-phase.tsv)
+and [rerun instructions](fixtures/command-latency-baseline/README.md#repeat-the-existing-result-wait-trace).
+The diagnosis touches no application or Server behavior on the
+published experiment branch.

@@ -58,3 +58,25 @@ The corresponding headings in the [combined summary](evidence/summary.tsv)
 give the cohort. Check the [coverage matrix](coverage.tsv) against the
 new help inventory each time. Keep new, retired, refused and unmeasured
 paths distinct when comparing release changes.
+
+## Repeat the existing-Result wait trace
+
+Use a new disposable source checkout of the installed revision.
+The installed control binary stays in place. The overlay adds
+diagnostics to a separate binary built from the same revision.
+The pair runner prints timestamps and fixed phase names, and
+compares actual response bytes in memory.
+
+```sh
+git worktree add --detach "$RESULTS/wait-source" "$PRODUCT_COMMIT"
+(
+    cd "$RESULTS/wait-source"
+    sh "$fixture/instrument-wait.sh"
+    run-heavy-check -- cargo build --locked --release -p azami --message-format=json
+) > "$RESULTS/wait-build.jsonl"
+probe=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="azami" and .executable!=null) | .executable' "$RESULTS/wait-build.jsonl")
+rustc --edition=2024 "$fixture/run-wait-profile.rs" -o "$RESULTS/run-wait-profile"
+rustc --edition=2024 "$fixture/summarize-wait-profile.rs" -o "$RESULTS/summarize-wait-profile"
+run-heavy-check -- "$RESULTS/run-wait-profile" "$cli" "$probe" "$TEAM" "$REPORTED_TASK" > "$RESULTS/wait-phase.raw"
+"$RESULTS/summarize-wait-profile" < "$RESULTS/wait-phase.raw" > "$RESULTS/wait-phase.tsv"
+```
