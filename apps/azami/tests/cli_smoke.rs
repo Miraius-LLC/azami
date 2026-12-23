@@ -4799,6 +4799,105 @@ mod worker_connection {
                 .await
                 .is_err()
         );
+        let remote_registration =
+            super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
+        let remote = Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Worker(remote_registration.credential),
+        )
+        .unwrap()
+        .connect_observing_worker(report())
+        .await
+        .unwrap();
+        let _remote_deliveries = remote.subscribe_deliveries().await.unwrap();
+        assert_eq!(
+            remote
+                .report_observations(
+                    1,
+                    WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: "remote-pane".into(),
+                            label: Some("remote desk".into()),
+                            session: ObservedSession {
+                                session_id: r#"["fixture","codex","remote-session"]"#.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })),
+                )
+                .await
+                .unwrap(),
+            azami_client::WorkerObservationOutcome::Accepted,
+        );
+        let source = azami_cli::enrolled_create_source(
+            ("lead-pane", r#"["fixture","codex","lead-session"]"#),
+            &"cross-node-initial",
+        )
+        .unwrap();
+        let all_panes = operator
+            .read_picker_view(Default::default())
+            .await
+            .unwrap()
+            .panes;
+        let enrolled_view = azami_cli::read_enrolled_panes(&worker_client, &source)
+            .await
+            .unwrap();
+        assert!(
+            !enrolled_view
+                .panes
+                .iter()
+                .any(|pane| pane.node_id == remote_registration.node_id)
+        );
+        assert!(
+            enrolled_view
+                .panes
+                .iter()
+                .any(|pane| pane.pane.pane_id == "lead-pane")
+        );
+        let seat = |pane_id: &str, role: &str| {
+            let observed = all_panes
+                .iter()
+                .find(|row| row.pane.pane_id == pane_id)
+                .unwrap();
+            azami_client::SeatAdd {
+                role_id: role.into(),
+                member_id: format!("{role}-member"),
+                target: azami_client::SeatTarget {
+                    node_id: observed.node_id.clone(),
+                    pane_id: observed.pane.pane_id.clone(),
+                    session_id: observed.pane.session.session_id.clone(),
+                    binding_revision: observed.binding_revision.clone().unwrap(),
+                    window_id: observed.pane.window_id.clone(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+        };
+        let remote_create = azami_cli::submit_enrolled_create(
+            &worker_client,
+            source,
+            "cross-node-initial",
+            "cross-node-initial",
+            formation.clone(),
+            vec![seat("lead-pane", "lead"), seat("remote-pane", "verify")],
+            "en",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(remote_create.code(), "run_actor_required");
+        let absent = operator
+            .read_run_status(azami_client::ReadRunStatusRequest {
+                run_id: azami_client::start_run_id("cross-node-initial"),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(absent.code(), "run_not_found");
         report_panes(2, None, false).await;
 
         let pending = invoke(
@@ -5005,7 +5104,31 @@ mod worker_connection {
             .unwrap();
         assert_eq!(unchanged.ledger_sequence, status.ledger_sequence);
         report_panes(4, Some("verify-session"), false).await;
-
+        let mut add_remote = fixture.directory.azami();
+        add_remote
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "lead-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .args([
+                "--json",
+                "member",
+                "add",
+                "--team",
+                &status.run_id,
+                "--add",
+                "verify@remote desk",
+            ]);
+        let added_remote = tokio::task::spawn_blocking(move || add_remote.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(added_remote.status.success(), "{added_remote:?}");
+        let added: serde_json::Value = serde_json::from_slice(&added_remote.stdout).unwrap();
+        assert_eq!(
+            added["result"]["added"][0]["node_id"],
+            remote_registration.node_id
+        );
         let follow_on = invoke(
             &["--json"],
             "enrolled-follow-on",

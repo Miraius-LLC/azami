@@ -320,6 +320,17 @@ async fn start_run(
             .map_err(ledger_error)?,
         None => lifecycle.load_run(&run).await.map_err(load_error)?,
     };
+    // A first create has no Member authority over other Nodes. Keep
+    // reconciliation of already-recorded commands independent of the new limit.
+    if recorded.is_none()
+        && let Some((_, _, _, identity)) = &worker_create
+        && plan
+            .targets
+            .iter()
+            .any(|(binding, _)| binding.node_id != identity.node_id)
+    {
+        return Err(worker_create_denied());
+    }
     let communication_tag = match &recorded {
         Some(run) => run.communication_tag().map(str::to_owned),
         None => request.formation_notice_language.filter(|tag| {
@@ -727,7 +738,10 @@ async fn read_picker_view(
         }
         // Keep pending observations in the same vacancy check so the CLI
         // can explain why a selected pane cannot be seated.
-        panes.retain(|pane| pane.binding_revision.is_some() || pane.seating_issue.is_set());
+        panes.retain(|pane| {
+            pane.node_id == identity.node_id
+                && (pane.binding_revision.is_some() || pane.seating_issue.is_set())
+        });
         let candidates: Vec<_> = panes
             .iter()
             .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
