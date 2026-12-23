@@ -2253,7 +2253,7 @@ async fn write_target_contexts(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if !operator && let Some(caller) = owned_mcp::native_caller().await {
         let (target, session, _) = &caller;
-        let configuration = MemberConfiguration::for_pane(TargetId(target.clone()))?;
+        let configuration = LocalWorkerConfiguration::load()?;
         let settings = configuration.resolve()?;
         let origin = settings
             .server_url
@@ -2798,9 +2798,18 @@ struct MemberConnectionBinding {
 #[cfg(unix)]
 struct MemberConfiguration {
     pane: TargetId,
-    owned_generation: Option<String>,
+    caller: MemberCaller,
     claude_session: Option<OsString>,
     worker: LocalWorkerConfiguration,
+}
+
+#[cfg(unix)]
+enum MemberCaller {
+    Adapter,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Native,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Owned(String),
 }
 
 #[cfg(unix)]
@@ -2815,44 +2824,47 @@ impl MemberConfiguration {
     async fn capture() -> Result<Self, Failure> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some((pane, _, generation)) = owned_mcp::native_caller().await {
-            let mut configuration = Self::for_pane(TargetId(pane))?;
-            configuration.owned_generation = Some(generation);
-            return Ok(configuration);
+            return Self::new(TargetId(pane), MemberCaller::Owned(generation), None);
         }
-        // Check for a local Member before reading Worker configuration. The
-        // provider and the Worker still verify the pane session and server seat.
+
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         #[cfg(feature = "bundled-herdr")]
-        let pane = std::env::var("HERDR_PANE_ID")
-            .ok()
-            .filter(|pane| !pane.trim().is_empty())
-            .map(TargetId);
-        #[cfg(not(feature = "bundled-herdr"))]
-        let pane: Option<TargetId> = None;
+        if let Some(pane) = azami_plugin_herdr::hook_target().filter(|pane| !pane.trim().is_empty())
+        {
+            return Self::new(TargetId(pane), MemberCaller::Adapter, claude_session);
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let pane = pane.or_else(|| {
-            claude_session
+        {
+            let pane = claude_session
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str)
                 .and_then(azami_worker::claude::ClaudeHost::local_caller_target)
                 .or_else(|| {
                     let root = configured_native_codex_root()?;
                     azami_worker::claude::native_codex_caller_target(&root)
-                })
-        });
-        let pane = pane.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+                });
+            if let Some(pane) = pane {
+                return Self::new(pane, MemberCaller::Native, claude_session);
+            }
+        }
+        Err(Failure::MemberConnection(ClientError::MemberBinding(
             MemberBindingFailure::NoPaneContext,
-        )))?;
-        let mut configuration = Self::for_pane(pane)?;
-        configuration.claude_session = claude_session;
-        Ok(configuration)
+        )))
     }
 
     fn for_pane(pane: TargetId) -> Result<Self, Failure> {
+        Self::new(pane, MemberCaller::Adapter, None)
+    }
+
+    fn new(
+        pane: TargetId,
+        caller: MemberCaller,
+        claude_session: Option<OsString>,
+    ) -> Result<Self, Failure> {
         Ok(Self {
             pane,
-            owned_generation: None,
-            claude_session: None,
+            caller,
+            claude_session,
             worker: LocalWorkerConfiguration::load()?,
         })
     }
@@ -3023,133 +3035,106 @@ async fn observe_member_connection(
     configuration: &MemberConfiguration,
     settings: &ResolvedSettings<'_>,
 ) -> Result<(std::sync::Arc<dyn WorkerHost>, MemberConnectionBinding), Failure> {
-    let no_observation = || {
-        Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationMissing,
-        ))
-    };
+    use std::sync::Arc;
+
     let deadline = member_phase_deadline(settings)?;
     let pane = &configuration.pane;
-    #[cfg(all(
-        feature = "bundled-herdr",
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    let local = pane.0.starts_with("tty:");
-    #[cfg(all(
-        feature = "bundled-herdr",
-        not(any(target_os = "macos", target_os = "linux"))
-    ))]
-    let local = false;
-    #[cfg(all(
-        not(feature = "bundled-herdr"),
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    let local = true;
-    #[cfg(feature = "bundled-herdr")]
-    let plugin = if local {
-        None
-    } else {
-        Some(member_host(settings)?)
-    };
-    #[cfg(any(feature = "bundled-herdr", target_os = "macos", target_os = "linux"))]
     let caller = configuration
         .claude_session
         .as_deref()
         .and_then(std::ffi::OsStr::to_str);
-    #[cfg(feature = "bundled-herdr")]
-    let expected = caller
-        .filter(|_| !local)
-        .map(azami_plugin_herdr::HerdrWorkerHost::claude_member_binding);
-    #[cfg(all(
-        feature = "bundled-herdr",
-        any(target_os = "linux", target_os = "macos")
-    ))]
-    let host: std::sync::Arc<dyn WorkerHost> = std::sync::Arc::new(match plugin {
-        Some(plugin) => {
-            azami_worker::claude::ClaudeHost::with_terminal(std::sync::Arc::new(plugin))
-        }
-        None => azami_worker::claude::ClaudeHost::new(None),
-    });
-    #[cfg(all(
-        not(feature = "bundled-herdr"),
-        any(target_os = "linux", target_os = "macos")
-    ))]
-    let host: std::sync::Arc<dyn WorkerHost> =
-        std::sync::Arc::new(azami_worker::claude::ClaudeHost::new(None));
-    #[cfg(all(
-        feature = "bundled-herdr",
-        not(any(target_os = "linux", target_os = "macos"))
-    ))]
-    let plugin = plugin.map(|plugin| std::sync::Arc::new(plugin) as std::sync::Arc<dyn WorkerHost>);
-    #[cfg(all(
-        feature = "bundled-herdr",
-        not(any(target_os = "macos", target_os = "linux"))
-    ))]
-    let host = plugin.expect("terminal provider");
-    let observation = async {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        {
-            if let Some(generation) = &configuration.owned_generation {
-                return Ok::<_, azami_plugin::HostUnavailable>(
-                    owned_mcp::native_caller()
-                        .await
-                        .filter(|(target, _, epoch)| target == &pane.0 && epoch == generation)
-                        .map(|(_, session, _)| SessionId(session)),
-                );
-            }
-            if local {
-                if let Some(caller) = caller
-                    && let Some(session) =
-                        azami_worker::claude::ClaudeHost::local_member_session(pane, caller).await?
-                {
-                    return Ok(Some(session));
-                }
-                let root = settings.server_url.as_ref().and_then(|origin| {
-                    native_codex_root(
-                        &azami_worker::hook_receipts::socket_path().ok()?,
-                        origin.value.as_str(),
-                    )
-                });
-                return match root {
-                    Some(root) => {
-                        Ok(azami_worker::claude::native_codex_caller_session(root, pane).await)
-                    }
-                    None => Ok(None),
-                };
-            }
-            #[cfg(feature = "bundled-herdr")]
-            return host.member_binding_at(pane, expected.as_ref()).await;
-        }
-        #[cfg(all(
-            feature = "bundled-herdr",
-            not(any(target_os = "linux", target_os = "macos"))
-        ))]
-        {
-            let observation = host.observe().await?;
-            Ok(azami_worker::observed_member_session(&observation.initial.panes, pane).cloned())
-        }
-        #[cfg(not(feature = "bundled-herdr"))]
-        Ok::<Option<SessionId>, azami_plugin::HostUnavailable>(None)
+    let observation_failed = |_| {
+        Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::ObservationUnavailable(Some(
+                azami_client::MemberObservationStage::LocalObservation,
+            )),
+        ))
     };
-    let session = tokio::time::timeout_at(deadline, observation)
+    let (host, session, owned_generation): (Arc<dyn WorkerHost>, Option<SessionId>, String) =
+        tokio::time::timeout_at(deadline, async {
+            match &configuration.caller {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                MemberCaller::Owned(generation) => {
+                    let host = owned_mcp::OwnedMemberCaller(generation.clone());
+                    let session = host
+                        .member_binding_at(pane, None)
+                        .await
+                        .map_err(observation_failed)?;
+                    Ok((
+                        Arc::new(host) as Arc<dyn WorkerHost>,
+                        session,
+                        generation.clone(),
+                    ))
+                }
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                MemberCaller::Native => {
+                    let host: Arc<dyn WorkerHost> =
+                        Arc::new(azami_worker::claude::ClaudeHost::new(None));
+                    if let Some(caller) = caller
+                        && let Some(session) =
+                            azami_worker::claude::ClaudeHost::local_member_session(pane, caller)
+                                .await
+                                .map_err(observation_failed)?
+                    {
+                        return Ok((host, Some(session), String::new()));
+                    }
+                    let root = settings.server_url.as_ref().and_then(|origin| {
+                        native_codex_root(
+                            &azami_worker::hook_receipts::socket_path().ok()?,
+                            origin.value.as_str(),
+                        )
+                    });
+                    let session = match root {
+                        Some(root) => {
+                            azami_worker::claude::native_codex_caller_session(root, pane).await
+                        }
+                        None => None,
+                    };
+                    Ok((host, session, String::new()))
+                }
+                MemberCaller::Adapter => {
+                    #[cfg(feature = "bundled-herdr")]
+                    {
+                        let terminal = member_host(settings)?;
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let host: Arc<dyn WorkerHost> = Arc::new(
+                            azami_worker::claude::ClaudeHost::with_terminal(Arc::new(terminal)),
+                        );
+                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                        let host: Arc<dyn WorkerHost> = Arc::new(terminal);
+                        let expected =
+                            caller.map(azami_plugin_herdr::HerdrWorkerHost::claude_member_binding);
+                        let session = host
+                            .member_binding_at(pane, expected.as_ref())
+                            .await
+                            .map_err(observation_failed)?;
+                        if let Some(session) = &session
+                            && configuration.claude_session.is_some()
+                            && expected.as_ref() != Some(session)
+                        {
+                            return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                                MemberBindingFailure::CallerSessionMismatch,
+                            )));
+                        }
+                        Ok((host, session, String::new()))
+                    }
+                    #[cfg(not(feature = "bundled-herdr"))]
+                    {
+                        let _ = caller;
+                        Err(Failure::MemberConnection(ClientError::MemberBinding(
+                            MemberBindingFailure::ObservationMissing,
+                        )))
+                    }
+                }
+            }
+        })
         .await
         .map_err(|_| Failure::MemberPreparationTimedOut {
             deadline: deadline.into_std(),
-        })?
-        .map_err(|_| {
-            Failure::MemberConnection(ClientError::MemberBinding(
-                MemberBindingFailure::ObservationUnavailable(Some(
-                    azami_client::MemberObservationStage::LocalObservation,
-                )),
-            ))
-        })?
-        .ok_or_else(no_observation)?;
-    #[cfg(feature = "bundled-herdr")]
-    if configuration.claude_session.is_some() && !local && expected.as_ref() != Some(&session) {
-        return Err(Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::CallerSessionMismatch,
-        )));
-    }
+        })??;
+    let session = session.ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+        MemberBindingFailure::ObservationMissing,
+    )))?;
     let binding = MemberConnectionBinding {
         origin: settings
             .server_url
@@ -3158,24 +3143,10 @@ async fn observe_member_connection(
             .value
             .to_string(),
         pane: pane.clone(),
-        session: session.clone(),
-        owned_generation: configuration.owned_generation.clone().unwrap_or_default(),
+        session,
+        owned_generation,
     };
-    #[cfg(any(
-        feature = "bundled-herdr",
-        any(target_os = "macos", target_os = "linux")
-    ))]
-    {
-        Ok((host, binding))
-    }
-    #[cfg(all(
-        not(feature = "bundled-herdr"),
-        not(any(target_os = "macos", target_os = "linux"))
-    ))]
-    {
-        let _ = binding;
-        Err(no_observation())
-    }
+    Ok((host, binding))
 }
 
 #[cfg(all(feature = "bundled-herdr", unix))]
@@ -4276,11 +4247,11 @@ fn start_unix_owned_dispatch(
                 #[cfg(feature = "bundled-herdr")]
                 let terminal = terminal.clone();
                 Box::pin(async move {
-                    if pane.0.starts_with("tty:") {
-                        return azami_worker::claude::native_foreground(owner)
-                            .filter(|(target, _)| target == &pane)
-                            .map(|(_, foreground)| foreground)
-                            .ok_or(azami_plugin::HostUnavailable);
+                    if let Some((target, foreground)) =
+                        azami_worker::claude::native_foreground(owner)
+                        && target == pane
+                    {
+                        return Ok(foreground);
                     }
                     #[cfg(feature = "bundled-herdr")]
                     return terminal
