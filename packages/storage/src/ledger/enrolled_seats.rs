@@ -302,7 +302,30 @@ pub(super) struct CurrentSeat {
     pub(super) window_id: Option<String>,
     pub(super) placement_event_id: String,
     pub(super) team_name: Option<String>,
+    #[sqlx(skip)]
+    placement: Option<EventRow>,
 }
+
+struct SeatWithPlacement(CurrentSeat);
+
+macro_rules! seat_with_placement_row {
+    ($row:ty) => {
+        impl sqlx::FromRow<'_, $row> for SeatWithPlacement {
+            fn from_row(row: &$row) -> Result<Self, sqlx::Error> {
+                use sqlx::Row as _;
+
+                let mut seat = CurrentSeat::from_row(row)?;
+                if row.try_get::<Option<i64>, _>(0)?.is_some() {
+                    seat.placement = Some(EventRow::from_row(row)?);
+                }
+                Ok(Self(seat))
+            }
+        }
+    };
+}
+
+seat_with_placement_row!(sqlx::sqlite::SqliteRow);
+seat_with_placement_row!(sqlx::postgres::PgRow);
 
 impl CurrentSeat {
     pub(super) fn binding(&self) -> SeatBinding {
@@ -318,7 +341,7 @@ impl CurrentSeat {
     }
 
     pub(super) async fn into_member_placement(
-        self,
+        mut self,
         tx: &mut LedgerTransaction,
     ) -> Result<crate::MemberPlacement, LedgerError> {
         Ok(crate::MemberPlacement {
@@ -339,38 +362,19 @@ impl CurrentSeat {
         })
     }
 
-    pub(super) async fn role(&self, tx: &mut LedgerTransaction) -> Result<RoleId, LedgerError> {
-        let mut event_id = self.placement_event_id.clone();
+    pub(super) async fn role(&mut self, tx: &mut LedgerTransaction) -> Result<RoleId, LedgerError> {
         let mut before = None;
         let member = MemberId(self.member_id.clone());
+        let mut row = match self.placement.take() {
+            Some(row) => row,
+            None => self.read_placement(tx, &self.placement_event_id).await?,
+        };
         loop {
-            let row: EventRow = match tx.connection() {
-                LedgerConnection::Sqlite(conn) => {
-                    sqlx::query_as(super::READ_PLACEMENT_EVENT)
-                        .bind(&self.team_id)
-                        .bind(&event_id)
-                        .fetch_one(conn)
-                        .await
-                }
-                LedgerConnection::Postgres(conn) => {
-                    sqlx::query_as(super::READ_PLACEMENT_EVENT)
-                        .bind(&self.team_id)
-                        .bind(&event_id)
-                        .fetch_one(conn)
-                        .await
-                }
-            }
-            .map_err(|_| LedgerError::Read)?;
-            #[cfg(test)]
-            {
-                super::messages::tests::record_point_event();
-                super::member_discovery_tests::count_placement_event();
-            }
             if before.is_some_and(|sequence| row.sequence >= sequence) {
                 return Err(LedgerError::InvalidEvent);
             }
-            let row = row.decode()?;
-            match row.entry.event.transition {
+            let event = row.decode()?;
+            match event.entry.event.transition {
                 RunTransition::ChangeSeat(SeatingChange::Add {
                     role,
                     member: placed,
@@ -391,12 +395,42 @@ impl CurrentSeat {
                     previous_placement,
                     ..
                 } if placed == member => {
-                    before = Some(row.sequence);
-                    event_id = previous_placement;
+                    before = Some(event.sequence);
+                    row = self.read_placement(tx, &previous_placement).await?;
                 }
                 _ => return Err(LedgerError::InvalidEvent),
             }
         }
+    }
+
+    async fn read_placement(
+        &self,
+        tx: &mut LedgerTransaction,
+        event_id: &str,
+    ) -> Result<EventRow, LedgerError> {
+        let row = match tx.connection() {
+            LedgerConnection::Sqlite(conn) => {
+                sqlx::query_as(super::READ_PLACEMENT_EVENT)
+                    .bind(&self.team_id)
+                    .bind(event_id)
+                    .fetch_one(conn)
+                    .await
+            }
+            LedgerConnection::Postgres(conn) => {
+                sqlx::query_as(super::READ_PLACEMENT_EVENT)
+                    .bind(&self.team_id)
+                    .bind(event_id)
+                    .fetch_one(conn)
+                    .await
+            }
+        }
+        .map_err(|_| LedgerError::Read)?;
+        #[cfg(test)]
+        {
+            super::messages::tests::record_point_event();
+            super::member_discovery_tests::count_placement_event();
+        }
+        Ok(row)
     }
 }
 
@@ -410,6 +444,73 @@ macro_rules! current_seats {
             $predicate
         )
     };
+}
+
+// Keep EventRow's positional projection first, then the seat's named fields.
+macro_rules! current_seats_with_placement {
+    ($predicate:literal) => {
+        concat!(
+            "SELECT p.sequence, p.event_id, p.run_id, p.assignment_id, p.event_type,
+                    p.schema_version, p.occurred_at, p.source_at, p.actor_member_id,
+                    p.actor_role_id, p.actor_session_id, p.node_id AS placement_node_id,
+                    p.command_id, p.causation_id, p.transition, p.actor_kind, p.actor_operator_id,
+                    seat.team_id, seat.member_id, seat.node_id, seat.pane_id, seat.session_id,
+                    seat.placement_event_id, seat.window_id, names.name AS team_name
+             FROM azami_delivery_seats seat LEFT JOIN azami_active_team_names names
+                ON names.run_id = seat.team_id
+             LEFT JOIN azami_ledger_events p
+                ON p.run_id = seat.team_id AND p.event_id = seat.placement_event_id WHERE ",
+            $predicate
+        )
+    };
+}
+
+pub(super) async fn current_message_seats_at(
+    tx: &mut LedgerTransaction,
+    binding: &SeatBinding,
+) -> Result<Vec<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats_with_placement!(
+        "seat.node_id = $1 AND seat.pane_id = $2 AND seat.session_id = $3"
+    );
+    macro_rules! read {
+        ($conn:expr) => {
+            sqlx::query_as::<_, SeatWithPlacement>(SQL)
+                .bind(&binding.node_id)
+                .bind(&binding.pane_id)
+                .bind(&binding.session_id)
+                .fetch_all($conn)
+                .await
+        };
+    }
+    let rows = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+pub(super) async fn current_message_member_seat(
+    tx: &mut LedgerTransaction,
+    team: &RunId,
+    member: &MemberId,
+) -> Result<Option<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats_with_placement!("seat.team_id = $1 AND seat.member_id = $2");
+    macro_rules! read {
+        ($conn:expr) => {
+            sqlx::query_as::<_, SeatWithPlacement>(SQL)
+                .bind(&team.0)
+                .bind(&member.0)
+                .fetch_optional($conn)
+                .await
+        };
+    }
+    let row = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)?;
+    Ok(row.map(|row| row.0))
 }
 
 pub(super) async fn current_seats_at(

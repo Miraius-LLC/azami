@@ -5688,9 +5688,9 @@ async fn replay_sample(label: &str, operation: impl Future<Output = ()>) {
     assert_eq!(sample.histories, expected, "{label}");
     assert_eq!(sample.rows, 20_000 * expected, "{label}");
     let point_events = match label {
-        "message" => 2,
+        "message" => 0,
         "message-named" => {
-            assert!((4..=5).contains(&sample.point_events), "{label}");
+            assert!((3..=4).contains(&sample.point_events), "{label}");
             sample.point_events
         }
         _ => 0,
