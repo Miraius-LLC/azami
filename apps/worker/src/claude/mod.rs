@@ -99,15 +99,30 @@ pub fn native_foreground(pid: u32) -> Option<(TargetId, azami_plugin::worker::Te
     ))
 }
 
+type OwnedMessageInput = dyn for<'a> Fn(
+        azami_plugin::worker::OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, azami_plugin::SubmissionOutcome>
+    + Send
+    + Sync;
+
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
     plain: plain::PlainClaude,
     terminal: Option<Arc<dyn WorkerHost>>,
     windows: mixed::Windows,
     qualified: Option<Arc<qualified::QualifiedHost>>,
+    owned_messages: std::sync::OnceLock<Arc<OwnedMessageInput>>,
 }
 
 impl ClaudeHost {
+    /// Attach the local relay that owns verified Message input.
+    pub fn enable_owned_messages(
+        &self,
+        relay: Arc<OwnedMessageInput>,
+    ) -> Result<(), HostUnavailable> {
+        self.owned_messages.set(relay).map_err(|_| HostUnavailable)
+    }
+
     #[cfg(test)]
     pub(crate) fn with_test_config(mut self, config: PathBuf) -> Self {
         self.plain = plain::PlainClaude::from_test_config(config);
@@ -121,6 +136,7 @@ impl ClaudeHost {
             terminal,
             windows: mixed::Windows::default(),
             qualified: None,
+            owned_messages: std::sync::OnceLock::new(),
         }
     }
 
@@ -345,6 +361,18 @@ impl ClaudeHost {
 }
 
 impl WorkerHost for ClaudeHost {
+    fn submit_owned_message<'a>(
+        &'a self,
+        message: azami_plugin::worker::OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, azami_plugin::SubmissionOutcome> {
+        match self.owned_messages.get() {
+            Some(owner) => owner(message),
+            None => Box::pin(std::future::ready(
+                azami_plugin::SubmissionOutcome::Unavailable,
+            )),
+        }
+    }
+
     fn supports_owned_observations(&self) -> bool {
         self.plain.owned.get().is_some()
             || self

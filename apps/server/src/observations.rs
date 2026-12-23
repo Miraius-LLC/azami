@@ -44,6 +44,7 @@ pub struct OwnedLaunch {
     pub(crate) id: String,
     pub(crate) provider: OwnedProvider,
     pub(crate) task_delivery_supported: bool,
+    pub(crate) message_delivery_supported: bool,
 }
 
 impl OwnedLaunch {
@@ -697,6 +698,7 @@ mod tests {
             id: "a".repeat(32),
             provider: OwnedProvider::Codex,
             task_delivery_supported: true,
+            message_delivery_supported: false,
         };
         let pane_id = format!("{NATIVE_LAUNCH_TARGET_PREFIX}{}", launch.id);
         let binding = SeatBinding {

@@ -55,12 +55,12 @@ use azami_plugin::{
     windows_process::{connect_peer, current_logon, local_pipe},
     worker::{
         ContinuityLost, HostFuture, ObservationChange, ObservationSnapshot,
-        ObservationSubscription, ObservationUpdates, OwnedLaunch, PaneObservation, Submission,
-        SubmissionOutcome, WindowsForeground, WorkerHost,
+        ObservationSubscription, ObservationUpdates, OwnedLaunch, OwnedMessageSubmission,
+        PaneObservation, Submission, SubmissionOutcome, WindowsForeground, WorkerHost,
     },
 };
 use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    io::AsyncWriteExt as _,
     sync::watch,
     time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
@@ -76,7 +76,13 @@ pub(crate) struct WindowsTerminal {
 }
 
 type TerminalEndpoint = Arc<dyn Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync>;
-type Panes = BTreeMap<String, OwnedLaunch>;
+#[derive(Clone, PartialEq, Eq)]
+struct WindowsPane {
+    launch: OwnedLaunch,
+    window_id: String,
+}
+
+type Panes = BTreeMap<String, WindowsPane>;
 const CHECK_BUDGET: Duration = Duration::from_millis(500);
 
 /// A foreground Windows provider that reports verified owned launches only.
@@ -86,6 +92,7 @@ pub(crate) struct WindowsOwnedHost {
     azami_image: (u64, u64),
     panes: watch::Sender<Panes>,
     used: Mutex<BTreeMap<u32, u64>>,
+    pub(super) deliveries: Arc<super::OwnedTaskRelay>,
 }
 
 impl WindowsOwnedHost {
@@ -99,6 +106,7 @@ impl WindowsOwnedHost {
             azami_image: image(&std::env::current_exe()?)?,
             panes: watch::Sender::default(),
             used: Mutex::default(),
+            deliveries: Arc::new(super::OwnedTaskRelay::new()),
         })
     }
 
@@ -119,7 +127,8 @@ impl WindowsOwnedHost {
         provider: (u32, (u64, u64)),
         mut owner: OwnedPipe,
         mut tool: OwnedPipe,
-        dispatch: impl FnOnce(OwnedPipe, watch::Receiver<bool>, OwnedLaunchVerifier) -> F + Send,
+        dispatch: impl FnOnce(OwnedPipe, OwnedPipe, watch::Receiver<bool>, OwnedLaunchVerifier) -> F
+        + Send,
     ) -> io::Result<()>
     where
         F: std::future::Future<Output = ()> + Send,
@@ -129,6 +138,7 @@ impl WindowsOwnedHost {
             pane: pane.clone(),
             terminal: Arc::clone(&self.terminal),
             terminal_generation: OnceLock::new(),
+            window_id: OnceLock::new(),
             azami_image: self.azami_image,
             provider_image: provider.1,
             owner: self.verify_azami(&owner)?,
@@ -136,6 +146,7 @@ impl WindowsOwnedHost {
             tool: self.verify_azami(&tool)?,
         }));
         verify_initial(deadline, self.foreground_retry, || verifier.0.verify()).await?;
+        let window_id = verifier.window_id().ok_or_else(denied)?;
         let owner_process = &verifier.0.owner;
         {
             let mut used = self.used.lock().expect("owned launch registrations");
@@ -147,7 +158,7 @@ impl WindowsOwnedHost {
                     if check_deadline(deadline).is_err() || panes.contains_key(&pane.0) {
                         return false;
                     }
-                    panes.insert(pane.0.clone(), launch);
+                    panes.insert(pane.0.clone(), WindowsPane { launch, window_id });
                     true
                 })
             {
@@ -172,13 +183,11 @@ impl WindowsOwnedHost {
                 tool.write_u8(1).await
             } => result?,
         }
-        let dispatch = dispatch(tool, lifetime, verifier.clone());
+        let dispatch = dispatch(owner, tool, lifetime, verifier.clone());
         tokio::pin!(dispatch);
-        let mut byte = [0];
         loop {
             tokio::select! {
                 biased;
-                _ = owner.read(&mut byte) => return Ok(()),
                 () = &mut dispatch => return Ok(()),
                 current = async {
                     sleep(Duration::from_secs(1)).await;
@@ -196,6 +205,7 @@ struct Ownership {
     pane: TargetId,
     terminal: TerminalEndpoint,
     terminal_generation: OnceLock<(u32, u64)>,
+    window_id: OnceLock<String>,
     azami_image: (u64, u64),
     provider_image: (u64, u64),
     owner: Process,
@@ -204,6 +214,10 @@ struct Ownership {
 }
 
 impl OwnedLaunchVerifier {
+    pub(super) fn window_id(&self) -> Option<String> {
+        self.0.window_id.get().cloned()
+    }
+
     pub(super) async fn verify(&self) -> bool {
         timeout(CHECK_BUDGET, self.0.verify())
             .await
@@ -294,6 +308,13 @@ impl Ownership {
         {
             return Err(denied());
         }
+        let window_id = format!(
+            "win:{}:{}:{}:{}",
+            generation.0, generation.1, shell.pid, shell.birth
+        );
+        if self.window_id.get_or_init(|| window_id.clone()) != &window_id {
+            return Err(denied());
+        }
         Ok(foreground_evidence(&info, self.provider.pid))
     }
 }
@@ -329,10 +350,13 @@ struct Changes {
     queued: VecDeque<ObservationChange>,
 }
 
-fn observation(pane: &str) -> PaneObservation {
+fn observation(pane: &str, observed: &WindowsPane) -> PaneObservation {
     PaneObservation {
         target: TargetId(pane.to_owned()),
-        window_id: None,
+        window_id: observed
+            .launch
+            .message_delivery_supported
+            .then(|| observed.window_id.clone()),
         workspace_id: None,
         label: None,
         session: None,
@@ -341,7 +365,7 @@ fn observation(pane: &str) -> PaneObservation {
 
 impl ObservationUpdates for Changes {
     fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
-        self.current.get(&target.0).cloned()
+        self.current.get(&target.0).map(|pane| pane.launch.clone())
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -362,7 +386,9 @@ impl ObservationUpdates for Changes {
                     current
                         .iter()
                         .filter(|(pane, launch)| self.current.get(*pane) != Some(*launch))
-                        .map(|(pane, _)| ObservationChange::PaneUpdated(observation(pane))),
+                        .map(|(pane, current)| {
+                            ObservationChange::PaneUpdated(observation(pane, current))
+                        }),
                 );
                 self.current = current;
             }
@@ -375,7 +401,10 @@ impl WorkerHost for WindowsOwnedHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         let receiver = self.panes.subscribe();
         let current = receiver.borrow().clone();
-        let panes = current.keys().map(|pane| observation(pane)).collect();
+        let panes = current
+            .iter()
+            .map(|(pane, current)| observation(pane, current))
+            .collect();
         Box::pin(std::future::ready(Ok(ObservationSubscription {
             initial: ObservationSnapshot { panes },
             updates: Box::new(Changes {
@@ -388,6 +417,13 @@ impl WorkerHost for WindowsOwnedHost {
 
     fn supports_owned_observations(&self) -> bool {
         true
+    }
+
+    fn submit_owned_message<'a>(
+        &'a self,
+        message: OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(self.deliveries.submit_message(message))
     }
 
     fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
@@ -578,6 +614,7 @@ mod tests {
                 }
             }),
             terminal_generation: OnceLock::from((pid, process().birth - 1)),
+            window_id: OnceLock::new(),
             azami_image: image,
             provider_image: image,
             owner: process(),

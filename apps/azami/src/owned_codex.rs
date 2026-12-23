@@ -78,6 +78,25 @@ impl<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin> Connection<I, O> {
         Ok((request, frame))
     }
 
+    fn steer_frame(
+        &mut self,
+        thread: &str,
+        turn: &str,
+        text: &str,
+    ) -> Result<(u64, Vec<u8>), Error> {
+        self.next_id += 1;
+        let request = self.next_id;
+        let frame = encode_frame(&json!({
+            "id": request, "method": "turn/steer",
+            "params": {
+                "threadId": thread,
+                "expectedTurnId": turn,
+                "input": [{"type": "text", "text": text}]
+            }
+        }))?;
+        Ok((request, frame))
+    }
+
     async fn receive(&mut self) -> Result<Value, Error> {
         receive_frame(&mut self.output, &mut self.frame).await
     }
@@ -710,8 +729,12 @@ pub(super) async fn run(
             )
             .map_err(Error::Console)?;
             output.flush().map_err(Error::Console)?;
-            #[cfg(unix)]
-            if automatic && let Some(stream) = worker.take() {
+            if (automatic
+                || member_launch
+                    .as_ref()
+                    .is_some_and(crate::owned_mcp::Launch::message_delivery_supported))
+                && let Some(stream) = worker.take()
+            {
                 interact_with_worker(&mut connection, &thread, &mut output, stream, language)
                     .await?;
                 return Ok(thread);
@@ -941,33 +964,30 @@ enum DeliveryOutcome {
     Ignored,
     Unknown,
     TurnStarted(String),
+    MessageReceived,
 }
 
 struct AdmittedDelivery {
     id: String,
     task_id: String,
+    message: Option<String>,
     // The original deadline on the host suspend-aware clock.
     expires: Duration,
     outcome: oneshot::Sender<DeliveryOutcome>,
 }
 
-#[cfg(unix)]
 enum DeliveryOffer {
     Ready(oneshot::Sender<bool>),
     Submit(AdmittedDelivery),
+    CheckMessage(String, oneshot::Sender<bool>),
 }
 
-#[cfg(windows)]
-type DeliveryOffer = AdmittedDelivery;
-
 enum DeliveryOffers {
-    #[cfg(unix)]
     Owner(mpsc::Receiver<DeliveryOffer>),
     #[cfg(test)]
     Fixture(mpsc::Receiver<AdmittedDelivery>),
 }
 
-#[cfg(unix)]
 async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
@@ -976,7 +996,11 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     language: azami_i18n::Language,
 ) -> Result<(), Error> {
     let (offers, deliveries) = mpsc::channel(1);
-    let input = open_console_input(display, language)?;
+    let input = open_console_input(
+        #[cfg(unix)]
+        display,
+        language,
+    )?;
     interact_with_delivery_bridge(
         connection,
         thread,
@@ -991,7 +1015,6 @@ async fn interact_with_worker<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     .await
 }
 
-#[cfg(unix)]
 async fn interact_with_delivery_bridge<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     connection: &mut Connection<I, O>,
     thread: &str,
@@ -1015,7 +1038,6 @@ async fn interact_with_delivery_bridge<I: AsyncWrite + Unpin, O: AsyncBufRead + 
     .await
 }
 
-#[cfg(unix)]
 async fn relay_worker_delivery(
     mut stream: crate::owned_mcp::Stream,
     offers: mpsc::Sender<DeliveryOffer>,
@@ -1027,6 +1049,20 @@ async fn relay_worker_delivery(
 
     loop {
         let response = match read_delivery_frame::<Request>(&mut stream).await? {
+            Request::CheckMessage { reference } => {
+                let (reply, received) = oneshot::channel();
+                offers
+                    .send(DeliveryOffer::CheckMessage(reference, reply))
+                    .await
+                    .map_err(io::Error::other)?;
+                Reply::Outcome {
+                    outcome: if owner_reply(&mut stream, received).await? {
+                        WireOutcome::MessageReceived
+                    } else {
+                        WireOutcome::Unknown
+                    },
+                }
+            }
             Request::Ready { task_id: _ } => {
                 let (send, response) = oneshot::channel();
                 offers
@@ -1047,6 +1083,7 @@ async fn relay_worker_delivery(
                     .send(DeliveryOffer::Submit(AdmittedDelivery {
                         id: admission_event_id,
                         task_id,
+                        message: None,
                         expires,
                         outcome,
                     }))
@@ -1057,6 +1094,47 @@ async fn relay_worker_delivery(
                     DeliveryOutcome::Ignored => WireOutcome::Ignored,
                     DeliveryOutcome::Unknown => WireOutcome::Unknown,
                     DeliveryOutcome::TurnStarted(turn_id) => WireOutcome::TurnStarted { turn_id },
+                    DeliveryOutcome::MessageReceived => WireOutcome::MessageReceived,
+                };
+                Reply::Outcome { outcome }
+            }
+            Request::SubmitMessage {
+                reference,
+                body_bytes,
+                expires,
+            } => {
+                let length = usize::from(body_bytes);
+                if reference.is_empty()
+                    || length == 0
+                    || length > crate::owned_worker::MESSAGE_INPUT_LIMIT
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let mut body = vec![0; length];
+                timeout(SHUTDOWN, stream.read_exact(&mut body))
+                    .await
+                    .map_err(io::Error::other)??;
+                let body = String::from_utf8(body).map_err(io::Error::other)?;
+                if azami_message::DeliveryFrame::reference(&body) != Some(reference.as_str()) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let (outcome, response) = oneshot::channel();
+                offers
+                    .send(DeliveryOffer::Submit(AdmittedDelivery {
+                        id: reference,
+                        task_id: String::new(),
+                        message: Some(body),
+                        expires,
+                        outcome,
+                    }))
+                    .await
+                    .map_err(io::Error::other)?;
+                let outcome = match owner_reply(&mut stream, response).await? {
+                    DeliveryOutcome::TurnStarted(_) | DeliveryOutcome::MessageReceived => {
+                        WireOutcome::MessageReceived
+                    }
+                    DeliveryOutcome::NotSubmitted => WireOutcome::NotSubmitted,
+                    DeliveryOutcome::Ignored | DeliveryOutcome::Unknown => WireOutcome::Unknown,
                 };
                 Reply::Outcome { outcome }
             }
@@ -1074,7 +1152,6 @@ async fn relay_worker_delivery(
     }
 }
 
-#[cfg(unix)]
 async fn owner_reply<T>(
     stream: &mut crate::owned_mcp::Stream,
     outcome: oneshot::Receiver<T>,
@@ -1091,6 +1168,7 @@ struct TurnWrite {
     admitted: Option<AdmittedDelivery>,
     request: u64,
     frame: Vec<u8>,
+    expected_turn: Option<String>,
     offset: usize,
     deadline: Instant,
 }
@@ -1106,6 +1184,7 @@ impl TurnWrite {
             admitted: None,
             request,
             frame,
+            expected_turn: None,
             offset: 0,
             deadline: Instant::now() + SHUTDOWN,
         })
@@ -1205,12 +1284,71 @@ impl AutomaticStart {
     }
 }
 
+struct SteerEvidence {
+    outcome: oneshot::Sender<DeliveryOutcome>,
+    request: u64,
+    turn: String,
+    reference: String,
+    deadline: Instant,
+    acknowledged: bool,
+    consumed: bool,
+}
+
+impl SteerEvidence {
+    fn observe(&mut self, thread: &str, message: &Value) -> Option<DeliveryOutcome> {
+        if Instant::now() >= self.deadline {
+            return Some(DeliveryOutcome::Unknown);
+        }
+        if message["id"].as_u64() == Some(self.request) && message["method"].is_null() {
+            if azami_worker::codex_steer_refusal(Some(message), &self.turn).is_some() {
+                return Some(DeliveryOutcome::NotSubmitted);
+            }
+            if message["result"]["turnId"].as_str() != Some(&self.turn) {
+                return Some(DeliveryOutcome::Unknown);
+            }
+            self.acknowledged = true;
+        }
+        if consumed_message(thread, &self.reference, message) == Some(self.turn.as_str()) {
+            self.consumed = true;
+        }
+        (self.acknowledged && self.consumed).then_some(DeliveryOutcome::MessageReceived)
+    }
+}
+
+fn consumed_message<'a>(thread: &str, reference: &str, message: &'a Value) -> Option<&'a str> {
+    let params = &message["params"];
+    (matches!(
+        message["method"].as_str(),
+        Some("item/started" | "item/completed")
+    ) && params["threadId"].as_str() == Some(thread)
+        && params["item"]["type"] == "userMessage"
+        && params["item"]["content"].as_array().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part["type"] == "text"
+                    && part["text"].as_str().is_some_and(|text| {
+                        azami_message::DeliveryFrame::reference(text) == Some(reference)
+                    })
+            })
+        }))
+    .then(|| params["turnId"].as_str())
+    .flatten()
+}
+
 struct StartEvidence {
     outcome: oneshot::Sender<DeliveryOutcome>,
     request: u64,
     deadline: Instant,
     response: Option<String>,
     notification: Option<String>,
+    message_reference: Option<String>,
+    consumed_turn: Option<String>,
+}
+
+fn remember_owned_message(confirmed: &mut VecDeque<String>, reference: String) {
+    if confirmed.len() >= 64 {
+        confirmed.pop_front();
+    }
+    confirmed.push_back(reference);
 }
 
 fn turn_start_params(thread: &str, prompt: &str) -> Value {
@@ -1221,9 +1359,19 @@ fn turn_start_params(thread: &str, prompt: &str) -> Value {
 }
 
 impl StartEvidence {
-    fn observe(&mut self, signal: TurnSignal<'_>) -> Option<DeliveryOutcome> {
+    fn observe(
+        &mut self,
+        signal: TurnSignal<'_>,
+        thread: &str,
+        message: &Value,
+    ) -> Option<DeliveryOutcome> {
         if Instant::now() >= self.deadline {
             return Some(DeliveryOutcome::Unknown);
+        }
+        if let Some(reference) = &self.message_reference
+            && let Some(turn) = consumed_message(thread, reference, message)
+        {
+            self.consumed_turn = Some(turn.to_owned());
         }
         let (slot, turn) = match signal {
             TurnSignal::Response {
@@ -1237,7 +1385,7 @@ impl StartEvidence {
                 (&mut self.response, turn)
             }
             TurnSignal::Started(turn) => (&mut self.notification, turn),
-            _ => return None,
+            _ => return self.confirm(),
         };
         let Some(id) = turn else {
             return Some(DeliveryOutcome::Unknown);
@@ -1246,7 +1394,14 @@ impl StartEvidence {
             return Some(DeliveryOutcome::Unknown);
         }
         *slot = Some(id.to_owned());
+        self.confirm()
+    }
+
+    fn confirm(&self) -> Option<DeliveryOutcome> {
         let (response, notification) = (self.response.as_ref()?, self.notification.as_ref()?);
+        if self.message_reference.is_some() && self.consumed_turn.as_ref() != Some(response) {
+            return None;
+        }
         Some(if response == notification {
             DeliveryOutcome::TurnStarted(response.clone())
         } else {
@@ -1257,12 +1412,9 @@ impl StartEvidence {
 
 async fn delivery_offer(deliveries: &mut Option<DeliveryOffers>) -> DeliveryOffer {
     let offer = match deliveries.as_mut() {
-        #[cfg(unix)]
         Some(DeliveryOffers::Owner(receiver)) => receiver.recv().await,
-        #[cfg(all(test, unix))]
+        #[cfg(test)]
         Some(DeliveryOffers::Fixture(receiver)) => receiver.recv().await.map(DeliveryOffer::Submit),
-        #[cfg(all(test, windows))]
-        Some(DeliveryOffers::Fixture(receiver)) => receiver.recv().await,
         _ => None,
     };
     if let Some(offer) = offer {
@@ -1339,10 +1491,21 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
     let mut write: Option<TurnWrite> = None;
     let mut evidence: Option<StartEvidence> = None;
     let mut automatic: Option<AutomaticStart> = None;
+    let mut steering: Option<SteerEvidence> = None;
+    let mut confirmed_messages = VecDeque::new();
     // Provider IDs can arrive late for as long as this connection is open.
     let mut started_turns = BTreeMap::<String, u64>::new();
     let mut deferred_lines = VecDeque::new();
     let result = loop {
+        if write.as_ref().is_some_and(|pending| {
+            pending.offset == 0
+                && pending.expected_turn.as_ref().is_some_and(|turn| {
+                    state.turn.as_ref() != Some(turn) || state.approval.is_some()
+                })
+        }) && let Some(pending) = write.take()
+        {
+            pending.abandoned();
+        }
         // A partial JSON line owns stdin until it is finished or the
         // connection closes. Interactive writes must never enter that line.
         let partial = write.as_ref().is_some_and(|write| write.offset != 0);
@@ -1468,6 +1631,16 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     console.status(display).map_err(Error::Console)?;
                 }
             }
+            () = async {
+                match &steering {
+                    Some(steer) => tokio::time::sleep_until(steer.deadline).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(steer) = steering.take() {
+                    let _ = steer.outcome.send(DeliveryOutcome::Unknown);
+                }
+            }
             () = evidence_deadline(evidence.as_ref()) => {
                 let expired = evidence.take().expect("only a live correlation has a deadline");
                 let _ = expired.outcome.send(DeliveryOutcome::Unknown);
@@ -1501,6 +1674,14 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 {
                     write.abandoned();
                 }
+                if let Some(outcome) = steering.as_mut().and_then(|steer| steer.observe(thread, &message))
+                    && let Some(steer) = steering.take()
+                {
+                    if matches!(outcome, DeliveryOutcome::MessageReceived) {
+                        remember_owned_message(&mut confirmed_messages, steer.reference);
+                    }
+                    let _ = steer.outcome.send(outcome);
+                }
                 let signal = TurnSignal::parse(thread, &message);
                 let auto_request = automatic.as_ref().map(|start| start.request);
                 let auto_start_pending = matches!(state.starting, Some(PendingStart::Automatic(request)) if auto_request == Some(request));
@@ -1529,11 +1710,16 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     {
                         return None;
                     }
-                    evidence.observe(signal)
+                    evidence.observe(signal, thread, &message)
                 });
                 if let Some(outcome) = outcome
                     && let Some(confirmed) = evidence.take()
                 {
+                    if matches!(outcome, DeliveryOutcome::TurnStarted(_))
+                        && let Some(reference) = confirmed.message_reference
+                    {
+                        remember_owned_message(&mut confirmed_messages, reference);
+                    }
                     let _ = confirmed.outcome.send(outcome);
                 }
                 if auto_start_pending && provider_request && message["params"]["threadId"] == thread
@@ -1568,12 +1754,13 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                 }
             }
             offer = delivery_offer(&mut deliveries), if !partial => {
-                let idle = write.is_none() && evidence.is_none() && state.starting.is_none()
+                let idle = write.is_none() && evidence.is_none() && steering.is_none() && state.starting.is_none()
                     && state.turn.is_none() && state.approval.is_none() && !input.busy();
-                #[cfg(windows)]
-                let admitted = offer;
-                #[cfg(unix)]
                 let admitted = match offer {
+                    DeliveryOffer::CheckMessage(reference, reply) => {
+                        let _ = reply.send(confirmed_messages.contains(&reference));
+                        continue;
+                    }
                     DeliveryOffer::Ready(reply) => {
                         let _ = reply.send(idle);
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1603,6 +1790,25 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     continue;
                 }
                 admissions.insert(admitted.id.clone(), admitted.expires);
+                if let Some(body) = &admitted.message {
+                    if write.is_some() || evidence.is_some() || steering.is_some() || state.starting.is_some()
+                        || state.approval.is_some() || (!idle && state.turn.is_none())
+                    {
+                        let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
+                        continue;
+                    }
+                    let expected_turn = state.turn.clone();
+                    let frame = match &expected_turn {
+                        Some(turn) => connection.steer_frame(thread, turn, body),
+                        None => connection.turn_frame(thread, body),
+                    };
+                    let Ok((request, frame)) = frame else {
+                        let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
+                        continue;
+                    };
+                    write = Some(TurnWrite { admitted: Some(admitted), request, frame, expected_turn, offset: 0, deadline });
+                    continue;
+                }
                 if !idle {
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1619,7 +1825,7 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                     let _ = admitted.outcome.send(DeliveryOutcome::NotSubmitted);
                     continue;
                 };
-                write = Some(TurnWrite { admitted: Some(admitted), request, frame, offset: 0, deadline });
+                write = Some(TurnWrite { admitted: Some(admitted), request, frame, expected_turn: None, offset: 0, deadline });
             }
             progress = write_turn(&mut connection.input, write.as_ref(), &suspend_now) => {
                 let mut writing = write.take().expect("only a pending turn can write");
@@ -1631,8 +1837,20 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                                 state.starting = Some(PendingStart::Manual(writing.request));
                                 continue;
                             };
+                            if let Some(turn) = writing.expected_turn {
+                                steering = Some(SteerEvidence {
+                                    outcome: admitted.outcome,
+                                    request: writing.request,
+                                    turn,
+                                    reference: admitted.id,
+                                    deadline: Instant::now() + TURN_START_CORRELATION,
+                                    acknowledged: false,
+                                    consumed: false,
+                                });
+                                continue;
+                            }
                             #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            if let Some(console) = input.terminal() {
+                            if let Some(console) = input.terminal() && admitted.message.is_none() {
                                 console.task_started(display).map_err(Error::Console)?;
                             }
                             state.starting = Some(PendingStart::Automatic(writing.request));
@@ -1643,6 +1861,8 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
                                 approval: None,
                             });
                             evidence = Some(StartEvidence {
+                                message_reference: admitted.message.map(|_| admitted.id),
+                                consumed_turn: None,
                                 outcome: admitted.outcome,
                                 request: writing.request,
                                 deadline: Instant::now() + TURN_START_CORRELATION,
@@ -1684,6 +1904,57 @@ async fn interact_with_console<I: AsyncWrite + Unpin, O: AsyncBufRead + Unpin>(
 mod tests {
     use super::*;
     use tokio::io::{BufReader, duplex, split};
+
+    #[test]
+    fn owned_steer_requires_a_reply_and_consumption_on_the_original_turn() {
+        let notification = |thread: &str, turn: &str, reference: &str| {
+            json!({
+                "method": "item/started",
+                "params": {
+                    "threadId": thread,
+                    "turnId": turn,
+                    "item": {
+                        "type": "userMessage",
+                        "content": [{"type":"text", "text":
+                            azami_message::DeliveryFrame::append_reference("body", reference)}]
+                    }
+                }
+            })
+        };
+        let reply = json!({"id": 4, "result": {"turnId": "turn"}});
+        let consumed = notification("thread", "turn", "12345678");
+        for (first, second) in [(&reply, &consumed), (&consumed, &reply)] {
+            let mut evidence = SteerEvidence {
+                outcome: oneshot::channel().0,
+                request: 4,
+                turn: "turn".into(),
+                reference: "12345678".into(),
+                deadline: Instant::now() + Duration::from_secs(1),
+                acknowledged: false,
+                consumed: false,
+            };
+            assert!(evidence.observe("thread", first).is_none());
+            assert!(
+                evidence
+                    .observe("thread", &notification("other", "turn", "12345678"))
+                    .is_none()
+            );
+            assert!(
+                evidence
+                    .observe("thread", &notification("thread", "other", "12345678"))
+                    .is_none()
+            );
+            assert!(
+                evidence
+                    .observe("thread", &notification("thread", "turn", "different"))
+                    .is_none()
+            );
+            assert!(matches!(
+                evidence.observe("thread", second),
+                Some(DeliveryOutcome::MessageReceived)
+            ));
+        }
+    }
 
     struct ApprovalDisplay {
         bytes: Vec<u8>,
@@ -1731,6 +2002,7 @@ mod tests {
             AdmittedDelivery {
                 id: id.into(),
                 task_id: "task:fixture".into(),
+                message: None,
                 expires,
                 outcome,
             },
