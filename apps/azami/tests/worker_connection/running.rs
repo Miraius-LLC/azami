@@ -318,9 +318,9 @@ async fn foreground_notices_use_both_output_terminals_and_preserve_diagnostics_a
 async fn enrollment_and_terminal_json_failures_gain_no_running_notices() {
     for language in ["en", "ja"] {
         for (index, args) in [
-            vec!["setup", "--server", "http://127.0.0.1:1"],
+            vec!["node", "add", "http://127.0.0.1:1"],
             vec!["worker", "pairing", "http://127.0.0.1:1"],
-            vec!["worker", "recover", "http://127.0.0.1:1"],
+            vec!["node", "add", "http://127.0.0.1:1"],
             vec!["worker", "revoke", "http://127.0.0.1:1", "fixture-node"],
             vec!["--json", "worker", "start"],
         ]

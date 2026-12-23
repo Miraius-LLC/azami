@@ -179,12 +179,11 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             self.paths.budget,
             Credential::Worker(previous.secret),
         )?;
-        worker.inspect_worker_enrollment().await?;
-        self.check_origin()?;
+        worker.member_credential_exchange().await?;
         let path = self.paths.worker()?;
         match load_worker_origin(path) {
             Ok(origin) if origin == self.origin => {}
-            Ok(_) => return Err(LocalError::WorkerOrigin.into()),
+            Ok(_) => save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?;
             }

@@ -16,21 +16,23 @@ cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
 cli-command-trust-export = サーバーの CA 証明書と HTTPS オリジン（方式、ホスト名、ポート）を書き出します。
 cli-option-trust-export-origin = Worker と Operator が使う HTTPS オリジン（例: https://server.example.com:7420）。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
-cli-command-trust-import = 信頼できる書き出しファイルから CA 証明書とサーバーの HTTPS オリジン（方式、ホスト名、ポート）を取り込みます。
 cli-option-trust-import-file = サーバー管理者から受け取った信頼情報のファイル。
-cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーのアドレスを復元します。
-cli-option-recover-origin = Worker の資格情報を保存した元のサーバーのアドレス。方式、ホスト名、既定以外のポートまで指定し、パスは付けないでください。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
 cli-option-move-pane = azami pane list で確認した、Member と同じ Node にある移動先の窓の ID を指定します。
 cli-option-move-here = 現在の登録済みの窓で司令塔を復旧します。Member ID とチームの不変 ID を指定します。
 cli-option-move-reconcile = 元の Command ID と移動先で結果を照合します。
-cli-command-server-admin = このサーバーを専用のローカルソケットから管理します。
-cli-command-server-admin-approve = 確認した端末からの登録内容を確認し、承認します。
-cli-command-server-admin-client-status = 登録済みのクライアントの現在の状態を読み取ります。
-cli-command-server-admin-revoke-client = このサーバーに登録されたクライアントの資格情報を失効させます。
-cli-command-server-admin-revoke-worker = このサーバーに登録された Worker の Node を失効させます。
-cli-command-server-admin-cancel = 承認待ちまたは承認済みの登録の試行を取り消します。
-cli-command-server-admin-reset = バックアップから復旧中のサーバーで、登録情報を初期化します。
+cli-command-node = この機械を登録し、ローカルの Worker サービスを管理します。
+cli-command-node-add = SERVER に登録します。node add trust FILE で信頼情報を取り込み、--service でログイン時の起動を設定できます。
+cli-command-node-show = 登録したサービス、プロセス、ログを確認します。
+cli-command-node-delete = ログイン時の起動を解除し、登録情報とログは残します。SERVER を指定すると、その HTTPS オリジンに保存した資格を削除します。
+cli-command-server-node = 専用のローカルソケットから Node の登録を管理します。
+cli-command-server-node-list = 有効な Node と承認待ちまたは承認済みの登録を表示します。
+cli-command-server-node-add = 確認した端末からの登録内容を確認し、承認します。
+cli-command-server-node-delete = このサーバーに登録された Node を失効させます。
+cli-command-server-node-cancel = 承認待ちまたは承認済みの登録の試行を取り消します。
+cli-option-server-node-delete-all = バックアップから復旧中のサーバーで登録情報を初期化します。
+cli-option-node-add-service = ログイン時の Worker 起動を登録するか、保存済みの PATH を更新します。
+cli-command-worker-stop = 登録した Worker サービスを正常に停止します。
 cli-command-install = ローカルのエージェント連携をインストールします。
 cli-command-uninstall = ローカルのエージェント連携をアンインストールします。
 cli-command-uninstall-hooks = Claude Code と Codex から Azami の受領フックを削除します。
@@ -283,15 +285,15 @@ cli-service-connection-log-evidence = Worker のログで worker_connection_lost
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
 cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
-cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
+cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
 cli-error-worker-credential-store-windows = Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。
 cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
-cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
+cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
-cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
+cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami node add を実行してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
-cli-error-service-receipt-socket-path-too-long = Worker サービスの保存済み受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。このシェルの XDG_RUNTIME_DIR を変更しても、保存済み設定はそのままです。azami worker uninstall を実行し、短い XDG_RUNTIME_DIR を指定して azami worker install を実行してください。
+cli-error-service-receipt-socket-path-too-long = Worker サービスの保存済み受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。このシェルの XDG_RUNTIME_DIR を変更しても、保存済み設定はそのままです。azami node delete を実行し、短い XDG_RUNTIME_DIR を指定して azami node add --service を実行してください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
 cli-error-recorded-output = 結果を書き込めませんでした。次のコマンドで記録を確認してください。
 cli-error-invalid-team-directory-cursor = このチーム一覧のページトークンは、現在の選択や絞り込み条件では無効です。同じ team list コマンドから --page-token を外して最初のページを取得してください。
@@ -309,13 +311,13 @@ cli-member-no-pane = この端末には Member の席を確認するための窓
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
 cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
-cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
-cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami worker status を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
+cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
+cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami node show を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
 cli-member-caller-session-mismatch = この Claude Code の会話が、Herdr が窓で観測した会話と異なるため、席を選べません。正しい窓にいる場合は、Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行してください。窓が違う場合は、人に正しい窓から会話を再開してもらってください。
 cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
-cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
-cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
+cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
+cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
 cli-error-client-deadline-exceeded = サーバー呼び出しが期限を超えました。
 cli-error-client-unavailable = サーバーは一時的に利用できません。
 cli-error-client-ledger-reader-unavailable = サーバーが台帳を読めることを確かめられず、処理を始める前に要求を断りました。サーバーの準備ができてから同じ要求をやり直してください。 { -cli-server-check-ready-location }
@@ -381,10 +383,10 @@ cli-error-coordinator-role-required = 配席案では Coordinator Role に担当
 
 cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
-cli-error-service-worker-path-empty = この端末の PATH には利用できる絶対パスがありません。Worker に使わせたい PATH の端末で azami worker install を実行してください。
+cli-error-service-worker-path-empty = この端末の PATH には利用できる絶対パスがありません。Worker に使わせたい PATH の端末で azami node add --service を実行してください。
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
-cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。旧起動コマンドで登録した場合は、旧版で azami worker uninstall、新版で azami worker install を実行してください。この確認を避けるために登録ファイルを編集しないでください。
+cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。旧起動コマンドで登録した場合は、旧版で azami node delete、新版で azami node add --service を実行してください。この確認を避けるために登録ファイルを編集しないでください。
 cli-error-service-directory-writable = 他のユーザーが { $path } に書き込めます。このディレクトリに chmod go-w を使い、グループとその他の書き込み権限を外してから再実行してください。
 cli-error-service-directory-not-private = Worker の状態ディレクトリ { $path } には所有者専用の権限が必要です。このディレクトリを 0700 に変更してから再実行してください。
 cli-error-service-configuration-ancestor-unsafe = 設定ディレクトリの上位にある { $path } を信頼できません。Worker のユニットが登録済みなら、既存のパスを管理者に確認してもらってください。ユニットが未登録なら、自分が所有する信頼できるディレクトリを絶対パスで XDG_CONFIG_HOME に指定してください。
@@ -394,24 +396,21 @@ cli-error-service-start-failed = サービスが起動しませんでした。�
 cli-error-service-stop-timeout = Worker が 30 秒以内に停止しませんでした。代わりの起動も強制終了も行っていません。
 
 cli-error-service-operation-failed = サービスの操作に失敗しました。再実行する前に状態と残ったファイルを確認してください。
-cli-error-service-activation-busy = Worker が安全に切り替えられる状態になりませんでした。準備ができてから azami worker install を再実行してください。
-cli-error-service-activation-target-changed = 切り替え中に Worker の実行ファイルが変わりました。再実行する前に worker status を確認してください。
-cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作を行う前に worker status を確認してください。
+cli-error-service-activation-busy = Worker が安全に切り替えられる状態になりませんでした。準備ができてから azami node add --service を再実行してください。
+cli-error-service-activation-target-changed = 切り替え中に Worker の実行ファイルが変わりました。再実行する前に node show を確認してください。
+cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作を行う前に node show を確認してください。
 cli-error-service-activation-replacement-waiting = 以前の配送プロセスは終了しました。新しいプロセスがサーバーの準備を確認するまで配送受付を一時停止しています。
-cli-error-service-activation-replacement-unsupported = サーバーが Worker の安全な入れ替えに対応していません。azami worker status で状態を確認してください。
+cli-error-service-activation-replacement-unsupported = サーバーが Worker の安全な入れ替えに対応していません。azami node show で状態を確認してください。
 
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
-cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami worker install を実行してください。
+cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami node add --service を実行してください。
 
-cli-command-worker-install = ログイン時の Worker 起動を登録するか、保存済みの PATH を更新します。
 
-cli-command-worker-status = 登録したサービス、プロセス、ログを確認します。
 
 cli-command-worker-restart = 登録したサービスを正常に停止して起動し直します。 Worker の表示名を変えたときも、このコマンドで再起動します。
 
-cli-command-worker-uninstall = 登録したサービスを削除します。登録情報とログは残します。
 
 cli-service-plan = ログイン時に起動する Worker の設定:
 
@@ -431,7 +430,7 @@ cli-service-absent = ログイン用サービスは未登録です。登録情�
 
 cli-service-unknown = 不明
 
-cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami worker uninstall を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami worker install を実行してください。登録情報と受領記録は保持されます。
+cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami node delete を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami node add --service を実行してください。登録情報と受領記録は保持されます。
 
 cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
 
@@ -488,7 +487,7 @@ cli-error-worker-input-failed = Worker の非表示入力、または端末設�
 
 cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。{ -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = サーバーから Worker の登録結果を確認できませんでした。{ -worker-enrollment-recovery }
--worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami worker recover SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami server admin revoke-worker NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
+-worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami node add SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami server node delete NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
 
 cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。
@@ -581,9 +580,9 @@ cli-option-add = 空いた Role だけに、自動生成した Member ID で追�
 cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
 cli-service-path-next-start = 新しい PATH を保存しました。次に Worker を起動したときに反映します。
-cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami worker install を実行してください。
-cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami worker install を実行してください。
-cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami worker install を実行してください。
+cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami node add --service を実行してください。
+cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami node add --service を実行してください。
+cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami node add --service を実行してください。
 
 cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 
@@ -733,7 +732,7 @@ cli-root-long =
     仕事が見当たらないとき
       task list → member show → team show で未読と席を確認。
       確認できなければコーディネーターに相談し、Operatorの資格情報は探さない。
-      配送がまだ不明なら、人にworker status（未対応ならhelp setup）の確認を頼む。
+      配送がまだ不明なら、人にnode show（未対応ならhelp setup）の確認を頼む。
 
     オプション
       -h
@@ -751,7 +750,7 @@ cli-root-long =
     参照先
       設定: 絶対パスの$XDG_CONFIG_HOME/azami/config.toml、未設定なら
           $HOME/.config/azami/config.toml。システム: /etc/azami/config.toml。docs/configuration.md参照。
-      Workerのlog: azami worker statusがOSに合う参照コマンドを表示。
+      Workerのlog: azami node showがOSに合う参照コマンドを表示。
           macOS: ~/Library/Application Support/azami/org.azami.worker。Linux: ユーザーjournal。
       環境変数: docs/configuration.mdとshared-configのkey registry。
           有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
@@ -800,7 +799,7 @@ cli-details-message = 対象と権限: --team は送受信に使う自分の席�
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
 cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
-cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami worker install を再実行してください。登録とプロセスはそのままです。
+cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add --service を再実行してください。登録とプロセスはそのままです。
 
 cli-service-delivery-child = 配送を担当する Worker の PID
 cli-service-activation-pending = 確定した Worker の切り替えが完了していません。
@@ -816,7 +815,7 @@ cli-join-existing-node = { $origin } に登録済みの Worker があります�
 cli-join-no-active-seats = この Node に稼働中のチームの席はありません。
 cli-join-active-team = チーム { $team } に、この Node の席が { $count } つあります。
 cli-join-impact-unknown = { $origin } に既存の登録があります。Node と席を確認できませんでした。置き換える前に Operator に確認してください。
-cli-error-worker-replacement-required = 置き換える前に Task を片づけ、必要に応じて席を外すか移してください。同じ登録を使うには azami worker recover SERVER を実行してください。確認なしで置き換える場合は join に --replace を付けてください。
+cli-error-worker-replacement-required = 置き換える前に Task を片づけ、必要に応じて席を外すか移してください。同じ登録を使うには azami node add SERVER を実行してください。確認なしで置き換える場合は join に --replace を付けてください。
 cli-join-confirm-replacement = 既存の登録を置き換えますか。続けるには yes と入力して Enter を押してください。登録を保つには Enter だけを押してください（入力は表示されません）。
 cli-join-replacement-completed = Worker の登録を保存しました。既存の Task と席を片づけた後、以前の Node の取り消しを Operator に依頼してください。
 cli-join-revoke-old-node = 以前のサーバーに対して { $command } を実行し、Operator のトークンを標準入力で渡してください。
@@ -828,7 +827,6 @@ cli-error-worker-input-encoding = 標準入力の Worker 入力が正しい UTF-
 cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。
 cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
-cli-worker-recovered = Worker の登録を確認し、サーバーのアドレス { $origin } を保存しました。
 cli-worker-forgotten = { $origin } の手元の Worker 資格情報を消去しました。新しい Node を登録するには、次を実行してください。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
@@ -1085,7 +1083,7 @@ cli-error-task-close-input-active = 結果は届いています。入力の期�
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
 cli-service-install-switched = Worker を選択した実行ファイルに切り替えました。
-cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami worker status を実行してください。
+cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami node show を実行してください。
 cli-service-install-left-stopped = Worker は停止したままです。
 
 formation-recovery-waiting = Azami サーバーの応答を待っています。
@@ -1093,13 +1091,13 @@ formation-recovery-waiting = Azami サーバーの応答を待っています。
 herdr-picker-review-create-help = ↑↓ メッセージ  c チームを作成  q 戻る
 herdr-picker-source-pane = この窓
 herdr-picker-name-invalid = チーム名が無効です。N を押し、1〜63 字の小文字英数字を使い、区切りはハイフン 1 個にしてください。
-herdr-picker-create-connect = この窓の Worker に接続できません。azami worker status を確認し、R を押してください。
+herdr-picker-create-connect = この窓の Worker に接続できません。azami node show を確認し、R を押してください。
 herdr-picker-create-window = 開いた窓を使えません。空いている準備済みの窓で開いてください。
 herdr-picker-coordinator-local = 「この窓」にコーディネーターを割り当て、もう一度確認してください。
 herdr-picker-create-name-conflict = チームを作成できません。名前が使われています。N を押して別の名前にしてください。
 herdr-picker-create-changed = 窓が変わったか使用中のため作成できません。R を押し、席を確認し直してください。
-herdr-picker-create-denied = Worker または窓の権限が無効です。azami worker status を確認し、開き直してください。
-herdr-picker-create-connection = サーバーに接続できず作成できません。azami worker status を確認し、R を押してください。
+herdr-picker-create-denied = Worker または窓の権限が無効です。azami node show を確認し、開き直してください。
+herdr-picker-create-connection = サーバーに接続できず作成できません。azami node show を確認し、R を押してください。
 herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
 herdr-picker-created = チームを作成しました
 herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills show coordinator を読むよう頼んでください。
@@ -1152,7 +1150,7 @@ cli-service-managed-restart-closed = 新しい会話が始まる前に予約を�
 cli-service-managed-restart-missing = この Member と Team に一致する再起動の記録はありません。
 cli-service-managed-restart-no_start = 親プロセスが Claude Code を起動しなかったことを確認しました。
 cli-error-managed-child-running = この Member の端末で Claude Code が動いています。作業を保存するか終えてから Claude Code を終了し、再起動を頼んでください。
-cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami worker status を確認してください。
+cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami node show を確認してください。
 cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結果不明の配送入力があります。Team を確認し、仕事か配送を解決してから再起動してください。
 cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
 cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
@@ -1196,17 +1194,17 @@ cli-message-notice-short-retrying-codex-thread-missing = 再試行待ち（Codex
 cli-message-notice-short-expired-codex-thread-missing = 期限切れ（Codex セッションなし）
 cli-message-notice-short-deferred-codex-thread-missing = Codex セッションなし
 
--node-registration-command = azami setup --server
+-node-registration-command = azami node add
 cli-command-setup = ローカルのエージェント連携と Worker サービスを準備します。
 cli-details-setup =
     ローカルの連携を準備し、{ -node-registration-command } SERVER で機械を登録します。
-    管理者が azami server admin approve でコードを承認します。
+    管理者が azami server node add でコードを承認します。
     アドレスの例は https://server.example.com:7420 です。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
     プライベート CA を使う場合は、管理者が azami server trust-export を実行します。
-    受け取った信頼情報のファイルは azami worker trust-import で取り込みます。
+    受け取った信頼情報のファイルは azami node add trust FILE で取り込みます。
 cli-option-setup-yes = 確認せずにローカルの設定を適用します。
-cli-option-setup-server = この HTTPS の接続先に承認コードで機械を登録します。
-cli-option-setup-replace = 同じ Node の資格を新しい資格に置き換えます。
+cli-option-node-add-server = この HTTPS の接続先に承認コードで機械を登録します。
+cli-option-node-add-replace = 同じ Node の資格を新しい資格に置き換えます。
 cli-option-setup-agent = 指定したエージェントのスキルとフックに絞ります。
 cli-option-hooks-install-agent = 指定したエージェントに絞って導入します。
 cli-setup-environment = 検出した環境
@@ -1261,7 +1259,7 @@ cli-enrollment-request =
     サーバー { $origin }
     承認コード { $code }
     照合句 { $phrase }
-    サーバーの管理者に azami server admin approve を実行し、この画面と照合してもらってください。承認を待っています。
+    サーバーの管理者に azami server node add を実行し、この画面と照合してもらってください。承認を待っています。
 cli-enrollment-enter-code = 承認コード:
 cli-enrollment-enter-phrase = この申請を承認するには、申請元の画面に表示された照合句を入力してください。空のまま Enter を押すと終了します。
 cli-enrollment-preview =
@@ -1297,7 +1295,7 @@ cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録
 cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
 cli-error-code-enrollment-candidate-proof-rejected = サーバーが登録予定の資格情報を確認できませんでした。
 cli-error-code-enrollment-authority-rejected = サーバーが登録要求を拒否しました。Worker を置き換える場合は、そのサーバー用に保存した Worker 資格情報を確認してください。元の登録コマンドをもう一度実行し、要求の状態を確認するか、新しいコードを申請してください。
-cli-error-code-enrollment-approval-authority-rejected = Server を動かすアカウントで、配備の設定を指定して azami server admin approve を実行してください。
+cli-error-code-enrollment-approval-authority-rejected = Server を動かすアカウントで、配備の設定を指定して azami server node add を実行してください。
 cli-error-code-enrollment-intent-conflict = 保存済みの登録要求と今回の要求が一致しません。
 cli-error-code-enrollment-capacity = サーバーの登録枠が埋まっています。時間をおいて再実行してください。
 cli-error-code-enrollment-slow-down = 少し待ってから同じ登録操作を再実行してください。
@@ -1476,10 +1474,10 @@ cli-error-unknown-plugin = この ID の同梱プラグインはありません�
 cli-error-plugin-unavailable = プラグインの実行ファイルまたは同梱ファイルを利用できません。
 cli-error-plugin-worker-config-mismatch = 管理 Worker とこのコマンドが使う設定ファイルが異なります。先に表示した Worker の設定を使ってください。
 cli-service-adapter = 端末アダプター
-cli-service-adapter-pending = Worker のアダプター設定は反映待ちです。azami worker restart の後に azami worker status を実行してください。
+cli-service-adapter-pending = Worker のアダプター設定は反映待ちです。azami worker restart の後に azami node show を実行してください。
 cli-service-adapter-applied = 稼働中の Worker がアダプター設定を確認しました。
-cli-service-adapter-start-pending = Worker は端末アダプターなしで起動しました。保留中の設定を適用するには、azami worker restart の後に azami worker status を実行してください。
-cli-error-service-adapter-restart-required = Worker サービスのアダプター設定を更新する必要があります。azami worker restart の後に azami worker status を実行してください。
+cli-service-adapter-start-pending = Worker は端末アダプターなしで起動しました。保留中の設定を適用するには、azami worker restart の後に azami node show を実行してください。
+cli-error-service-adapter-restart-required = Worker サービスのアダプター設定を更新する必要があります。azami worker restart の後に azami node show を実行してください。
 cli-error-service-adapter-start-failed = 更新したアダプター設定で Worker を起動できませんでした。復旧用に以前の定義を保持しています。azami worker restart で再試行してください。
 cli-error-service-adapter-approval-unsafe = { $path } のアダプター設定は、自分が所有し、自分だけが書き込める必要があります。設定ファイルとその親ディレクトリを確認してから再試行してください。
 cli-message-prepare-timed-out-unsent = Message は未送信です。Command ID は取得できませんでした。

@@ -7,35 +7,45 @@ credential administration on the Server host.
 
 ### Requirement: Register an ordinary machine once
 
-The CLI SHALL use `azami setup --server SERVER` as the single machine
+The CLI SHALL use `azami node add SERVER` as the single machine
 registration entry. The registration requests only the Worker scope.
 Plain setup SHALL display the command when registration is needed and
 SHALL create no request. The CLI SHALL reject `login`, `--with-worker`,
 and `worker join` and remove the former Client credential selection and
 storage paths. Credential replacement SHALL require
-`azami setup --server SERVER --replace`.
+`azami node add SERVER --replace`.
 
 #### Scenario: Register and restart
 
-- **WHEN** a new requester completes one Server-approved registration using `setup --server`
+- **WHEN** a new requester completes one Server-approved registration using `node add`
 - **THEN** it can start or restart the Worker on the same Node without selecting or storing a Client credential
 - **AND** plain setup displays the registration command when needed and creates no registration request
-- **AND** repeating `setup --server` verifies the saved Node without requesting a new approval
+- **AND** repeating `node add` verifies the saved Node without requesting a new approval
 
 #### Scenario: Reject unused local credential options
 
 - **WHEN** a caller supplies a Worker deployment file to local trust import or credential removal, or supplies the retired `worker join --code` command
 - **THEN** the CLI rejects the invocation before reading that file or changing local state
 
+### Requirement: Manage the local Node
+
+`node add` and `node update` SHALL share registration behavior. The trust
+operand SHALL import the supplied trust bundle. The service option SHALL
+use the confirmed local enrollment to install or update the login service.
+`node show` SHALL report local status. `node delete` SHALL select service
+removal or a single saved credential by the supplied origin.
+
+#### Scenario: Stop the Worker
+
+- **WHEN** the caller uses `worker stop` on an owned service
+- **THEN** the process stops while the local service definition and enrollment remain available
+
 ### Requirement: Administer enrollment on the Server host
 
-Approval, privileged inspection of approval state, revocation,
-administrative cancellation, and recovery reset SHALL use the protected
-local Server administration entry point. The public service SHALL
-remove enrollment `Preview`, `Decide`, `ApprovalStatus`, and
-`CancelByOperator` RPCs and remote Worker and Client revocation routes,
-including the Client self-identification endpoint. Public requester
-operations SHALL keep their requester-only proof and origin checks.
+The `server node` commands SHALL use the protected local Server
+administration entry point. The list command SHALL expose only active
+Node metadata and open approval metadata. Public requester operations
+SHALL keep their requester-only proof and origin checks.
 
 #### Scenario: Use the local administrator
 
@@ -51,7 +61,7 @@ operations SHALL keep their requester-only proof and origin checks.
 
 #### Scenario: Retire public administration addresses
 
-- **WHEN** a remote peer calls a former public approval, approval-status, administrative cancellation, or revocation address
+- **WHEN** a remote peer calls the former `Preview`, `Decide`, `ApprovalStatus`, or `CancelByOperator` RPC, a remote revocation route, or the Client self-identification endpoint
 - **THEN** the address has no registered operation and the Ledger records no effect
 
 #### Scenario: An approval from before the authority cutover is still incomplete

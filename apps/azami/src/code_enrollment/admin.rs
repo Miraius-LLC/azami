@@ -2,12 +2,12 @@
 
 use std::{cell::OnceCell, io, path::Path};
 
-use azami_cli::{EnrollmentAdminCommand, Failure, Language, SuccessReport, write_json};
+use azami_cli::{Failure, Language, ServerNodeCommand, SuccessReport, write_json};
 use azami_server::{
     Config,
     enrollment_admin::{self, Request, Response, SelectedEndpoint},
 };
-use azami_storage::code_enrollment::{ClientStatus, Refusal};
+use azami_storage::code_enrollment::Refusal;
 
 use super::{
     ApprovalRegistry, ClientError, CodeEnrollmentApprovalStatusRequest, CodeEnrollmentAttempt,
@@ -15,16 +15,16 @@ use super::{
     PreviewCodeEnrollmentRequest, Result, Terminal, require_terminal, review_approval,
 };
 
-const HELP: &str = "azami server admin --help";
+const HELP: &str = "azami server node --help";
 
 pub(crate) async fn run(
     config: Option<&Path>,
-    action: EnrollmentAdminCommand,
+    action: ServerNodeCommand,
     json: bool,
     language: Language,
     mut output: impl io::Write,
 ) -> std::result::Result<(), Failure> {
-    if matches!(action, EnrollmentAdminCommand::Approve) {
+    if matches!(action, ServerNodeCommand::Add) {
         require_terminal(json).map_err(|error| error.failure(HELP.into()))?;
     }
     let config = Config::load(config, None, None).map_err(configuration)?;
@@ -32,8 +32,8 @@ pub(crate) async fn run(
         .enrollment_admin_origin()
         .ok_or_else(|| configuration(enrollment_admin::Error::MissingConfiguration))?;
 
-    let (request, credential_id) = match action {
-        EnrollmentAdminCommand::Approve => {
+    let request = match action {
+        ServerNodeCommand::Add => {
             return review_approval(
                 &LocalApproval {
                     config: &config,
@@ -45,73 +45,101 @@ pub(crate) async fn run(
             .await
             .map_err(approval_failure);
         }
-        EnrollmentAdminCommand::ClientStatus {
-            origin: supplied,
-            credential_id,
-        } => {
-            if azami_config::canonical_worker_origin(&supplied).as_deref() != Some(origin) {
-                return Err(configuration(enrollment_admin::Error::WrongInstance));
-            }
-            (
-                Request::ClientStatus {
-                    credential_id: credential_id.clone(),
-                },
-                Some(credential_id),
-            )
+        ServerNodeCommand::List => {
+            return list_nodes(&config, origin, json, output).await;
         }
-        EnrollmentAdminCommand::RevokeClient { credential_id } => (
-            Request::RevokeClient {
-                credential_id: credential_id.clone(),
-            },
-            Some(credential_id),
-        ),
-        EnrollmentAdminCommand::RevokeWorker { node_id } => {
-            (Request::RevokeWorker { node_id }, None)
-        }
-        EnrollmentAdminCommand::Cancel { attempt_id } => (
-            Request::Cancel {
-                attempt: attempt_id,
-            },
-            None,
-        ),
-        EnrollmentAdminCommand::Reset => (Request::Reset, None),
+        ServerNodeCommand::Delete {
+            node: Some(node_id),
+            all: false,
+        } => Request::RevokeWorker { node_id },
+        ServerNodeCommand::Delete {
+            node: None,
+            all: true,
+        } => Request::Reset,
+        ServerNodeCommand::Delete { .. } => return Err(Failure::InvalidArguments),
+        ServerNodeCommand::Cancel { attempt } => Request::Cancel { attempt },
     };
     let response = call(&config, request)
         .await
         .map_err(|error| error.failure(HELP.into()))?;
-    let status = match response {
-        Response::ClientStatus(ClientStatus::Active) => "active",
-        Response::ClientStatus(ClientStatus::Revoked) => "revoked",
-        Response::ClientStatus(ClientStatus::Unknown) => "unknown",
-        Response::Changed | Response::Attempt(_) => "confirmed",
-        _ => {
-            return Err(Failure::OperatorConnection(
-                ClientError::ProtocolIncompatible,
-            ));
-        }
-    };
+    if !matches!(response, Response::Changed | Response::Attempt(_)) {
+        return Err(Failure::OperatorConnection(
+            ClientError::ProtocolIncompatible,
+        ));
+    }
     if json {
         write_json(
             output,
             &SuccessReport {
-                result: serde_json::json!({
-                    "origin": origin, "credential_id": credential_id, "status": status,
-                }),
+                result: serde_json::json!({ "origin": origin, "status": "confirmed" }),
             },
         )
-    } else if let Some(id) = credential_id {
-        writeln!(output, "{origin} {id} {status}")
     } else {
-        writeln!(output, "{origin} {status}")
+        writeln!(output, "{origin} confirmed")
     }
     .map_err(Failure::OutputFailed)
+}
+
+async fn list_nodes(
+    config: &Config,
+    origin: &str,
+    json: bool,
+    mut output: impl io::Write,
+) -> std::result::Result<(), Failure> {
+    let selected = SelectedEndpoint::select(config).map_err(configuration)?;
+    let mut after = String::new();
+    let mut nodes = Vec::new();
+    let mut requests = Vec::new();
+    loop {
+        let response = decode_response(selected.request(Request::ListNodes { after }).await)
+            .map_err(|error| error.failure(HELP.into()))?;
+        let Response::Nodes(page) = response else {
+            return Err(Failure::OperatorConnection(
+                ClientError::ProtocolIncompatible,
+            ));
+        };
+        if json {
+            for entry in page.entries {
+                if entry.kind == "node" {
+                    nodes.push(entry);
+                } else {
+                    requests.push(entry);
+                }
+            }
+        } else {
+            for entry in page.entries {
+                write!(
+                    output,
+                    "{} {} {}",
+                    entry.kind,
+                    entry.id.escape_debug(),
+                    entry.state
+                )
+                .map_err(Failure::OutputFailed)?;
+                if let Some(expiry) = entry.expires_at_ms.and_then(azami_cli::format_unix_millis) {
+                    write!(output, " {expiry}").map_err(Failure::OutputFailed)?;
+                }
+                writeln!(output).map_err(Failure::OutputFailed)?;
+            }
+        }
+        let Some(next) = page.next else {
+            break;
+        };
+        after = next;
+    }
+    if json {
+        write_json(output, &SuccessReport {
+            result: serde_json::json!({ "origin": origin, "nodes": nodes, "requests": requests }),
+        }).map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
 }
 
 fn approval_failure(error: super::Error) -> Failure {
     match error {
         super::Error::Registry(error) => Failure::CodeEnrollment {
             error,
-            next: "azami server admin approve --help".into(),
+            next: "azami server node add --help".into(),
             approving: true,
         },
         error => error.failure(HELP.into()),

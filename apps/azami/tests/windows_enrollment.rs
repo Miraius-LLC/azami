@@ -203,7 +203,7 @@ impl Fixture {
         .unwrap();
         let imported = fixture
             .command()
-            .args(["worker", "trust-import"])
+            .args(["node", "add", "trust"])
             .arg(bundle)
             .output()
             .await
@@ -276,7 +276,7 @@ impl Fixture {
         output.connect().await.unwrap();
         let mut command = self.command();
         command
-            .args(["setup", "--server", &self.peer.origin])
+            .args(["node", "add", &self.peer.origin])
             .stdin(Stdio::from(child_input))
             .stderr(Stdio::from(child_output))
             .stdout(Stdio::null());

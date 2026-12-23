@@ -31,7 +31,7 @@ Users install one executable, `azami`. Run the central server with
 will also serve the planned web UI.
 
 Provide a JSON output mode. Keep secrets out of argv. Register a Node with
-`azami setup --server SERVER`. Member commands obtain their Member credentials
+`azami node add SERVER`. Member commands obtain their Member credentials
 through the local Worker. See
 [Setup and remote access](#setup-and-remote-access) for Worker enrollment.
 
@@ -124,7 +124,7 @@ share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami worker status`. For reads that support
+`azami member show` or `azami node show`. For reads that support
 `--operator`, a missing pane context or verified empty seat list instead
 offers the explicit Operator form to a terminal configured for that authority.
 For `team show` and `member list`, include an explicit `--team`.
@@ -188,13 +188,13 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
-| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify the saved credential with `azami worker recover SERVER` before starting a new join. |
-| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami setup --help` to explicitly replace it. |
+| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify the saved credential with `azami node add SERVER` before starting a new join. |
+| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami node add --help` to keep the existing identity or `azami setup --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
 | `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
 | `worker_credential_save_failed` | 78 | No | The server enrolled the reported Node and consumed the pairing input. Repair local credential storage, then have the Operator revoke that Node before issuing fresh input. |
-| `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
+| `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami node add SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
 
@@ -448,7 +448,7 @@ for deployment files and listener overrides.
 
 Follow the [Server enrollment procedure](../operations/server.md#connect-a-worker-on-another-machine)
 for TLS configuration, private CA import, and code approval. For
-interactive enrollment on an HTTPS Server, use `azami setup --server SERVER`
+interactive enrollment on an HTTPS Server, use `azami node add SERVER`
 to register the Node.
 Code enrollment and private CA trust use the exact HTTPS origin, including
 any nondefault port. Import an updated trusted CA export and restart the
@@ -456,16 +456,16 @@ Worker to apply a CA change with the existing credential and Node ID.
 
 ### Worker registration and recovery
 
-Run `azami setup --server SERVER` from an interactive terminal. Ask the
-Server administrator to approve the request with `azami server admin approve`. To keep the current
-Node while repairing its saved origin, run `azami worker recover SERVER`
+Run `azami node add SERVER` from an interactive terminal. Ask the
+Server administrator to approve the request with `azami server node add`. To keep the current
+Node while repairing its saved origin, run `azami node add SERVER`
 with the original registration origin. To rotate an active Worker
-credential at the same origin, use `azami setup --server SERVER --replace`.
+credential at the same origin, use `azami node add SERVER --replace`.
 An interrupted approval-code registration resumes with its original
 command. Keep its local pending state when the completion result is unknown.
 
 A Server administrator revokes a Node locally with
-`azami server admin revoke-worker NODE --config server.toml`.
+`azami server node delete NODE --config server.toml`.
 
 ## Installation and updates
 
@@ -481,7 +481,7 @@ the review saves a changed language preference in the user configuration. An exp
 For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.
-Setup reports the outcome for each component and displays `azami setup --server SERVER`
+Setup reports the outcome for each component and displays `azami node add SERVER`
 when registration is needed. Run the command in a terminal and then run setup
 again to install the Worker service if it was deferred. A component whose status
 cannot be checked stays visible and cannot be selected. A check or

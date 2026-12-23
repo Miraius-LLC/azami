@@ -146,6 +146,10 @@ impl LedgerTransaction {
 pub(crate) struct LedgerReadTx(LedgerTransaction);
 
 impl LedgerReadTx {
+    pub(crate) async fn database_time_ms(&mut self) -> Result<i64, LedgerError> {
+        transaction_time_ms(&mut self.0).await
+    }
+
     pub(crate) fn connection(&mut self) -> LedgerConnection<'_> {
         self.0.connection()
     }

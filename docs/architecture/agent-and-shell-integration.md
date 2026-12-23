@@ -97,14 +97,14 @@ conversation use. The [current release workflow](../release.md#release-assets)
 publishes Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
-   the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
+   the trust bundle from your Operator with `azami node add trust .\trust.json`.
    Use the HTTPS origin covered by the certificate. A Server with a publicly
    trusted certificate needs no trust import.
 2. Replace `https://server.example.com:7420` in both commands with your
    Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
    requesting terminal. The approving terminal uses the authority configured
    for that HTTPS origin. Run
-   `azami setup --server https://server.example.com:7420`. Ask the
+   `azami node add https://server.example.com:7420`. Ask the
    Operator to run `azami approve https://server.example.com:7420` and compare
    the origin and verification phrase with your live terminal. Keep the
    code and phrase out of shell history.
@@ -219,7 +219,7 @@ when its config directory is writable. For Claude Code, check
 `$CLAUDE_CONFIG_DIR/azami-hook-receipt-error.log` (defaulting to
 `~/.claude/azami-hook-receipt-error.log`). For Codex, check
 `$CODEX_HOME/azami-hook-receipt-error.log` (defaulting to
-`~/.codex/azami-hook-receipt-error.log`). Run `azami worker status`
+`~/.codex/azami-hook-receipt-error.log`). Run `azami node show`
 and inspect the Worker logs. A missing acknowledgement can accompany a
 saved Receipt. The diagnostic excludes the prompt, session ID and
 correlation token. See
@@ -231,7 +231,7 @@ If Claude starts a different conversation in the window,
 Azami can show the replacement once its native session is verified.
 Use explicit placement recovery when the new conversation has no
 verified link to the seated conversation.
-If the new conversation cannot be verified, check `azami worker status`
+If the new conversation cannot be verified, check `azami node show`
 and the foreground Claude window's native delivery setup. A temporary
 socket outage can pause native input while an already verified,
 unchanged seat continues to read and write.
@@ -425,7 +425,7 @@ Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
 The picker is for human operation. To read Teams as an Operator, first run
-`azami setup --server SERVER` in a terminal under the account that runs Herdr. Use
+`azami node add SERVER` in a terminal under the account that runs Herdr. Use
 the same HTTPS origin in Herdr's effective Azami configuration. Reopen the
 picker after enrollment. Opening the picker only reads, and any Operator
 write offered in the picker requires a person to confirm with a key

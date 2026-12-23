@@ -163,7 +163,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     let (other_port, other_server) = start();
     let home = home.path();
 
-    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
+    let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(
         diagnostic.contains("The server TLS connection could not be verified."),
@@ -175,13 +175,13 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     import(home, &bundle, &origin).await;
     let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
     fs::set_permissions(&trust, fs::Permissions::from_mode(0o644)).unwrap();
-    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
+    let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(diagnostic.contains("trust_load_failed"), "{diagnostic}");
     assert!(calls.lock().unwrap().is_empty());
     fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let (status, diagnostic) = run(home, &["setup", "--server", &other_port]);
+    let (status, diagnostic) = run(home, &["node", "add", &other_port]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(
         diagnostic.contains("The server TLS connection could not be verified."),
@@ -189,7 +189,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
     assert!(calls.lock().unwrap().is_empty());
 
-    let (status, diagnostic) = run(home, &["setup", "--server", &format!("{origin}/")]);
+    let (status, diagnostic) = run(home, &["node", "add", &format!("{origin}/")]);
     assert_eq!(status, 9, "{diagnostic}");
     assert!(
         diagnostic.contains("client_outcome_unknown"),
@@ -197,7 +197,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
     assert_eq!(*calls.lock().unwrap(), [Call::Handshake, Call::Start]);
 
-    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
+    let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 5, "{diagnostic}");
 
     let (status, diagnostic) = run(home, &["approve", &origin]);
@@ -223,7 +223,7 @@ impl CredentialKeyring for FileOnly {
 }
 
 #[tokio::test]
-async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocation() {
+async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("operator");
     fs::create_dir(&home).unwrap();
@@ -334,8 +334,8 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocatio
         azami(&home)
             .args([
                 "server",
-                "admin",
-                "revoke-worker",
+                "node",
+                "delete",
                 worker.effects[0].node_id.as_deref().unwrap(),
                 "--config",
             ])
@@ -348,24 +348,19 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocatio
         enrolled.member_credential_exchange().await.err(),
         Some(ClientError::RemoteAuthenticationRejected)
     );
-    // Inspect the locally approved Client by its immutable credential ID.
-    success(
-        azami(&home)
-            .args(["server", "admin", "revoke-client", id, "--config"])
+    for retired in ["revoke-client", "client-status"] {
+        let rejected = azami(&home)
+            .args(["server", "admin", retired, id, "--config"])
             .arg(&server.config)
             .output()
             .await
-            .unwrap(),
-    );
-    let status = success(
-        azami(&home)
-            .args(["server", "admin", "client-status", origin, id, "--config"])
-            .arg(&server.config)
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(status["result"]["status"], "revoked");
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    }
+    storage
+        .revoke_enrolled_client(origin, id, &Sha256::digest(super::BOOTSTRAP).into())
+        .await
+        .unwrap();
     let denied = cli()
         .args(["team", "list", "--operator"])
         .output()
@@ -502,8 +497,8 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
             command.env_remove("AZAMI_TOKEN").args([
                 "--lang",
                 "en",
-                "setup",
-                "--server",
+                "node",
+                "add",
                 &request_origin,
             ]);
             let child = command
@@ -557,7 +552,7 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal| {
         super::azami_command(home)
-            .args(["--lang", "en", "setup", "--server", origin])
+            .args(["--lang", "en", "node", "add", origin])
             .stdin(terminal.slave.try_clone().unwrap())
             .stderr(terminal.slave.try_clone().unwrap())
             .stdout(Stdio::null())
@@ -695,15 +690,15 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             assert_eq!(json["retry_safe"], false);
             assert_eq!(
                 json["next_commands"],
-                serde_json::json!(["azami worker join --help", "azami worker forget --help"]),
+                serde_json::json!(["azami node add --help", "azami node delete --help"]),
             );
             json["message"].as_str().unwrap()
         } else {
             assert!(stderr.contains("client_authentication_failed"), "{stderr}");
             stderr.as_str()
         };
-        let forget = message.find("azami worker forget SERVER");
-        let join = message.find("azami worker join SERVER --code");
+        let forget = message.find("azami node delete SERVER");
+        let join = message.find("azami node add SERVER");
         assert!(
             forget.zip(join).is_some_and(|(forget, join)| forget < join),
             "{message}"
@@ -715,7 +710,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal, replace: bool| {
         let mut command = super::azami_command(home);
-        command.args(["--lang", "en", "setup", "--server", origin]);
+        command.args(["--lang", "en", "node", "add", origin]);
         if replace {
             command.arg("--replace");
         }
@@ -741,7 +736,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
         "{diagnostic}"
     );
     assert!(
-        diagnostic.contains(&format!("next: azami worker forget '{origin}'")),
+        diagnostic.contains(&format!("next: azami node delete '{origin}'")),
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
@@ -749,12 +744,12 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let forgotten = success(
         azami(&home)
-            .args(["worker", "forget", &format!("{origin}/")])
+            .args(["node", "delete", &format!("{origin}/")])
             .output()
             .await
             .unwrap(),
     );
-    let next = format!("azami setup --server '{origin}'");
+    let next = format!("azami node add '{origin}'");
     assert_eq!(forgotten["result"]["origin"], *origin);
     assert_eq!(forgotten["result"]["next_command"], next);
     assert!(store.resolve(&worker).unwrap().is_none());

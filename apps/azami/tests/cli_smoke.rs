@@ -2833,7 +2833,7 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
             );
             assert!(!diagnostic.contains("private-value"), "{diagnostic}");
         };
-        assert_rejected(&["worker", "recover", origin]);
+        assert_rejected(&["node", "add", origin]);
     }
     #[cfg(unix)]
     for origin in [
@@ -2843,7 +2843,7 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
     ] {
         let output = fixture
             .azami()
-            .args(["--json", "setup", "--server", origin])
+            .args(["--json", "node", "add", origin])
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -2859,7 +2859,7 @@ fn noninteractive_setup_registration_requires_a_terminal() {
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let output = fixture
         .azami()
-        .args(["--json", "setup", "--server", &origin])
+        .args(["--json", "node", "add", &origin])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -12615,30 +12615,27 @@ mod worker_connection {
         for (options, expected) in [
             (
                 &["--lang", "en"][..],
-                format!(
-                    "Verified the Worker enrollment and saved server origin {}.\n",
-                    fixture.origin
-                ),
+                format!("Registration is ready on {}.\n", fixture.origin),
             ),
             (
                 &["--lang", "ja"][..],
-                format!(
-                    "Worker の登録を確認し、サーバーのアドレス {} を保存しました。\n",
-                    fixture.origin
-                ),
+                format!("{} への登録が完了しました。\n", fixture.origin),
             ),
             (&["--json"][..], "{\"result\":null}\n".to_owned()),
         ] {
             let mut recover = fixture.directory.azami();
-            recover
-                .args(options)
-                .args(["worker", "recover", &fixture.origin]);
+            recover.args(options).args(["node", "add", &fixture.origin]);
             let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
                 .await
                 .unwrap();
             assert!(restored.status.success(), "{restored:?}");
-            assert_eq!(String::from_utf8(restored.stdout).unwrap(), expected);
-            assert!(restored.stderr.is_empty());
+            if options == ["--json"] {
+                assert_eq!(String::from_utf8(restored.stdout).unwrap(), expected);
+                assert!(restored.stderr.is_empty());
+            } else {
+                assert!(restored.stdout.is_empty());
+                assert_eq!(String::from_utf8(restored.stderr).unwrap(), expected);
+            }
             assert_eq!(
                 std::fs::read_to_string(&origin_path).unwrap().trim_end(),
                 fixture.origin
@@ -12664,7 +12661,7 @@ mod worker_connection {
         );
         std::fs::remove_file(&origin_path).unwrap();
         let mut recover = fixture.directory.azami();
-        recover.args(["worker", "recover", &fixture.origin]);
+        recover.args(["node", "add", &fixture.origin]);
         let rejected = tokio::task::spawn_blocking(move || recover.output().unwrap())
             .await
             .unwrap();
@@ -13600,7 +13597,7 @@ fn installed_claude_hook_keeps_only_the_latest_private_forwarding_failure() {
     let record = fs::read_to_string(&diagnostic).unwrap();
     assert_eq!(
         record,
-        "Claude Code hook receipt not acknowledged (worker_socket_missing): Worker receipt socket not found. Run azami worker status.\n"
+        "Claude Code hook receipt not acknowledged (worker_socket_missing): Worker receipt socket not found. Run azami node show.\n"
     );
     assert!(!codex.join("azami-hook-receipt-error.log").exists());
     assert_eq!(

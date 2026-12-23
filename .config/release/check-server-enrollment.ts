@@ -44,8 +44,8 @@ async function check() {
     { stdin: new TextEncoder().encode(trust), stdout: "ignore", stderr: "pipe" },
   );
   if (copy.exitCode !== 0) throw new Error("Could not stage the CA export for import");
-  await checked(["worker", "trust-import", trustPath]);
-  const first = await enroll(["setup", "--server", origin], ["server", "admin", "approve", "--config", config]);
+  await checked(["node", "add", "trust", trustPath]);
+  const first = await enroll(["node", "add", origin], ["server", "node", "add", "--config", config]);
   const [, node] = await first.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
   await first.complete();
   console.log("Node enrollment succeeded");
@@ -57,14 +57,14 @@ async function check() {
     if (attempt === 30) throw new Error("Server did not become ready after restart");
     await Bun.sleep(1_000);
   }
-  const registration = terminal(["setup", "--server", origin]);
+  const registration = terminal(["node", "add", origin]);
   await registration.expect(/Registration is ready/);
   await registration.complete();
   const worker = terminal(["worker", "start"]);
   await worker.expect(/Worker connected and running\./);
   worker.input("\u0003");
   await worker.complete();
-  await checked(["server", "admin", "revoke-worker", node, "--config", config]);
+  await checked(["server", "node", "delete", node, "--config", config]);
   const refused = await run(["--json", "worker", "start"]);
   const denial = JSON.parse(refused.stderr.trim().split("\n").at(-1)!);
   if (refused.exit !== 12 || denial.diagnostic?.reason !== "remote_credential_rejected") {

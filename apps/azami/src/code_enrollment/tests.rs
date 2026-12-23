@@ -507,7 +507,7 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
         assert!(advice.message.contains("コードの期限が切れました。"));
         assert_eq!(
             advice.next_commands,
-            ["azami setup --server 'https://registration.example:8443'"]
+            ["azami node add 'https://registration.example:8443'"]
         );
     }
 }
@@ -558,7 +558,7 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
     assert_eq!(failure.report().code, "enrollment_code_expired");
     assert_eq!(
         failure.report().next_commands,
-        ["azami setup --server 'https://registration.example:8443'"]
+        ["azami node add 'https://registration.example:8443'"]
     );
     assert!(load_pending(&slot).unwrap().is_none());
     assert_eq!(registry.resumes.get(), 1);

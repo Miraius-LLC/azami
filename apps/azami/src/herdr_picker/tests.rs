@@ -489,7 +489,7 @@ command = "azami.open"
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(name));
-        assert!(rendered.contains("azami setup --server SERVER"));
+        assert!(rendered.contains("azami node add SERVER"));
         assert!(rendered.contains("prefix+f, ctrl+alt+f"));
         assert!(rendered.contains(&label(&catalog, "herdr-picker-shortcut-set")));
         assert!(rendered.contains("azami config explain"));
@@ -541,7 +541,7 @@ async fn node_setup_guidance_precedes_details_in_a_short_popup() {
         (
             Failure::WorkerEnrollmentMissing,
             true,
-            "azami setup --server SERVER",
+            "azami node add SERVER",
         ),
         (
             Failure::InvalidConfiguration {
@@ -581,8 +581,8 @@ async fn node_setup_guidance_precedes_details_in_a_short_popup() {
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(expected), "{rendered}");
         assert!(!rendered.contains("private fixture"));
-        if expected != "azami setup --server SERVER" {
-            assert!(!rendered.contains("azami setup --server SERVER"));
+        if expected != "azami node add SERVER" {
+            assert!(!rendered.contains("azami node add SERVER"));
         }
     }
 }
@@ -593,7 +593,7 @@ async fn specific_pane_failures_replace_the_generic_empty_message() {
     popup.panes.clear();
     assert!(frame(&popup).contains("No pane observations to display"));
     for (key, expected) in [
-        ("herdr-picker-create-connection", "azami worker status"),
+        ("herdr-picker-create-connection", "azami node show"),
         (
             "herdr-picker-source-unavailable",
             "This window is unavailable for Team creation.",

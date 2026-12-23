@@ -48,7 +48,7 @@ pub(crate) fn import(
     mut output: impl io::Write,
 ) -> Result<(), Failure> {
     #[cfg(not(windows))]
-    Failure::require_local_protected_state("azami worker trust-import --help")?;
+    Failure::require_local_protected_state("azami node add trust --help")?;
     let source = fs::read(file).map_err(|_| TrustFailure::Import)?;
     let exported: TrustExport =
         serde_json::from_slice(&source).map_err(|_| TrustFailure::Import)?;

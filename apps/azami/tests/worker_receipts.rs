@@ -570,7 +570,7 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
     };
     let joined = timeout(
         Duration::from_secs(10),
-        cli().args(["worker", "recover", &origin]).output(),
+        cli().args(["node", "add", &origin]).output(),
     )
     .await
     .unwrap()

@@ -127,7 +127,7 @@ protected directory with mode `0700` and files with mode `0600`.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
-Run `azami setup --server SERVER` to register the Node at the exact HTTPS origin.
+Run `azami node add SERVER` to register the Node at the exact HTTPS origin.
 Ask the Server administrator to approve the request. Running the registration command again
 verifies the saved Node. Explicit Operator commands use any existing
 Client credential even with redirected input. Use separate OS accounts
@@ -140,12 +140,9 @@ If a Keychain save fails, read the reported operation and OSStatus. Restore
 access to the Keychain or Secret Service and resume the same enrollment.
 
 `azami operator forget` removes the saved Client for the effective origin.
-A Server administrator can revoke a Client on the Server with
-`azami server admin revoke-client CREDENTIAL_ID --config server.toml`.
-Forgetting does not revoke it.
 
 Workers have their own saved credentials from
-`azami setup --server SERVER`. Start the Worker with the same account
+`azami node add SERVER`. Start the Worker with the same account
 and profile used for enrollment. See the
 [Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
 
@@ -210,19 +207,19 @@ With no explicit selection, Azami prefers a listener at `herdr/herdr.sock`.
 If that socket is definitively unavailable and a listener responds at
 `herdr/sessions/main/herdr.sock`, Azami selects `main`. If neither is
 listening, Azami keeps the unnamed path so the Worker can wait for Herdr.
-Setup and worker install verify the selected endpoint with a read-only
+Setup and node add --service verify the selected endpoint with a read-only
 Herdr request.
 
 ### Saved PATH and Codex delivery
 
-`azami worker install` saves the invoking terminal's absolute PATH entries
+`azami node add --service` saves the invoking terminal's absolute PATH entries
 in order. It discards empty and relative entries and adds no working-directory
 fallback. The service saves only allowed, non-secret environment values.
 LaunchAgent and systemd Workers can find Codex and its dependencies, such as
 Node.js, without reading shell profiles. Install refuses a PATH with no usable
 absolute entries.
 
-Run `azami worker install` from a terminal whose PATH can run Codex. It saves
+Run `azami node add --service` from a terminal whose PATH can run Codex. It saves
 a changed PATH without stopping the Worker. Run `azami worker restart` to
 apply the PATH to a running Worker. A stopped Worker uses it on its next start.
 The saved socket and other service settings stay in place.

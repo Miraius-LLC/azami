@@ -214,7 +214,7 @@ listener has already closed, inspect the server log for the shutdown reason.
 
 After a replacement, check that the Worker has reconnected and that
 the intended panes have current observations before assigning new work.
-A running process in `azami worker status` does not establish connectivity.
+A running process in `azami node show` does not establish connectivity.
 Use its log guidance to find `worker_reconnected` after
 `worker_connection_lost` for the same process and incident. Then use
 `azami --json pane list --operator` from the Operator terminal to check current
@@ -385,23 +385,23 @@ that will request or approve enrollment or connect to the Server.
    Server, including the Worker service account.
 
    ```sh
-   azami worker trust-import azami-trust.json
+   azami node add trust azami-trust.json
    ```
 3. Prepare [the agent and Herdr](../getting-started.md). To register a Worker,
    start code enrollment in a terminal for its own account.
 
    ```sh
-   azami setup --server https://server.example.com:7420
+   azami node add https://server.example.com:7420
    ```
 
-   `azami setup --server https://server.example.com:7420` uses the same Node
+   `azami node add https://server.example.com:7420` uses the same Node
    enrollment. In the requesting terminal, unset `AZAMI_TOKEN` if set.
    In PowerShell use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Use [local enrollment administration](#local-enrollment-administration)
    on the Server host.
 
    ```sh
-   azami server admin approve --config server.toml
+   azami server node add --config server.toml
    ```
 
    Enter the code, review the origin and each requested effect, then read
@@ -547,7 +547,7 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
 ```
 
 In the new profile's Node shell, run `unset AZAMI_TOKEN` before
-`azami setup --server "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
+`azami node add "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
 for rollback. Approve through the local administration endpoint inside the
 running container. Once approved, run the same registration command to verify the
 saved credential, then start the registered Worker.
@@ -659,7 +659,7 @@ UID share this authority. Separate service UIDs are required where
 deployments need an OS-enforced account boundary.
 
 ```sh
-azami server admin approve --config server.toml
+azami server node add --config server.toml
 ```
 
 For the release container, give UID and GID 10001 a private writable
@@ -670,30 +670,28 @@ administration command inside that container. Publish only the regular
 HTTPS API. The Server fails before Ready if the private endpoint cannot
 be established.
 
-Run `azami server admin revoke-worker NODE --config server.toml` for a
-Node, or `azami server admin revoke-client CREDENTIAL_ID --config server.toml`
-for a Client. If a Client revocation response is lost, check the original
-HTTPS origin and Client credential ID with
-`azami server admin client-status ORIGIN CREDENTIAL_ID --config server.toml`.
-The status is active, revoked, or unknown.
+Use `azami server node list --config server.toml` to inspect active Nodes
+and open registration requests, `azami server node cancel ATTEMPT_ID --config server.toml`
+to cancel a registration request, and `azami server node delete NODE --config server.toml`
+to revoke a Node.
 
 ### Enrollment after Server replacement or restore
 
 Enrollment by approval code requires verified TLS and a Server administrator
 who can approve the request. A server restart expires unapproved codes by default.
-Run the same `azami setup --server SERVER` command again to
+Run the same `azami node add SERVER` command again to
 request a fresh code. Requests already approved can still complete, and
 active credentials remain valid.
 
 After deliberately creating a fresh Ledger at the same HTTPS origin,
-run `azami worker forget SERVER` on each affected Worker account. The
+run `azami node delete SERVER` on each affected Worker account. The
 command clears that origin's local Worker credential without contacting
-the Server. Follow the displayed `azami setup --server SERVER`
+the Server. Follow the displayed `azami node add SERVER`
 command and approve the new enrollment. Restart the managed Worker
 after joining. New Receipts use the new Node's queue, and evidence for
 the previous Node remains in its own queue.
 
-Use `azami setup --server SERVER --replace` for credential replacement
+Use `azami node add SERVER --replace` for credential replacement
 on a reused Ledger when the previous credential still proves the Node.
 
 To keep unapproved codes valid across restarts or planned server
@@ -716,7 +714,7 @@ against a shared Ledger is outside the scope of the initial release.
 1. Set `enrollment_recovery_required = true` in the protected deployment
    file before starting the replacement. Set a fresh
    `enrollment_admin.bootstrap_sha256`. Keep Workers stopped.
-2. Run `azami server admin reset --config server.toml` locally. A
+2. Run `azami server node delete --all --config server.toml` locally. A
    confirmed response means the reset committed. A matching retry after
    a lost reply confirms that same reset. The reset revokes restored
    Client and Worker registrations and closes pending approvals. Team history remains in the Ledger.

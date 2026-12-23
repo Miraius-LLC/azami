@@ -36,22 +36,21 @@ still verifies the phrase, request identity, expiry and attempt limits.
 Keep the requester's existing five-second minimum wait between polls.
 
 Use the existing Worker code enrollment and protected storage.
-`azami setup --server SERVER` is the single requester command. A first-time
-user can start registration in one invocation on Unix or Windows with no
-role selection. Plain setup and `setup --yes` show the registration command
-when needed and apply local integrations. After approval, run plain setup
-to install any deferred Worker service. Use `azami setup --server SERVER
---replace` to rotate the saved credential and keep the existing Node.
-Remove `login`, `--with-worker`, `worker join`, Client credential loading
-and saving, and guidance that requests a Client credential. Picker
-settings and config explain report Node registration. Importing a trust
-bundle and forgetting an origin's saved credential do not accept a Worker
-deployment file. The `node add` command-surface consolidation carries
-these restrictions forward and does not revive `worker join --code`.
+`azami node add SERVER` is the requester command. Its alias is `node update`.
+Plain setup shows the command and prepares local integrations. The explicit
+`--service` option installs or updates the login service after enrollment, or
+uses the selected registration when no Server is supplied. `node add trust FILE`
+imports a verified CA bundle. `node show` reports the enrollment and Worker
+service. `node delete SERVER` forgets a saved credential, while `node delete`
+removes the local service and preserves credentials and logs.
+Use `--replace` to rotate the saved credential while retaining the Node ID.
+The `worker` object contains only foreground start, managed stop and restart.
+Remove login, worker join, and the old administrative command names.
 
-Keep `server admin approve`, `cancel`, `revoke-worker`, and `reset` on
-the existing protected socket. They control admission and revocation of
-Nodes for the running deployment. Delete `Preview`, `Decide`,
+Use `server node list/add/delete/cancel` through the protected local socket.
+List reads active Nodes and outstanding approvals without exposing secrets.
+`delete --all` uses the existing backup-recovery reset.
+Delete `Preview`, `Decide`,
 `ApprovalStatus`, and `CancelByOperator` from the public enrollment
 service, including their route handlers and generated bindings. Delete
 the public Worker and Client revocation routes and the Client

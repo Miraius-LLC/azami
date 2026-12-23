@@ -82,22 +82,17 @@ impl TrustFailure {
             Self::Import => (
                 "trust_import_invalid",
                 false,
-                "azami worker trust-import --help",
+                "azami node add trust --help",
                 11,
             ),
-            Self::Save => (
-                "trust_save_failed",
-                true,
-                "azami worker trust-import --help",
-                74,
-            ),
+            Self::Save => ("trust_save_failed", true, "azami node add trust --help", 74),
             Self::ProtectedStorageUnsupported => {
-                protected_state_classification("azami worker trust-import --help")
+                protected_state_classification("azami node add trust --help")
             }
             Self::Load => (
                 "trust_load_failed",
                 false,
-                "azami worker trust-import --help",
+                "azami node add trust --help",
                 11,
             ),
         }
@@ -914,10 +909,10 @@ impl Failure {
                 } => vec![next_command, list],
                 Self::Message(_) if next_command.is_empty() => Vec::new(),
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
-                    vec![next_command, "azami worker recover --help"]
+                    vec![next_command, "azami node add --help"]
                 }
                 Self::WorkerSavedCredentialRejected => {
-                    vec![next_command, "azami worker forget --help"]
+                    vec![next_command, "azami node delete --help"]
                 }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
@@ -1589,12 +1584,12 @@ fn member_binding_guidance(
         Stage::ObservationMissing => (
             Reason::MemberObservationUnavailable,
             "cli-member-observation-missing",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::ObservationUnavailable(_) => (
             Reason::MemberObservationUnavailable,
             "cli-member-observation-unavailable",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::BindingChanged => (
             Reason::MemberBindingChanged,
@@ -1614,12 +1609,12 @@ fn member_binding_guidance(
         Stage::PreparationTimedOut => (
             Reason::MemberPreparationTimedOut,
             "cli-member-prepare-rpc-timeout",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::ExchangeTimedOut => (
             Reason::MemberExchangeTimedOut,
             "cli-member-exchange-rpc-timeout",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::VerificationTimedOut => (
             Reason::MemberVerificationTimedOut,
@@ -1638,7 +1633,7 @@ fn client_classification<'a>(
         "ledger_read" | "ledger_history_unreadable" => Some("azami server check-ready"),
         "worker_retirement_pending"
         | "worker_retirement_stale"
-        | "worker_retirement_unsupported" => Some("azami worker status"),
+        | "worker_retirement_unsupported" => Some("azami node show"),
         _ => None,
     };
     if let Some(command) = command {

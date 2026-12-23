@@ -159,11 +159,11 @@ async fn install_and_status_explain_a_writable_home_before_registering() {
     fs::set_permissions(&paths.home, fs::Permissions::from_mode(0o770)).unwrap();
     let manager = FakeManager::default();
     for action in [
-        WorkerCommand::Install {
+        WorkerAction::Install {
             executable: None,
             working_directory: None,
         },
-        WorkerCommand::Status,
+        WorkerAction::Status,
     ] {
         let Err(error) = apply_action(&paths, &manager, None, &action, None, None).await else {
             panic!("the service must reject a writable HOME");
@@ -176,7 +176,7 @@ async fn install_and_status_explain_a_writable_home_before_registering() {
             assert_eq!(report.code, "service_directory_writable");
             assert_eq!(report.exit_code, 5);
             assert!(!report.retry_safe);
-            assert_eq!(report.next_commands, ["azami worker status"]);
+            assert_eq!(report.next_commands, ["azami node show"]);
             assert!(report.message.contains(reason), "{}", report.message);
             assert!(report.message.contains(&*paths.home.to_string_lossy()));
             assert!(report.message.contains("chmod go-w"));
@@ -265,7 +265,7 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
     let manifest = fs::read(paths.manifest()).unwrap();
     register(&paths, &plan, &manager);
     let running = manager.job.borrow().clone().unwrap();
-    let command = WorkerCommand::Install {
+    let command = WorkerAction::Install {
         executable: None,
         working_directory: None,
     };
@@ -1078,8 +1078,8 @@ async fn legacy_worker_definition_status_explains_cutover_without_mutation() {
     for language in [Language::English, Language::Japanese] {
         let failure = Failure::Service(Error::DefinitionConflict);
         let report = failure.terminal_report(language);
-        assert!(report.message.contains("azami worker uninstall"));
-        assert!(report.message.contains("azami worker install"));
+        assert!(report.message.contains("azami node delete"));
+        assert!(report.message.contains("azami node add --service"));
     }
     assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
     assert!(manager.actions.borrow().is_empty());
@@ -1180,7 +1180,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
             [
                 "The Worker is already running the selected executable.",
                 "Switched the Worker to the selected executable.",
-                "Could not confirm the Worker switch. Check azami worker status.",
+                "Could not confirm the Worker switch. Check azami node show.",
                 "The Worker is still stopped.",
             ],
         ),
@@ -1189,7 +1189,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
             [
                 "Worker は選択済みの実行ファイルで動作しています。",
                 "Worker を選択した実行ファイルに切り替えました。",
-                "Worker の切り替えを確認できませんでした。azami worker status を実行してください。",
+                "Worker の切り替えを確認できませんでした。azami node show を実行してください。",
                 "Worker は停止したままです。",
             ],
         ),
@@ -1250,12 +1250,12 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
         assert!(report.message.contains("saved Worker service"));
         assert!(report.message.contains("leaves the saved setting in place"));
         assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
-        assert!(report.message.contains("azami worker uninstall"));
-        assert!(report.message.contains("azami worker install"));
+        assert!(report.message.contains("azami node delete"));
+        assert!(report.message.contains("azami node add --service"));
         let japanese = failure.terminal_report(Language::Japanese);
         assert!(japanese.message.contains("保存済み設定はそのまま"));
-        assert!(japanese.message.contains("azami worker uninstall"));
-        assert!(japanese.message.contains("azami worker install"));
+        assert!(japanese.message.contains("azami node delete"));
+        assert!(japanese.message.contains("azami node add --service"));
     }
     assert!(manager.actions.borrow().is_empty());
     assert_eq!(manager.job.borrow().as_ref().unwrap().pid, Some(12345));

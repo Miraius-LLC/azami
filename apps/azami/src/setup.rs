@@ -57,7 +57,7 @@ impl Component {
             Self::Skills(agent) => format!("azami skills install --agent {}", agent.name()),
             Self::Hooks(agent) => format!("azami hooks install --agent {}", agent.name()),
             Self::Plugin => "azami setup".into(),
-            Self::WorkerService => "azami worker install".into(),
+            Self::WorkerService => "azami node add --service".into(),
         }
     }
 
@@ -217,7 +217,7 @@ impl Applied {
                 outcome,
                 Outcome::LeftStopped | Outcome::NotRunning | Outcome::Unconfirmed
             )
-            .then(|| "azami worker status".into()),
+            .then(|| "azami node show".into()),
             worker_status: Some(observed),
         }
     }
@@ -677,7 +677,7 @@ pub(super) async fn manage_plugin(
         step.next_command = Some(retry.clone());
         let mut next_commands = vec![retry];
         if step.adapter_settings.is_some() {
-            next_commands.extend(["azami worker restart".into(), "azami worker status".into()]);
+            next_commands.extend(["azami worker restart".into(), "azami node show".into()]);
         }
         if !json {
             write_step(&step, &mut output, language)?;

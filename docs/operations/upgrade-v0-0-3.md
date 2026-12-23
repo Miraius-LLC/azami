@@ -52,7 +52,7 @@ replacement. Keep old deployment settings and backups private.
 
 If the old Worker is installed as a login service, record its
 executable, configuration, working directory and Herdr socket. Use the
-old executable to run `azami worker uninstall` and `azami worker status`.
+old executable to run `azami node delete` and `azami node show`.
 Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
 ### Back up the Ledger for every cutover or replacement
@@ -268,7 +268,7 @@ configuration. Remove or update any `AZAMI_SERVER_URL` override in the
 Worker launch context, management service or wrapper, Operator terminal,
 and agent panes. The environment overrides shared files. An explicit
 setting takes precedence over the saved Worker origin, even after a
-successful `azami setup --server SERVER` or `azami worker recover SERVER`.
+successful `azami node add SERVER` or `azami node add SERVER`.
 [Configuration precedence](../configuration.md)
 
 Use the intended binary and the actual user, HOME, and XDG context on each
@@ -333,7 +333,7 @@ restoring. Start the old server on its original origin and check readiness
 with the old binary. [Set the effective client origin](#verify-client-destinations)
 back to the original origin in the Worker and CLI contexts, including
 explicit settings and overrides. On each Worker host, run
-`azami worker recover OLD_ORIGIN` with the v0.0.2 executable under the
+`azami node add OLD_ORIGIN` with the v0.0.2 executable under the
 original user account and HOME/XDG settings. Require exit 0 before
 continuing. This verifies the preserved credential against the old server
 and restores the saved origin. If recovery fails, stop and inspect that

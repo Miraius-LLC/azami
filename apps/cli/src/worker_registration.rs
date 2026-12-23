@@ -11,7 +11,7 @@ use crate::Language;
 pub fn node_registration_command(origin: &str, replace: bool) -> String {
     let server = crate::quote_shell_word(origin);
     let option = if replace { " --replace" } else { "" };
-    format!("azami {} --server {server}{option}", crate::SETUP_COMMAND)
+    format!("azami node add {server}{option}")
 }
 
 /// Confirm local Worker credential removal and show the fresh registration command.
@@ -37,22 +37,4 @@ pub fn write_worker_forget(
         &[("origin", MessageValue::Text(origin))],
     );
     writeln!(output, "{message}\n{next_command}")
-}
-
-/// Confirm that the existing enrollment was verified and its server origin saved.
-///
-/// # Errors
-/// Returns an error if the confirmation cannot be written.
-pub fn write_worker_recovery(
-    mut output: impl Write,
-    language: Language,
-    origin: &str,
-) -> io::Result<()> {
-    let origin = origin.escape_debug().to_string();
-    let message = crate::diagnostics::render(
-        language,
-        "cli-worker-recovered",
-        &[("origin", MessageValue::Text(&origin))],
-    );
-    writeln!(output, "{message}")
 }

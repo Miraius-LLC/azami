@@ -30,18 +30,18 @@ async fn retired_worker_pairing_and_piped_credentials_leave_local_state_untouche
         ),
         (&["login", &origin][..], 2, "invalid_arguments"),
         (
-            &["setup", "--server", &origin, "--with-worker"][..],
+            &["node", "add", &origin, "--with-worker"][..],
             2,
             "invalid_arguments",
         ),
         (
-            &["setup", "--server", &origin, "--yes"][..],
+            &["node", "add", &origin, "--yes"][..],
             2,
             "invalid_arguments",
         ),
         (&["setup", "--replace"][..], 2, "invalid_arguments"),
         (
-            &["setup", "--server", &origin][..],
+            &["node", "add", &origin][..],
             2,
             "enrollment_terminal_required",
         ),

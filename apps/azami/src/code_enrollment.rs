@@ -116,10 +116,7 @@ impl Error {
             },
             Self::ReplacementCredentialRejected { origin } => Failure::CodeEnrollment {
                 error: ClientError::RemoteAuthenticationRejected.into(),
-                next: format!(
-                    "azami worker forget {}",
-                    azami_cli::quote_shell_word(&origin)
-                ),
+                next: format!("azami node delete {}", azami_cli::quote_shell_word(&origin)),
                 approving: false,
             },
         }
@@ -179,13 +176,24 @@ pub(crate) async fn register_node(
     );
     let scopes = Scopes::Worker;
     let run = async {
-        require_terminal(json)?;
         let paths = Paths::capture()?;
-        let client = registry_client(server, paths.budget, scopes.worker())?;
-        #[cfg(windows)]
-        client.check_capabilities().await?;
-        let origin = client.origin();
+        azami_client::Client::validate_endpoint(server)?;
+        let canonical = canonical_hint(server).ok_or(ClientError::EndpointRejected)?;
+        let origin = canonical.as_str();
         let store = CredentialStore::from_environment();
+        let local = LocalStores {
+            store: &store,
+            paths: &paths,
+            origin,
+            scopes,
+        };
+        if let Err(error) = require_terminal(json)
+            && (replace
+                || store.pending_enrollment(origin)?.is_some()
+                || local.active(CredentialScope::Worker)?.is_none())
+        {
+            return Err(error);
+        }
         let _worker_lock =
             crate::worker_registration::lock_enrollment(paths.worker()?).map_err(|failure| {
                 if matches!(failure, Failure::WorkerEnrollmentBusy) {
@@ -194,15 +202,19 @@ pub(crate) async fn register_node(
                     LocalError::Store
                 }
             })?;
+        let terminal = Terminal { language };
+        if !replace && store.pending_enrollment(origin)?.is_none() && local.reuse_worker().await? {
+            if !json {
+                terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
+            }
+            return Ok(());
+        }
+        require_terminal(json)?;
         let slot = store.lock_pending_enrollment(origin)?;
         let saved = load_pending(&slot)?;
-        let local = LocalStores {
-            store: &store,
-            paths: &paths,
-            origin,
-            scopes,
-        };
-        let terminal = Terminal { language };
+        let client = registry_client(server, paths.budget, scopes.worker())?;
+        #[cfg(windows)]
+        client.check_capabilities().await?;
         let mut pending = match saved {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => {
                 if !pending.may_have_completed() {
@@ -213,10 +225,6 @@ pub(crate) async fn register_node(
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
                 local.check_origin()?;
-                if !replace && local.reuse_worker().await? {
-                    terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
-                    return Ok(());
-                }
                 let replacement = local.replacement(replace).await?;
                 let pending = Pending::new(scopes, replace, replacement)?;
                 pending.save(&slot)?;
@@ -251,7 +259,7 @@ pub(crate) async fn register_node(
             if cfg!(windows) {
                 "azami worker start".to_owned()
             } else {
-                "azami worker status".to_owned()
+                "azami node show".to_owned()
             }
         } else {
             next
@@ -449,7 +457,7 @@ pub(super) fn check_setup_registration(origin: &str) -> std::result::Result<(), 
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
         Error::Local(LocalError::Origin) => "azami config explain",
-        Error::Local(LocalError::WorkerOrigin) => "azami worker status",
+        Error::Local(LocalError::WorkerOrigin) => "azami node show",
         _ => "azami setup",
     };
     error.failure(next.into())

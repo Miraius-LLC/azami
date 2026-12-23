@@ -126,17 +126,20 @@ impl Failure {
             Self::TaskWaitInterrupted => {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
-            Self::Service(ServiceFailure::ActivationBusy) => {
-                ("service_activation_busy", true, "azami worker install", 5)
-            }
+            Self::Service(ServiceFailure::ActivationBusy) => (
+                "service_activation_busy",
+                true,
+                "azami node add --service",
+                5,
+            ),
             Self::Service(error @ ServiceFailure::WorkerPathEmpty) => {
-                (error.code(), false, "azami worker install", 5)
+                (error.code(), false, "azami node add --service", 5)
             }
             Self::Service(error @ ServiceFailure::ProviderUnavailable) => {
-                (error.code(), false, "azami worker status", 5)
+                (error.code(), false, "azami node show", 5)
             }
             Self::Service(error @ ServiceFailure::ProviderTargetUnverified) => {
-                (error.code(), false, "azami worker install --help", 5)
+                (error.code(), false, "azami node add --service --help", 5)
             }
             Self::Service(
                 error @ (ServiceFailure::AdapterRestartRequired
@@ -145,7 +148,7 @@ impl Failure {
             Self::Service(error @ ServiceFailure::ReceiptSocketPathTooLong { .. }) => {
                 (error.code(), false, "azami worker --help", 78)
             }
-            Self::Service(error) => (error.code(), false, "azami worker status", 5),
+            Self::Service(error) => (error.code(), false, "azami node show", 5),
             Self::MemberAddRoleExists => (
                 "member_add_role_exists",
                 false,
@@ -352,7 +355,7 @@ impl Failure {
             Self::WorkerEnrollmentMissing | Self::WorkerSavedCredentialRejected => (
                 ClientError::AuthenticationFailed.code(),
                 false,
-                "azami setup --help",
+                "azami node add --help",
                 ClientError::AuthenticationFailed.exit_code(),
             ),
             Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
@@ -372,19 +375,19 @@ impl Failure {
             Self::WorkerOriginSaveFailed(_) => (
                 "worker_origin_save_failed",
                 false,
-                "azami worker recover --help",
+                "azami node add --help",
                 78,
             ),
             Self::WorkerEnrollmentInterrupted => (
                 "worker_enrollment_interrupted",
                 false,
-                "azami server admin revoke-worker --help",
+                "azami server node delete --help",
                 130,
             ),
             Self::WorkerEnrollmentOutcomeUnknown => client_classification(
                 ClientError::OutcomeUnknown,
                 None,
-                |_| "azami server admin revoke-worker --help",
+                |_| "azami server node delete --help",
             ),
             Self::WorkerEnrollmentBusy => {
                 ("worker_enrollment_busy", true, "azami setup --help", 75)

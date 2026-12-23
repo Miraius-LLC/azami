@@ -582,25 +582,17 @@ impl DeliveryGuidance {
 fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
     let (key, command) = match reason {
         "worker_offline" | "worker_unavailable" => {
-            ("cli-delivery-check-worker", Some("azami worker status"))
+            ("cli-delivery-check-worker", Some("azami node show"))
         }
-        "worker_incompatible" => (
-            "cli-delivery-check-compatibility",
-            Some("azami worker status"),
-        ),
+        "worker_incompatible" => ("cli-delivery-check-compatibility", Some("azami node show")),
         "worker_maintenance" => ("cli-delivery-wait-maintenance", None),
         "worker_at_capacity" => ("cli-delivery-wait-capacity", None),
-        "native_executable_missing" => {
-            ("cli-delivery-check-executable", Some("azami worker status"))
-        }
+        "native_executable_missing" => ("cli-delivery-check-executable", Some("azami node show")),
         "native_agent_unsupported" | "unsupported_runtime" => {
-            ("cli-delivery-check-agent", Some("azami worker status"))
+            ("cli-delivery-check-agent", Some("azami node show"))
         }
-        "native_socket_missing" => ("cli-delivery-check-socket", Some("azami worker status")),
-        "codex_thread_missing" => (
-            "cli-delivery-check-codex-store",
-            Some("azami worker status"),
-        ),
+        "native_socket_missing" => ("cli-delivery-check-socket", Some("azami node show")),
+        "codex_thread_missing" => ("cli-delivery-check-codex-store", Some("azami node show")),
         "no_eligible_native_route" | "native_route_unavailable" => (
             "cli-delivery-check-native-route",
             Some("azami pane list --json"),
@@ -4699,7 +4691,7 @@ mod tests {
         assert_eq!(json["waiting_detail"], "native_agent_unsupported");
         assert_eq!(
             json["next_commands"],
-            serde_json::json!(["azami worker status"])
+            serde_json::json!(["azami node show"])
         );
         for (language, reason) in [
             (
@@ -4839,7 +4831,7 @@ mod tests {
                 DeliveryDeferralReason::WorkerUnavailable,
                 DeliveryWaitingDetail::WorkerOffline,
                 "worker_offline",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "destination machine",
                 "届け先の機械",
             ),
@@ -4855,7 +4847,7 @@ mod tests {
                 DeliveryDeferralReason::WorkerUnavailable,
                 DeliveryWaitingDetail::WorkerIncompatible,
                 "worker_incompatible",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "compare the Worker and server versions",
                 "サーバーのバージョン",
             ),
@@ -4871,7 +4863,7 @@ mod tests {
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 DeliveryWaitingDetail::NativeExecutableMissing,
                 "native_executable_missing",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "saved PATH",
                 "保存済みの PATH",
             ),
@@ -4879,7 +4871,7 @@ mod tests {
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 DeliveryWaitingDetail::NativeAgentUnsupported,
                 "native_agent_unsupported",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "Check the agent directly in the destination pane",
                 "届け先のペインで動いているエージェントを直接確認",
             ),
@@ -4887,7 +4879,7 @@ mod tests {
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 DeliveryWaitingDetail::NativeSocketMissing,
                 "native_socket_missing",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "opened its native socket",
                 "ネイティブソケットを開いている",
             ),

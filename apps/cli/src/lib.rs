@@ -58,9 +58,7 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_registration::{
-    node_registration_command, write_worker_forget, write_worker_recovery,
-};
+pub use worker_registration::{node_registration_command, write_worker_forget};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -127,12 +125,6 @@ pub enum Command {
     /// Prepare local agent integrations and the Worker service.
     #[command(name = SETUP_COMMAND)]
     Setup {
-        /// Register the Node at this HTTPS Server origin.
-        #[arg(long, value_name = "SERVER", conflicts_with_all = ["yes", "agent"])]
-        server: Option<String>,
-        /// Replace the saved Node credential at the same origin.
-        #[arg(long, requires = "server")]
-        replace: bool,
         /// Apply the selected local setup plan without prompting.
         #[arg(short = 'y', long)]
         yes: bool,
@@ -189,6 +181,11 @@ pub enum Command {
     Operator {
         #[command(subcommand)]
         action: OperatorCommand,
+    },
+    /// Register and inspect the local Node.
+    Node {
+        #[command(subcommand)]
+        action: NodeCommand,
     },
     /// Run the enrolled Node Worker.
     #[command(display_order = 101)]
@@ -329,66 +326,99 @@ pub enum ServerCommand {
     Migrate,
     /// Administer the selected server through its private local socket.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Admin {
+    Node {
         #[command(subcommand)]
-        action: EnrollmentAdminCommand,
+        action: ServerNodeCommand,
     },
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Subcommand)]
-pub enum EnrollmentAdminCommand {
-    /// Preview and approve a live request using its verification phrase.
-    Approve,
-    /// Read the enrolled Client's current status without modifying it.
-    ClientStatus {
-        /// Canonical HTTPS origin from the self-revocation result.
-        origin: String,
-        /// Non-secret Client credential ID.
-        credential_id: String,
+pub enum ServerNodeCommand {
+    /// List active Nodes and open enrollment requests.
+    List,
+    /// Verify the request and approve its enrollment.
+    Add,
+    /// Revoke one Node, or reset restored credentials in backup recovery mode.
+    Delete {
+        #[arg(required_unless_present = "all")]
+        node: Option<String>,
+        #[arg(long, conflicts_with = "node")]
+        all: bool,
     },
-    /// Revoke a Client credential belonging to this deployment.
-    RevokeClient { credential_id: String },
-    /// Revoke a Worker Node belonging to this deployment.
-    RevokeWorker { node_id: String },
     /// Cancel a pending or approved enrollment attempt.
-    Cancel { attempt_id: String },
-    /// Reset the registry when the server is in backup recovery mode.
-    Reset,
+    Cancel {
+        #[arg(value_name = "ATTEMPT_ID")]
+        attempt: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum NodeCommand {
+    /// Register at SERVER, or import a trust bundle with add trust FILE.
+    #[command(alias = "update")]
+    Add {
+        #[arg(value_name = "SERVER", required_unless_present = "service")]
+        server: Option<String>,
+        #[arg(
+            value_name = "TRUST-FILE",
+            requires = "server",
+            conflicts_with = "service"
+        )]
+        trust_file: Option<PathBuf>,
+        /// Rotate the credential of the existing Node.
+        #[arg(long, requires = "server", conflicts_with = "trust_file")]
+        replace: bool,
+        /// Install or update the Worker login service.
+        #[arg(long)]
+        service: bool,
+        /// Use this Worker executable for the login service.
+        #[arg(long, requires = "service", conflicts_with = "trust_file")]
+        executable: Option<PathBuf>,
+        /// Start the login service in this directory.
+        #[arg(long, requires = "service", conflicts_with = "trust_file")]
+        working_directory: Option<PathBuf>,
+        /// Use these Worker deployment settings for the login service.
+        #[arg(long, requires = "service", conflicts_with = "trust_file")]
+        config: Option<PathBuf>,
+    },
+    /// Show local enrollment and Worker service status.
+    Show,
+    /// Remove the Worker login service, or forget the credential for SERVER.
+    Delete { server: Option<String> },
 }
 
 #[derive(Subcommand)]
 pub enum WorkerCommand {
-    /// Run the enrolled Node Worker.
+    /// Run the enrolled Worker in the foreground.
     Start,
-    /// Start the enrolled Worker at login or refresh its saved PATH.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    /// Stop the managed Worker and retain its service and enrollment.
+    Stop,
+    /// Restart the managed Worker.
+    Restart,
+}
+
+/// Actions shared by the platform-specific Worker service managers.
+pub enum WorkerAction {
+    Start,
+    Stop,
+    Restart,
     Install {
-        /// Preserve this executable entry for future restarts.
-        #[arg(long)]
         executable: Option<PathBuf>,
-        /// Use this absolute directory for the service process.
-        #[arg(long)]
         working_directory: Option<PathBuf>,
     },
-    /// Inspect the owned login service, its process, and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Status,
-    /// Gracefully stop and restart the owned login service.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    Restart,
-    /// Remove the owned login service, retaining enrollment and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Uninstall,
-    /// Restore the server origin using the saved Worker credential.
-    Recover { server: String },
-    /// Remove this machine's saved Worker credential for the given origin.
-    ///
-    /// After a Ledger rebuild, use this before registering a new Node.
-    /// Use setup --server SERVER --replace to keep an existing Node.
-    Forget { server: String },
-    /// Import a public CA and its HTTPS origin from a trusted export file.
-    TrustImport { file: PathBuf },
+}
+
+impl From<WorkerCommand> for WorkerAction {
+    fn from(command: WorkerCommand) -> Self {
+        match command {
+            WorkerCommand::Start => Self::Start,
+            WorkerCommand::Stop => Self::Stop,
+            WorkerCommand::Restart => Self::Restart,
+        }
+    }
 }
 
 /// The presentation language and command selected for one invocation.
@@ -698,10 +728,13 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         action.normalize_authority()?;
     }
     match &mut command {
-        Command::Worker {
-            config: Some(_),
-            action: WorkerCommand::Forget { .. } | WorkerCommand::TrustImport { .. },
-        } => return Err(Failure::InvalidArguments),
+        Command::Node {
+            action: NodeCommand::Add {
+                server, trust_file, ..
+            },
+        } if (server.as_deref() == Some("trust")) != trust_file.is_some() => {
+            return Err(Failure::InvalidArguments);
+        }
         Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
@@ -862,10 +895,10 @@ mod tests {
         for example in [
             "azami setup",
             "azami setup --yes",
-            "azami setup --server https://server.example.com:7420",
+            "azami node add https://server.example.com:7420",
             "azami server trust-export https://server.example.com:7420 --config server.toml",
-            "azami worker trust-import azami-trust.json",
-            "azami setup --server https://server.example.com:7420 --replace",
+            "azami node add trust azami-trust.json",
+            "azami node add https://server.example.com:7420 --replace",
             "azami --json pane list --operator",
         ] {
             Cli::try_parse_from(example.split_whitespace())
@@ -1248,10 +1281,62 @@ mod tests {
             ])
             .is_ok()
         );
-        for action in ["install", "status", "restart", "uninstall"] {
-            assert_eq!(
+        for action in ["stop", "restart"] {
+            assert!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
-                cfg!(any(target_os = "macos", target_os = "linux", windows))
+                "{action}"
+            );
+        }
+        for action in [
+            "install",
+            "status",
+            "uninstall",
+            "recover",
+            "forget",
+            "revoke",
+            "trust-import",
+        ] {
+            assert!(
+                Cli::try_parse_from(["azami", "worker", action]).is_err(),
+                "{action}"
+            );
+        }
+        for args in [
+            vec!["node", "add", "--service"],
+            vec!["node", "show"],
+            vec!["node", "delete"],
+        ] {
+            assert!(Cli::try_parse_from(["azami"].into_iter().chain(args)).is_ok());
+        }
+        for args in [
+            vec![
+                "node",
+                "add",
+                "trust",
+                "fixture.json",
+                "--config",
+                "worker.toml",
+            ],
+            vec![
+                "node",
+                "delete",
+                "https://example.invalid",
+                "--config",
+                "worker.toml",
+            ],
+            vec!["node", "add", "https://example.invalid", "--code", "TEST"],
+        ] {
+            assert!(
+                parse_invocation(
+                    ["azami"]
+                        .into_iter()
+                        .chain(args.iter().copied())
+                        .map(OsString::from)
+                        .collect()
+                )
+                .command
+                .is_err(),
+                "{args:?}"
             );
         }
         assert!(
@@ -1784,7 +1869,14 @@ mod noun_command_tests {
             vec!["server", "check-ready", "--config", "with spaces.toml"],
             vec!["server", "migrate", "--config", "with spaces.toml"],
             vec!["worker", "start", "--config", "with spaces.toml"],
-            vec!["setup", "--server=https://example.test"],
+            vec!["node", "add", "https://example.test"],
+            vec!["node", "update", "https://example.test"],
+            vec!["node", "show"],
+            vec!["node", "delete", "https://example.test"],
+            vec!["server", "node", "list"],
+            vec!["server", "node", "delete", "node:fixture"],
+            vec!["server", "node", "delete", "--all"],
+            vec!["worker", "stop"],
             vec!["hooks", "install"],
             vec!["hooks", "uninstall"],
             vec!["task", "list", "--team", "fixture"],

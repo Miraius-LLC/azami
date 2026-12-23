@@ -264,10 +264,13 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     );
     assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
     assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
-    assert_eq!(report["steps"][2]["next_command"], "azami worker install");
+    assert_eq!(
+        report["steps"][2]["next_command"],
+        "azami node add --service"
+    );
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!(["azami setup --server 'SERVER'"])
+        serde_json::json!(["azami node add 'SERVER'"])
     );
     assert_eq!(
         fs::read_to_string(codex.join("hooks.json")).unwrap(),
@@ -1786,7 +1789,7 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
             "{worker}"
         );
         assert_eq!(
-            worker["next_command"], "azami worker install --help",
+            worker["next_command"], "azami node add --service --help",
             "{worker}"
         );
     }
@@ -1836,7 +1839,10 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
         #[cfg(not(feature = "bundled-herdr"))]
         {
             assert_eq!(worker["outcome"], "deferred", "{worker}");
-            assert_eq!(worker["next_command"], "azami worker install", "{worker}");
+            assert_eq!(
+                worker["next_command"], "azami node add --service",
+                "{worker}"
+            );
         }
     }
 }
@@ -1872,7 +1878,10 @@ fn setup_explains_how_to_correct_an_invalid_herdr_session() {
         let report = result(&output);
         let worker = &report["steps"][0];
         assert_eq!(worker["outcome"], "deferred", "{worker}");
-        assert_eq!(worker["next_command"], "azami worker install", "{worker}");
+        assert_eq!(
+            worker["next_command"], "azami node add --service",
+            "{worker}"
+        );
     }
 }
 
@@ -1968,7 +1977,7 @@ fn setup_prints_one_registration_command_without_contacting_the_server() {
     let guidance = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         guidance
-            .matches(&format!("azami setup --server '{origin}'"))
+            .matches(&format!("azami node add '{origin}'"))
             .count(),
         1,
         "{guidance}"
@@ -2160,7 +2169,7 @@ fn saved_client_and_retired_pending_do_not_change_setup_guidance() {
     );
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!([format!("azami setup --server '{origin}'")])
+        serde_json::json!([format!("azami node add '{origin}'")])
     );
 }
 
@@ -2306,7 +2315,7 @@ fn setup_without_a_server_guides_worker_enrollment_only() {
     let report = result(&output);
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!(["azami setup --server 'SERVER'"])
+        serde_json::json!(["azami node add 'SERVER'"])
     );
     assert!(report.get("registration_diagnostics").is_none(), "{report}");
 }

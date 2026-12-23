@@ -7,7 +7,7 @@
    or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
    choose the skills and receipt hooks for your agent. Leave the Herdr
    plugin unselected to run without it.
-3. For a managed Worker, run `azami worker status`. If you enrolled as an
+3. For a managed Worker, run `azami node show`. If you enrolled as an
    Operator, run `azami team list --operator` from your Operator terminal to
    check the Server connection.
 4. If you are joining an existing Team, ask its coordinator to seat your
@@ -36,18 +36,18 @@ Transfer `azami-trust.json` through a trusted channel. Import it as each
 requesting or approving OS account that needs the private CA:
 
 ```sh
-azami worker trust-import azami-trust.json
+azami node add trust azami-trust.json
 ```
 
 1. Unset `AZAMI_TOKEN` in the shell where you will register, even if its
-   value is empty. In a terminal, run `azami setup --server https://server.example:8443`
+   value is empty. In a terminal, run `azami node add https://server.example:8443`
    with the verified HTTPS origin.
 2. Ask the Server administrator to run
-   `azami server admin approve --config server.toml` on the Server host.
+   `azami server node add --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
 3. Run `azami setup` to install the local integrations and Worker service.
-   Check the Worker service with `azami worker status`, then
+   Check the Worker service with `azami node show`, then
    [start a Team](#start-a-team-with-herdr). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
@@ -63,9 +63,9 @@ matching Azami build and enroll that account with the Server. If the Server
 uses a private CA, first [import its trusted export](#register-with-a-live-approval-code).
 
 ```powershell
-azami setup --server https://server.example:8443
-azami worker install
-azami worker status
+azami node add https://server.example:8443
+azami node add --service
+azami node show
 ```
 
 The Server administrator approves the enrollment request as described above. If a
@@ -79,13 +79,13 @@ For a separate Worker deployment file, pass its path with
 Status shows the Task Scheduler login task state. The Worker PID and
 connection state come from the live Worker in the same Windows logon. When
 checking from SSH, a running task can be visible even if the Worker PID and
-connection cannot be verified. Run `azami worker status` in the interactive
+connection cannot be verified. Run `azami node show` in the interactive
 Windows session and check for `Connected` before asking a coordinator to seat
 a Member.
 
 ```powershell
 azami worker restart
-azami worker uninstall
+azami node delete
 ```
 
 Restart stops the running Worker and starts it again. Uninstall removes login
@@ -95,7 +95,7 @@ the login task and install it again after enrollment.
 
 ## Try a local SQLite server
 
-Before starting this trial, check `azami worker status` and stop any Worker
+Before starting this trial, check `azami node show` and stop any Worker
 already running under the same OS account.
 
 Use a disposable HTTPS origin and a fresh local profile to keep existing
@@ -167,12 +167,12 @@ In the requesting terminal, register the Node.
 ```sh
 azami server check-ready --config server.toml &&
   azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
-  azami worker trust-import trust.json &&
-  azami setup --server "$AZAMI_SERVER_URL"
+  azami node add trust trust.json &&
+  azami node add "$AZAMI_SERVER_URL"
 ```
 
 From a second terminal in the same directory, run
-`azami server admin approve --config server.toml`. Enter the request code,
+`azami server node add --config server.toml`. Enter the request code,
 review the effects, and enter the phrase displayed by the requester to
 approve. After registration, run `azami setup` in the requesting terminal.
 

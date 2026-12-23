@@ -140,7 +140,7 @@ async fn import(home: &Path, bundle: &Value, origin: &str) {
     assert_eq!(
         success(
             azami(home)
-                .args(["worker", "trust-import"])
+                .args(["node", "add", "trust"])
                 .arg(file)
                 .output()
                 .await
@@ -265,7 +265,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
             import(&home, &alternate, origin).await;
         }
         let output = azami(&home)
-            .args(["worker", "recover", origin])
+            .args(["node", "add", origin])
             .output()
             .await
             .unwrap();
@@ -281,7 +281,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
     import(&home, &bundle, &server.origin).await;
     success(
         azami(&home)
-            .args(["worker", "recover", &server.origin])
+            .args(["node", "add", &server.origin])
             .output()
             .await
             .unwrap(),
@@ -356,7 +356,7 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
         requester.wait_output(&mut setup, "Enter Install and save");
         assert!(!fixture_home.join(".claude/settings.json").exists());
         requester.send(b"\r");
-        let command = format!("azami setup --server '{origin}'");
+        let command = format!("azami node add '{origin}'");
         let review = requester.wait_output(&mut setup, &command);
         assert!(review.contains("Hooks (claude): ready"), "{review}");
         assert!(finish(setup).status.success());
@@ -365,7 +365,7 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
 
         let register = |terminal: &Terminal| {
             spawn(
-                azami_command(&fixture_home).args(["--lang", "en", "setup", "--server", &origin]),
+                azami_command(&fixture_home).args(["--lang", "en", "node", "add", &origin]),
                 terminal,
             )
         };
@@ -394,7 +394,7 @@ async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_wo
         let mut approval = Terminal::new();
         let mut approve = spawn(
             azami_command(&approver)
-                .args(["--lang", "en", "server", "admin", "approve", "--config"])
+                .args(["--lang", "en", "server", "node", "add", "--config"])
                 .arg(&admin_config),
             &approval,
         );

@@ -42,15 +42,15 @@ use std::{
 use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    OperatorCommand, OperatorRead, ServerCommand, SuccessReport, TaskCommand, WorkerCommand,
-    explain_config, operator_client, quote_shell_word, write_json, write_member_status,
-    write_run_status,
+    NodeCommand, OperatorCommand, OperatorRead, ServerCommand, SuccessReport, TaskCommand,
+    WorkerAction, WorkerCommand, explain_config, operator_client, quote_shell_word, write_json,
+    write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
     CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation, ResolvedSettings,
     WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
-    resolve, resolve_worker, save_worker_origin, worker_origin_path,
+    resolve, resolve_worker, worker_origin_path,
 };
 #[cfg(any(unix, test))]
 use azami_plugin::{SessionId, TargetId, WorkerHost};
@@ -284,10 +284,10 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation, hook_target: fn() ->
             });
             if let Some(home) = home {
                 let diagnostic = if installed_codex {
-                    format!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}. Run azami worker status.")
+                    format!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}. Run azami node show.")
                 } else {
                     let reason = failure.code();
-                    format!("Claude Code hook receipt not acknowledged ({reason}): {failure}. Run azami worker status.")
+                    format!("Claude Code hook receipt not acknowledged ({reason}): {failure}. Run azami node show.")
                 };
                 let write = tokio::task::spawn_blocking(move || {
                     azami_cli::record_hook_failure(&home, &diagnostic)
@@ -325,10 +325,7 @@ async fn run_invocation(
                 | Command::Target { .. }
                 | Command::Task(_)
                 | Command::Message(_)
-                | Command::Worker {
-                    action: WorkerCommand::Forget { .. } | WorkerCommand::TrustImport { .. },
-                    ..
-                }
+                | Command::Node { .. }
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
                 | Command::Setup { .. }
@@ -341,7 +338,7 @@ async fn run_invocation(
         || matches!(
             invocation.command,
             Ok(Some(Command::Server {
-                action: ServerCommand::Admin { .. },
+                action: ServerCommand::Node { .. },
                 ..
             }))
         );
@@ -349,10 +346,7 @@ async fn run_invocation(
     let service_result = matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
-            action: WorkerCommand::Install { .. }
-                | WorkerCommand::Status
-                | WorkerCommand::Restart
-                | WorkerCommand::Uninstall,
+            action: WorkerCommand::Stop | WorkerCommand::Restart,
             ..
         }))
     );
@@ -369,14 +363,6 @@ async fn run_invocation(
         );
     let result = match invocation.command {
         Ok(None) => return 0,
-        Ok(Some(Command::Setup {
-            server: Some(server),
-            replace,
-            ..
-        })) => {
-            code_enrollment::register_node(&server, replace, invocation.json, invocation.language)
-                .await
-        }
         Ok(Some(Command::Setup { yes, agent, .. })) => {
             setup::run(
                 yes,
@@ -1255,10 +1241,7 @@ command_id: {}
                 error,
             });
         }
-        Reply::WorkerUnavailable => (
-            Reason::WorkerUnavailable,
-            vec!["azami worker status".into()],
-        ),
+        Reply::WorkerUnavailable => (Reason::WorkerUnavailable, vec!["azami node show".into()]),
         Reply::Unsupported => (Reason::Unsupported, manual()),
         Reply::CallerUnverified => (Reason::CallerUnverified, retry()),
         Reply::DestinationPending => (Reason::DestinationPending, retry()),
@@ -1388,7 +1371,7 @@ async fn run_command(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Server {
             config,
-            action: ServerCommand::Admin { action },
+            action: ServerCommand::Node { action },
         } => {
             code_enrollment::admin::run(config.as_deref(), action, json, language, &mut *output)
                 .await
@@ -1689,22 +1672,13 @@ async fn run_command(
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await
         }
-        Command::Worker {
-            action: WorkerCommand::TrustImport { file },
-            ..
-        } => worker_trust::import(&file, json, language, &mut *output),
-        Command::Worker {
-            action: WorkerCommand::Forget { server },
-            ..
-        } => {
-            let origin = worker_registration::forget(&server)?;
-            azami_cli::write_worker_forget(&mut *output, json, language, &origin)
-                .map_err(Failure::OutputFailed)
+        Command::Node { action } => {
+            run_node(action, json, language, &mut *output, worker_output).await
         }
         Command::Worker { config, action } => {
             run_worker(
                 config.as_deref(),
-                action,
+                action.into(),
                 json,
                 language,
                 worker_output,
@@ -3667,36 +3641,97 @@ fn validate_receipt_socket_path(
     Ok(path)
 }
 
+async fn run_node(
+    action: NodeCommand,
+    json: bool,
+    language: Language,
+    mut output: impl Write,
+    worker_output: &mut worker_output::WorkerOutput,
+) -> Result<(), Failure> {
+    let service = match action {
+        NodeCommand::Add {
+            server,
+            trust_file: Some(file),
+            ..
+        } if server.as_deref() == Some("trust") => {
+            return worker_trust::import(&file, json, language, output);
+        }
+        NodeCommand::Add {
+            server,
+            trust_file: None,
+            replace,
+            service,
+            executable,
+            working_directory,
+            config,
+        } => {
+            if let Some(server) = server {
+                code_enrollment::register_node(&server, replace, json, language).await?;
+            }
+            if !service {
+                if json {
+                    write_json(output, &SuccessReport { result: () })
+                        .map_err(Failure::OutputFailed)?;
+                }
+                return Ok(());
+            }
+            (
+                config,
+                WorkerAction::Install {
+                    executable,
+                    working_directory,
+                },
+            )
+        }
+        NodeCommand::Add { .. } => return Err(Failure::InvalidArguments),
+        NodeCommand::Show => (None, WorkerAction::Status),
+        NodeCommand::Delete {
+            server: Some(server),
+        } => {
+            let origin = worker_registration::forget(&server)?;
+            return azami_cli::write_worker_forget(&mut output, json, language, &origin)
+                .map_err(Failure::OutputFailed);
+        }
+        NodeCommand::Delete { server: None } => (None, WorkerAction::Uninstall),
+    };
+    run_worker(
+        service.0.as_deref(),
+        service.1,
+        json,
+        language,
+        worker_output,
+        #[cfg(windows)]
+        None,
+    )
+    .await
+}
+
 async fn run_worker(
     deployment: Option<&Path>,
-    action: WorkerCommand,
+    action: WorkerAction,
     json: bool,
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
     #[cfg(windows)] managed: Option<(&windows_worker_service::Managed, &str)>,
 ) -> Result<(), Failure> {
-    match &action {
-        #[cfg(not(windows))]
-        WorkerCommand::Recover { .. } => {
-            Failure::require_local_protected_state("azami worker recover --help")?;
-        }
-        #[cfg(not(windows))]
-        WorkerCommand::Start => {
-            Failure::require_local_protected_state("azami worker start --help")?;
-        }
-        _ => {}
+    #[cfg(not(windows))]
+    if matches!(action, WorkerAction::Start) {
+        Failure::require_local_protected_state("azami worker start --help")?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let action @ (WorkerCommand::Install { .. }
-    | WorkerCommand::Status
-    | WorkerCommand::Restart
-    | WorkerCommand::Uninstall) = &action
+    if let action @ (WorkerAction::Install { .. }
+    | WorkerAction::Status
+    | WorkerAction::Stop
+    | WorkerAction::Restart
+    | WorkerAction::Uninstall) = &action
     {
         return worker_service::run(deployment, action, json, language).await;
     }
     #[cfg(windows)]
-    if let action @ (WorkerCommand::Status | WorkerCommand::Restart | WorkerCommand::Uninstall) =
-        &action
+    if let action @ (WorkerAction::Status
+    | WorkerAction::Stop
+    | WorkerAction::Restart
+    | WorkerAction::Uninstall) = &action
     {
         return windows_worker_service::run(deployment, action, json, language, None).await;
     }
@@ -3720,9 +3755,9 @@ async fn run_worker(
     let invocation = Invocation {
         server_url: match &action {
             #[cfg(windows)]
-            WorkerCommand::Start if login_origin.is_some() => login_origin.map(str::to_owned),
+            WorkerAction::Start if login_origin.is_some() => login_origin.map(str::to_owned),
             #[cfg(windows)]
-            WorkerCommand::Install { .. } => {
+            WorkerAction::Install { .. } => {
                 // Select the same enrolled origin when the scheduler starts
                 // the Worker in a later login session.
                 Some(load_worker_origin(saved_origin_path()?).map_err(|error| {
@@ -3733,19 +3768,14 @@ async fn run_worker(
                     }
                 })?)
             }
-            WorkerCommand::Recover { server } => {
-                // Preserve the client policy for the original CLI spelling.
-                Client::validate_endpoint(server).map_err(worker_failure)?;
-                Some(server.clone())
-            }
             _ => None,
         },
         ..Invocation::default()
     };
     let reads_deployment = match &action {
-        WorkerCommand::Start => true,
+        WorkerAction::Start => true,
         #[cfg(windows)]
-        WorkerCommand::Install { .. } => true,
+        WorkerAction::Install { .. } => true,
         _ => false,
     };
     let loaded_deployment = match (reads_deployment, deployment) {
@@ -3762,7 +3792,7 @@ async fn run_worker(
     // Only a running Worker selects a provider
     // from the deployment file.
     let provider_deployment = deployment
-        .filter(|_| matches!(action, WorkerCommand::Start))
+        .filter(|_| matches!(action, WorkerAction::Start))
         .zip(loaded_deployment.as_ref());
     let mut settings = resolve_worker(
         local.inputs(),
@@ -3773,15 +3803,8 @@ async fn run_worker(
     )
     .map_err(worker_config_failure)?;
     let unary_deadline_ms = settings.non_replayable_unary_deadline_ms().get();
-    let explicit_origin = || {
-        settings
-            .server_url
-            .as_ref()
-            .map(|server| &server.value)
-            .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
-    };
     #[cfg(windows)]
-    if let action @ WorkerCommand::Install { .. } = &action {
+    if let action @ WorkerAction::Install { .. } = &action {
         timing()?;
         let origin = settings
             .server_url
@@ -3798,34 +3821,13 @@ async fn run_worker(
         .await;
     }
     match action {
-        WorkerCommand::TrustImport { .. } | WorkerCommand::Forget { .. } => {
-            Err(Failure::InvalidArguments)
-        }
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        WorkerCommand::Install { .. }
-        | WorkerCommand::Status
-        | WorkerCommand::Restart
-        | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Recover { .. } => {
-            let origin_path = saved_origin_path()?;
-            let _lock = worker_registration::lock_enrollment(origin_path)?;
-            let origin = explicit_origin()?.origin().ascii_serialization();
-            let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
-            // This authenticated handshake checks the saved credential
-            // without opening a Worker connection generation.
-            client
-                .member_credential_exchange()
-                .await
-                .map_err(|error| enrolled_worker_failure(error, None))?;
-            save_worker_origin(origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
-            if !json {
-                azami_cli::write_worker_recovery(io::stdout().lock(), language, &origin)
-                    .map_err(Failure::OutputFailed)?;
-            }
-            Ok(())
-        }
+        WorkerAction::Install { .. }
+        | WorkerAction::Status
+        | WorkerAction::Stop
+        | WorkerAction::Restart
+        | WorkerAction::Uninstall => Err(Failure::InvalidArguments),
         #[cfg(windows)]
-        WorkerCommand::Start => {
+        WorkerAction::Start => {
             use std::io::IsTerminal as _;
 
             let timing = timing()?;
@@ -3972,7 +3974,7 @@ async fn run_worker(
                 })
         }
         #[cfg(not(windows))]
-        WorkerCommand::Start => {
+        WorkerAction::Start => {
             let timing = timing()?;
             #[cfg(unix)]
             let receipt_socket =

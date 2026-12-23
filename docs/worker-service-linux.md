@@ -24,8 +24,8 @@ current work and stop that Worker yourself. In the same logged-in user's
 HOME, configuration and XDG runtime context, run:
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker install
-azami worker status
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add --service
+azami node show
 ```
 
 Use your recorded socket, not the illustrative path. Install previews and
@@ -56,9 +56,9 @@ To restart on the same build, verify the selected Worker executable matches
 the running server and CLI builds:
 
 ```sh
-azami worker status
+azami node show
 azami worker restart
-azami worker status
+azami node show
 ```
 
 To switch builds, follow the
@@ -136,8 +136,8 @@ cannot create those missing session resources.
 
 A unit installed before the explicit `azami worker start` command contains
 an incompatible invocation. Use the previous binary to run
-`azami worker uninstall` before replacing it, then use the new binary for
-`azami worker install` with the recorded socket. If the executable was already
+`azami node delete` before replacing it, then use the new binary for
+`azami node add --service` with the recorded socket. If the executable was already
 replaced, status reports a definition conflict with the same guidance as
 macOS. Keep the previous binary available to remove that registration.
 Do not edit the unit or manifest to bypass ownership checks. Retired files,
@@ -146,7 +146,7 @@ enrollment, receipts and journal remain available.
 ## Return to a foreground Worker
 
 Run the following block **before uninstalling**, in the logged-in session
-where `azami worker status` works. It requires Python 3 and uses the saved
+where `azami node show` works. It requires Python 3 and uses the saved
 executable, socket, environment, working directory and optional configuration
 file, so there are no example paths to replace. It stops on any CLI failure
 or uncertain stop state and starts no second Worker in that case.
@@ -164,13 +164,13 @@ if cli is None:
 
 def status():
     return json.loads(subprocess.check_output(
-        [cli, "--json", "worker", "status"], text=True))["result"]
+        [cli, "--json", "node", "show"], text=True))["result"]
 
 saved = status()
 plan = saved.get("plan")
 if not saved["installed"] or plan is None:
     raise SystemExit("No installed Worker plan; leave the current state unchanged")
-subprocess.run([cli, "worker", "uninstall"], check=True)
+subprocess.run([cli, "node", "delete"], check=True)
 stopped = status()
 if stopped["installed"] or stopped["loaded"] or stopped["pid"] is not None:
     raise SystemExit("Worker stop/removal is not confirmed; do not start another Worker")

@@ -52,6 +52,7 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("skills"),
         PossibleValue::new("server"),
         PossibleValue::new("worker"),
+        PossibleValue::new("node"),
         PossibleValue::new("hooks"),
         PossibleValue::new("config"),
         PossibleValue::new("operator"),
@@ -77,11 +78,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
-        (Some("server"), "admin") => "cli-command-server-admin".to_owned(),
-        (Some("admin"), _) => format!("cli-command-server-admin-{name}"),
+        (Some("server"), "node") => "cli-command-server-node".to_owned(),
+        (Some("server node"), _) => format!("cli-command-server-node-{name}"),
+        (Some("node"), _) => format!("cli-command-node-{name}"),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
         (Some("config"), "plugin") => "cli-command-config-plugin".to_owned(),
-        (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
+        (Some("worker"), "stop" | "restart") => {
             format!("cli-command-worker-{name}")
         }
         _ => format!("cli-command-{name}"),
@@ -124,7 +126,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         } else {
             child
         };
-        localize(child, catalog, Some(&name))
+        let child_parent = if parent == Some("server") && name == "node" {
+            "server node"
+        } else {
+            &name
+        };
+        localize(child, catalog, Some(child_parent))
     });
 
     let heading = |key| catalog.render(key, &[]);
@@ -242,8 +249,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("member") && name == "move" && id == "reconcile" => {
                 "move-reconcile"
             }
-            _ if name == crate::SETUP_COMMAND && id == "server" => "setup-server",
-            _ if name == crate::SETUP_COMMAND && id == "replace" => "setup-replace",
+            _ if parent == Some("node") && name == "add" && id == "server" => "node-add-server",
+            _ if parent == Some("node") && name == "add" && id == "replace" => "node-add-replace",
             Some("MEMBER")
                 if matches!(
                     (parent, name.as_str()),
@@ -297,8 +304,9 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ if id == "server" && name == "trust-export" => "trust-export-origin",
-            _ if id == "file" && name == "trust-import" => "trust-import-file",
-            _ if id == "server" && name == "recover" => "recover-origin",
+            _ if parent == Some("node") && id == "trust_file" => "trust-import-file",
+            _ if parent == Some("node") && id == "service" => "node-add-service",
+            _ if parent == Some("server node") && id == "all" => "server-node-delete-all",
             _ if id == "yes" && name == crate::SETUP_COMMAND => "setup-yes",
             _ if id == "agent" && name == crate::SETUP_COMMAND => "setup-agent",
             _ if id == "agent" && name == "install" && parent == Some("hooks") => {
@@ -324,7 +332,8 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
             ("setup", None),
             ("server", None),
             ("server", Some("trust-export")),
-            ("worker", Some("trust-import")),
+            ("node", None),
+            ("node", Some("add")),
             ("worker", None),
             ("hooks", None),
             ("config", None),
@@ -363,7 +372,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn server_admin_cancel_help_targets_enrollment_in_both_languages() {
+    fn server_node_cancel_help_targets_enrollment_in_both_languages() {
         for (language, enrollment, task) in [
             (
                 Language::English,
@@ -375,7 +384,7 @@ mod tests {
             let cli = command(language);
             let admin = cli
                 .clone()
-                .try_get_matches_from(["azami", "server", "admin", "cancel", "--help"])
+                .try_get_matches_from(["azami", "server", "node", "cancel", "--help"])
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -404,7 +413,7 @@ mod tests {
             ),
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
-            ("setup", &["承認コード"]),
+            ("node add", &["承認コード"]),
             ("config plugin enable", &["有効にするか、設定を修復"]),
             ("config plugin disable", &["登録は保持"]),
             ("config plugin remove", &["管理対象の登録を削除"]),

@@ -16,21 +16,23 @@ cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
 cli-command-trust-export = Export the server's CA certificate and HTTPS origin (scheme, host, and port).
 cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator. Specify the scheme and host, and include any nondefault port, for example https://server.example.com:7420. Omit the path.
-cli-command-trust-import = Import the CA certificate and server address from a trusted export file. The address includes the HTTPS scheme, host, and port.
 cli-option-trust-import-file = Trust export file received from the Server administrator.
-cli-command-recover = Verify the saved Worker credential and restore its Server origin.
-cli-option-recover-origin = Original server address for the saved Worker credential. Include the scheme, host, and any nondefault port, with no path.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
 cli-option-move-pane = Destination pane ID from azami pane list, on the Member's current Node.
 cli-option-move-here = Restore this coordinator to the current registered window. Use the Member ID and the immutable Team ID.
 cli-option-move-reconcile = Look up the move using its original Command ID and destination.
-cli-command-server-admin = Administer this Server through its private local socket.
-cli-command-server-admin-approve = Review and approve a registration from a verified device.
-cli-command-server-admin-client-status = Read the enrolled Client's current status.
-cli-command-server-admin-revoke-client = Revoke a Client credential belonging to this deployment.
-cli-command-server-admin-revoke-worker = Revoke a Worker Node belonging to this deployment.
-cli-command-server-admin-cancel = Cancel a pending or approved enrollment attempt.
-cli-command-server-admin-reset = Reset the enrollment registry while the Server is in backup recovery mode.
+cli-command-node = Enroll this machine and manage its local Worker service.
+cli-command-node-add = Enroll at SERVER, import a trust file with node add trust FILE, or configure the login service with --service.
+cli-command-node-show = Inspect the owned login service, process, and logs.
+cli-command-node-delete = Remove the owned login service, retaining enrollment and logs. With SERVER, remove the saved credential for that HTTPS origin.
+cli-command-server-node = Manage Node enrollment through the private local socket.
+cli-command-server-node-list = List active Nodes and open enrollment requests.
+cli-command-server-node-add = Review and approve a registration from a verified device.
+cli-command-server-node-delete = Revoke a Node enrolled with this Server.
+cli-command-server-node-cancel = Cancel a pending or approved enrollment attempt.
+cli-option-server-node-delete-all = Reset the enrollment registry while the Server is in backup recovery mode.
+cli-option-node-add-service = Start the enrolled Worker at login or refresh its saved PATH.
+cli-command-worker-stop = Gracefully stop the owned login service.
 cli-command-install = Install local agent integrations.
 cli-command-uninstall = Remove local agent integrations.
 cli-command-uninstall-hooks = Remove Azami delivery receipt hooks for Claude Code and Codex.
@@ -283,15 +285,15 @@ cli-service-connection-log-evidence = Check the Worker logs for worker_connectio
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
 cli-error-worker-enrollment-missing = No saved Worker enrollment is available. Use { -node-registration-command } SERVER under this account and ask the Server administrator to approve the Node.
-cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with { -node-registration-command } SERVER.
+cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami node delete SERVER and request a new enrollment with { -node-registration-command } SERVER.
 cli-error-worker-credential-store-windows = The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA.
 cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available. Use { -node-registration-command } SERVER under this Windows account and ask the Server administrator to approve the Node.
-cli-error-worker-saved-credential-rejected-windows = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with { -node-registration-command } SERVER.
+cli-error-worker-saved-credential-rejected-windows = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami node delete SERVER and request a new enrollment with { -node-registration-command } SERVER.
 cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
-cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
+cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami node add with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
-cli-error-service-receipt-socket-path-too-long = The saved Worker service receipt socket path exceeds the Unix socket limit: { $path }. Changing XDG_RUNTIME_DIR in this shell leaves the saved setting in place. Use azami worker uninstall, then azami worker install with a shorter XDG_RUNTIME_DIR.
+cli-error-service-receipt-socket-path-too-long = The saved Worker service receipt socket path exceeds the Unix socket limit: { $path }. Changing XDG_RUNTIME_DIR in this shell leaves the saved setting in place. Use azami node delete, then azami node add --service with a shorter XDG_RUNTIME_DIR.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
 cli-error-recorded-output = Result output failed. Use the command below to inspect the recorded change.
 cli-error-invalid-team-directory-cursor = This Team page token is invalid for the current selection or filters. Repeat the same team list command without --page-token to start from the first page.
@@ -309,13 +311,13 @@ cli-member-no-pane = This terminal has no pane context for a Member seat, so ver
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
 cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
 cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
-cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output. When observations return, retry the same command.
-cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
+cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami node show. For a manually started Worker, check its output. When observations return, retry the same command.
+cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami node show with the socket of the session containing this pane.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
 cli-member-caller-session-mismatch = Azami could not select your seat because this Claude Code session differs from the one Herdr sees for the pane. If you are in the correct pane, wait for Herdr to update, then run azami member show in the same pane. If you are in the wrong pane, ask a person to resume the session from the correct pane.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
-cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
-cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
+cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami node show. For a manually started Worker, check its output. Then run azami member show.
+cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami node show. For a manually started Worker, check its output. Then run azami member show.
 cli-error-client-deadline-exceeded = The server call exceeded its deadline.
 cli-error-client-unavailable = The server is temporarily unavailable.
 cli-error-client-ledger-reader-unavailable = The server paused this request before processing because it could not confirm it can read the Ledger. Retry the same request once the server is ready. { -cli-server-check-ready-location }
@@ -381,10 +383,10 @@ cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the 
 
 cli-error-service-manager-unavailable = The login service manager is unavailable. Execute this command in your logged-in user session with its service manager available.
 
-cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami worker install from the terminal with the PATH you want the Worker to use.
+cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami node add --service from the terminal with the PATH you want the Worker to use.
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
-cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed with an older Worker start command, run azami worker uninstall with the old executable, then azami worker install with the new one. Do not edit the owned files to bypass this check.
+cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed with an older Worker start command, run azami node delete with the old executable, then azami node add --service with the new one. Do not edit the owned files to bypass this check.
 cli-error-service-directory-writable = Other users can write to { $path }. Use chmod go-w on this directory before retrying.
 cli-error-service-directory-not-private = The Worker state directory { $path } needs owner-only access. Set this directory to mode 0700 before retrying.
 cli-error-service-configuration-ancestor-unsafe = Azami cannot trust the configuration directory ancestor { $path }. If the Worker unit is already registered, ask the administrator to check the existing path. If no unit is registered, set XDG_CONFIG_HOME to a trusted absolute directory you own.
@@ -394,24 +396,21 @@ cli-error-service-start-failed = The service did not start. Inspect its status a
 cli-error-service-stop-timeout = The Worker has not stopped within 30 seconds. No replacement was started and no force kill was sent.
 
 cli-error-service-operation-failed = The service operation failed. Inspect its status and retained files before retrying.
-cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami worker install when it is ready.
-cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check worker status before retrying.
-cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect worker status before taking another action.
+cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami node add --service when it is ready.
+cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check node show before retrying.
+cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect node show before taking another action.
 cli-error-service-activation-replacement-waiting = The previous Worker stopped sending messages. Delivery stays paused while the replacement checks that the server is ready.
-cli-error-service-activation-replacement-unsupported = The server does not support safe Worker replacement. Check Worker status with azami worker status.
+cli-error-service-activation-replacement-unsupported = The server does not support safe Worker replacement. Check Worker status with azami node show.
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
-cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
+cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami node add --service with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
-cli-command-worker-install = Start the enrolled Worker at login or refresh its saved PATH.
 
-cli-command-worker-status = Inspect the owned login service, process, and logs.
 
 cli-command-worker-restart = Gracefully stop and restart the owned login service. Restart after changing the Worker display name.
 
-cli-command-worker-uninstall = Remove the owned login service, retaining enrollment and logs.
 
 cli-service-plan = Worker login service plan:
 
@@ -431,7 +430,7 @@ cli-service-absent = No login service is installed. Enrollment and logs are reta
 
 cli-service-unknown = unknown
 
-cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Check its configuration or disable the optional integration. If the socket moved, run azami worker uninstall, then set AZAMI_WORKER_PROVIDER_SOCKET to the new socket when running azami worker install. Enrollment and receipts are retained.
+cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Check its configuration or disable the optional integration. If the socket moved, run azami node delete, then set AZAMI_WORKER_PROVIDER_SOCKET to the new socket when running azami node add --service. Enrollment and receipts are retained.
 
 cli-service-connection-unknown = Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
 
@@ -488,7 +487,7 @@ cli-error-worker-input-failed = Could not read hidden Worker pairing input or re
 
 cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
--worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami server admin revoke-worker NODE, then issue fresh pairing input.
+-worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami node add SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami server node delete NODE, then issue fresh pairing input.
 
 cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
@@ -581,9 +580,9 @@ cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROL
 cli-service-codex = Codex executable (saved service environment)
 cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
 cli-service-path-next-start = Saved the new PATH. It will apply the next time the Worker starts.
-cli-service-saved-path = Uses the saved PATH. To change it, run azami worker install from the intended terminal.
-cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker install.
-cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker install from the intended terminal.
+cli-service-saved-path = Uses the saved PATH. To change it, run azami node add --service from the intended terminal.
+cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami node add --service.
+cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami node add --service from the intended terminal.
 
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
 
@@ -733,7 +732,7 @@ cli-root-long =
     Work missing?
       Check task list → member show → team show for unread work and the seat.
       If a check is blocked, ask the coordinator; do not seek Operator credentials.
-      If delivery remains unclear, ask a human for worker status (help setup if unavailable).
+      If delivery remains unclear, ask a human for node show (help setup if unavailable).
 
     Options
       -h
@@ -751,7 +750,7 @@ cli-root-long =
     References
       Configuration: $XDG_CONFIG_HOME/azami/config.toml (absolute XDG path), otherwise
           $HOME/.config/azami/config.toml; system: /etc/azami/config.toml. See docs/configuration.md.
-      Worker logs: azami worker status shows the platform's log command;
+      Worker logs: azami node show shows the platform's log command;
           macOS: ~/Library/Application Support/azami/org.azami.worker; Linux: user journal.
       Environment variables: docs/configuration.md and the shared-config key registry;
           use azami config explain for effective public settings and sources. Never print tokens.
@@ -800,7 +799,7 @@ cli-details-message = Targets and authority: --team selects your verified sendin
 cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
 cli-details-skills = Targets and authority: show accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
-cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami worker install. The registration and process were left as found.
+cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami node add --service. The registration and process were left as found.
 
 cli-service-delivery-child = Worker delivery process PID
 cli-service-activation-pending = A committed Worker activation is pending.
@@ -816,7 +815,7 @@ cli-join-existing-node = Previous Worker enrollment on { $origin }, Node { $node
 cli-join-no-active-seats = This Node has no active Team seats.
 cli-join-active-team = Team { $team }, seats on this Node: { $count }.
 cli-join-impact-unknown = Existing enrollment on { $origin }. Its Node and active seats could not be verified. Ask an Operator to check before replacing it.
-cli-error-worker-replacement-required = Settle Tasks and remove or move seats as needed before replacing this enrollment. Keep the same identity with azami worker recover SERVER. To intentionally replace it without a prompt, rerun join with --replace.
+cli-error-worker-replacement-required = Settle Tasks and remove or move seats as needed before replacing this enrollment. Keep the same identity with azami node add SERVER. To intentionally replace it without a prompt, rerun join with --replace.
 cli-join-confirm-replacement = Replace the existing enrollment? Type yes and press Enter to continue, or press Enter to keep it (input is hidden).
 cli-join-replacement-completed = Worker enrollment saved. After settling existing work and seats, ask the Operator to revoke the previous Node.
 cli-join-revoke-old-node = On the previous server, run { $command } with the Operator token on standard input.
@@ -828,7 +827,6 @@ cli-error-worker-input-encoding = The Worker input on standard input is not vali
 cli-error-worker-input-too-long = The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.
 cli-error-worker-pairing-terminal = Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.
 cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
-cli-worker-recovered = Verified the Worker enrollment and saved server origin { $origin }.
 cli-worker-forgotten = The local Worker credential for { $origin } is cleared. To register a new Node, run:
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
@@ -1085,7 +1083,7 @@ cli-error-task-close-input-active = The Result is recorded. Repeat the same task
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
 cli-service-install-switched = Switched the Worker to the selected executable.
-cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami worker status.
+cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami node show.
 cli-service-install-left-stopped = The Worker is still stopped.
 
 formation-recovery-waiting = Waiting for the Azami server to respond.
@@ -1093,13 +1091,13 @@ formation-recovery-waiting = Waiting for the Azami server to respond.
 herdr-picker-review-create-help = ↑↓ Message  c create Team  q back
 herdr-picker-source-pane = This window
 herdr-picker-name-invalid = The Team name is invalid. Press N and use 1–63 lowercase letters or digits with single hyphens between them.
-herdr-picker-create-connect = Could not connect to this window's Worker. Check azami worker status, then press R.
+herdr-picker-create-connect = Could not connect to this window's Worker. Check azami node show, then press R.
 herdr-picker-create-window = The launching window is unavailable. Open Picker from a vacant, ready agent window.
 herdr-picker-coordinator-local = Seat the coordinator in the window marked This window, then review again.
 herdr-picker-create-name-conflict = Team creation refused. The name is in use. Press N to choose another name.
 herdr-picker-create-changed = Team creation refused. A selected window changed or is occupied. Press R and review the seats again.
-herdr-picker-create-denied = Team creation refused. The Worker or launching window is no longer authorized. Check azami worker status, then reopen Picker.
-herdr-picker-create-connection = Could not connect to the server. Check azami worker status, then press R.
+herdr-picker-create-denied = Team creation refused. The Worker or launching window is no longer authorized. Check azami node show, then reopen Picker.
+herdr-picker-create-connection = Could not connect to the server. Check azami node show, then press R.
 herdr-picker-create-refused = The server refused this draft. Check the Formation and window choices, then review again.
 herdr-picker-created = Team created
 herdr-picker-prompt-unconfirmed = If the guide does not arrive, ask this agent to read azami skills show coordinator.
@@ -1152,7 +1150,7 @@ cli-service-managed-restart-closed = The reservation closed before another conve
 cli-service-managed-restart-missing = No matching restart was recorded for this Member and Team.
 cli-service-managed-restart-no_start = The parent confirmed that Claude Code did not start.
 cli-error-managed-child-running = Claude Code is still running in this Member's terminal. Save or finish your work, exit Claude Code, then request a fresh restart.
-cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami worker status.
+cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami node show.
 cli-error-managed-restart-work-unresolved = This seat has open work or unresolved Delivery input. Check the Team and settle the work or Delivery before restarting.
 cli-details-agent = Targets and authority: agent run starts Claude Code in your current terminal without requiring a Team seat.
 cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
@@ -1196,17 +1194,17 @@ cli-message-notice-short-retrying-codex-thread-missing = Held: Codex thread miss
 cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread missing
 cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing
 
--node-registration-command = azami setup --server
+-node-registration-command = azami node add
 cli-command-setup = Prepare local agent integrations and the Worker service.
 cli-details-setup =
     Set up local integrations, then run { -node-registration-command } SERVER to register the machine.
-    The administrator approves the code with azami server admin approve.
+    The administrator approves the code with azami server node add.
     Example origin: https://server.example.com:7420. Omit the path.
     For a private CA, have the administrator run azami server trust-export.
-    Import the Trust export file received from the administrator with azami worker trust-import.
+    Import the Trust export file received from the administrator with azami node add trust FILE.
 cli-option-setup-yes = Apply the local plan without prompting.
-cli-option-setup-server = Register this machine with an approval code at this HTTPS origin.
-cli-option-setup-replace = Replace the saved credential while keeping the same Node.
+cli-option-node-add-server = Register this machine with an approval code at this HTTPS origin.
+cli-option-node-add-replace = Replace the saved credential while keeping the same Node.
 cli-option-setup-agent = Limit setup to this agent's skills and hooks.
 cli-option-hooks-install-agent = Limit installation to this agent.
 cli-setup-environment = Detected environment
@@ -1261,7 +1259,7 @@ cli-enrollment-request =
     Server { $origin }
     Approval code { $code }
     Verification phrase { $phrase }
-    Ask the Server administrator to run azami server admin approve and compare this screen. Waiting for approval.
+    Ask the Server administrator to run azami server node add and compare this screen. Waiting for approval.
 cli-enrollment-enter-code = Approval code:
 cli-enrollment-enter-phrase = To approve this request, enter the verification phrase from the requester's live screen. Leave it blank to exit:
 cli-enrollment-preview =
@@ -1297,7 +1295,7 @@ cli-error-code-enrollment-lookup-rejected = The Server could not verify this app
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
 cli-error-code-enrollment-candidate-proof-rejected = The Server could not verify the proposed credentials.
 cli-error-code-enrollment-authority-rejected = The server refused the registration request. If replacing a Worker, check the saved credential for that server. Use the original registration command again to check its status or obtain a fresh code.
-cli-error-code-enrollment-approval-authority-rejected = Use azami server admin approve as the Server account with its deployment configuration.
+cli-error-code-enrollment-approval-authority-rejected = Use azami server node add as the Server account with its deployment configuration.
 cli-error-code-enrollment-intent-conflict = The stored enrollment request differs from this attempt.
 cli-error-code-enrollment-capacity = The Server has reached its enrollment capacity. Try again later.
 cli-error-code-enrollment-slow-down = Wait before repeating this enrollment operation.
@@ -1480,10 +1478,10 @@ cli-error-unknown-plugin = Azami has no bundled plugin with this ID.
 cli-error-plugin-unavailable = The plugin executable or bundled files are unavailable.
 cli-error-plugin-worker-config-mismatch = The managed Worker configuration and this command's configuration differ. Use the Worker's configuration (shown first).
 cli-service-adapter = Terminal adapter
-cli-service-adapter-pending = Worker adapter settings are pending. Apply them with azami worker restart, then check azami worker status.
+cli-service-adapter-pending = Worker adapter settings are pending. Apply them with azami worker restart, then check azami node show.
 cli-service-adapter-applied = The running Worker confirmed its adapter settings.
-cli-service-adapter-start-pending = The Worker started without a terminal adapter. To apply the pending settings, run azami worker restart, then azami worker status.
-cli-error-service-adapter-restart-required = The Worker service adapter settings require an update. Apply them with azami worker restart, then check azami worker status.
+cli-service-adapter-start-pending = The Worker started without a terminal adapter. To apply the pending settings, run azami worker restart, then azami node show.
+cli-error-service-adapter-restart-required = The Worker service adapter settings require an update. Apply them with azami worker restart, then check azami node show.
 cli-error-service-adapter-start-failed = The Worker did not start with the updated adapter settings. The previous definition is retained for recovery. Retry with azami worker restart.
 cli-error-service-adapter-approval-unsafe = The adapter approval configuration at { $path } must belong to you and be writable only by you. Check the configuration file and its parent directory before retrying.
 cli-message-prepare-timed-out-unsent = The Message was not sent. No Command ID was received.

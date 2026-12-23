@@ -16,7 +16,7 @@ use azami_config::{CredentialScope, CredentialStore, CredentialTarget};
 
 pub(crate) fn forget(server: &str) -> Result<String, Failure> {
     #[cfg(not(windows))]
-    Failure::require_local_protected_state("azami worker forget --help")?;
+    Failure::require_local_protected_state("azami node delete --help")?;
     Client::validate_endpoint(server).map_err(super::worker_failure)?;
     let target = CredentialTarget::new(server, CredentialScope::Worker)
         .map_err(super::worker_config_failure)?;

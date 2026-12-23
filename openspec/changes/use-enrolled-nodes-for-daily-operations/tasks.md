@@ -5,7 +5,7 @@
 
 ## 2. Cover one registration and daily operations
 
-- [ ] 2.1 Make `azami setup --server SERVER` the single registration entry. Verify explicit replacement with `--replace`, plain setup without a request, rejection of `login`, `--with-worker` and `worker join`, and removal of legacy Client selection, storage and resume. Verify one approval and Worker restart on the same Node on Windows and Unix.
+- [ ] 2.1 Make `azami node add SERVER` the single registration entry. Verify explicit replacement with `--replace`, plain setup without a request, rejection of `login`, `--with-worker` and `worker join`, and removal of legacy Client selection, storage and resume. Verify one approval and Worker restart on the same Node on Windows and Unix.
 - [ ] 2.2 Add the enrolled Node read with current Node/window verification and persisted creation provenance. Reuse CLI and Picker display. Exercise name and ID lookups, exact empty/denied results, and cursor reuse across two Nodes at the same origin. Include a retained Team with no creator provenance and a Team whose coordinator has moved.
 - [ ] 2.3 With an isolated server and no Client credential, create a Team, list and show it from another verified local window, list its eligible local targets, and add, move, and remove members from the coordinator seat, including adding a seat on a different enrolled Node with one `azami member add` invocation. Exercise routine Task operations, rename, and close, including refusal with open work. Test exact Command ID replay and ensure ordinary Members and unseated windows cannot perform coordinator writes.
 
@@ -13,7 +13,7 @@
 
 ## 3. Retire remote Operator authority
 
-- [ ] 3.1 Keep the protected Server administration path and its deployment checks. Delete public approval, approval-state inspection, administrative cancellation, and revocation RPCs and HTTP routes. Regenerate bindings and verify that the former addresses are unregistered and cause no Ledger effects. Test local approval, requester proof checks, and reuse of an active Worker credential after restart.
+- [ ] 3.1 Keep the protected Server administration path and its deployment checks. Delete public approval, approval-state inspection, administrative cancellation, and revocation RPCs and HTTP routes. Regenerate bindings and verify that the former addresses are unregistered and cause no Ledger effects. Test local list/add/delete/cancel, requester proof, reset gating, and reuse of an active credential.
 - [ ] 3.2 Restore a coordinator with `member move --here MEMBER --team TEAM` from a verified enrolled window. Test a live or unobservable source, a changed placement, a foreign caller, and read-only Command ID lookup. Use one invocation for a coordinator moving another Member to an explicitly selected pane. Verify retired broadcast destinations, retained announcement reads, same-seat reconnect, and delivery fencing.
 - [ ] 3.3 Remove obsolete commands, options, aliases, hidden commands, Operator credential readers, and earlier-version dispatch. Update ADR 0003, release instructions, help, skills, recovery guidance, and configuration examples. Use matched CLI, Server and Worker builds and disposable storage for acceptance. Verify retained Ledger reads and current Command ID reconciliation.
 - [ ] 3.4 Run strict OpenSpec validation and one `mise run check`. Report positive and rejected CLI cases, platform coverage, and remaining rollout scope.

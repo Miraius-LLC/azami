@@ -5,8 +5,8 @@ if (!binary || !origin || !config) throw new Error("Expected the trial binary, H
 const { enroll, close } = enrollmentTerminal(args => [binary, "--lang", "en", ...args]);
 async function register() {
   const requester = await enroll(
-    ["setup", "--server", origin],
-    ["server", "admin", "approve", "--config", config],
+    ["node", "add", origin],
+    ["server", "node", "add", "--config", config],
   );
   const [, node] = await requester.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
   await requester.complete();

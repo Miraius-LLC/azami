@@ -416,7 +416,7 @@ impl Trial {
         let trust_file = self.root.join("trust.json");
         write_private(&trust_file, &trust)?;
         let mut cmd = self.command(binary);
-        cmd.args(["worker", "trust-import"]).arg(&trust_file);
+        cmd.args(["node", "add", "trust"]).arg(&trust_file);
         self.checked(&mut cmd, "enrollment_trust_import", None, false)?;
 
         let mut cmd = self.command(binary);

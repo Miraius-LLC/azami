@@ -72,8 +72,8 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
         assert_eq!(report["retry_safe"], false);
 
         for args in [
-            &["setup", "--server", &origin][..],
-            &["setup", "--server", &origin, "--replace"],
+            &["node", "add", &origin][..],
+            &["node", "add", &origin, "--replace"],
         ] {
             let mut request = command(root, &origin);
             request.args(args);
@@ -84,7 +84,7 @@ async fn protected_commands_refuse_before_reading_input_or_connecting() {
         }
         for args in [
             &["login", &origin][..],
-            &["setup", "--server", &origin, "--with-worker"],
+            &["node", "add", &origin, "--with-worker"],
         ] {
             let mut invalid = command(root, &origin);
             invalid.args(args);
@@ -276,7 +276,7 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
     // Cover first publication and replacement with no external handle held.
     for _ in 0..2 {
         let imported = command(root, &origin)
-            .args(["worker", "trust-import"])
+            .args(["node", "add", "trust"])
             .arg(&bundle)
             .output()
             .await
@@ -293,7 +293,7 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
     // credential for an origin supplied only by this shell cannot substitute.
     let mut install = command(root, &origin);
     install
-        .args(["worker", "install", "--executable"])
+        .args(["node", "add", "--service", "--executable"])
         .arg(root.join("missing-azami.exe"));
     let (exit, report) = diagnostic(install).await;
     assert_eq!(exit, Some(12), "{report}");
@@ -327,7 +327,7 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
         .unwrap();
     expect_no_connection().await;
     let mut refused_write = command(root, &origin);
-    refused_write.args(["worker", "trust-import"]).arg(&bundle);
+    refused_write.args(["node", "add", "trust"]).arg(&bundle);
     let (exit, report) = diagnostic(refused_write).await;
     assert_eq!(exit, Some(74), "{report}");
     assert_eq!(report["code"], "trust_save_failed");
@@ -361,7 +361,7 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
         if saved {
             // Publish through the supported import path again.
             let imported = command(root, &origin)
-                .args(["worker", "trust-import"])
+                .args(["node", "add", "trust"])
                 .arg(&bundle)
                 .output()
                 .await
