@@ -100,7 +100,7 @@ fn emitted_status_commands_quote_ids_and_parse_without_dispatch() {
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     let words = text.trim_end_matches('\0').split('\0').collect::<Vec<_>>();
-    assert_eq!(words, ["azami", "team", "show", "--team", run]);
+    assert_eq!(words, ["azami", "team", "show", run]);
     assert!(crate::Cli::try_parse_from(words).is_ok());
     assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
 }

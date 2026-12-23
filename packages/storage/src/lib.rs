@@ -18,6 +18,7 @@ mod sqlite;
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
+pub use workers::{NodeInventoryEntry, NodeInventoryPage};
 mod writer_diagnostics;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
@@ -28,17 +29,17 @@ pub use ledger::member_entry::{
 };
 pub use ledger::rebind::{
     MemberRebind, ObservedRebindSource, ObservedWindowRebind, RebindAuthority, RebindDelivery,
-    RebindOutcome, RebindPreviewSeat, RebindReferenceTarget,
+    RebindOutcome,
 };
 pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::writer_history::HistoryEvents;
 pub use ledger::{
-    ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryRecoveryCandidate,
-    DeliveryReoffer, DeliveryReofferReservation, LedgerActor, LedgerCommandResult, LedgerError,
-    LedgerEvent, MessageNoticeOffer, NewLedgerEvent, SeatingCommand, TaskOfferChecks,
-    seating_entries, seating_event_id,
+    ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryInputExpiry,
+    DeliveryRecoveryCandidate, DeliveryReoffer, DeliveryReofferReservation, InputExpiryOutcome,
+    LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
+    SeatingCommand, TaskOfferChecks, seating_entries, seating_event_id,
 };
 pub use ledger::{ClosureRecipient, FormationNotice, messages};
 pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};

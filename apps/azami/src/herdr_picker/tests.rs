@@ -69,7 +69,7 @@ fn pane(
 
 fn popup() -> Popup {
     let mut popup = Popup::start(Ok(Settings::default()));
-    popup.client = OnceCell::from(Err("herdr-picker-operator-missing"));
+    popup.client = OnceCell::from(Err("herdr-picker-node-missing"));
     popup.draft.formation = Some(FormationDefinition::from_toml(FORMATION).unwrap());
     popup.draft.name = "fixture-team".into();
     popup.panes = observations(ReadPickerViewResponse {
@@ -489,10 +489,10 @@ command = "azami.open"
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(name));
-        assert!(rendered.contains("azami login SERVER"));
+        assert!(rendered.contains("azami node add SERVER"));
         assert!(rendered.contains("prefix+f, ctrl+alt+f"));
         assert!(rendered.contains(&label(&catalog, "herdr-picker-shortcut-set")));
-        assert!(rendered.contains("azami config explain"));
+        assert!(rendered.contains("azami config show"));
         assert!(!rendered.contains("herdr plugin action invoke"));
     }
     assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
@@ -531,7 +531,7 @@ fn reads_only_small_regular_herdr_configs_and_accepts_a_bom() {
 }
 
 #[tokio::test]
-async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
+async fn node_setup_guidance_precedes_details_in_a_short_popup() {
     let mut popup = popup();
     let settings = popup.settings.as_mut().unwrap();
     settings.endpoint = Some(format!("https://{}.example", "long".repeat(35)));
@@ -539,9 +539,9 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
     for (failure, settings_readable, expected) in [
         (Failure::MissingFormationServerOrigin, true, "server_url"),
         (
-            Failure::MissingOperatorCredential,
+            Failure::WorkerEnrollmentMissing,
             true,
-            "azami login SERVER",
+            "azami node add SERVER",
         ),
         (
             Failure::InvalidConfiguration {
@@ -555,10 +555,10 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
                 diagnostic: "private fixture".into(),
             },
             false,
-            "azami config explain",
+            "azami config show",
         ),
     ] {
-        let message = operator_setup_message(failure, settings_readable);
+        let message = node_setup_message(failure, settings_readable);
         popup.client = OnceCell::from(Err(message));
         popup.read_teams(false);
         assert!(popup.team_load.is_none());
@@ -581,8 +581,8 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(expected), "{rendered}");
         assert!(!rendered.contains("private fixture"));
-        if expected != "azami login SERVER" {
-            assert!(!rendered.contains("azami login SERVER"));
+        if expected != "azami node add SERVER" {
+            assert!(!rendered.contains("azami node add SERVER"));
         }
     }
 }
@@ -593,7 +593,7 @@ async fn specific_pane_failures_replace_the_generic_empty_message() {
     popup.panes.clear();
     assert!(frame(&popup).contains("No pane observations to display"));
     for (key, expected) in [
-        ("herdr-picker-create-connection", "azami worker status"),
+        ("herdr-picker-create-connection", "azami node show"),
         (
             "herdr-picker-source-unavailable",
             "This window is unavailable for Team creation.",

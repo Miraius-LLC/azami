@@ -51,15 +51,18 @@ async fn send_fixture_receipt() {
         return;
     };
     let session = std::env::var("AZAMI_TEST_RECEIPT_SESSION").unwrap();
-    let prompt = std::env::var("AZAMI_TEST_RECEIPT_PROMPT").unwrap();
-    try_forward_until(
-        Path::new(&path),
-        &session,
-        &prompt,
-        Instant::now() + Duration::from_secs(1),
-    )
-    .await
-    .unwrap();
+    let prompts: Vec<String> =
+        serde_json::from_str(&std::env::var("AZAMI_TEST_RECEIPT_PROMPTS").unwrap()).unwrap();
+    for prompt in prompts {
+        try_forward_until(
+            Path::new(&path),
+            &session,
+            &prompt,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -184,9 +187,9 @@ async fn a_busy_control_link_drops_the_hint_and_keeps_seat_operations() {
 
             let proof = serde_json::from_value(serde_json::json!({
                 "command": "test-reconnect", "generation": "old-generation",
-                "team": null, "lookup": true, "pane": "target-pane",
+                "team": null, "member": "lead", "lookup": true, "pane": "target-pane",
                 "binding": "target-binding", "native_session": "test-session",
-                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+                "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
             }))
             .unwrap();
             let (reply, result) = oneshot::channel();
@@ -562,6 +565,10 @@ impl Fixture {
     }
 
     async fn save_receipt_for(&self, delivery: &str, session: &str) {
+        self.save_receipts_for([delivery.to_owned()], session).await;
+    }
+
+    async fn save_receipts_for(&self, deliveries: impl IntoIterator<Item = String>, session: &str) {
         let path = self.plan.state.join("hooks/receipt.sock");
         let listener = Listener::bind(&path).unwrap();
         let budget = Duration::from_secs(1);
@@ -570,9 +577,15 @@ impl Fixture {
         } else {
             "a"
         };
-        let prompt = DeliveryFrame::new(delivery, &token.repeat(64))
-            .unwrap()
-            .append_to("fixture input");
+        let token = token.repeat(64);
+        let prompts: Vec<_> = deliveries
+            .into_iter()
+            .map(|delivery| {
+                DeliveryFrame::new(&delivery, &token)
+                    .unwrap()
+                    .append_to("fixture input")
+            })
+            .collect();
         // The fixture observes Codex. Give the socket peer that identity instead of
         // borrowing the test runner's agent ancestry.
         let mut sender = std::process::Command::new(std::env::current_exe().unwrap());
@@ -582,24 +595,32 @@ impl Fixture {
             .env_clear()
             .env(RECEIPT_SENDER_PATH, &path)
             .env("AZAMI_TEST_RECEIPT_SESSION", session)
-            .env("AZAMI_TEST_RECEIPT_PROMPT", prompt);
-        let receive = self.receipts.receive(&listener, Some(&Provider), budget);
+            .env(
+                "AZAMI_TEST_RECEIPT_PROMPTS",
+                serde_json::to_string(&prompts).unwrap(),
+            );
         let mut sender = Command::from(sender);
         let output = sender.kill_on_drop(true).output();
         tokio::pin!(output);
-        timeout(budget, async {
-            // Intake can discard a report and keep listening. This fixture has
-            // only one sender, so its exit before intake is a terminal failure.
-            tokio::select! {
-                biased;
-                saved = receive => saved.unwrap(),
-                exited = &mut output => panic!("Receipt sender exited before intake: {:?}", exited.unwrap()),
-            }
-            let output = output.await.unwrap();
-            assert!(output.status.success(), "{output:?}");
-        })
-        .await
-        .expect("Receipt intake and sender did not finish within the fixture budget");
+        let mut deadline = Instant::now() + budget;
+        for (index, _) in prompts.iter().enumerate() {
+            deadline = Instant::now() + budget;
+            let receive = self.receipts.receive(&listener, Some(&Provider), budget);
+            tokio::time::timeout_at(deadline, async {
+                tokio::select! {
+                    biased;
+                    saved = receive => saved.unwrap(),
+                    exited = &mut output => panic!("Receipt sender exited before intake {index}: {:?}", exited.unwrap()),
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("Receipt intake {index} did not finish within its original budget"));
+        }
+        let output = tokio::time::timeout_at(deadline, output)
+            .await
+            .expect("Receipt sender did not exit within the last Receipt's budget")
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
     }
 }
 
@@ -993,11 +1014,12 @@ async fn full_late_queue_allows_ordinary_receipts_and_v2_activation() {
     let fixture = Fixture::new();
     let (mut current, mut peer) = fixture.child();
     let identity = current.identity.clone().unwrap();
-    for index in 0..LATE_LIMIT {
-        fixture
-            .save_receipt_for(&format!("late-{index}"), "retired-session")
-            .await;
-    }
+    fixture
+        .save_receipts_for(
+            (0..LATE_LIMIT).map(|index| format!("late-{index}")),
+            "retired-session",
+        )
+        .await;
     let candidate = &fixture.plan.executable;
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
     crate::executable_fixture::write_executable(
@@ -1430,9 +1452,9 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
         let proof = |lookup| {
             serde_json::from_value(serde_json::json!({
                 "command": "same-command", "generation": "old-generation",
-                "team": null, "lookup": lookup, "pane": "test-pane",
+                "team": null, "member": "lead", "lookup": lookup, "pane": "test-pane",
                 "binding": "test-binding", "native_session": "test-session",
-                "claude": [1, 1], "herdr": [1, 1, 1], "sources": [],
+                "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
             }))
             .unwrap()
         };

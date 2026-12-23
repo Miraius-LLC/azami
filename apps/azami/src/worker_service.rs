@@ -13,7 +13,7 @@ use std::{
 };
 
 use azami_cli::{
-    Failure, Language, ServiceFailure as Error, SuccessReport, WorkerCommand, quote_shell_word,
+    Failure, Language, ServiceFailure as Error, SuccessReport, WorkerAction, quote_shell_word,
     write_json,
 };
 use azami_config::{
@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{managed_worker::InstallOutcome, private_state::ExclusiveFileLock};
 
+mod fixture_manager;
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
 mod restart_request;
@@ -122,6 +123,9 @@ impl Paths {
         format!("gui/{}/{}", self.uid, self.label)
     }
     fn domain(&self) -> String {
+        if self.label == "org.azami.test.worker" && azami_config::TEST_FIXTURES_ENABLED {
+            return format!("fixture/{}", std::process::id());
+        }
         format!("gui/{}", self.uid)
     }
     fn manifest(&self) -> PathBuf {
@@ -1890,7 +1894,7 @@ async fn describe_registration(
         plan: plan.clone(),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
-            vec!["azami worker install".into()]
+            vec!["azami node add SERVER".into()]
         } else {
             Vec::new()
         },
@@ -1917,13 +1921,13 @@ async fn describe_registration(
         linger_command: (paths.platform == Platform::Linux)
             .then(|| format!("loginctl enable-linger {}", paths.uid)),
         next_commands: if let Some(manifest) = &manifest {
-            let mut commands = vec!["azami worker status".into()];
+            let mut commands = vec!["azami node show".into()];
             if executable_available(&manifest.plan.executable) {
                 commands.push("azami worker restart".into());
             }
             commands
         } else {
-            vec!["azami worker install".into()]
+            vec!["azami node add SERVER".into()]
         },
     })
 }
@@ -2104,7 +2108,7 @@ fn write_identity(paths: &Paths, record: &str) -> Result<(), Error> {
 
 pub(super) async fn run(
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -2120,7 +2124,18 @@ fn service_paths() -> Result<Paths, Failure> {
     if uid == 0 {
         return Err(Failure::Service(Error::ConfigurationInvalid));
     }
-    Ok(Paths::new(home, uid, LABEL.into()))
+    let fixture = fixture_manager::FixtureManager::new(&home).map_err(Failure::Service)?;
+    let label = if fixture.is_some() {
+        "org.azami.test.worker"
+    } else {
+        LABEL
+    };
+    let mut paths = Paths::new(home, uid, label.into());
+    if fixture.is_some() && paths.platform == Platform::Linux {
+        paths.label = "azami-worker-fixture.service".into();
+        paths.plist.set_file_name(&paths.label);
+    }
+    Ok(paths)
 }
 
 pub(super) async fn inspect_setup_state(
@@ -2128,7 +2143,7 @@ pub(super) async fn inspect_setup_state(
     enrolled: bool,
 ) -> Result<(), Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = service_path(std::env::var_os("PATH").as_deref()).map_err(Failure::Service)?;
     if path.is_empty() {
         return Err(Failure::Service(Error::WorkerPathEmpty));
@@ -2229,7 +2244,9 @@ pub(super) async fn setup_adapter_pending() -> bool {
     let Ok(paths) = service_paths() else {
         return false;
     };
-    let manager = systemd::NativeManager(paths.platform);
+    let Ok(manager) = systemd::NativeManager::new(&paths) else {
+        return false;
+    };
     describe_registration(&paths, &manager, false)
         .await
         .is_ok_and(|status| status.adapter_settings == Some(AdapterSettings::Pending))
@@ -2237,13 +2254,13 @@ pub(super) async fn setup_adapter_pending() -> bool {
 
 pub(super) async fn setup_install(discover_adapter: bool) -> Result<Status, Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = std::env::var_os("PATH");
     apply_action_with_adapter(
         &paths,
         &manager,
         None,
-        &WorkerCommand::Install {
+        &WorkerAction::Install {
             executable: None,
             working_directory: None,
         },
@@ -2260,13 +2277,13 @@ pub(super) fn setup_definition() -> Option<PathBuf> {
 
 pub(super) async fn run_with_output(
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     json: bool,
     language: Language,
     write_result: bool,
 ) -> Result<(), Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = std::env::var_os("PATH");
     let result = apply_action(
         &paths,
@@ -2284,11 +2301,18 @@ pub(super) async fn run_with_output(
     Ok(())
 }
 
+pub(crate) async fn remove_for_node() -> Result<Vec<PathBuf>, Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
+    let status = apply_action(&paths, &manager, None, &WorkerAction::Uninstall, None, None).await?;
+    Ok(status.retained_files)
+}
+
 async fn apply_action(
     paths: &Paths,
     manager: &impl Manager,
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     presentation: Option<(bool, Language)>,
     path: Option<&OsStr>,
 ) -> Result<Status, Failure> {
@@ -2299,24 +2323,24 @@ async fn apply_action_with_adapter(
     paths: &Paths,
     manager: &impl Manager,
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     presentation: Option<(bool, Language)>,
     path: Option<&OsStr>,
     discover_adapter: bool,
 ) -> Result<Status, Failure> {
-    if matches!(action, WorkerCommand::Status) {
+    if matches!(action, WorkerAction::Status) {
         return status(paths, manager).await.map_err(Failure::Service);
     }
 
     let operation = lock(paths).map_err(Failure::Service)?;
-    if !matches!(action, WorkerCommand::Restart)
+    if !matches!(action, WorkerAction::Restart)
         && read_update(paths).map_err(Failure::Service)?.is_some()
     {
         return Err(Failure::Service(Error::AdapterRestartRequired));
     }
     let mut retained_files = Vec::new();
     match action {
-        WorkerCommand::Install {
+        WorkerAction::Install {
             executable,
             working_directory,
         } => {
@@ -2494,10 +2518,21 @@ async fn apply_action_with_adapter(
                 return Ok(result);
             }
         }
-        WorkerCommand::Restart => restart_with_approved_adapter(paths, manager)
+        WorkerAction::Stop => {
+            if paths.platform == Platform::Linux {
+                systemd::stop(paths, manager)
+                    .await
+                    .map_err(Failure::Service)?;
+            } else {
+                stop_process(paths, manager, STOP_BUDGET)
+                    .await
+                    .map_err(Failure::Service)?;
+            }
+        }
+        WorkerAction::Restart => restart_with_approved_adapter(paths, manager)
             .await
             .map_err(Failure::Service)?,
-        WorkerCommand::Uninstall => {
+        WorkerAction::Uninstall => {
             retained_files = uninstall(paths, manager).await.map_err(Failure::Service)?;
         }
         _ => return Err(Failure::InvalidArguments),

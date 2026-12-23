@@ -4186,80 +4186,10 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         Err(LedgerError::TargetSessionIneligible)
     ));
     let authority = RebindAuthority::Owner("owner");
-    let targets = [crate::RebindReferenceTarget {
-        previous: lead.placement.event_id.clone(),
-        node: destination.node_id.clone(),
-        pane: destination.pane_id.clone(),
-        session: destination.session_id.clone(),
-        revision: "replacement-revision".into(),
-        server_epoch: "fixture-epoch".into(),
-    }];
-    let expired = storage
-        .save_rebind_references(&team, recipient, &authority, &targets)
-        .await
-        .unwrap()[0];
-    assert_eq!(
-        storage
-            .read_rebind_reference(&team, recipient, &authority, expired)
-            .await
-            .unwrap()
-            .binding(),
-        destination
-    );
-    assert!(matches!(
-        storage
-            .read_rebind_reference(
-                &team,
-                recipient,
-                &RebindAuthority::Owner("another-owner"),
-                expired
-            )
-            .await,
-        Err(LedgerError::TargetSessionIneligible)
-    ));
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    execute!(&mut tx, |connection| sqlx::query(
-        "UPDATE azami_rebind_references SET expires_ms = 0 WHERE reference = $1"
-    )
-    .bind(expired.to_string())
-    .execute(connection))
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    assert!(matches!(
-        storage
-            .read_rebind_reference(&team, recipient, &authority, expired)
-            .await,
-        Err(LedgerError::TargetSessionIneligible)
-    ));
-    assert!(matches!(
-        storage
-            .rebind_member_with_reference(
-                command("expired-reference"),
-                RebindAuthority::Owner("owner"),
-                Some(expired),
-                crate::RebindDelivery::Native,
-                async |_| -> Result<((), Result<Option<String>, LedgerError>), LedgerError> {
-                    panic!("expired reference reached final verification")
-                }
-            )
-            .await,
-        Err(LedgerError::TargetSessionIneligible)
-    ));
-    let before = storage.read_run_events(&team).await.unwrap();
-    assert!(!before.iter().any(|row| matches!(
-        row.entry.event.transition,
-        RunTransition::MemberRebound { .. }
-    )));
-    let reference = storage
-        .save_rebind_references(&team, recipient, &authority, &targets)
-        .await
-        .unwrap()[0];
-    assert_ne!(reference, expired);
     let outcome = storage
-        .rebind_member_with_reference(
+        .rebind_member_with_delivery(
             command("confirmed-rebind"),
             authority,
-            Some(reference),
             crate::RebindDelivery::Native,
             async |_| Ok(((), Ok(None))),
         )
@@ -5062,13 +4992,18 @@ async fn continuation_contract(storage: Storage) {
     );
     let committing = tokio::sync::Notify::new();
     let finish = tokio::sync::Notify::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     let change = storage.commit_continuation(credential, &first, &plan, now, async || {
         committing.notify_one();
-        finish.notified().await;
+        tokio::time::timeout_at(deadline, finish.notified())
+            .await
+            .expect("timed out waiting to release the continuation commit");
         ((), Ok(Some(original_window.into())))
     });
     let competing = async {
-        committing.notified().await;
+        tokio::time::timeout_at(deadline, committing.notified())
+            .await
+            .expect("timed out waiting for the continuation commit to reach its gate");
         let old_command =
             storage.submit_message(lead.scope(), &outgoing.command_id, "Old placement");
         let old_input = storage.append_delivery_input_admission(
@@ -5369,6 +5304,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     worker(&storage, node, 55).await;
     let [lead, member] = seed_team(&storage, "run:reconnect", "owner", node, 55).await;
     let team = lead.team();
+    let lead_id = &lead.placement.seat.member;
     let source = lead.binding.session_id.clone();
     let destination = SeatBinding {
         session_id: "current-claude".into(),
@@ -5377,12 +5313,14 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let credential = (ORIGIN, &lead.digest);
     fn request<'a>(
         team: &'a RunId,
+        member: &'a MemberId,
         command: &'a str,
         destination: &'a SeatBinding,
         sources: &'a BTreeMap<String, SourceState>,
     ) -> ReconnectWrite<'a> {
         ReconnectWrite {
             command,
+            member,
             team: Some(team),
             destination,
             revision: "observation",
@@ -5398,24 +5336,42 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         storage
             .reconnect_member(
                 credential,
-                request(&team, "missing-history", &destination, &BTreeMap::new()),
+                request(
+                    &team,
+                    lead_id,
+                    "missing-history",
+                    &destination,
+                    &BTreeMap::new()
+                ),
                 cannot_write,
             )
             .await
             .unwrap(),
         ReconnectOutcome::MissingHistory,
     );
+    let wrong_member = MemberId("other-member".into());
+    assert_eq!(
+        storage
+            .reconnect_member(
+                credential,
+                request(&team, &wrong_member, "wrong-member", &destination, &ended),
+                cannot_write,
+            )
+            .await
+            .unwrap(),
+        ReconnectOutcome::NoPlacement,
+    );
     for state in [
         SourceState::Alive,
         SourceState::Unknown,
-        SourceState::DifferentHerdr,
+        SourceState::DifferentTerminal,
     ] {
         let sources = BTreeMap::from([(source.clone(), state)]);
         assert_eq!(
             storage
                 .reconnect_member(
                     credential,
-                    request(&team, "blocked", &destination, &sources),
+                    request(&team, lead_id, "blocked", &destination, &sources),
                     cannot_write,
                 )
                 .await
@@ -5431,7 +5387,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
         storage
             .reconnect_member(
                 credential,
-                request(&team, "other-pane", &other_pane, &ended),
+                request(&team, lead_id, "other-pane", &other_pane, &ended),
                 cannot_write,
             )
             .await
@@ -5470,7 +5426,7 @@ async fn same_pane_reconnect_contract(storage: Storage) {
                 credential,
                 ReconnectWrite {
                     team: None,
-                    ..request(&team, "ambiguous", &destination, &both_ended)
+                    ..request(&team, lead_id, "ambiguous", &destination, &both_ended)
                 },
                 cannot_write,
             )
@@ -5545,12 +5501,12 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     let (first, second) = tokio::join!(
         storage.reconnect_member(
             credential,
-            request(&team, "reconnect-a", &destination, &both_ended),
+            request(&team, lead_id, "reconnect-a", &destination, &both_ended),
             async || ((), Ok(()))
         ),
         storage.reconnect_member(
             credential,
-            request(&team, "reconnect-b", &destination, &both_ended),
+            request(&team, lead_id, "reconnect-b", &destination, &both_ended),
             async || ((), Ok(()))
         ),
     );
@@ -5571,21 +5527,40 @@ async fn same_pane_reconnect_contract(storage: Storage) {
     // generation, and the same command is private to the recorded placement.
     assert_eq!(
         storage
-            .recorded_reconnect(credential, command, &destination)
+            .recorded_reconnect(credential, command, &destination, None, lead_id)
             .await
             .unwrap(),
         Some(moved)
     );
     assert_eq!(
         storage
-            .recorded_reconnect(credential, command, &other_pane)
+            .recorded_reconnect(credential, command, &other_pane, None, lead_id)
             .await
             .unwrap(),
         None
     );
     assert_eq!(
         storage
-            .recorded_reconnect(credential, &format!("{}-start", team.0), &destination)
+            .recorded_reconnect(
+                credential,
+                &format!("{}-start", team.0),
+                &destination,
+                None,
+                lead_id
+            )
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        storage
+            .recorded_reconnect(
+                credential,
+                command,
+                &destination,
+                Some(&team),
+                &wrong_member
+            )
             .await
             .unwrap(),
         None

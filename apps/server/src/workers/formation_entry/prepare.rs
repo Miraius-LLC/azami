@@ -87,8 +87,7 @@ impl WorkerTransport {
             && (request.pane_id.starts_with("tty:")
                 || matches!(scope.route, Route::MessageWrite | Route::MessageRead))
             && ExternalSession::classify(&request.session_id).is_owned_codex()
-            && !request.owned_generation.is_empty()
-            && !request.operator_message;
+            && !request.owned_generation.is_empty();
         if !scope.cli_owned
             && (!ExternalSession::classify(&request.session_id).is_native()
                 || request.owned_actor.as_option().is_some()
@@ -97,18 +96,6 @@ impl WorkerTransport {
             return self
                 .prepare_owned_scope(ctx, request, scope, placement_only)
                 .await;
-        }
-        if request.operator_message {
-            return self.prepare_operator_scope(ctx, request, scope).await;
-        }
-        if matches!(
-            scope.route,
-            Route::MemberRebind | Route::MemberRebindPreview
-        ) && matches!(
-            self.operator_for_context(ctx).await,
-            Ok(RunPrincipal::Operator { .. })
-        ) {
-            return self.prepare_operator_scope(ctx, request, scope).await;
         }
         let team_name = request
             .team_name
@@ -156,7 +143,6 @@ impl WorkerTransport {
         }
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
         let missing_task_coordinators = AtomicUsize::new(0);
-        let unseated_rebind_target = AtomicBool::new(false);
         let full_task = match (scope.route, scope.targets.as_slice()) {
             (Route::TaskRead, [task]) if azami_formation::ShortReference::parse(task).is_none() => {
                 Some(azami_formation::TaskId(task.clone()))
@@ -208,7 +194,7 @@ impl WorkerTransport {
         };
         if let Some(message) = request.message_write.into_option() {
             use crate::workers::team_messages::{message_destination, message_error};
-            use azami_storage::messages::{AnnouncementAudience, MessageEntryIntent};
+            use azami_storage::messages::MessageEntryIntent;
 
             let body = message
                 .body_sha256
@@ -218,16 +204,9 @@ impl WorkerTransport {
             if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
                 return Err(EntryError::InvalidScope.rpc_error());
             }
-            let seat_absent = |binding: &SeatBinding| self.announcement_seat_absent(binding);
             let intent = match &scope.command_id {
                 Some(id) if message.destination.is_none() => MessageEntryIntent::Resume(id.clone()),
-                None => MessageEntryIntent::Fresh(message_destination(
-                    message.destination,
-                    AnnouncementAudience {
-                        response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
-                        seat_absent: &seat_absent,
-                    },
-                )?),
+                None => MessageEntryIntent::Fresh(message_destination(message.destination)?),
                 Some(_) => return Err(EntryError::InvalidScope.rpc_error()),
             };
             return self
@@ -250,6 +229,11 @@ impl WorkerTransport {
                         Ok((placement.clone(), ()))
                     },
                     |placement, (), command_id, announcement| {
+                        if announcement {
+                            return Err(ConnectError::failed_precondition(
+                                "message_destination_unavailable",
+                            ));
+                        }
                         #[cfg(test)]
                         if let Some(update) = self
                             .before_message_observation_recheck
@@ -263,7 +247,6 @@ impl WorkerTransport {
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
                         scope.command_id = Some(command_id.clone());
-                        scope.announcement = announcement;
                         let mut response = self.prepare_observed_scope(
                             scope,
                             vec![placement],
@@ -291,14 +274,9 @@ impl WorkerTransport {
                 Ok(observation) => observation,
                 Err(error) => return Ok(Err(error)),
             };
-            if unseated {
+            if unseated || (scope.route == Route::PaneList && placements.is_empty()) {
                 return Ok(Err(ConnectError::failed_precondition(
                     "member_pane_unseated",
-                )));
-            }
-            if placements.len() == 1 && unseated_rebind_target.load(Ordering::Relaxed) {
-                return Ok(Err(crate::workers::rebind::rebind_error(
-                    LedgerError::TargetSessionIneligible,
                 )));
             }
             if observation.is_none()
@@ -437,17 +415,13 @@ impl WorkerTransport {
                                 if team_name.is_none() {
                                     record_missing_task(run, &placement.seat.role);
                                 }
-                                let authorized = operation_authorized(
+                                operation_authorized(
                                     &scope,
                                     run,
                                     placement,
                                     &binding,
                                     short_targets,
-                                );
-                                if authorized && rebind_target_unseated(&scope, run) {
-                                    unseated_rebind_target.store(true, Ordering::Relaxed);
-                                }
-                                authorized
+                                )
                             }
                         },
                         |placements, unseated, authorized, targets| {
@@ -521,7 +495,6 @@ impl WorkerTransport {
             || (!selecting && (actor.team_id.is_empty() || actor.member_id.is_empty()))
             || scope.team.as_deref().unwrap_or_default() != actor.team_id
             || request.team_name.is_some()
-            || request.operator_message
             || scope.reconcile_only
             || (placement_only && scope.route != Route::TaskList)
         {
@@ -666,103 +639,5 @@ impl WorkerTransport {
                 ..Default::default()
             },
         )
-    }
-
-    async fn prepare_operator_scope(
-        &self,
-        ctx: &RequestContext,
-        request: PrepareFormationEntryRequest,
-        scope: RequestedEntry,
-    ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
-        use crate::workers::team_messages::message_error;
-        use azami_protocol::azami::v1::prepare_team_message::Destination;
-
-        let (origin, _) = request_credential(ctx)?;
-        let Ok(RunPrincipal::Operator { operator_id }) = self.operator_for_context(ctx).await
-        else {
-            return Err(ConnectError::unauthenticated(
-                "Operator credential required",
-            ));
-        };
-        let invalid = || EntryError::InvalidScope.rpc_error();
-        let rebind = matches!(
-            scope.route,
-            Route::MemberRebind | Route::MemberRebindPreview
-        );
-        if request.team_name.is_some()
-            || !request.pane_id.is_empty()
-            || !request.session_id.is_empty()
-            || if rebind {
-                request.operator_message
-                    || !scope
-                        .team
-                        .as_deref()
-                        .is_some_and(|team| team.starts_with("run:") && team.len() > 4)
-            } else {
-                scope.team.is_some()
-                    || !matches!(scope.route, Route::MessageRead | Route::MessageWrite)
-            }
-        {
-            return Err(invalid());
-        }
-        let issue = |command_id: Option<String>| {
-            let mut scope = scope.clone();
-            if !rebind {
-                scope.command_id = command_id.clone();
-            }
-            let mut registry = self
-                .formation_preparations
-                .lock()
-                .expect("Formation preparation mutex");
-            let proof = registry
-                .issue_proof(
-                    Proof::Operator(OperatorEntry {
-                        request: scope,
-                        operator: operator_id.clone(),
-                        origin: origin.to_owned(),
-                    }),
-                    Instant::now(),
-                    self.lifetimes.member_credential(),
-                )
-                .map_err(EntryError::rpc_error)?;
-            preparation_response(
-                proof,
-                registry.issuer.clone(),
-                PrepareFormationEntryResponse {
-                    message_command_id: command_id.unwrap_or_default(),
-                    ..Default::default()
-                },
-            )
-        };
-        let Some(message) = request.message_write.into_option() else {
-            return issue(None);
-        };
-        if !matches!(
-            (&scope.command_id, message.destination),
-            (None, Some(Destination::AllCoordinators(true))) | (Some(_), None)
-        ) {
-            return Err(invalid());
-        }
-        let body = message
-            .body_sha256
-            .as_slice()
-            .try_into()
-            .map_err(|_| invalid())?;
-        if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
-            return Err(invalid());
-        }
-        self.storage
-            .prepare_operator_announcement(
-                &operator_id,
-                scope.command_id.as_deref(),
-                body,
-                azami_storage::messages::AnnouncementAudience {
-                    response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
-                    seat_absent: &|binding| self.announcement_seat_absent(binding),
-                },
-                |id| issue(Some(id)),
-            )
-            .await
-            .map_err(message_error)?
     }
 }

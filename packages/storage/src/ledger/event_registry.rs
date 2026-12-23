@@ -180,6 +180,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 super::CONTINUATION_REBIND_VERSION,
             ),
             (
+                GatedEventKind::MemberRebound.name(),
+                super::ADMIN_RECOVERY_REBIND_VERSION,
+            ),
+            (
                 GatedEventKind::DeliveryReboundRegistered.name(),
                 super::UNADMITTED_REBIND_VERSION,
             ),
@@ -188,6 +192,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
                 super::CROSS_PANE_NOTICE_VERSION,
             ),
             (report_content::KIND, report_content::VERSION),
+            (
+                GatedEventKind::DeliveryInputAbandoned.name(),
+                super::SERVER_INPUT_ABANDONMENT_VERSION,
+            ),
             (
                 GatedEventKind::DeliveryFencedOfferReserved.name(),
                 super::FENCED_OFFER_VERSION,
@@ -332,7 +340,7 @@ impl ReaderRenewalFailure {
     #[must_use]
     pub fn next_action(&self) -> &'static str {
         if matches!(*self.error, LedgerError::ReaderLeaseExpired) {
-            return "Check database availability and writer contention, restart the server, then run azami server check-ready.";
+            return "Check database availability and writer contention, restart the server, then run azami server show.";
         }
         match self.stage {
             RenewalStage::Commit => {

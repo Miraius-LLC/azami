@@ -550,28 +550,6 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
             .unwrap();
         (entry, proof)
     };
-    let (entry, proof) = prepare(Intent::MemberRebindPreview { member: "actor" }, "").await;
-    let preview = transport
-        .execute_prepared_read(
-            WireCommand::PreviewMemberRebind(Box::new(
-                azami_protocol::azami::v1::PreviewMemberRebind {
-                    team_id: team.0.clone(),
-                    member_id: "actor".into(),
-                    ..Default::default()
-                },
-            )),
-            entry,
-            &proof,
-        )
-        .await
-        .unwrap();
-    let Some(WireResult::MemberRebindPreview(preview)) = preview.body.result else {
-        panic!("expected a recovery preview");
-    };
-    let [candidate] = preview.candidates.as_slice() else {
-        panic!("expected only the verified replacement for recovery");
-    };
-    assert_eq!(candidate.target_id, replacement.pane_id);
     let read_owned_placement = || {
         transport.prepare_formation_scope(
             &ctx,
@@ -607,7 +585,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     let (entry, proof) = prepare(
         Intent::MemberRebind {
             member: "actor",
-            target: &candidate.target,
+            target: &replacement.pane_id,
         },
         command_id,
     )
@@ -618,7 +596,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
             WireCommand::RebindMember(Box::new(azami_protocol::azami::v1::RebindMember {
                 team_id: team.0.clone(),
                 member_id: "actor".into(),
-                target: candidate.target.clone(),
+                target: replacement.pane_id.clone(),
                 command_id: command_id.into(),
                 ..Default::default()
             })),

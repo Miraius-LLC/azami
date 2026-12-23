@@ -10,7 +10,7 @@ Other Members can see their own work and the panes they are allowed to inspect.
 ```sh
 azami member show
 azami pane list
-azami team show --team 'run:example'
+azami team show 'run:example'
 azami team create follow-up --team 'run:example' --formation formation.toml \
   --seat 'lead=member-lead@lead-pane' --command-id create-follow-on-1
 ```
@@ -25,7 +25,7 @@ seating plan.
 
 ## Add colleagues to vacant Roles
 
-Use `azami team show --team 'run:example'` to find vacant Roles, including Roles
+Use `azami team show 'run:example'` to find vacant Roles, including Roles
 added after the Team started. Open the intended Herdr panes and agents, then
 inspect `azami pane list`. Follow its readiness
 guidance; labels alone are not verified session identities. Pane labels are
@@ -58,18 +58,17 @@ Use a separate invocation to fill existing vacant Roles.
 ## Move or remove explicit Members
 
 ```sh
-azami member move reviewer=member-2 builder=member-3 \
+azami member move member-2 member-3 --role reviewer --role builder \
   --team 'run:example' --command-id move-members-1
 azami member delete member-4 member-5 \
   --team 'run:example' --command-id remove-members-1
 ```
 
-Move is destination-first `ROLE=MEMBER` and preserves each Member and session.
-A swap is validated as one final plan. Delete removes seats, not history; targets
-are mandatory and never default to self. Open Task holders cannot be moved or
-removed. Unresolved input fences still apply. Repeated `--move` or `--member`
-respectively can replace positional lists. Any invalid entry rejects the whole
-batch. Retired Member IDs cannot be reused.
+Role moves pair each positional Member with the corresponding `--role`, in
+order. They preserve each Member and session. Azami validates a swap as one
+plan and rejects the whole batch if any entry fails validation. Unfinished
+Tasks and unresolved input still block Role changes. Delete removes the
+explicitly named seats and preserves their history. Retired Member IDs cannot be reused.
 
 The CLI has no command to apply a combined replacement plan, load a plan
 file, or hand over Tasks.
@@ -88,9 +87,9 @@ can arrive and start work unexpectedly.
   your Tasks. After a switch, the seat shown can still reflect
   the previous conversation. `member show` cannot independently verify which
   conversation Claude Code has selected.
-- **For Team-wide Delivery and Receipts**, run `azami team show --team TEAM`
+- **For Team-wide Delivery and Receipts**, run `azami team show TEAM`
   from the coordinator's seat. The owning Operator can use
-  `azami team show --team TEAM --operator`. Input may have arrived even if
+  `azami team show TEAM --operator`. Input may have arrived even if
   there is no Receipt. Check the original Task's state with the coordinator.
   While acceptance is uncertain, avoid resending input or repeating work.
 
@@ -98,7 +97,7 @@ If a Result write overlapped the switch and its outcome is unclear, return
 to the intended seat and run `azami task read TASK --team TEAM --history` to
 check the recorded Reports. Keep the original Command ID and input for
 reconciliation. If the seat needs recovery, the coordinator can
-[restore the Member seat](#restore-a-members-seat) with `azami member rebind`.
+[restore the Member seat](#restore-a-members-seat) with `azami member move`.
 The owning Operator can
 [restore the coordinator's seat](#restore-the-coordinators-seat).
 
@@ -107,17 +106,17 @@ The owning Operator can
 From the new foreground Claude Code conversation on macOS or Linux, run:
 
 ```sh
-azami member reconnect
+azami member move MEMBER
 ```
 
-This can restore a coordinator or Member when the enrolled Worker observed
+Use the exact Member ID. This can restore a coordinator or Member when the enrolled Worker observed
 the old Claude in the same live Herdr pane and can verify its exit. If
 multiple Teams qualify, select one with `--team TEAM-ID`. Use a different
 pane for unrelated work. A later Claude in the same pane can inherit the
 seat, including its retained Messages and coordinator authority.
 
 If the command gives an uncertain result, use
-`azami member reconnect --command-id COMMAND-ID` to inspect the original
+`azami member move MEMBER --command-id COMMAND-ID` to inspect the original
 write. If the local listener closes without a reply, update the Worker
 and restart its managed service before inspecting the original Command
 ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
@@ -125,7 +124,7 @@ read the Team's open Tasks.
 
 If Herdr restarts and the Worker cannot connect the old seat to the new
 foreground, ask the current coordinator to [rebind the Member's seat](#restore-a-members-seat).
-For a coordinator seat, ask the owning Operator to [restore the coordinator](#restore-the-coordinators-seat).
+For a coordinator seat, [restore the coordinator from the new window](#restore-the-coordinators-seat).
 
 To start a separate Team from that pane, run `azami team create` with the
 registered Worker. The new Team uses the verified current conversation.
@@ -133,69 +132,46 @@ The old Team keeps its seat, Tasks, and Messages.
 
 ## Restore a Member's seat
 
-After a session changes or a machine restarts, start the replacement agent on
-the same enrolled Worker. From the current coordinator's seat, preview the
-replacement candidates and copy the command for the target you verified.
+After the old session ends, start the replacement on the same enrolled
+Node. From the current coordinator's seat, use its pane ID from
+`azami pane list` and move the Member in one invocation.
 
 ```sh
-azami member rebind member-2 --team 'run:example'
+azami member move member-2 replacement-pane --team 'run:example'
 ```
 
-An older ordinary Claude seat may identify only its terminal. If Azami cannot
-verify the conversation used when the seat was assigned, preview its replacements
-and run `azami member rebind <MEMBER> <TARGET> --team <TEAM>` with the
-verified TARGET from the preview.
-
-The preview shows the old placement and each candidate's target and short
-session identifier. The confirmed replacement session inherits the Member's
-Role, Tasks, and access to unexpired private Messages. If the observation or
-placement changes, run the preview again.
+The destination inherits the Member's Role, Tasks, and access to unexpired
+private Messages. Azami verifies the old and new bindings at the move.
 
 From the restored Member's seat, run the returned `azami task list` command
 to continue any Tasks whose input was kept without resending. A registered
 replacement Delivery has unconfirmed input at registration. The coordinator
 can run the returned `azami team show` command to check its current state.
 
-If the rebind response is lost, append `--reconcile` and the original
-`--command-id` to the command with its original TARGET and immutable Team ID.
+If the rebind response is lost, append the original
+`--command-id` to the command with its original pane ID and immutable Team ID.
 The current coordinator can inspect the recorded result without writing.
 
-### Restore the coordinator's seat
+### Restore the coordinator’s seat
 
-The Operator who owns the Team can restore its coordinator on the same
-enrolled Worker and target after the verified local session changes.
-Use the immutable Team ID from `azami team list --operator`. This also applies
-when an older ordinary Claude coordinator seat needs to be restored.
+From the destination's registered window, run:
 
 ```sh
-azami member rebind leader --team 'run:example' --operator
+azami member move leader --team 'run:example'
 ```
 
-Verify the Node, target, and replacement session in the preview. Run the
-command it prints with the selected target and a Command ID you can keep.
+Use the coordinator's Member ID and the immutable Team ID. Azami requires
+a current observation that establishes the old session has ended. If the
+old Node is unreachable, recovery waits for evidence of its session ending.
 
-```sh
-azami member rebind leader <TARGET> --team 'run:example' --operator --command-id 'recovery-1'
-```
-The new session inherits the same coordinator's management authority,
-Tasks, Reports, and access to unexpired private Messages. The result
-includes commands to read Tasks and Messages from the restored seat.
-
-If the write's outcome is uncertain, inspect it with the original
-Command ID and the same Operator authority. Omit the target to make the
-request read-only.
-
-```sh
-azami member rebind leader --team 'run:example' --operator --command-id 'recovery-1'
-```
-
-If the preview has no verified candidate, wait for the Worker to verify
-the new local session and run the preview again.
+The restored coordinator keeps their Role, Tasks, Reports, and access to
+unexpired private Messages. If the result is uncertain, run the same command
+with `--command-id` and the original ID from the same window.
 
 ## Close and recover
 
 ```sh
-azami team close --team 'run:example' --command-id close-team-1
+azami team close 'run:example' --command-id close-team-1
 ```
 
 The target is required even with one seat. All Tasks must be terminal and input

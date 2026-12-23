@@ -9,16 +9,16 @@ help	live root-help	Success	—
 hooks install	local hooks-install	Fresh isolated Codex hooks	—
 hooks uninstall	local hooks-uninstall	Isolated installed hooks	—
 login	NA	Interactive enrollment and credential publication. Isolated OS keychain unmeasured.	—
-member add	Formation member-add	Success on SQLite and PostgreSQL	—
-member delete	Formation member-delete	Success on SQLite and PostgreSQL	—
+member add	Formation member-add	Success on SQLite and PostgreSQL	Historical seating follow-up with the same four connections and nine RPCs
+member delete	Formation member-delete	Success on SQLite and PostgreSQL	Historical seating follow-up with the same four connections and nine RPCs
 member list	live member-list	Success	—
-member move	Formation member-move	Success on SQLite and PostgreSQL	—
+member move	Formation member-move	Success on SQLite and PostgreSQL	Historical seating follow-up with the same four connections and nine RPCs
 member rebind	Formation supplement member-rebind-preview	Preview only. Confirmed rebind unmeasured.	—
 member reconnect	NA	Requires an isolated restarted Claude conversation.	—
 member restart	NA	Requires an isolated restartable Claude conversation.	—
 member show	live member-show	Success	—
 message list	live message-list	Sent history	—
-message read	live message-read	Received history	—
+message read	live message-read; message-read-inbox; message-read-one	Received history, latest inbox item and exact Message ID	500 ms or more in the latest inbox supplement
 message write	Formation message-write	Member destination on SQLite and PostgreSQL	—
 operator forget	local operator-forget	Refusal in scratch origin with no enrolled Operator	—
 operator revoke-self	TLS operator-revoke-self	Success on SQLite and PostgreSQL	—

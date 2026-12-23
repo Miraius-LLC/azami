@@ -72,10 +72,10 @@ use crate::{
     ledger::{LedgerConnection, append_worker_event_in_write, read_run_events_through},
 };
 
-/// Backdate a disposable SQLite input admission without changing its lease duration.
+/// Backdate a disposable input admission without changing its lease duration.
 ///
 /// # Errors
-/// Returns a storage error unless exactly one SQLite admission is updated.
+/// Returns a storage error unless exactly one admission is updated.
 pub async fn backdate_fixture_input_admission(
     storage: &Storage,
     event: &str,
@@ -83,21 +83,32 @@ pub async fn backdate_fixture_input_admission(
 ) -> Result<(), LedgerError> {
     let mut tx = storage.begin_named_ledger_write("test_fixture").await?;
     let result = async {
-        let LedgerConnection::Sqlite(connection) = tx.connection() else {
-            return Err(LedgerError::InvalidCommand);
-        };
-        let changed = sqlx::query(
-            "UPDATE azami_ledger_events SET occurred_at = occurred_at - $2,
+        let changed = match tx.connection() {
+            LedgerConnection::Sqlite(connection) => sqlx::query(
+                "UPDATE azami_ledger_events SET occurred_at = occurred_at - $2,
              transition = json_set(transition, '$.delivery_input_admitted.abandon_after_ms',
                 json_extract(transition, '$.delivery_input_admitted.abandon_after_ms') - $2)
              WHERE event_id = $1 AND event_type = 'delivery_input_admitted'",
-        )
-        .bind(event)
-        .bind(age_ms)
-        .execute(connection)
-        .await
+            )
+            .bind(event)
+            .bind(age_ms)
+            .execute(connection)
+            .await
+            .map(|result| result.rows_affected()),
+            LedgerConnection::Postgres(connection) => sqlx::query(
+                "UPDATE azami_ledger_events SET occurred_at = occurred_at - $2,
+                 transition = jsonb_set(transition::jsonb, '{delivery_input_admitted,abandon_after_ms}',
+                     to_jsonb((transition::jsonb #>> '{delivery_input_admitted,abandon_after_ms}')::bigint - $2))::text
+                 WHERE event_id = $1 AND event_type = 'delivery_input_admitted'",
+            )
+            .bind(event)
+            .bind(age_ms)
+            .execute(connection)
+            .await
+            .map(|result| result.rows_affected()),
+        }
         .map_err(|_| LedgerError::Write)?;
-        if changed.rows_affected() != 1 {
+        if changed != 1 {
             return Err(LedgerError::InvalidEvent);
         }
         Ok(())
@@ -224,51 +235,6 @@ pub async fn direct_input_evidence(
         }
     };
     tx.finish(result.map_err(|_| LedgerError::Read)).await
-}
-
-/// Expire a fixture reference and return its Command ID after the production sweep.
-///
-/// # Errors
-/// Returns a ledger error if cleanup does not erase the saved candidate.
-pub async fn expire_and_sweep_rebind_reference(
-    storage: &Storage,
-    reference: &str,
-) -> Result<Option<String>, LedgerError> {
-    let mut tx = crate::ledger::ledger_write!(storage).await?;
-    let outcome = async {
-        let expire = "UPDATE azami_rebind_references SET expires_ms = 0 WHERE reference = $1";
-        let read = "SELECT target, command_id FROM azami_rebind_references WHERE reference = $1";
-        match tx.connection() {
-            LedgerConnection::Sqlite(conn) => sqlx::query(expire)
-                .bind(reference)
-                .execute(conn)
-                .await
-                .map(|result| result.rows_affected()),
-            LedgerConnection::Postgres(conn) => sqlx::query(expire)
-                .bind(reference)
-                .execute(conn)
-                .await
-                .map(|result| result.rows_affected()),
-        }
-        .map_err(|_| LedgerError::Write)?;
-        let now = crate::ledger::database_time_ms(&mut tx).await?;
-        crate::ledger::rebind::sweep_rebind_references(&mut tx, now).await?;
-        let (target, command): (Option<String>, Option<String>) = match tx.connection() {
-            LedgerConnection::Sqlite(conn) => {
-                sqlx::query_as(read).bind(reference).fetch_one(conn).await
-            }
-            LedgerConnection::Postgres(conn) => {
-                sqlx::query_as(read).bind(reference).fetch_one(conn).await
-            }
-        }
-        .map_err(|_| LedgerError::Read)?;
-        if target.is_some() {
-            return Err(LedgerError::InvalidEvent);
-        }
-        Ok(command)
-    }
-    .await;
-    tx.finish(outcome).await
 }
 
 /// Fill all but one global Message notice slot in a disposable SQLite Ledger.

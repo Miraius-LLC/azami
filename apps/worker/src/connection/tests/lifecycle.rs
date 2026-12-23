@@ -570,6 +570,7 @@ async fn stopping_precedes_successful_or_failed_delivery_drain() {
         let stop = Notify::new();
         let draining = Notify::new();
         let events = Mutex::new(Vec::new());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         let run = run_connection_with_worker_and_receipts_observed(
             &client,
             immediate_timing(),
@@ -584,16 +585,18 @@ async fn stopping_precedes_successful_or_failed_delivery_drain() {
                 assert_eq!(delivery.delivery_id, "fixture-delivery");
                 assert!(gate.is_open());
                 stop.notify_one();
-                draining.notified().await;
+                tokio::time::timeout_at(deadline, draining.notified())
+                    .await
+                    .expect("timed out waiting for the Worker Stopping event");
                 assert_eq!(*events.lock().unwrap(), [Subscribed, Connected, Stopping]);
                 completion
             },
             async || pending().await,
         );
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(3), run)
+            tokio::time::timeout_at(deadline, run)
                 .await
-                .unwrap(),
+                .expect("timed out waiting for delivery to drain after Worker stop"),
             completion
         );
         assert_eq!(

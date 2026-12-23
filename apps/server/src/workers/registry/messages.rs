@@ -2,7 +2,6 @@
 use super::*;
 use azami_formation::TransitionError;
 use azami_protocol::{
-    WORKER_COORDINATOR_GUIDE_CAPABILITY,
     azami::v1::{DeliveryPurpose, Message},
     valid_coordinator_guide_team_id,
 };
@@ -22,7 +21,6 @@ impl DeliveryRecovery {
             .scan_message_notice_candidates(
                 &self.node,
                 &self.generation,
-                has(WORKER_COORDINATOR_GUIDE_CAPABILITY),
                 has(azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY),
                 &mut self.unreadable_teams,
             )

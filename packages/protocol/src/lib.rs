@@ -51,9 +51,6 @@ pub fn valid_coordinator_guide_team_id(id: &str) -> bool {
     })
 }
 
-/// Capability for handling fixed coordinator guides on the Message notice stream.
-pub const WORKER_COORDINATOR_GUIDE_CAPABILITY: &str = "worker.coordinator-guide";
-
 /// Capability for short-code enrollment with approval and proof-bound completion.
 pub const CODE_ENROLLMENT_CAPABILITY: &str = "auth.code-enrollment";
 

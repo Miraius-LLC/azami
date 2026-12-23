@@ -357,6 +357,8 @@ enum Payload {
         #[serde(rename = "binding")]
         destination: Binding,
         binding_revision: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        administrator_recovery: bool,
     },
     #[serde(rename = "seat_member")]
     MemberSeated { member: String, role: String },
@@ -723,12 +725,14 @@ impl TryFrom<&RunTransition> for Payload {
                 coordinator_placement,
                 destination,
                 binding_revision,
+                administrator_recovery,
             } => Self::MemberRebound {
                 member: member.0.clone(),
                 previous_placement: previous_placement.clone(),
                 coordinator_placement: coordinator_placement.clone(),
                 destination: destination.into(),
                 binding_revision: binding_revision.clone(),
+                administrator_recovery: *administrator_recovery,
             },
             RunTransition::SeatingHandover {
                 task: assignment,
@@ -1012,12 +1016,14 @@ impl Payload {
                 coordinator_placement,
                 destination,
                 binding_revision,
+                administrator_recovery,
             } => MemberRebound {
                 member: MemberId(member),
                 previous_placement,
                 coordinator_placement,
                 destination: destination.into(),
                 binding_revision,
+                administrator_recovery,
             },
             Payload::AssignmentHandedOverByOperator {
                 assignment,

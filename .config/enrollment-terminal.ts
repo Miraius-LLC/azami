@@ -36,8 +36,9 @@ export function enrollmentTerminal(command: (args: string[], interactive: boolea
     return {
       expect,
       input(value: string) { process.terminal!.write(value); },
-      async complete() {
-        if (await process.exited !== 0) throw new Error(`Terminal command failed: ${args[0]}`);
+      async complete(expectedExit = 0) {
+        const exit = await process.exited;
+        if (exit !== expectedExit) throw new Error(`Terminal command ${args[0]} exited ${exit}, expected ${expectedExit}`);
         process.terminal!.close();
         active.delete(process);
       },
@@ -51,10 +52,8 @@ export function enrollmentTerminal(command: (args: string[], interactive: boolea
     const approver = terminal(approval);
     await approver.expect(/Approval code:/);
     approver.input(code + "\n");
-    await approver.expect(/requester's live screen and enter it here:/);
+    await approver.expect(/Leave it blank to exit:/);
     approver.input(phrase + "\n");
-    await approver.expect(/Approve these changes\? \[y\/N\]/);
-    approver.input("y\n");
     await approver.expect(/Approved\. The requester can finish registration\./);
     await approver.complete();
     await requester.expect(/Registration is ready on /);

@@ -5,7 +5,6 @@ use azami_client::PickerPaneObservation;
 use azami_formation::{DeliveryId, DeliveryReceiptStage, MemberId, RunId};
 
 const A: &str = MANAGED_REVIEW_SESSION;
-const B: &str = "20000000-0000-4000-8000-000000000002";
 
 async fn start_peer(
     fixture: &Fixture,
@@ -197,25 +196,6 @@ async fn input(fixture: &Fixture, text: &str) {
     .unwrap_or_else(|_| panic!("missing socket input: {text}"));
 }
 
-async fn native_command(fixture: &Fixture, arguments: &[&str]) {
-    let root = fixture.directory.path();
-    let request = root.join("claude-cli-request");
-    let staged = request.with_extension("next");
-    std::fs::write(&staged, serde_json::to_vec(arguments).unwrap()).unwrap();
-    std::fs::rename(staged, request).unwrap();
-    let response = timeout(Duration::from_secs(12), async {
-        loop {
-            if let Ok(response) = std::fs::read(root.join("claude-cli-response")) {
-                break serde_json::from_slice::<serde_json::Value>(&response).unwrap();
-            }
-            sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .expect("native Member CLI response");
-    assert_eq!(response["status"], 0, "{response}");
-}
-
 async fn started_from(
     lifecycle: &RunLifecycle,
     run: &RunId,
@@ -240,108 +220,6 @@ async fn started_from(
     })
     .await
     .expect("Task start receipt from the original placement");
-}
-
-#[tokio::test]
-#[ignore = "requires AZAMI_TEST_LEGACY_TTY_WORKER pointing to the previous binary"]
-async fn legacy_tty_seat_rebind_preview_and_target_restore_claude_input() {
-    let current = Path::new(CURRENT);
-    let legacy = PathBuf::from(std::env::var_os("AZAMI_TEST_LEGACY_TTY_WORKER").unwrap());
-    let mut fixture = Fixture::start(current, false).await;
-    fixture.restart(&legacy).await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
-    let (mut peer, _) = start_peer(&fixture, true).await;
-    register_worker(&fixture, &operator).await;
-    let mut old_worker = worker(&fixture, &legacy, false);
-    let old = observation(&operator, "old-format TTY seat", |row| {
-        row.pane.pane_id.starts_with("tty:") && row.pane.pane_id == row.pane.session.session_id
-    })
-    .await;
-    let run = team(&operator, "legacy-tty", vec![seat(&old, "lead", "leader")]).await;
-    stop(&mut old_worker).await;
-    fixture.restart(current).await;
-    std::fs::write(fixture.directory.path().join("claude-session"), B).unwrap();
-    let mut new_worker = worker(&fixture, current, false);
-    let new = observation(
-        &operator,
-        "replacement conversation in the same TTY",
-        |row| row.pane.pane_id == old.pane.pane_id && row.pane.session.session_id.ends_with(B),
-    )
-    .await;
-    assert_eq!(new.pane.window_id, old.pane.window_id);
-
-    let (ok, preview) = fixture
-        .invoke(
-            current,
-            &["member", "rebind", "leader", "--team", &run, "--operator"],
-        )
-        .await;
-    assert!(ok, "{preview}");
-    let [candidate] = preview["result"]["candidates"]
-        .as_array()
-        .unwrap()
-        .as_slice()
-    else {
-        panic!("expected only the replacement in the same TTY: {preview}");
-    };
-    let target = candidate["target"].as_str().unwrap();
-    let (ok, result) = fixture
-        .invoke(
-            current,
-            &[
-                "member",
-                "rebind",
-                "leader",
-                target,
-                "--team",
-                &run,
-                "--operator",
-                "--command-id",
-                "restore-native",
-            ],
-        )
-        .await;
-    assert!(ok, "{result}");
-
-    let body = "R26 acceptance Task after explicit TTY rebind";
-    native_command(
-        &fixture,
-        &[
-            "task",
-            "create",
-            "--team",
-            &run,
-            "--member",
-            "leader",
-            "--summary",
-            body,
-            "--acceptance",
-            "confirm the replacement input",
-            "--command-id",
-            "rebound-native-task",
-        ],
-    )
-    .await;
-    input(&fixture, body).await;
-    let lifecycle = RunLifecycle::new(Arc::new(
-        azami_storage::Storage::connect(&fixture.database_url)
-            .await
-            .unwrap(),
-    ));
-    started_from(
-        &lifecycle,
-        &RunId(run),
-        &DeliveryId("delivery:rebound-native-task".into()),
-        &new,
-    )
-    .await;
-    let received = captured(&fixture, body);
-    assert_eq!(received.len(), 1);
-    assert_eq!(received[0]["session_id"], B);
-    stop(&mut new_worker).await;
-    stop(&mut peer.process).await;
-    stop(&mut fixture.server).await;
 }
 
 #[tokio::test]
@@ -461,7 +339,6 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
                 "create",
                 "--team",
                 run,
-                "--member",
                 "reviewer",
                 "--summary",
                 marker,

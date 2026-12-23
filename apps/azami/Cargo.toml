@@ -66,11 +66,11 @@ interprocess = { version = "2.4.4", features = ["tokio"] }
 widestring = "1"
 winsafe = { version = "0.0.29", features = ["advapi"] }
 process-wrap = { version = "11.1.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
-rpassword = "7.5.5"
 
 [dev-dependencies]
 axum.workspace = true
 axum-server.workspace = true
+azami-config = { path = "../../packages/config", features = ["test-fixtures"] }
 azami-protocol = { path = "../../packages/protocol" }
 clap.workspace = true
 rcgen = "0.14"

@@ -211,7 +211,7 @@ relative to `6e8eb417`. It carries more code for two-RPC initiation,
 bounded unary retry, cursor-aware diagnostics, and preserving the explicit
 route. Both modes share the polling driver, deadline and idle delay, the
 wire response serializer and the timeout classification. The first match
-bypasses reader allocation. See the [cost comparison](../../../docs/experiments/cli/open-task-wait-cost.md)
+bypasses reader allocation. See the [cost comparison](../../../docs/experiments/cli/task/open-task-wait-cost.md)
 for measured SQL and decoded-row counts. Tests and generated bindings are
 outside the product line count. Centralizing idle scheduling added 11 CLI
 lines and removing the test-only wrappers removed 41 client lines.

@@ -177,19 +177,18 @@ installation unchanged.
 
 ### Requirement: Provide one command family for ongoing plugin management
 
-Azami SHALL use `azami config plugin enable <id>` to activate or repair
-an integration, `azami config plugin disable <id>` to deactivate it
-while retaining registration and settings, and
-`azami config plugin remove <id>` to remove its managed registration.
+Azami SHALL use `azami plugin install <id>` to activate or repair an
+integration and `azami plugin uninstall <id>` to remove its managed
+registration.
 Each invocation SHALL act on the named plugin and its declared skill.
 `azami setup` SHALL remain the combined first-run workflow and use the
 same plugin lifecycle operations.
 
-#### Scenario: Disable, re-enable or remove a managed integration
+#### Scenario: Install, repair or uninstall a managed integration
 
 - **WHEN** the user runs an explicit lifecycle command for a managed plugin
-- **THEN** disable retains its registration and settings, enable reuses the matching registration, and remove removes the managed registration
-- **AND** disable and remove reconcile only the named plugin's owned skill files, preserving local edits
+- **THEN** install reuses the matching registration and uninstall removes the managed registration
+- **AND** both actions reconcile only the named plugin's owned skill files, preserving local edits
 - **AND** retry addresses outstanding effects for that same plugin
 
 ### Requirement: Manage plugin-owned skills through the public contract
@@ -197,7 +196,7 @@ same plugin lifecycle operations.
 The Herdr plugin SHALL package its dedicated skill under
 `plugins/herdr/skills/` and declare it through the public plugin
 contract. The shared installer SHALL reconcile the declared bundle on
-an explicit enable, disable or removal operation. Core role skills
+an explicit install or uninstall operation. Core role skills
 SHALL cover the CLI-only workflow, and their assets, revision
 inventory and installation code SHALL contain no Herdr skill
 identifiers or content.

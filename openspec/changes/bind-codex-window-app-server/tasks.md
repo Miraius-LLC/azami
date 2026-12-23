@@ -16,7 +16,7 @@ That separate-watcher prototype preceded the opt-in command below.
 
 ## 3. Opt-in launch and live acceptance
 
-- [x] 3.1 Launch the App Server and TUI together from `azami agent run codex`.
+- [x] 3.1 Launch the App Server and TUI together from `azami agent create codex`.
 - [x] 3.2 Verify normal exit, parent loss, guardian loss, and interruption during startup.
 - [x] 3.3 Send Messages through the Server and Worker to real Codex in idle, busy, and interrupted cases.
 - [x] 3.4 Record the launcher process count, footprint, and default-launch integration plan.

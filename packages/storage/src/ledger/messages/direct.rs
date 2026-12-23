@@ -85,7 +85,10 @@ const TASK_FAILURE_PREFIX: &str = "non-delivery:task-notice:";
 const NON_DELIVERY_REASON: &str = " is waiting. It could not reach the recipient's window: ";
 const NON_DELIVERY_EXPIRED: &str = ": ";
 const NON_DELIVERY_UNCONFIRMED: &str = ": delivery could not be confirmed. ";
-const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list --sent for the latest status.";
+const NON_DELIVERY_STATUS_HINT: &str = " Check azami message list for the latest status.";
+// Earlier Ledger rows contain the complete notice, including the old spelling.
+const RETAINED_NON_DELIVERY_STATUS_HINT: &str =
+    " Check azami message list --sent for the latest status.";
 
 /// Metadata for rendering the Report header at dispatch.
 pub struct DirectReport {
@@ -188,9 +191,10 @@ impl WaitingRow {
         let reason = message
             .strip_prefix(NON_DELIVERY_REASON)
             .or_else(|| {
-                message
-                    .strip_prefix(NON_DELIVERY_UNCONFIRMED)?
+                let unconfirmed = message.strip_prefix(NON_DELIVERY_UNCONFIRMED)?;
+                unconfirmed
                     .strip_suffix(NON_DELIVERY_STATUS_HINT)
+                    .or_else(|| unconfirmed.strip_suffix(RETAINED_NON_DELIVERY_STATUS_HINT))
             })
             .or_else(|| {
                 message
@@ -410,6 +414,82 @@ pub(in crate::ledger) async fn register_task_failure(
     }))
 }
 
+pub(in crate::ledger) async fn register_expired_task_input(
+    tx: &mut LedgerWriteTx,
+    run: &RunId,
+    task: &azami_formation::TaskId,
+    delivery: &DeliveryId,
+    settlement_sequence: i64,
+) -> Result<Option<MessageEndpoint>, LedgerError> {
+    let body = format!(
+        "Task {task}: delivery could not be confirmed. Check azami task list for the latest status.\nTask {task} の配送を確認できませんでした。最新の状態は azami task list で確認してください。",
+        task = task.0,
+    );
+    let sender = query!(tx, |conn| {
+        sqlx::query_scalar::<_, String>(
+            "INSERT INTO azami_direct_deliveries
+                (delivery_id, kind, team_id, member_id, event_sequence, notice_body)
+             SELECT $1, 'non_delivery', e.run_id, e.actor_member_id, $5, $4
+             FROM azami_ledger_events e
+             WHERE e.run_id = $2 AND e.assignment_id = $3 AND e.event_type = 'assignment_issued'
+               AND e.actor_member_id IS NOT NULL
+             ORDER BY e.sequence LIMIT 1
+             ON CONFLICT (delivery_id) DO NOTHING RETURNING member_id",
+        )
+        .bind(format!("{NON_DELIVERY_PREFIX}{}", delivery.0))
+        .bind(&run.0)
+        .bind(&task.0)
+        .bind(body)
+        .bind(settlement_sequence)
+        .fetch_optional(conn)
+    })
+    .map_err(|_| LedgerError::Write)?;
+    Ok(sender.map(|member| MessageEndpoint {
+        team: run.clone(),
+        member: MemberId(member),
+    }))
+}
+
+pub(in crate::ledger) async fn record_expired_message_input(
+    tx: &mut LedgerWriteTx,
+    delivery: &DeliveryId,
+) -> Result<Option<MessageEndpoint>, MessageError> {
+    execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_message_notices SET state = 'expired'
+             WHERE delivery_id = $1 AND state = 'admitted'",
+        )
+        .bind(&delivery.0)
+        .execute(conn)
+    })?;
+    execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_continuation_notices SET state = 'expired'
+             WHERE delivery_id = $1 AND state = 'admitted'",
+        )
+        .bind(&delivery.0)
+        .execute(conn)
+    })?;
+    let reason = super::super::input_expiry::REASON;
+    let now = database_time_ms(tx).await?;
+    let changed = execute!(tx, |conn| {
+        sqlx::query(
+            "UPDATE azami_direct_deliveries
+             SET input_unknown = 1, reason = $2, outcome_ms = $3
+             WHERE delivery_id = $1 AND kind = 'message' AND state = 'waiting'
+               AND started_ms IS NULL AND input_unknown <> 2",
+        )
+        .bind(&delivery.0)
+        .bind(reason)
+        .bind(now)
+        .execute(conn)
+    })?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    register_non_delivery(tx, &delivery.0, reason).await
+}
+
 fn task_failure_body(
     team: &RunId,
     task: &azami_formation::Task,
@@ -420,10 +500,10 @@ fn task_failure_body(
     let team = quote(&team.0);
     let next = match outcome {
         Outcome::BindingChanged | Outcome::InvalidIdentity => format!(
-            "azami member rebind --team={team} -- {}",
+            "azami member move --team={team} --member {} --help",
             quote(&task.member.0)
         ),
-        Outcome::UnsupportedRuntime => format!("azami member list --team={team}"),
+        Outcome::UnsupportedRuntime => format!("azami member list {team}"),
         Outcome::PayloadTooLarge => {
             format!("azami task read --team={team} -- {}", quote(&task.id.0))
         }
@@ -1403,6 +1483,7 @@ impl Storage {
                 .bind(report_cutoff)
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
                 .bind(CODEX_THREAD_MISSING)
+                .bind(super::super::input_expiry::REASON)
                 .fetch_all(conn)
         })?;
         tx.finish(Ok(())).await?;
@@ -2078,12 +2159,14 @@ fn waiting_statement(postgres: bool) -> String {
                    AND ((m.expires_ms > $3 AND b.sequence IS NOT NULL)
                      OR (r.event_sequence IS NOT NULL AND e.occurred_at > $5)
                      OR (d.kind = 'non_delivery' AND original.kind = 'message' AND m.expires_ms > $5
-                         AND (original.reason = $7 OR (original.offer_route IS DISTINCT FROM 'legacy'
+                         AND (original.reason IN ($7, $8) OR (original.offer_route IS DISTINCT FROM 'legacy'
                              AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                                  WHERE n.delivery_id = original.delivery_id AND n.state = 'admitted'))))
                      OR (d.kind = 'non_delivery' AND original.kind = 'report'
                          AND e.occurred_at > $5 - {retention_ms})
-                     OR (d.kind = 'non_delivery' AND e.event_type = 'assignment_issued'
+                     OR (d.kind = 'non_delivery'
+                         AND (e.event_type = 'assignment_issued'
+                             OR (e.event_type = 'delivery_input_abandoned' AND e.schema_version = 2))
                          AND e.occurred_at > $5))
                    AND (d.offer_route IS NULL OR d.offer_route = 'direct')
                    AND (d.kind <> 'message' OR NOT EXISTS (

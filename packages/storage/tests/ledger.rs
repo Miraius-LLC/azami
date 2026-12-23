@@ -457,7 +457,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
     assert!(!retry);
     let body = body.unwrap();
     assert!(body.contains("seated conversation changed"));
-    assert!(body.contains("azami member rebind --team="));
+    assert!(body.contains("azami member move --team="));
     f.storage
         .record_direct_message_outcome(
             terminal,
@@ -685,7 +685,7 @@ async fn task_deferral_notice(fixture: Fixture) {
     assert!(!retry);
     let body = body.unwrap();
     assert!(body.contains("seated conversation changed"));
-    assert!(body.contains("azami member rebind --team="));
+    assert!(body.contains("azami member move --team="));
 
     let origin = "http://127.0.0.1:7413";
     azami_storage::test_fixtures::seed_enrolled_worker(

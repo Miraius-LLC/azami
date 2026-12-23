@@ -6,7 +6,7 @@ your PATH. For a new Codex integration, run `herdr integration install codex`.
 Run `herdr` in its own terminal and leave it open. Select the Herdr plugin in
 `azami setup`.
 
-To enable the integration from Azami, run `azami config plugin enable herdr`.
+To enable the integration from Azami, run `azami plugin install herdr`.
 For Herdr's own plugin commands, use its registered ID `azami`, for example
 `herdr plugin list --plugin azami`.
 
@@ -88,7 +88,7 @@ before retrying the CLI command with the same Command ID.
 Ask `lead` to send a Task to `reviewer` and keep the returned `result.task_id`.
 
 ```sh
-azami --json task create --team first-review --member reviewer \
+azami --json task create --team first-review reviewer \
   --summary 'Calculate 2 + 2 and report how you checked it. Leave files unchanged.' \
   --acceptance 'The Result gives the sum and confirms no files changed.' \
   --command-id first-review-task

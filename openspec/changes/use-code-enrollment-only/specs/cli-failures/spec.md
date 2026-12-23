@@ -46,7 +46,7 @@ unverified Member seats. They SHALL disclose no credential values.
 ### Requirement: Diagnose a retired Operator environment input
 
 An explicitly selected Operator invocation, credential-resolving
-`config explain`, or enrollment invocation including Worker-only join
+`config show`, or enrollment invocation including Worker-only join
 SHALL reject a present `AZAMI_TOKEN` before credential selection, input,
 RPC dispatch, or protected-state changes. Help, version, and offline
 skills SHALL bypass the check. Text and JSON SHALL use
@@ -58,7 +58,7 @@ skills SHALL bypass the check. Text and JSON SHALL use
 - **WHEN** an affected invocation runs
 - **THEN** it returns the same diagnostic classification in human or JSON output and makes no request with either credential
 - **AND** it guides the user to unset the variable and use code enrollment or a saved account without showing the value
-- **AND** with the variable unset, an explicit Operator operation uses the saved Client, `config explain` identifies the saved source, and Worker-only join can start approved-code enrollment
+- **AND** with the variable unset, an explicit Operator operation uses the saved Client, `config show` identifies the saved source, and Worker-only join can start approved-code enrollment
 - **AND** help, version, and offline skills remain available with a nonempty, empty, or unset variable
 
 #### Scenario: Lose the result of Client self-revocation

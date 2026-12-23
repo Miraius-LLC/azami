@@ -6,8 +6,8 @@ use std::io::Write;
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
-    #[arg(long, value_parser = crate::parse_machine_id)]
-    pub machine: Option<String>,
+    #[arg(long, value_parser = crate::parse_node_id)]
+    pub node: Option<String>,
     #[arg(long)]
     pub operator: bool,
     /// Teams per page (1–100, default 50).
@@ -121,7 +121,7 @@ pub fn render(
 impl ListArgs {
     pub fn request(&self) -> azami_client::ListActiveTeamsRequest {
         azami_client::ListActiveTeamsRequest {
-            machine_id: self.machine.clone(),
+            machine_id: self.node.clone(),
             page_size: self.page_size,
             page_token: self.page_token.clone(),
             ..Default::default()
@@ -130,9 +130,9 @@ impl ListArgs {
 
     pub fn first_page_command(&self) -> String {
         let mut command = format!("azami team list --page-size={}", self.page_size);
-        if let Some(machine) = &self.machine {
-            command.push_str(" --machine=");
-            command.push_str(&crate::quote_shell_word(machine));
+        if let Some(node) = &self.node {
+            command.push_str(" --node=");
+            command.push_str(&crate::quote_shell_word(node));
         }
         if self.operator {
             command.push_str(" --operator");
@@ -146,7 +146,7 @@ impl ListArgs {
 fn team_directory_recovery_preserves_filters_and_authority() {
     let failure = Failure::TeamDirectoryCursor {
         restart: ListArgs {
-            machine: Some("fixture:machine".into()),
+            node: Some("node:0123456789abcdef0123456789abcdef".into()),
             operator: true,
             page_size: 3,
             page_token: "private-token".into(),
@@ -157,7 +157,7 @@ fn team_directory_recovery_preserves_filters_and_authority() {
     assert_eq!(report.code, "invalid_team_directory_cursor");
     assert_eq!(
         report.next_commands,
-        ["azami team list --page-size=3 --machine='fixture:machine' --operator"]
+        ["azami team list --page-size=3 --node='node:0123456789abcdef0123456789abcdef' --operator"]
     );
     assert!(report.message.contains("--page-token"));
     assert!(!report.message.contains("private-token"));

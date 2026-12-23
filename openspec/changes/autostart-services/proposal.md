@@ -6,7 +6,7 @@ Worker login startup currently requires keeping a foreground terminal or writing
 
 ## What Changes
 
-- Add macOS `worker install/status/restart/uninstall` first, followed by Linux Worker, Linux server, and macOS server actions under Advanced. Keep foreground start and server check-ready unchanged.
+- Add macOS `worker install/status/restart/uninstall` first, followed by Linux Worker, Linux server, and macOS server actions under Advanced. Keep foreground start and server show unchanged.
 - Default server installation to boot without login: Linux user unit plus self-linger, or macOS LaunchDaemon with non-root UserName. Provide --at-login as explicit fallback; Worker remains login-scoped. Show limited administrative OS commands where needed instead of running Azami as root.
 - Resolve and preview configuration, working-directory and invocation executable defaults; require overrides only when ambiguous, preserve edits and data, and explain partial failures.
 - Expose registration, process and readiness/connection states separately, with running-build evidence and log commands.

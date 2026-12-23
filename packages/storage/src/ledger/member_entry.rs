@@ -179,11 +179,12 @@ impl Storage {
             )
             .await?;
             let unseated = distinguish_unseated
-                && (query.team.is_some() || query.team_name.is_some())
                 && placements.is_empty()
-                && read_discovery_seats(transaction.connection(), query.binding)
-                    .await?
-                    .is_empty();
+                && (matches!(access, MemberEntryAccess::ActiveDirectory)
+                    || ((query.team.is_some() || query.team_name.is_some())
+                        && read_discovery_seats(transaction.connection(), query.binding)
+                            .await?
+                            .is_empty()));
             let all_authorized = placements.iter().all(|placement| {
                 !unauthorized.contains(&(placement.seat.run.clone(), placement.seat.member.clone()))
             });
@@ -1092,10 +1093,7 @@ pub enum RecordedMemberCommand {
     },
     Rebind {
         member: MemberId,
-        previous_placement: String,
         destination: SeatBinding,
-        binding_revision: String,
-        short_reference: Option<String>,
         outcome: Box<super::rebind::RebindOutcome>,
     },
     Report {
@@ -1167,6 +1165,12 @@ async fn committed_member_command(
             .collect::<Vec<_>>(),
     )
     .map_err(|_| LedgerError::InvalidEvent)?;
+    if query
+        .team_name
+        .is_some_and(|name| projection.name() != Some(name))
+    {
+        return Ok(None);
+    }
     let row = &rows[index];
     let (Some(member), Some(role)) = (&row.entry.actor.member, &row.entry.actor.role) else {
         return Ok(None);
@@ -1254,20 +1258,16 @@ async fn committed_member_command(
         }
         RunTransition::MemberRebound {
             member,
-            previous_placement,
             coordinator_placement,
             destination,
-            binding_revision,
+            administrator_recovery: false,
+            ..
         } if coordinator_placement == &placement.event_id
             && role == &projection.start_facts().definition.coordinator =>
         {
             RecordedMemberCommand::Rebind {
                 member: member.clone(),
-                previous_placement: previous_placement.clone(),
                 destination: destination.clone(),
-                binding_revision: binding_revision.clone(),
-                short_reference: super::rebind::committed_reference(&mut transaction.0, command)
-                    .await?,
                 outcome: Box::new(super::rebind::rebind_outcome(
                     &rows,
                     index,
