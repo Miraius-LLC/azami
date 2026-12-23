@@ -7459,20 +7459,30 @@ async fn rejected_ledger_writes_wait_for_writer_rollback() {
         drop(connection);
 
         tokio::pin!(rejected);
-        let returned_early = tokio::select! {
-            biased;
-            value = &mut rejected => Some(value),
-            () = rollback_entered.notified() => {
-                poll_fn(|cx| Poll::Ready(match rejected.as_mut().poll(cx) {
-                    Poll::Ready(value) => Some(value),
-                    Poll::Pending => None,
-                })).await
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let returned_early = tokio::time::timeout_at(deadline, async {
+            tokio::select! {
+                biased;
+                value = &mut rejected => Some(value),
+                () = rollback_entered.notified() => {
+                    poll_fn(|cx| Poll::Ready(match rejected.as_mut().poll(cx) {
+                        Poll::Ready(value) => Some(value),
+                        Poll::Pending => None,
+                    })).await
+                }
             }
-        };
+        })
+        .await
+        .expect("timed out waiting for the rejected-writer rollback hook");
         finish_rollback.send(()).unwrap();
         match returned_early {
             Some(result) => (true, result),
-            None => (false, rejected.await),
+            None => (
+                false,
+                tokio::time::timeout_at(deadline, rejected)
+                    .await
+                    .expect("timed out waiting for the rejected writer to finish rolling back"),
+            ),
         }
     }
 
