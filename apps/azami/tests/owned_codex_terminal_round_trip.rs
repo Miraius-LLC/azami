@@ -8,6 +8,9 @@ mod fixture_operator;
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
+#[cfg(feature = "bundled-herdr")]
+#[path = "../src/worker_service/restart_request.rs"]
+mod restart_request;
 
 use std::{
     collections::HashMap,
@@ -1155,32 +1158,8 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         let before_restart = current_placement().await;
         herdr.enter(&fixture, &replacement, BUSY_PROMPT).await;
         timeout(TIMEOUT, busy.entered.notified()).await.unwrap();
-        let state = home.join("Library/Application Support/azami/org.azami.worker/recovery");
-        std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
-            .create(&state)
-            .unwrap();
-        use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+        let state = home.join("Library/Application Support/azami/org.azami.worker");
         let worker_pid = _worker.0.id();
-        let (worker_birth, _) = azami_plugin::unix_process::process_stamp(
-            worker_pid,
-            nix::unistd::Uid::effective().as_raw(),
-        )
-        .unwrap();
-        std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(state.join("owned-restart-request"))
-            .unwrap()
-            .write_all(
-                &serde_json::to_vec(&(
-                    azami_client::suspend_aware_now().unwrap().as_secs(),
-                    worker_pid,
-                    worker_birth,
-                ))
-                .unwrap(),
-            )
-            .unwrap();
         let next = fixture.root.join("bin/next-azami");
         let alternate = std::env::var_os("AZAMI_TEST_REPLACEMENT_BINARY");
         let new_worker = alternate
@@ -1188,10 +1167,21 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .map_or_else(|| fixture.azami.clone(), PathBuf::from);
         fs::copy(new_worker, &next).unwrap();
         fs::rename(&next, &fixture.azami).unwrap();
-        drop(_worker);
-        let handoff: Value =
-            serde_json::from_slice(&fs::read(state.join("owned-restart-launches")).unwrap())
-                .unwrap();
+        restart_request::stop(
+            &state,
+            nix::unistd::Uid::effective().as_raw(),
+            Some(worker_pid),
+            async move || {
+                drop(_worker);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        let handoff: Value = serde_json::from_slice(
+            &fs::read(state.join("recovery/owned-restart-launches")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             handoff.as_array().unwrap().len(),
             2,
