@@ -40,6 +40,12 @@ existing explicit target and immutable-ID requirements.
 - **THEN** the CLI refuses it before dispatch
 - **AND** the Server owns expired unknown-input settlement without another CLI command
 
+#### Scenario: Accept the four hidden update aliases
+
+- **WHEN** a caller uses `node update`, `skills update`, `hooks update`, or `config plugin update`
+- **THEN** parsing and execution use the corresponding `add` action with the same arguments and checks
+- **AND** help and generated next commands display the canonical `add` spelling
+
 #### Scenario: Select a deployment file
 
 - **WHEN** a Worker action outside the Operator work has no use for a supplied deployment file
