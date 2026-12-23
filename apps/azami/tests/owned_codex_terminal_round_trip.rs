@@ -1,10 +1,6 @@
 //! Opt-in macOS acceptance using the real Codex CLI and a local Responses endpoint.
 #![cfg(target_os = "macos")]
 
-#[cfg(feature = "bundled-herdr")]
-#[path = "support/herdr_registration.rs"]
-mod herdr_registration;
-
 #[path = "support/enrolled_worker.rs"]
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
@@ -768,14 +764,6 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     worker_command.args(["worker", "start"]);
     #[cfg(feature = "bundled-herdr")]
     if let Some(herdr) = &herdr {
-        azami_config::save_worker_adapter(
-            &home.join("config/azami/config.toml"),
-            "herdr",
-            true,
-            None,
-        )
-        .unwrap();
-        herdr_registration::register(&home.join("config"));
         // Keep the stale Herdr hints on agent launches, not the Worker.
         let output = herdr
             .command(&fixture, &["status", "server", "--json"])
@@ -788,6 +776,20 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                 .canonicalize()
                 .unwrap()
                 .starts_with(root.path().canonicalize().unwrap())
+        );
+        // The acceptance sandbox cannot read the checkout or ambient registry.
+        let bundle = fixture.root.join("share/azami/herdr");
+        fs::create_dir_all(&bundle).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/herdr/popup");
+        for file in ["herdr-plugin.toml", "open.sh", "open-claude.sh"] {
+            fs::copy(source.join(file), bundle.join(file)).unwrap();
+        }
+        let mut install = fixture.command(&fixture.azami);
+        install.env("HERDR_SOCKET_PATH", socket);
+        check(
+            fixture
+                .cli_from(install, &["plugin", "install", "herdr", "--json"], None)
+                .await,
         );
         worker_command.env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket);
     }
