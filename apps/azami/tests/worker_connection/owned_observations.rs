@@ -57,7 +57,7 @@ impl WorkerHost for OwnedHost {
                         session: Some(SessionObservation {
                             window_rebind_verified: false,
                             id: SessionId("lead-session".into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                         }),
                     },

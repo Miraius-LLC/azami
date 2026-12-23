@@ -126,7 +126,7 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
                 "claude:tty:{pid}:{start}:{}",
                 registered.conversation.session_id
             )),
-            agent_label: "claude".into(),
+            agent_label: "claude-code".into(),
             id: registered.conversation.session_id.clone(),
             target,
         },

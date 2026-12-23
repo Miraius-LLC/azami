@@ -708,7 +708,7 @@ mod tests {
             session: Some(SessionObservation {
                 window_rebind_verified: false,
                 id: SessionId(format!("session-{pid}")),
-                agent_label: Some("claude".into()),
+                agent_label: Some("claude-code".into()),
                 activity: None,
             }),
         };

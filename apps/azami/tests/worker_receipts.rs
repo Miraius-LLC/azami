@@ -2300,7 +2300,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
                         session: Some(azami_plugin::SessionObservation {
                             window_rebind_verified: false,
                             id: azami_plugin::SessionId(SESSION.into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                         }),
                     }],

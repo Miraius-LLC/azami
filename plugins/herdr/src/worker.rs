@@ -370,9 +370,11 @@ impl WorkerHost for HerdrWorkerHost {
             if sessions.as_slice() != std::slice::from_ref(identity) {
                 return Err(HostUnavailable);
             }
-            Ok(processes
-                .iter()
-                .any(|agent| agent.pid != 0 && agent.name == identity.agent_label))
+            Ok(processes.iter().any(|agent| {
+                agent.pid != 0
+                    && crate::observation::runtime_id(&agent.name)
+                        == Some(identity.agent_label.as_str())
+            }))
         })
     }
 

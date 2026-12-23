@@ -416,7 +416,7 @@ fn claude_candidate(pane: &PaneObservation) -> bool {
         session
             .agent_label
             .as_deref()
-            .is_none_or(|label| label == "claude")
+            .is_none_or(|label| label == "claude-code")
     })
 }
 
@@ -526,7 +526,7 @@ mod tests {
             window_id: None,
             session: Some(SessionObservation {
                 id: claude_identity(&target, session.into()).binding,
-                agent_label: Some("claude".into()),
+                agent_label: Some("claude-code".into()),
                 activity: None,
                 window_rebind_verified: false,
             }),
@@ -616,7 +616,7 @@ mod tests {
             session: Some(SessionObservation {
                 window_rebind_verified: false,
                 id: identity.binding,
-                agent_label: Some("claude".into()),
+                agent_label: Some("claude-code".into()),
                 activity: None,
             }),
         };
@@ -693,7 +693,7 @@ mod tests {
                         session: Some(SessionObservation {
                             window_rebind_verified: false,
                             id: SessionId("A".into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                         }),
                     },
@@ -840,7 +840,7 @@ mod tests {
                 replacement.map(|id| SessionObservation {
                     window_rebind_verified: false,
                     id,
-                    agent_label: Some("claude".into()),
+                    agent_label: Some("claude-code".into()),
                     activity: None,
                 });
             let mut checked = Vec::new();

@@ -1585,7 +1585,7 @@ mod tests {
                         label: None,
                         session: Some(SessionObservation {
                             id: SessionId(id.into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                             window_rebind_verified: false,
                         }),

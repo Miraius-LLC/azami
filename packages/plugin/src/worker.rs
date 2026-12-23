@@ -171,7 +171,7 @@ pub struct TerminalInventory {
 pub struct TerminalPane {
     /// Target selected by this terminal.
     pub target: TargetId,
-    /// The raw runtime label.
+    /// The canonical runtime ID, if the adapter identified it.
     pub agent_label: Option<String>,
 }
 
@@ -634,7 +634,7 @@ pub struct NativeSessionIdentity {
     pub target: TargetId,
     /// The provider's existing opaque session binding.
     pub binding: SessionId,
-    /// The agent runtime label reported by the provider.
+    /// The canonical runtime ID. An empty value indicates an unsupported runtime.
     pub agent_label: String,
     /// The runtime-issued session ID, as reported by the native hook.
     pub id: String,
@@ -817,7 +817,7 @@ pub struct PaneObservation {
     pub session: Option<SessionObservation>,
 }
 
-/// Host-reported session facts for Worker normalization.
+/// Host-reported session facts with canonical runtime IDs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionObservation {
     /// The foreground terminal had no stopped job that could still own its former seat.

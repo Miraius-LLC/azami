@@ -6327,7 +6327,7 @@ mod worker_connection {
             azami_plugin::worker::NativeSessionIdentity {
                 target: azami_plugin::TargetId("work-a-pane".into()),
                 binding: Self::session("work-a"),
-                agent_label: "claude".into(),
+                agent_label: "claude-code".into(),
                 id: Self::NATIVE_ID.into(),
             }
         }
@@ -6351,7 +6351,7 @@ mod worker_connection {
                     session: Some(azami_plugin::SessionObservation {
                         window_rebind_verified: false,
                         id: Self::session(name),
-                        agent_label: Some("claude".into()),
+                        agent_label: Some("claude-code".into()),
                         activity: None,
                     }),
                 })

@@ -728,7 +728,7 @@ fn observed_pane(
             agent_runtime_id: session
                 .agent_label
                 .as_deref()
-                .and_then(|alias| catalog.resolve_herdr_alias(alias))
+                .and_then(|id| catalog.resolve(id))
                 .map(|definition| definition.id.as_str().to_owned()),
             activity: session.activity.clone(),
             continuity_only,
@@ -1262,7 +1262,7 @@ mod tests {
             subscription(
                 vec![
                     pane("z", "unknown"),
-                    pane("a", "claude"),
+                    pane("a", "claude-code"),
                     pane("native-launch:reserved", "unknown"),
                 ],
                 [
@@ -1345,7 +1345,7 @@ mod tests {
     #[tokio::test]
     async fn reconnect_starts_at_one_with_a_fresh_snapshot() {
         let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([
-            subscription(vec![pane("old", "claude")], []),
+            subscription(vec![pane("old", "claude-code")], []),
             subscription(vec![pane("fresh", "codex")], []),
         ]))));
         let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
@@ -1368,7 +1368,7 @@ mod tests {
     #[tokio::test]
     async fn requested_snapshot_keeps_the_current_generation_and_sequence() {
         let host = Box::new(FixtureHost(Mutex::new(VecDeque::from([subscription(
-            vec![pane("pane", "claude")],
+            vec![pane("pane", "claude-code")],
             [Ok(ObservationChange::PaneUpdated(pane("pane", "codex")))],
         )]))));
         let observations = WorkerObservations::subscribe(host.as_ref()).await.unwrap();
