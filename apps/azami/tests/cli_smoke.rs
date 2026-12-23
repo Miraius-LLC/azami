@@ -8708,7 +8708,7 @@ mod worker_connection {
         assert!(output.status.success(), "{output:?}");
         assert!(snapshot_replies.lock().unwrap().is_empty());
 
-        let english = "Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.";
+        let english = "Verifying the Member seat timed out before the binding could be confirmed. Check the current agent session and Worker connection, then run azami member show.";
         // The observation after the server prepares the credential stalls.
         snapshot_replies
             .lock()
