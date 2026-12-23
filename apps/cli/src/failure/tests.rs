@@ -291,8 +291,8 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             false,
             "azami worker revoke --help",
             78,
-            "The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.",
-            "Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。",
+            "Copy the Node ID from the Worker enrollment output. It must contain hexadecimal digits, with an optional node: prefix.",
+            "Worker の登録結果にある Node ID をコピーしてください。Node ID には 16 進数字が必要で、先頭に node: が付くことがあります。",
         ),
         (
             Failure::WorkerCredentialStore,

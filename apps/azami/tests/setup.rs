@@ -2398,7 +2398,7 @@ fn setup_keeps_its_selected_language_for_the_final_error() {
 
 #[test]
 #[cfg(unix)]
-fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
+fn interactive_setup_guides_loopback_http_to_https_enrollment() {
     use std::{io::ErrorKind, net::TcpListener};
 
     for (language, cancel, prompt, guidance) in [
@@ -2406,13 +2406,13 @@ fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
             "en",
             "Esc Cancel",
             "Server HTTPS URL",
-            "follow the legacy pairing steps",
+            "use the HTTPS setup",
         ),
         (
             "ja",
             "Esc 中止",
             "Server の HTTPS URL",
-            "従来のペアリング手順に従ってください",
+            "HTTPS の手順に従ってください",
         ),
     ] {
         let root = setup_root();
@@ -2435,7 +2435,13 @@ fn interactive_setup_guides_loopback_http_to_legacy_pairing() {
         ] {
             assert!(diagnostic.contains(expected), "{diagnostic}");
         }
-        for unavailable in ["  1. ", "azami login", "azami worker join"] {
+        for unavailable in [
+            "  1. ",
+            "azami login",
+            "azami worker join",
+            "pairing",
+            "ペアリング",
+        ] {
             assert!(!diagnostic.contains(unavailable), "{diagnostic}");
         }
         let output = pairing_terminal::finish(child);
@@ -2475,11 +2481,9 @@ fn non_interactive_setup_omits_code_commands_for_loopback_http() {
         serde_json::json!(["azami setup"])
     );
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(
-        message.contains("follow the legacy pairing steps"),
-        "{message}"
-    );
+    assert!(message.contains("use the HTTPS setup"), "{message}");
     assert!(message.contains("docs/getting-started.md"), "{message}");
+    assert!(!message.contains("pairing"), "{message}");
     assert!(root.path().join("home/.claude/settings.json").is_file());
     assert!(!root.path().join("data/azami/credentials").exists());
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);

@@ -4233,6 +4233,44 @@ mod worker_connection {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn malformed_worker_revocation_id_points_to_enrollment_output() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let fixture = super::ServerConfigFixture::new("worker-revocation-node-id");
+        let _saved = super::fixture_operator::FixtureOperator::save(&fixture.0, &origin, OPERATOR);
+        for (language, expected) in [
+            ("en", "Copy the Node ID from the Worker enrollment output"),
+            ("ja", "Worker の登録結果にある Node ID をコピー"),
+        ] {
+            let output = fixture
+                .azami()
+                .args(["--lang", language, "worker", "revoke", &origin, "invalid"])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(78), "{output:?}");
+            super::assert_failure(
+                &output.stderr,
+                "invalid_configuration",
+                false,
+                "azami worker revoke --help",
+            );
+            let diagnostic = std::str::from_utf8(&output.stderr).unwrap();
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+            assert!(
+                !diagnostic.contains("pairing") && !diagnostic.contains("ペアリング"),
+                "{diagnostic}"
+            );
+            assert!(output.stdout.is_empty(), "{output:?}");
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn worker_revoke_reconciles_a_lost_response_with_the_saved_operator() {
         use std::process::Stdio;
