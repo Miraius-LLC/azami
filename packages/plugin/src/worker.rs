@@ -229,6 +229,9 @@ pub trait WorkerServiceAdapter: Send + Sync {
     /// Read the adapter-specific target of the current invocation.
     fn invoking_target(&self) -> Option<String>;
 
+    /// Check endpoint responsiveness without subscribing or verifying targets.
+    fn responds<'a>(&self, endpoint: &'a Path) -> HostFuture<'a, bool>;
+
     /// Check that the endpoint answers and, when requested, owns the current target.
     fn probe<'a>(
         &self,

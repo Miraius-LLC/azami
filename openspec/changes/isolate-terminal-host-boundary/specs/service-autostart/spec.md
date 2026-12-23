@@ -80,3 +80,22 @@ SHALL identify the necessary existing operation or configuration source.
 - **THEN** the Worker uses the same effective endpoint after that migration
 - **AND** an override retains its launch scope
 - **AND** if the effective endpoint cannot be verified, setup preserves the current running service and identifies the configuration to repair
+
+### Requirement: Limit Worker status to explicitly enabled terminal adapters
+
+Worker status SHALL report endpoint availability only for an adapter
+explicitly enabled in the managed Worker's local configuration. An
+availability check SHALL establish whether the endpoint responds without
+subscribing or verifying windows or conversations.
+
+#### Scenario: Bundled adapter without approval or with disabled approval
+
+- **WHEN** Worker status is read before an adapter is enabled, or after it is disabled while the saved service still points to its former endpoint
+- **THEN** text and JSON omit availability and endpoint details
+- **AND** status performs no request to that endpoint
+
+#### Scenario: Enabled adapter responds with no windows
+
+- **WHEN** an explicitly enabled adapter returns a valid empty view
+- **THEN** Worker status reports the endpoint as available
+- **AND** the result describes endpoint responsiveness independently of Worker admission and Server connectivity

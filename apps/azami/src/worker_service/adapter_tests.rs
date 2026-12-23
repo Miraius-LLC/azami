@@ -188,6 +188,74 @@ async fn reply_status(socket: &UnixListener, endpoint: Option<&Path>) {
 }
 
 #[tokio::test]
+async fn status_checks_only_an_enabled_endpoint_without_observing_windows() {
+    let (_home, paths, plan) = fixture(Platform::Mac);
+    let endpoint = plan.provider_socket.as_deref().unwrap();
+    let manager = FakeManager {
+        paths: &paths,
+        job: RefCell::new(None),
+        actions: RefCell::new(Vec::new()),
+        fail_bootstrap: Cell::new(false),
+        needs_reload: Cell::new(false),
+    };
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let socket = std::os::unix::net::UnixListener::bind(endpoint).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    for disabled in [false, true] {
+        if disabled {
+            approve(&paths, &plan, "enabled = false");
+        }
+        let status = status(&paths, &manager).await.unwrap();
+        assert_eq!(status.provider_availability, None);
+        for json in [false, true] {
+            let mut output = Vec::new();
+            render_status(&mut output, &status, json, Language::English).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(!output.contains(endpoint.to_str().unwrap()));
+            assert!(!output.contains("provider_availability"));
+        }
+        assert_eq!(
+            socket.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    approve(&paths, &plan, "enabled = true");
+    let socket = UnixListener::from_std(socket).unwrap();
+    let answer = async {
+        let (stream, _) = socket.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut request = String::new();
+        stream.read_line(&mut request).await.unwrap();
+        let request: Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(request["method"], "session.snapshot");
+        let reply = json!({
+            "id": request["id"],
+            "result": {"type": "session_snapshot", "snapshot": {"panes": []}}
+        });
+        stream
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(status(&paths, &manager), answer)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap().provider_availability, Some("available"));
+    drop(socket);
+    assert_eq!(
+        status(&paths, &manager)
+            .await
+            .unwrap()
+            .provider_availability,
+        Some("unavailable")
+    );
+}
+
+#[tokio::test]
 async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confirms() {
     for platform in [Platform::Linux, Platform::Mac] {
         let (_home, paths, plan) = fixture(platform);
@@ -219,7 +287,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
             tokio::join!(status(&paths, &manager), reply_status(&socket, Some(old)));
         let pending = pending.unwrap();
         assert_eq!(pending.adapter_settings, Some(AdapterSettings::Pending));
-        assert_eq!(pending.provider_availability, "available");
+        assert_eq!(pending.provider_availability, Some("available"));
         assert_eq!(pending.plan.unwrap(), plan);
 
         manager.actions.borrow_mut().clear();
@@ -252,7 +320,8 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
             "a running manager PID did not confirm the new child setting"
         );
         set_adapter(&mut expected, None, "plugin").unwrap();
-        assert_eq!(stale.plan.unwrap(), expected);
+        assert_eq!(read_update(&paths).unwrap().unwrap().next.plan, expected);
+        assert!(stale.plan.unwrap().provider_socket.is_none());
         manager.actions.borrow_mut().clear();
         let (waiting, ()) =
             tokio::join!(status(&paths, &manager), reply_status(&socket, Some(&new)));
@@ -271,7 +340,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
         );
         let removed = removed.unwrap();
         assert_eq!(removed.adapter_settings, Some(AdapterSettings::Applied));
-        assert_eq!(removed.provider_availability, "absent");
+        assert_eq!(removed.provider_availability, None);
         assert!(manager.actions.borrow().is_empty());
         assert!(!paths.adapter_update().exists());
 
@@ -784,7 +853,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
     .await
     .unwrap();
     assert!(installed.installed && installed.loaded);
-    assert_eq!(installed.provider_availability, "absent");
+    assert_eq!(installed.provider_availability, None);
     assert_eq!(installed.plan.unwrap().provider_socket, None);
     assert!(systemd::validate_managed_start(&paths).is_ok());
     if let Some(listener) = listener {
@@ -1049,7 +1118,8 @@ async fn rollback_unloads_the_stopped_new_launchd_job_before_restoring_the_old_d
     let restored = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
         .await
         .unwrap();
-    assert_eq!(restored.plan.unwrap(), plan);
+    assert_eq!(read_manifest(&paths).unwrap().unwrap().plan, plan);
+    assert!(restored.plan.unwrap().provider_socket.is_none());
     assert_eq!(
         manager.actions.borrow().as_slice(),
         ["bootout", "bootstrap"]

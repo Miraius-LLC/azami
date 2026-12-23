@@ -1093,15 +1093,19 @@ fn configured_endpoint(
 }
 
 fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
+    approved_plan(paths, saved).map(|(plan, _)| plan)
+}
+
+fn approved_plan(paths: &Paths, saved: &Plan) -> Result<(Plan, bool), Error> {
     let Some(adapter) = crate::worker_service_adapter() else {
         let mut plan = saved.clone();
         set_adapter(&mut plan, None, "default")?;
-        return Ok(plan);
+        return Ok((plan, false));
     };
     let xdg = saved.environment.get("XDG_CONFIG_HOME").map(Path::new);
     let local = service_config(paths, xdg)?;
     let Some(approval) = local.worker_adapter(adapter.id()) else {
-        return Ok(saved.clone());
+        return Ok((saved.clone(), false));
     };
     let endpoint = approved_endpoint(approval, || {
         if saved.provider_socket.is_some() {
@@ -1130,11 +1134,11 @@ fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
         )
     })?;
     if endpoint == saved.provider_socket {
-        return Ok(saved.clone());
+        return Ok((saved.clone(), approval.enabled));
     }
     let mut result = saved.clone();
     set_adapter(&mut result, endpoint, "plugin")?;
-    Ok(result)
+    Ok((result, approval.enabled))
 }
 
 async fn restart_with_approved_adapter(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
@@ -1677,7 +1681,8 @@ pub(super) struct Status {
     login_required: Option<bool>,
     pub(super) state: String,
     pid: Option<u32>,
-    provider_availability: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_availability: Option<&'static str>,
     adapter_settings: Option<AdapterSettings>,
     server_connection: &'static str,
     server_connection_log_events: [&'static str; 2],
@@ -1766,14 +1771,6 @@ async fn describe_registration(
     } else {
         owned(paths, manager)?
     };
-    let provider_availability = match manifest.as_ref().filter(|_| probe_provider) {
-        Some(manifest) => match manifest.plan.provider_socket.as_deref() {
-            Some(endpoint) if provider_available(endpoint).await => "available",
-            Some(_) => "unavailable",
-            None => "absent",
-        },
-        None => "unknown",
-    };
     let linger = if paths.platform == Platform::Linux {
         manager.linger(paths)?
     } else {
@@ -1784,7 +1781,7 @@ async fn describe_registration(
     } else {
         Some(false)
     };
-    let plan = manifest.as_ref().map(Manifest::worker_plan);
+    let mut plan = manifest.as_ref().map(Manifest::worker_plan);
     let codex_executable = match plan.as_ref() {
         Some(plan) => service_codex(paths, plan).await,
         None => None,
@@ -1796,22 +1793,51 @@ async fn describe_registration(
     } else {
         "unavailable"
     };
-    let managed = if let Some(manifest) = &manifest {
+    let mut managed = if let Some(manifest) = &manifest {
         managed_child_status(&manifest.plan, job.as_ref()).await?
     } else {
         None
     };
-    let adapter_settings = manifest.as_ref().map(|manifest| {
+    let (adapter_settings, adapter_enabled) = manifest.as_ref().map_or((None, false), |manifest| {
         let reference = update
             .as_ref()
             .map_or(&manifest.plan, |update| &update.previous.plan);
-        desired_plan(paths, reference).map_or(AdapterSettings::Pending, |desired| {
-            if desired != manifest.plan {
-                return AdapterSettings::Pending;
-            }
+        let Ok((desired, enabled)) = approved_plan(paths, reference) else {
+            return (Some(AdapterSettings::Pending), false);
+        };
+        let settings = if desired == manifest.plan {
             adapter_settings(&desired, managed.as_ref())
-        })
+        } else {
+            AdapterSettings::Pending
+        };
+        (Some(settings), enabled)
     });
+    let provider_availability = if adapter_enabled {
+        let endpoint = plan
+            .as_ref()
+            .and_then(|plan| plan.provider_socket.as_deref());
+        Some(
+            match (probe_provider, crate::worker_service_adapter(), endpoint) {
+                (true, Some(adapter), Some(endpoint)) if adapter.responds(endpoint).await => {
+                    "available"
+                }
+                (true, Some(_), Some(_)) => "unavailable",
+                (_, _, None) => "absent",
+                _ => "unknown",
+            },
+        )
+    } else {
+        if let Some(plan) = &mut plan {
+            plan.provider_socket = None;
+            plan.provider_source.clear();
+            plan.environment.remove(WORKER_PROVIDER_SOCKET_ENV);
+            plan.environment.remove(ADAPTER_DISABLED);
+        }
+        if let Some(managed) = &mut managed {
+            managed.adapter = None;
+        }
+        None
+    };
     Ok(Status {
         component: "worker",
         install_outcome: None,
@@ -2590,15 +2616,24 @@ fn render_status(
     if let Some(plan) = &result.plan {
         writeln!(
             output,
-            "{}: {}\n{}: {} ({})",
+            "{}: {}",
             message("executable"),
-            plan.executable.display(),
+            plan.executable.display()
+        )?;
+    }
+    if let Some(availability) = result.provider_availability {
+        writeln!(
+            output,
+            "{}: {} ({availability})",
             message("adapter"),
-            plan.provider_socket.as_deref().map_or_else(
-                || message("adapter-no-endpoint"),
-                |path| path.display().to_string()
-            ),
-            result.provider_availability
+            result
+                .plan
+                .as_ref()
+                .and_then(|plan| plan.provider_socket.as_deref())
+                .map_or_else(
+                    || message("adapter-no-endpoint"),
+                    |path| path.display().to_string()
+                ),
         )?;
     }
     writeln!(
@@ -2631,7 +2666,7 @@ fn render_status(
             writeln!(output, "{}", message("receipt-intake-fault"))?;
         }
     }
-    if result.provider_availability == "unavailable" {
+    if result.provider_availability == Some("unavailable") {
         writeln!(output, "{}", message("provider-wait"))?;
     }
     if result.pid.is_some() {

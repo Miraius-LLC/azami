@@ -296,8 +296,9 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
                 InstallOutcome::LeftStopped
             })
         );
-        assert_eq!(status.plan.as_ref(), Some(&plan));
-        assert_eq!(status.provider_availability, "unknown");
+        assert_eq!(read_manifest(&paths).unwrap().unwrap().plan, plan);
+        assert!(status.plan.as_ref().unwrap().provider_socket.is_none());
+        assert_eq!(status.provider_availability, None);
         assert!(manager.actions.borrow().is_empty());
     }
     assert_eq!(fs::read(&paths.plist).unwrap(), definition);
@@ -844,7 +845,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
     assert_no_terminal_notices(&paths);
     assert_eq!(before.running_build.as_ref().unwrap().version, "0.0.3-dev");
     assert_eq!(before.state, "running");
-    assert_eq!(before.provider_availability, "unavailable");
+    assert_eq!(before.provider_availability, None);
     assert_eq!(before.server_connection, "unknown");
     assert_eq!(
         before.server_connection_log_events,

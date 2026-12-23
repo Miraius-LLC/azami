@@ -1259,6 +1259,15 @@ pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
     read_snapshot_from(Wire::connect(socket).await?).await
 }
 
+pub(crate) async fn endpoint_responds(socket: &Path) -> bool {
+    tokio::time::timeout_at(
+        snapshot_deadline(),
+        read_snapshot::<SessionSnapshot>(socket),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok())
+}
+
 async fn read_snapshot_from<T: serde::de::DeserializeOwned>(
     mut wire: Wire,
 ) -> Result<T, ContinuityLost> {

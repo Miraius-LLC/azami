@@ -3,9 +3,8 @@ date = "2026-12-24"
 topic = "cli"
 trial_kind = "diagnosis"
 title = "Attribute live Worker status latency"
-status = "On hold"
-reason = "The Herdr availability check dominates the measured status time. The result identifies what to prototype, and no product change was evaluated."
-revisit_when = "Measure a read-only provider availability query with paired live Worker status samples. Require equivalent displayed state in the installed, absent, and disconnected cases and a warm p95 below 500 ms on the same loaded Mac fixture."
+status = "Adopted"
+reason = "Skip a disabled terminal adapter and use one availability read for an enabled adapter. On the live Mac with the adapter disabled, warm status p95 was 150 ms, down from 1,026 and 1,184 ms in the paired controls."
 +++
 
 # Attribute live Worker status latency
@@ -345,7 +344,7 @@ that the Worker has yet to publish.
 
 ## Decision
 
-**On hold.** Prioritize the status-only availability question. Its
+**Initial decision, on hold.** Prioritize the status-only availability question. Its
 read path asks whether the provider responds and displays a Boolean,
 while the existing probe establishes an observation used for much
 stronger window guarantees. Evaluate an existing small Herdr read for
@@ -364,7 +363,7 @@ and p95 of about 129 ms inside status in the first series. This is an
 arithmetic decomposition of measured calls. There was no candidate
 implementation or measurement of reduced status latency.
 
-## Revisit conditions
+## Initial revisit conditions
 
 Choose the availability semantics and candidate with the maintainer.
 Repeat at least 20 serial A/A and A/B pairs on the same loaded
@@ -457,3 +456,84 @@ subtracts `(a1 + a2) / 2` at the same index. Compute the status residual
 by subtracting the inclusive phase rows once per index. Count phase
 observations in the raw TSV and check each result pair against
 `output-check.tsv` before comparing.
+
+## Status-only implementation comparison
+
+Compare the baseline and candidate release binaries on the same installed
+managed Worker with no adapter transition pending. Keep the endpoint,
+running Worker, command arguments and output mode fixed. Run A1 and A2
+from the same baseline binary and B from the candidate. Alternate
+A1/A2/B with B/A2/A1, recording one first observation and 20 warm rounds.
+Report the paired median of B minus the mean of A1 and A2, the p95
+absolute difference between A1 and A2, and the warm p50 and p95. The
+live registration has an endpoint but no enabled adapter approval.
+Compare non-adapter status fields and exits byte for byte and verify
+that B omits the endpoint and availability. Exercise the enabled case
+with an isolated endpoint fixture, including an empty response and an
+unreachable socket.
+Keep the candidate only if it removes the window verification work,
+preserves the service status evidence, and falls below the earlier
+500 ms p95 target in the paired run.
+
+### Implementation results
+
+On the same Mac and toolchain, the one-minute load was 26.74–27.94.
+A1 and A2 used one release build of `ac17edf416578d4ca6be3b562c836cb0fdd96e22`
+and B used this change. All 63 invocations exited 0. The same ready
+managed Worker answered throughout. All 21 rounds had equivalent
+non-adapter JSON, and only the baseline displayed an adapter endpoint
+or availability. The baseline saw a responsive socket even though
+the adapter approval was disabled. No approval or service was changed
+for the trial.
+
+| Release arm | First (ms) | Warm n | p50 (ms) | p95 (ms) | Warm min–max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 | 841.608 | 20 | 564.027 | 1,025.962 | 204.393–1,048.629 |
+| A2 | 438.225 | 20 | 624.858 | 1,183.596 | 218.906–1,597.714 |
+| B | 165.495 | 20 | 127.108 | 149.714 | 112.047–157.034 |
+
+Every warm candidate was faster than both controls in its round.
+The paired median was −440.909 ms. The absolute A/A difference
+had a median of 318.995 ms and p95 of 701.836 ms. The candidate's
+warm maximum was below both control minima despite the baseline
+variation. The enabled endpoint used an isolated correctness fixture,
+so the p95 result applies to the live disabled configuration.
+
+| Status path | Server connections / RPC / SQL | Worker IPC | Adapter requests from the CLI | macOS manager subprocesses | Azami version subprocesses |
+| --- | --- | ---: | --- | ---: | ---: |
+| Baseline, saved endpoint | 0 / 0 / 0 | 1 | Subscription, snapshot and per-window verification | 2 | 2 |
+| Candidate, disabled or unapproved | 0 / 0 / 0 | 1 | 0 | 2 | 2 |
+| Candidate, enabled with a saved endpoint | 0 / 0 / 0 | 1 when running | 1 availability snapshot, no subscription or window verification | 2 | Up to 2 |
+
+The isolated fixture checked that a configured socket receives zero
+requests with missing or disabled approval, one snapshot request
+when enabled, and that an empty reply succeeds while a disconnected
+socket is shown as unavailable. It checked CLI text and JSON for a
+stale endpoint. Installation still uses its qualified probe.
+
+**Decision.** Use the small plugin-side read for availability. The
+current Worker IPC exposes the endpoint alone. It cannot distinguish
+a responsive provider from an outage, and the observed 0.154 ms IPC
+round trip contains no health data. Reusing Worker observations for
+availability would require carrying endpoint-specific health across
+the Worker and supervisor and defining how old evidence is displayed.
+A fresh one-shot read uses the measured 108.134 ms median control
+with no new status protocol or observation source. Keep the existing
+Worker IPC for the fields it already provides.
+
+The running child's own version could replace one subprocess if the
+child published its build in the existing local reply. The selected
+on-disk build can differ before the next restart, so the same reply
+cannot replace both version children. Likewise, `launchctl print`
+and `print-disabled` give independent facts about the running service
+and its enablement. Keep those calls and their evidence in this change.
+The paired candidate meets the p95 target without changing those paths.
+
+[Raw samples and build digests](fixtures/worker-status-latency/implementation)
+record the invocation order, wall time, output equivalence, and service
+continuity without storing PIDs, configuration or endpoint values.
+Regenerate the summary with the same warm-round median and nearest-rank
+p95 described above. To reproduce the run, build A and B with
+`cargo build --locked --release -p azami` on the same Mac, use the
+same loaded registration with the adapter disabled, and time process
+launch through exit in the [paired reproduction](fixtures/worker-status-latency/implementation/reproduce.md).
