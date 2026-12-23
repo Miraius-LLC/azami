@@ -544,14 +544,15 @@ pub(super) fn start_dispatch(
     terminal: (
         impl FnOnce(watch::Receiver<unix::PaneLaunches>) -> Result<(), azami_plugin::HostUnavailable>,
         unix::Foreground,
+        Arc<dyn azami_plugin::WorkerHost>,
     ),
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: Arc<OwnedTaskRelay>,
 ) -> Option<JoinSet<()>> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
-    let (enable_observations, foreground) = terminal;
-    let launches = Arc::new(LaunchHost::new(executable, foreground).ok()?);
+    let (enable_observations, foreground, windows) = terminal;
+    let launches = Arc::new(LaunchHost::new(executable, foreground, windows).ok()?);
     enable_observations(launches.subscribe()).ok()?;
     Some(dispatch(listener, launches, worker, generation, deliveries))
 }
@@ -755,7 +756,6 @@ async fn attach(
                         .as_ref()
                         .is_some_and(|worker| worker.supports_owned_task_delivery()),
                 message_delivery_supported: message_delivery_supported
-                    && (!cfg!(unix) || pane.0.starts_with("tty:"))
                     && generation
                         .borrow()
                         .as_ref()
@@ -795,21 +795,24 @@ async fn attach(
                                 member_id: member,
                                 ..Default::default()
                             },
-                            (live, automatic),
-                            move || {
+                            (live, automatic || message_delivery),
+                            {
                                 let verifier = verifier.clone();
-                                Box::pin(async move { verifier.verify().await })
+                                move || {
+                                    let verifier = verifier.clone();
+                                    Box::pin(async move { verifier.verify().await })
+                                }
                             },
                         ));
                         let delivery_seat = Arc::clone(&seat);
                         let message_allowed = message_delivery.then(|| {
                             let seat = Arc::clone(&seat);
-                            let target = pane.0.clone();
                             Arc::new(move |team: String, member: String, placement: String, window: String| -> DeliveryCheck {
                                 let seat = Arc::clone(&seat);
-                                let same_window = target == window;
+                                let verifier = verifier.clone();
                                 Box::pin(async move {
-                                    same_window && seat.allows_placement(&team, &member, Some(&placement)).await
+                                    seat.allows_placement(&team, &member, Some(&placement)).await
+                                        && verifier.window_matches(&window).await
                                 })
                             }) as MessageCheck
                         });

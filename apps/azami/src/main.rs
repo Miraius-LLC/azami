@@ -4188,6 +4188,7 @@ fn start_unix_owned_dispatch(
 ) -> Option<tokio::task::JoinSet<()>> {
     #[cfg(feature = "bundled-herdr")]
     let terminal = host.clone();
+    let window_host = local.clone();
     owned_worker::start_dispatch(
         receipt,
         executable,
@@ -4219,6 +4220,7 @@ fn start_unix_owned_dispatch(
                     Err(azami_plugin::HostUnavailable)
                 })
             }),
+            window_host,
         ),
         worker,
         generation,

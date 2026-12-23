@@ -10,7 +10,7 @@ use std::{
 };
 
 use azami_plugin::{
-    HostFuture, HostUnavailable, TargetId,
+    HostFuture, HostUnavailable, TargetId, WorkerHost,
     unix_process::{process_stamp, worker_effective_uid},
     worker::{OwnedLaunch, TerminalForeground},
 };
@@ -34,6 +34,7 @@ const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) struct Launches {
     executable: (u64, u64),
     foreground: Foreground,
+    windows: Arc<dyn WorkerHost>,
     panes: watch::Sender<PaneLaunches>,
     // One registration per live launcher. A disconnected owner cannot return
     // with the same process, even if it still knows the old launch ID.
@@ -45,11 +46,13 @@ impl Launches {
     pub(super) fn new(
         executable: &std::fs::File,
         foreground: Foreground,
+        windows: Arc<dyn WorkerHost>,
     ) -> Result<Self, HostUnavailable> {
         let file = executable.metadata().map_err(|_| HostUnavailable)?;
         Ok(Self {
             executable: (file.dev(), file.ino()),
             foreground,
+            windows,
             panes: watch::Sender::default(),
             used: Mutex::default(),
             callers: Mutex::default(),
@@ -276,6 +279,7 @@ impl Peers {
 #[derive(Clone)]
 pub(super) struct OwnedLaunchVerifier {
     foreground: Foreground,
+    windows: Arc<dyn WorkerHost>,
     pane: TargetId,
     peers: Peers,
     instance: (u32, NonZeroU64),
@@ -301,6 +305,15 @@ impl OwnedLaunchVerifier {
             .await
             .is_ok_and(|instance| instance == self.instance)
             && self.peers.current()
+    }
+
+    pub(super) async fn window_matches(&self, window: &str) -> bool {
+        if self.pane.0.starts_with("tty:") {
+            return self.pane.0 == window;
+        }
+        timeout(CHECK_BUDGET, self.windows.window_id_at(&self.pane))
+            .await
+            .is_ok_and(|current| current.is_ok_and(|id| id.as_deref() == Some(window)))
     }
 }
 
@@ -336,6 +349,7 @@ impl Launches {
         let instance = foreground_instance(&self.foreground, pane, peers.owner.pid).await?;
         let verifier = OwnedLaunchVerifier {
             foreground: Arc::clone(&self.foreground),
+            windows: Arc::clone(&self.windows),
             pane: pane.clone(),
             peers,
             instance,
@@ -498,6 +512,7 @@ mod tests {
             }
         });
         let host = Arc::new(HerdrWorkerProvider::new(herdr_path).host(None).unwrap());
+        let windows = host.clone();
         let launches = Arc::new(
             Launches::new(
                 &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
@@ -505,6 +520,7 @@ mod tests {
                     let host = Arc::clone(&host);
                     Box::pin(async move { host.terminal_foreground(&pane).await })
                 }),
+                windows,
             )
             .unwrap(),
         );
