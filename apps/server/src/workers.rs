@@ -162,6 +162,8 @@ pub(crate) struct WorkerTransport {
     before_window_notice_write: Mutex<Option<WindowNoticeWriteGate>>,
     direct_dispatch: Arc<direct_delivery::DirectDispatchState>,
     closure_receipts: broadcast::Sender<String>,
+    #[cfg(test)]
+    after_closure_backstop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     managed_launches: Mutex<managed_restart::ManagedLaunches>,
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
@@ -212,6 +214,8 @@ impl WorkerTransport {
             before_window_notice_write: Mutex::default(),
             direct_dispatch: Arc::default(),
             closure_receipts: broadcast::Sender::new(64),
+            #[cfg(test)]
+            after_closure_backstop: Mutex::default(),
             managed_launches: Mutex::default(),
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
@@ -2078,6 +2082,7 @@ impl WorkerService for WorkerTransport {
                     &hook.session_id,
                     (origin, &digest),
                     |window| self.connections.direct_window_session(&node, window),
+                    |delivery| self.notify_closure_receipt(delivery),
                 )
                 .await
             {

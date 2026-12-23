@@ -193,7 +193,17 @@ impl WorkerTransport {
             .collect();
         // Leave a bounded interval for an authoritative read if a commit
         // produced no notification. The wait still ends at the same deadline.
-        let backstop = tokio::time::sleep_until(deadline - Duration::from_millis(100));
+        let backstop_margin = Duration::from_millis(100);
+        #[cfg(test)]
+        let mut after_backstop = self.after_closure_backstop.lock().unwrap().take();
+        #[cfg(test)]
+        let backstop_margin = if after_backstop.is_some() {
+            // Give the real HTTP and database fixture time to commit after the read.
+            Duration::from_secs(4)
+        } else {
+            backstop_margin
+        };
+        let backstop = tokio::time::sleep_until(deadline - backstop_margin);
         tokio::pin!(backstop);
         let _ = tokio::time::timeout_at(deadline, async {
             self.remove_confirmed_closure_notices(notice, &mut recipients)
@@ -205,6 +215,10 @@ impl WorkerTransport {
                     () = &mut backstop, if !backstop_done => {
                         backstop_done = true;
                         self.remove_confirmed_closure_notices(notice, &mut recipients).await;
+                        #[cfg(test)]
+                        if let Some(reached) = after_backstop.take() {
+                            let _ = reached.send(());
+                        }
                         continue;
                     }
                 };

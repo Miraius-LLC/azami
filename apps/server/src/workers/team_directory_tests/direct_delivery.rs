@@ -18,6 +18,7 @@ use sha2::Sha256;
 #[derive(Clone, Copy, Debug)]
 enum ClosureHandoff {
     Receipt,
+    LostStartAcknowledgement,
     Unconfirmed,
     Disconnect,
 }
@@ -44,6 +45,7 @@ async fn exercise_closure_handoffs(url: &str) {
         .run(async |fixture| {
             for handoff in [
                 ClosureHandoff::Receipt,
+                ClosureHandoff::LostStartAcknowledgement,
                 ClosureHandoff::Unconfirmed,
                 ClosureHandoff::Disconnect,
             ] {
@@ -124,6 +126,13 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
         .unwrap()
         .error_for_status()
         .unwrap();
+    let after_backstop = if matches!(handoff, ClosureHandoff::LostStartAcknowledgement) {
+        let (reached, wait) = tokio::sync::oneshot::channel();
+        *transport.after_closure_backstop.lock().unwrap() = Some(reached);
+        Some(wait)
+    } else {
+        None
+    };
     let close = async {
         let start = Instant::now();
         let response = fixture
@@ -183,12 +192,66 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff, round: u
                     .connections
                     .request_disconnect("node", &generation);
             }
+            ClosureHandoff::LostStartAcknowledgement => {
+                tokio::time::timeout(Duration::from_secs(3), after_backstop.unwrap())
+                    .await
+                    .expect("final status read")
+                    .unwrap();
+                transport
+                    .storage
+                    .lose_next_prepared_commit_acknowledgement();
+                let reference = offer.short_reference;
+                let receipt = fixture
+                    .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+                    .body(
+                        encode_proto(&RecordDeliveryReceiptRequest {
+                            command_id: format!("hook-turn-started:{reference}"),
+                            connection_generation: Some(generation.clone()),
+                            receipt: azami_protocol::azami::v1::DeliveryReceipt {
+                                delivery_id: reference.clone(),
+                                stage: azami_protocol::azami::v1::ReceiptStage::TurnStarted.into(),
+                                source: azami_protocol::azami::v1::ReceiptSource::AgentHook.into(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                                session_id: run.0.clone(),
+                                token_digest: Sha256::digest(reference.as_bytes()).to_vec(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            require_input_admission: true,
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap();
+                assert!(!receipt.status().is_success());
+                assert!(
+                    receipt.text().await.unwrap().contains("commit_unknown"),
+                    "the receipt committed without an acknowledgement"
+                );
+                assert_eq!(
+                    azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                        &transport.storage,
+                        &offer.delivery_id,
+                    )
+                    .await
+                    .unwrap(),
+                    1,
+                );
+            }
             ClosureHandoff::Unconfirmed => (),
         }
     };
     let ((elapsed, result), ()) = tokio::join!(close, deliver);
     assert_eq!(result.closure_notices_reported, Some(true));
-    let received = matches!(handoff, ClosureHandoff::Receipt);
+    let received = matches!(
+        handoff,
+        ClosureHandoff::Receipt | ClosureHandoff::LostStartAcknowledgement
+    );
     if received {
         assert!(result.unconfirmed_notice_roles.is_empty());
     } else {
@@ -2887,6 +2950,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     "another-session",
                     (&fixture.origin, &digest),
                     |_| observed.map(str::to_owned),
+                        |_| {},
                 )
                 .await,
             Err(azami_storage::messages::MessageError::Source)
