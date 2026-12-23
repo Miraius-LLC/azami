@@ -434,6 +434,25 @@ async fn read_reply(
     connection.reply(id).await
 }
 
+pub(super) async fn latest_turn_has_input(
+    connection: &mut super::CodexConnection,
+    session: &str,
+    input_id: &str,
+) -> bool {
+    let result = read(
+        connection,
+        &mut 7,
+        "thread/turns/list",
+        json!({"threadId": session, "limit": 1, "sortDirection": "desc", "itemsView": "summary"}),
+    )
+    .await;
+    result
+        .as_ref()
+        .and_then(|result| result["data"].as_array()?.first())
+        .and_then(|turn| turn_has_submission(turn, input_id, ""))
+        == Some(true)
+}
+
 async fn read_history_evidence(
     connection: &mut super::CodexConnection,
     request_id: &mut u64,
@@ -943,7 +962,7 @@ mod tests {
                     &endpoint,
                     SESSION,
                     delivery,
-                    (Some(delivery), case != "window-changed-queue"),
+                    (Some(delivery), case != "window-changed-queue", false),
                     Submission {
                         target: &TargetId("pane".into()),
                         expected_session: &session,

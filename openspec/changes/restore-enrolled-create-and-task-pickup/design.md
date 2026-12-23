@@ -42,12 +42,12 @@ reuse the existing observation-unavailable failure contract. Base a
 change to authority selection on a reproducing invocation with the
 original selector shape.
 
-For fenced Codex Tasks, use the existing bounded read-only Codex
-evidence check when the original submission is still unsettled, if the
-selected endpoint provides exact history and the original reference.
-Keep the hook Receipt path and its original admission. History evidence
-can establish handoff, and a matching turn-start hook can establish
-start. If the incident instead traces to a matching hook being rejected
+For fenced Codex Tasks submitted over a socket, inspect the latest turn
+once on the same connection and within the existing submission deadline.
+Require the exact client input ID and recheck the bound target before
+recording handoff. If the latest turn lacks that ID, leave the existing
+hook Receipt path to confirm a later start. Both paths use the original
+admission. If the incident instead traces to a matching hook being rejected
 or lost, fix that step in the existing Receipt path and retain the exact
 evidence tests. Preserve the accepted Task result and its existing
 Command ID. Queue acceptance alone does not establish pickup.

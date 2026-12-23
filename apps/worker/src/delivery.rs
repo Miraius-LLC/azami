@@ -1388,6 +1388,7 @@ pub mod native_input {
                             (
                                 Some(&offer.delivery_id),
                                 offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage),
+                                false,
                             ),
                             Submission {
                                 target,
@@ -2816,7 +2817,10 @@ pub mod native_input {
                         submit_legacy_codex(
                             executable,
                             &self.identity.id,
-                            &self.offer.delivery_id,
+                            (
+                                &self.offer.delivery_id,
+                                self.offer.purpose.as_known() == Some(DeliveryPurpose::Work),
+                            ),
                             request,
                             input_deadline,
                             async || match legacy_codex_listener(
@@ -3271,7 +3275,7 @@ pub mod native_input {
     async fn submit_legacy_codex<F: Future<Output = Result<(), NonSubmissionReason>>>(
         endpoint: &CodexQueue,
         session: &str,
-        delivery_id: &str,
+        (delivery_id, confirm_pickup): (&str, bool),
         request: Submission<'_>,
         input_deadline: InputDeadline,
         verify_window: impl Fn() -> F,
@@ -3281,7 +3285,7 @@ pub mod native_input {
             endpoint,
             session,
             delivery_id,
-            (None, false),
+            (None, false, confirm_pickup),
             request,
             (
                 (|| input_deadline.expired(), Some(input_deadline)),
@@ -3296,6 +3300,7 @@ pub mod native_input {
             Ok(codex::QueueReply::NotLoaded) if endpoint.window.is_some() => {
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput)
             }
+            Ok(codex::QueueReply::FoundInHistory) => confirmed_handoff(),
             Ok(_) => SubmissionOutcome::Uncertain,
             Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
         }
@@ -3312,7 +3317,7 @@ pub mod native_input {
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
-        (client_message_id, steer_message): (Option<&str>, bool),
+        (client_message_id, steer_message, confirm_pickup): (Option<&str>, bool, bool),
         request: Submission<'_>,
         ((permit_expired, input_deadline), verify_window, reconciliation, (held, foreground)): CodexInputChecks<
             '_,
@@ -3559,15 +3564,36 @@ pub mod native_input {
         if Instant::now() >= request.deadline || permit_expired() {
             return Err(before_input().into());
         }
-        let reply = match connection
+        let written = connection
             .send_input(&queue, request.deadline, input_deadline)
-            .await
-        {
+            .await;
+        let reply = match written {
             InputWriteOutcome::Sent => until(request.deadline, connection.reply(2)).await.flatten(),
             InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
             InputWriteOutcome::Uncertain => None,
         };
         let reply = codex::record_queue_reply(reply, delivery_id);
+        // A queue acknowledgement is not a Receipt. Check the latest turn
+        // for this exact input without trying another submission or route.
+        if confirm_pickup
+            && written == InputWriteOutcome::Sent
+            && matches!(
+                reply,
+                codex::QueueReply::Accepted | codex::QueueReply::Uncertain
+            )
+            && matches!(connection, CodexConnection::Socket(_))
+            && matches!(
+                until(
+                    request.deadline,
+                    codex::latest_turn_has_input(&mut connection, session, &message_id),
+                )
+                .await,
+                Some(true)
+            )
+            && matches!(until(request.deadline, verify_window()).await, Some(Ok(())))
+        {
+            return Ok(codex::QueueReply::FoundInHistory);
+        }
         if client_message_id.is_some() {
             let reason = match (queue_reason, status) {
                 ("no_in_progress_turn", Some(codex::ThreadStatus::NotLoaded)) => {
@@ -5120,7 +5146,7 @@ done
                     &endpoint,
                     SESSION,
                     "direct-codex",
-                    (Some("direct-codex"), false),
+                    (Some("direct-codex"), false, false),
                     Submission {
                         target: &TargetId("pane".into()),
                         expected_session: &SessionId(SESSION.into()),
@@ -5163,7 +5189,7 @@ done
                     submit_legacy_codex(
                         &endpoint,
                         SESSION,
-                        "delivery:fixture-task",
+                        ("delivery:fixture-task", true),
                         Submission {
                             target: &TargetId("pane".into()),
                             expected_session: &SessionId(SESSION.into()),
@@ -5350,7 +5376,7 @@ done
                         &endpoint,
                         SESSION,
                         delivery,
-                        (Some(delivery), false),
+                        (Some(delivery), false, false),
                         Submission {
                             target: &target,
                             expected_session: &session,
@@ -5630,7 +5656,7 @@ done
                         &endpoint,
                         SESSION,
                         delivery,
-                        (Some(delivery), true),
+                        (Some(delivery), true, false),
                         Submission {
                             target: &target,
                             expected_session: &session,
@@ -7428,7 +7454,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     &endpoint,
                     SESSION,
                     "delivery",
-                    (None, false),
+                    (None, false, false),
                     request,
                     (
                         (

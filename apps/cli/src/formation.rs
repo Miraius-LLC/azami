@@ -3561,7 +3561,12 @@ impl RunSubcommand {
         } else {
             let view = read_enrolled_panes(client, &source)
                 .await
-                .map_err(failure)?;
+                .map_err(|error| match error {
+                    ClientError::MemberBinding(
+                        azami_client::MemberBindingFailure::ObservationUnavailable(_),
+                    ) => Failure::MemberConnection(error),
+                    _ => failure(error),
+                })?;
             let initial_seats = resolve_seat_batch(seats.iter().cloned().map(Ok), &view, "start")?;
             let communication = crate::formation_communication_tag(None, language)?;
             submit_enrolled_create(
