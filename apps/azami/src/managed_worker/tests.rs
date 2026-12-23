@@ -1430,7 +1430,7 @@ async fn late_reconnect_write_reply_does_not_answer_the_same_command_lookup() {
         let proof = |lookup| {
             serde_json::from_value(serde_json::json!({
                 "command": "same-command", "generation": "old-generation",
-                "team": null, "lookup": lookup, "pane": "test-pane",
+                "team": null, "member": "lead", "lookup": lookup, "pane": "test-pane",
                 "binding": "test-binding", "native_session": "test-session",
                 "claude": [1, 1], "terminal": [1, 1, 1], "sources": [],
             }))
