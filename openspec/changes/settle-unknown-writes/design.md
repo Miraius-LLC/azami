@@ -23,6 +23,10 @@ changes, and execution of external input outside this change.
   resubmit while its preparation is pending. Once sealed as unrecorded, this
   preparation cannot submit again. Use the existing lookup and unrecorded
   guidance.
+- A Message preparation can allocate an ID before the last local seat
+  check. The CLI returns that check's original error before Execute.
+  An unavailable observation or verification timeout allows another
+  invocation after the seat can be checked again.
 - Keep `retry_safe` as the existing retry classification. When the original
   write remains uncertain, the optional `retry_same_command` names the
   permitted exact repeat. Keep the existing JSON `next_commands` as
@@ -40,5 +44,6 @@ changes, and execution of external input outside this change.
 
 ## Risks / Trade-offs
 
-A changed seat or unavailable proof can prevent recovery. The CLI keeps
-the outcome unknown in that case. stdin is never copied into diagnostics.
+A changed seat or unavailable proof can prevent recovery after Execute.
+The CLI keeps the outcome unknown in that case. stdin is never copied
+into diagnostics.

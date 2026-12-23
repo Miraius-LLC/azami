@@ -293,9 +293,11 @@ async fn send(
     let sent = formation_entry::send_message(team, draft, body.into_bytes())
         .await
         .map_err(|error| match error {
-            Failure::MemberConnection(ClientError::MemberBinding(
-                azami_client::MemberBindingFailure::ObservationUnavailable(_),
-            )) => error,
+            Failure::MemberConnection(cause)
+                if matches!(cause, ClientError::MemberBinding(_)) || cause.retry_safe() =>
+            {
+                error
+            }
             Failure::MemberConnection(error) => write_failure(
                 MessageCallError::from_shared(error),
                 &inspect,

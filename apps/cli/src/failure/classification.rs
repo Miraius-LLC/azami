@@ -475,7 +475,11 @@ impl Failure {
             }
             Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
                 error.code(),
-                matches!(stage, MemberBindingFailure::ObservationUnavailable(_)),
+                matches!(
+                    stage,
+                    MemberBindingFailure::ObservationUnavailable(_)
+                        | MemberBindingFailure::VerificationTimedOut
+                ),
                 member_binding_guidance(*stage).2,
                 error.exit_code(),
             ),
