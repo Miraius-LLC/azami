@@ -4,7 +4,7 @@ topic = "client"
 trial_kind = "latency"
 title = "Measure native root loading in a fresh macOS CLI process"
 status = "On hold"
-reason = "The SecTrust prototype cut the isolated HTTPS median by 67.257 ms and p95 by 67.745 ms versus native root enumeration. OS-installed private-CA qualification is pending."
+reason = "The SecTrust prototype saved 67–68 ms at both the median and p95 in two isolated HTTPS comparisons. OS-installed private-CA qualification is pending."
 revisit_when = "Verify OS-installed CA acceptance and rejection of invalid chains, names and expiration, then repeat the 20-trio HTTPS comparison on a production candidate."
 +++
 
@@ -161,3 +161,34 @@ explicit-root paths. The benchmark overlay was removed after the trial.
 - [Three-arm HTTPS samples](macos-native-root-startup-sectrust.tsv) · SHA-256 `4630150a4e2c46f5cf3ca544a8cb99e967e0709766351c3d5aa797a502466c16`
 - Benchmark release CLI SHA-256 `4477bc5177319d7f5468c1e1dd6ad72e2edfc34caefec7ab529a95dc5874a6d4`
 - Overlay archive SHA-256 `ceee3071699ba4a26e6076609f7282283f0beae07cee5cd36193c8e54137f040`
+
+## Repeat on the updated CLI tip
+
+Repeat the library and three-arm probes on the same Mac. For the
+library-only run, use a standalone release binary with the same
+`rustls-native-certs 0.8.5` and macOS dependencies pinned by the CLI
+lockfile. Each invocation is a fresh process. Rebuild the HTTPS
+fixture from `33f1bed926485d1cdf342d1c9e4d4e55d8ff2f26` with the same
+benchmark overlay, trust conditions, six A/A pairs, and 20 trios.
+The shared check queue was idle at both starts. One-minute load was
+1.86 before and after the library run and 4.51 before and after HTTPS.
+
+| Measurement | Successful samples | Median (ms) | p95 (ms) | Min–max (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Native certificate loading only | 20 | 67.168 | 68.289 | 66.465–69.027 |
+| HTTPS with native root enumeration | 20 | 77.257 | 77.892 | 76.442–78.007 |
+| HTTPS with bundled roots | 20 | 8.071 | 8.397 | 7.673–8.407 |
+| HTTPS with SecTrust | 20 | 9.089 | 9.707 | 8.784–9.813 |
+
+The library call returned 148 certificates and zero loading errors in
+every process. All 72 timed HTTPS commands exited 0 with identical
+JSON. A/A absolute paired gap p95 was 0.228 ms. SecTrust saved about
+68.17 ms at the cohort median and 68.19 ms at p95 versus native root
+enumeration. The median saving within each trio was 68.008 ms. The
+unrelated-CA probe again failed with `client_tls_failed`, CLI exit 11.
+The fixture exited 0. The result reproduced the earlier latency gap
+on the same Mac. The benchmark overlay was removed afterward.
+
+- [Repeat native loading samples](macos-native-root-startup-load-repeat.tsv) · SHA-256 `44eefa54eb7467552c5307c167083edffccae78ccbd599ce26bf8e4081cc1b4d`
+- [Repeat HTTPS samples](macos-native-root-startup-https-repeat.tsv) · SHA-256 `2bb033b94ffd8da2b4bbf0da805d6a44001c2b6edd2e513207ef0597286bc5f2`
+- Benchmark release CLI SHA-256 `bf37bae7358752167dab5cae5bec6bcf513a8318e43894014e1c457cbcbcf315`

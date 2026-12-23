@@ -26,7 +26,7 @@ Experiments for the shared client in `packages/client`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Latency | Measure native root loading in a fresh macOS CLI process | On hold | The SecTrust prototype cut the isolated HTTPS median by 67.257 ms and p95 by 67.745 ms versus native root enumeration. OS-installed private-CA qualification is pending. | [Record](../client/macos-native-root-startup.md) |
+| 2026-12-24 | Latency | Measure native root loading in a fresh macOS CLI process | On hold | The SecTrust prototype saved 67–68 ms at both the median and p95 in two isolated HTTPS comparisons. OS-installed private-CA qualification is pending. | [Record](../client/macos-native-root-startup.md) |
 | 2026-12-08 | Latency | Compare the shared Connect client with direct stubs | On hold | The paired median and p95 stayed within loopback A/A variation. | [Record](../client/connect-latency.md#trial-record) |
 
 ## Revisit conditions
