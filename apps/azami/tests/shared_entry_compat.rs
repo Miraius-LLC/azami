@@ -8062,7 +8062,7 @@ async fn check_member_rebind(database: Option<&str>) {
         .env("HERDR_PANE_ID", PANE)
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--lang", "ja"])
-        .args(&inspect)
+        .args(inspect)
         .output()
         .await
         .unwrap();
