@@ -30,13 +30,16 @@ would leave that authority available to older clients.
 
 ### Registration and administration
 
-Use the existing Worker code enrollment and protected storage. Interactive
-setup needs one code exchange for an unenrolled Node. Use `azami login SERVER`
-to register or verify an existing Worker credential for the selected origin.
-Remove `--with-worker`, retired enrollment forms, Client credential loading
-and saving, and guidance that requests a Client credential. Noninteractive
-setup prints the registration command without starting a request. Keep an
-explicit replacement operation for a currently approved Node. Picker
+Use the existing Worker code enrollment and protected storage.
+`azami login SERVER` is the single requester command. It is shorter than
+`azami worker join SERVER --code` and can be entered directly on Unix or
+Windows with one required argument and no setup menu. Interactive and
+noninteractive setup show the same command when registration is needed
+and do not start a request. Run setup again after login to install a
+Worker service that required registration. Use `login SERVER --replace`
+when explicitly replacing the credential of an already approved Node.
+Remove `login --with-worker`, `worker join`, Client credential loading
+and saving, and guidance that requests a Client credential. Picker
 settings and config explain report Node registration.
 
 Keep `server admin approve`, `cancel`, `revoke-worker`, and `reset` on
@@ -118,23 +121,38 @@ Retain the existing continuation/reconnect operation with exact
 placement and identity proof. Keep Member announcements with their
 existing authorized recipients.
 
-### Seated announcements and coordinator continuity
+### Protected local announcements and coordinator recovery
 
 Retire the deployment-wide Operator announcement at the CLI and Server.
 Keep the seated coordinator's existing `message write --all` with the
-same recipient rules and Message delivery. Remove Operator rebind and its
-Command ID lookup from the CLI and shared Formation entry. Keep verified
-same-seat reconnect and its placement and delivery fences. When the lost
-coordinator's original seat cannot be proved, report the remaining
-continuity requirements and leave the Team untouched. Cross-window
-administrative recovery is outside this change. Existing placement and
-delivery evidence stays in the Ledger.
+same recipient rules and Message delivery. Remove public Operator rebind
+and its lookup. Keep verified same-seat reconnect and its placement and
+delivery fences.
+
+Use the existing protected `server admin` socket for both exceptional
+operations. Apply its peer UID, deployment, origin, and running instance
+checks and give each request only the authority for its operation.
+
+- `server admin announce` reviews the explicit all-coordinators audience
+  and skips Teams without a coordinator seat. This works when the sender
+  has no Team seat. Bind confirmation to the reviewed recipients, their
+  placements, the body, and a Command ID. If the audience changes before
+  commit, require a fresh review. Reuse the ordinary Message transaction
+  and native delivery. The original Command ID permits read-only lookup.
+- `server admin recover-coordinator` reviews one immutable Team ID, the
+  previous coordinator placement, and an exact current replacement on
+  the same Node and target. Bind confirmation to the old and new revisions
+  and require proof that the old session is stale in the writer. Retain
+  the Member, Role, work and delivery fences. Changes in placement or
+  insufficient evidence require a fresh review. The original Command ID
+  permits read-only lookup.
 
 ### Delivery order
 
 First make Worker-only enrollment and Node reads work with an isolated
 new checkout, preserving the existing behavior of authorized seats.
-Qualify the native Windows Node-only path before shipping. Release the
+Qualify the native Windows Node-only path and both protected admin
+entries before shipping. Release the
 Server, Worker, and CLI at the same version. Update ADR 0003 and the
 release instructions to reflect the same-version requirement. Remove old CLI commands,
 options, aliases, hidden commands, credential readers, protocol routes,

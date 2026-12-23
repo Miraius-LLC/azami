@@ -8,15 +8,16 @@ credential administration on the Server host.
 ### Requirement: Register an ordinary machine once
 
 The ordinary enrollment and setup flows SHALL request only the Worker
-scope. `login SERVER` SHALL register or verify that Node. The CLI SHALL
-remove `login --with-worker` and the former Client credential selection
-and storage paths. Credential replacement SHALL remain an explicit operation.
+scope through `login SERVER`. Setup SHALL show that command when needed
+without opening an enrollment attempt. The CLI SHALL remove `login
+--with-worker`, `worker join`, and the former Client credential selection
+and storage paths. Credential replacement uses explicit `login SERVER --replace`.
 
 #### Scenario: Register and restart
 
 - **WHEN** a new requester completes one Server-approved code enrollment
 - **THEN** it can start or restart the Worker on the same Node without selecting or storing a Client credential
-- **AND** interactive setup makes one registration request for a new Node and no additional request while that credential remains valid
+- **AND** setup displays the registration command when needed and creates no registration request
 - **AND** login uses the saved Worker credential when available
 
 ### Requirement: Administer enrollment on the Server host
@@ -52,6 +53,17 @@ Operator announcement and its lookup. A seated coordinator SHALL retain
 `message write --all` with its existing authorization, audience, and
 Delivery rules.
 
+The protected Server administration entry point SHALL offer
+`server admin announce`. It SHALL bind a confirmed, explicit
+all-coordinators audience to the reviewed placements, Message body and
+Command ID. Lookup of the recorded Command ID SHALL be read-only.
+
+#### Scenario: Announce during a deployment without a sender seat
+
+- **WHEN** the Server administrator confirms an announcement for the reviewed coordinator seats
+- **THEN** Azami records and delivers the Message through the existing Message path and reports unseated Teams as skipped
+- **AND** a changed audience requires a fresh review before recording a Message
+
 #### Scenario: The coordinator sends to other coordinators
 
 - **WHEN** the current verified coordinator uses `message write --all`
@@ -78,5 +90,19 @@ delivery evidence.
 #### Scenario: The original coordinator seat cannot be proved
 
 - **WHEN** a caller loses the original seat and continuity cannot be established
-- **THEN** the CLI explains the failed continuity check without suggesting Operator rebind
-- **AND** no placement or delivery authority is transferred to another window
+- **THEN** the CLI explains the failed continuity check and directs the caller to the protected Server administrator when the same-target recovery criteria can be met
+- **AND** the reconnect attempt transfers no placement or delivery authority
+
+### Requirement: Recover a coordinator through the protected local entry
+
+`server admin recover-coordinator` SHALL require confirmation of the
+previous placement and replacement binding for one immutable Team ID.
+The writer SHALL verify a current replacement on the same Node and
+target and prove old-session staleness. Recovery SHALL preserve the
+original Member, Role, work, and delivery fences. The original Command
+ID SHALL permit read-only lookup.
+
+#### Scenario: A recovery request has stale or insufficient proof
+
+- **WHEN** the request comes from a remote peer, the target differs, either placement has changed, or staleness cannot be established
+- **THEN** the Server grants no recovery authority and records no change in placement
