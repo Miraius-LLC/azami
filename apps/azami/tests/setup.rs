@@ -268,12 +268,9 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
     assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
     assert_eq!(report["steps"][2]["next_command"], "azami worker install");
-    assert!(
-        report["registration_commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|command| command == "azami worker join 'SERVER' --code")
+    assert_eq!(
+        report["registration_commands"],
+        serde_json::json!(["azami worker join 'SERVER' --code"])
     );
     assert_eq!(
         fs::read_to_string(codex.join("hooks.json")).unwrap(),
@@ -555,7 +552,7 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
 
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-    for (broken_hooks, exit_code) in [(false, 2), (true, 5)] {
+    for (broken_hooks, exit_code) in [(false, 11), (true, 5)] {
         let root = setup_root();
         let config = root.path().join("home/.config/azami");
         fs::create_dir_all(&config).unwrap();
@@ -580,6 +577,12 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
         let operator =
             azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Client)
                 .unwrap();
+        let worker =
+            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
+                .unwrap();
+        credentials
+            .save_enrollment(&worker, Ok("fixture-worker-token".into()))
+            .unwrap();
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["codex"])
                 .env("AZAMI_SERVER_URL", &origin)
@@ -637,10 +640,16 @@ fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
             assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
         }
         assert!(credentials.resolve(&operator).unwrap().is_some());
-        let worker =
-            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
-                .unwrap();
-        assert!(credentials.resolve(&worker).unwrap().is_none());
+        use secrecy::ExposeSecret as _;
+        assert_eq!(
+            credentials
+                .resolve(&worker)
+                .unwrap()
+                .unwrap()
+                .secret
+                .expose_secret(),
+            "fixture-worker-token"
+        );
         assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
     }
 }
@@ -2146,9 +2155,10 @@ fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
     assert!(output.status.success(), "{output:?}");
     let guidance = String::from_utf8(output.stdout).unwrap();
     assert!(
-        guidance.contains("azami login 'SERVER' --with-worker"),
+        guidance.contains("azami worker join 'SERVER' --code"),
         "{guidance}"
     );
+    assert!(!guidance.contains("azami login"), "{guidance}");
     assert!(root.path().join("home/.claude/settings.json").is_file());
 }
 
@@ -2333,6 +2343,9 @@ fn pending_combined_takes_precedence_over_a_promoted_client() {
 #[test]
 #[cfg(unix)]
 fn server_choice_reports_worker_bound_to_another_origin() {
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let other_origin = format!("https://{}", other.local_addr().unwrap());
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let saved = root.path().join("home/.config/azami/worker-origin");
@@ -2344,17 +2357,20 @@ fn server_choice_reports_worker_bound_to_another_origin() {
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "https://127.0.0.1:8");
-    terminal.send(b"https://127.0.0.1:9\r");
-    let menu = terminal.wait_output(&mut child, "press Enter to skip.");
-    assert!(menu.contains("enrollment_worker_origin_changed"), "{menu}");
-    assert!(menu.contains("1. Operator login"), "{menu}");
-    assert!(!menu.contains("2. Worker registration"), "{menu}");
-    terminal.send(b"\r");
+    terminal.send(format!("{other_origin}\r").as_bytes());
+    let diagnostic = terminal.wait_output(&mut child, "next: azami worker status");
+    assert!(
+        diagnostic.contains("enrollment_worker_origin_changed"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("1. Operator login"), "{diagnostic}");
+    assert!(!diagnostic.contains("press Enter to skip."), "{diagnostic}");
     let output = pairing_terminal::finish(child);
-    assert!(output.status.success(), "{output:?}");
-    let next = String::from_utf8(output.stdout).unwrap();
-    assert!(next.contains("azami login 'https://127.0.0.1:9'"), "{next}");
-    assert!(!next.contains("azami worker join"), "{next}");
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert_eq!(
+        other.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert_eq!(
         azami_config::load_worker_origin(&saved).unwrap(),
         "https://127.0.0.1:8"
@@ -2513,10 +2529,9 @@ fn registration_explains_why_a_different_origin_is_blocked_without_contacting_it
     terminal.send(format!("{destination_origin}\r").as_bytes());
     let diagnostic = terminal.wait_output(&mut child, "next: azami config explain");
     assert!(
-        diagnostic.contains("enrollment_credential_override"),
+        !diagnostic.contains("enrollment_credential_override"),
         "{diagnostic}"
     );
-    assert!(diagnostic.contains("Unset AZAMI_TOKEN"), "{diagnostic}");
     assert!(
         diagnostic.contains("enrollment_origin_mismatch"),
         "{diagnostic}"
@@ -2552,10 +2567,6 @@ fn non_interactive_setup_never_probes_the_registered_server() {
         CredentialStore::new(Some(root.path().join("data/azami/credentials")), OsKeyring);
     credentials
         .save_enrollment(&worker, Ok(SecretString::from("fixture-worker-credential")))
-        .unwrap();
-    let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
-    credentials
-        .save_enrollment(&client, Ok(SecretString::from("fixture-client-credential")))
         .unwrap();
     let prepare = || {
         let output = env(root.path(), &["claude"])
@@ -2604,7 +2615,7 @@ fn japanese_review_cannot_apply_in_a_one_column_terminal() {
 
 #[test]
 #[cfg(unix)]
-fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
+fn setup_without_a_server_guides_worker_enrollment_only() {
     let root = setup_root();
     let output = env(root.path(), &["claude"])
         .env(azami_config::CLIENT_TOKEN_ENV, "fixture-environment-token")
@@ -2616,14 +2627,7 @@ fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
         report["registration_commands"],
         serde_json::json!(["azami worker join 'SERVER' --code"])
     );
-    let diagnostic = &report["registration_diagnostics"][0];
-    assert_eq!(diagnostic["code"], "enrollment_credential_override");
-    assert!(
-        diagnostic["message"]
-            .as_str()
-            .unwrap()
-            .contains("Unset AZAMI_TOKEN")
-    );
+    assert!(report.get("registration_diagnostics").is_none(), "{report}");
 }
 
 #[test]

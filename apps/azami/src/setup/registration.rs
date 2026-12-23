@@ -7,7 +7,7 @@ use std::{
 };
 
 use azami_cli::{EnrollmentFailure, Failure, Language, setup_message};
-use azami_config::{CredentialScope, CredentialStore, CredentialTarget, Invocation, resolve};
+use azami_config::{CredentialScope, CredentialTarget, Invocation, resolve};
 
 use crate::code_enrollment::{self, Scopes};
 
@@ -32,46 +32,27 @@ pub(super) struct Registration {
 
 impl Registration {
     pub(super) fn without_origin() -> Self {
-        Self::from_checks(
-            None,
-            code_enrollment::check_setup_registration(None, Scopes::Operator).map(|()| true),
+        Self::from_worker_check(
             code_enrollment::check_setup_registration(None, Scopes::Worker).map(|()| true),
         )
     }
 
-    fn from_checks(
-        origin: Option<&str>,
-        operator: Result<bool, Failure>,
-        worker: Result<bool, Failure>,
-    ) -> Self {
-        let (operator_ok, worker_ok) = (matches!(operator, Ok(true)), matches!(worker, Ok(true)));
-        let mut plan = Self {
-            diagnostics: [operator, worker]
-                .into_iter()
-                .filter_map(Result::err)
-                .collect(),
-            ..Self::default()
-        };
-        for (enabled, scope) in [(operator_ok, Scopes::Operator), (worker_ok, Scopes::Worker)] {
-            if enabled {
-                plan.choices.push(Choice {
-                    scope,
+    fn from_worker_check(worker: Result<bool, Failure>) -> Self {
+        match worker {
+            Ok(true) => Self {
+                choices: vec![Choice {
+                    scope: Scopes::Worker,
                     replace: false,
                     resume: false,
-                });
-            }
+                }],
+                ..Self::default()
+            },
+            Ok(false) => Self::default(),
+            Err(error) => Self {
+                diagnostics: vec![error],
+                ..Self::default()
+            },
         }
-        if operator_ok && worker_ok {
-            match code_enrollment::check_setup_registration(origin, Scopes::Both) {
-                Ok(()) => plan.choices.push(Choice {
-                    scope: Scopes::Both,
-                    replace: false,
-                    resume: false,
-                }),
-                Err(error) => plan.diagnostics.push(error),
-            }
-        }
-        plan
     }
 
     pub(super) async fn inspect(origin: &str, inspection: Inspection) -> Self {
@@ -107,11 +88,7 @@ impl Registration {
             }
             Ok(None) => {}
         }
-        let (operator, worker) = tokio::join!(
-            operator_missing(origin, inspection),
-            worker_missing(origin, inspection),
-        );
-        Self::from_checks(Some(origin), operator, worker)
+        Self::from_worker_check(worker_missing(origin, inspection).await)
     }
 
     pub(super) fn commands(&self, origin: Option<&str>) -> Vec<String> {
@@ -241,34 +218,12 @@ fn saved_worker_origin() -> Result<Option<String>, Failure> {
 }
 
 fn canonical_origin(value: &str) -> Result<String, Failure> {
-    CredentialTarget::new(value, CredentialScope::Client)
+    CredentialTarget::new(value, CredentialScope::Worker)
         .map(|target| target.origin().origin().ascii_serialization())
         .map_err(|_| Failure::Enrollment {
             error: EnrollmentFailure::Origin,
             next: "azami setup".into(),
         })
-}
-
-async fn operator_missing(origin: &str, inspection: Inspection) -> Result<bool, Failure> {
-    let (local, environment) = crate::operator_configuration()?;
-    let invocation = Invocation {
-        server_url: Some(origin.into()),
-        ..Invocation::default()
-    };
-    let settings = resolve(local.inputs(), &environment, &invocation)
-        .map_err(crate::formation_configuration_failure)?;
-    match azami_cli::operator_client(&settings, &CredentialStore::from_environment()) {
-        Ok(_) if matches!(inspection, Inspection::Local) => Ok(false),
-        Ok(client) => client
-            .connect()
-            .await
-            .map(|_| false)
-            .map_err(Failure::OperatorConnection),
-        Err(Failure::MissingOperatorCredential) => {
-            code_enrollment::check_setup_registration(Some(origin), Scopes::Operator).map(|()| true)
-        }
-        Err(error) => Err(error),
-    }
 }
 
 async fn worker_missing(origin: &str, inspection: Inspection) -> Result<bool, Failure> {
