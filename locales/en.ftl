@@ -314,7 +314,7 @@ cli-error-retry-same-command = The server may have recorded this write. Review t
 cli-error-retry-same-command-stdin = The server may have recorded this write. Check the Task history with the inspection command. To repeat the write, use the retry command with the original text on standard input. Use the same server, actor, and Command ID. The write will not be recorded twice.
 cli-error-report-retry-stdin = Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
-cli-error-client-tls-failed = The server TLS connection could not be verified.
+cli-error-client-tls-failed = The server TLS connection could not be verified. Check that the HTTPS hostname matches the certificate and that this account trusts its issuing CA. For a disposable local trial, set SSL_CERT_FILE to the absolute path of the trial CA PEM file.
 cli-error-local-protected-state-unsupported = This operation requires protected local state. Use a Linux or macOS environment.
 cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
@@ -639,7 +639,7 @@ cli-command-team-close = Close an explicit Team that satisfies its closure condi
 cli-command-team-list = List active same-owner Teams across machines.
 
 
-cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
+cli-command-member-show = Use azami member show from a seated agent window to list your verified seats. To join an existing Team, ask its coordinator to seat your agent. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
 cli-command-member-list = List Members. Use the Team argument to choose a Team explicitly and list its Message recipient IDs.
 cli-member-message-recipients = Message recipients (Member | Role | Window)
@@ -747,6 +747,7 @@ cli-error-conflicting-target = The targets specified by position and { $flag } d
 
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
+cli-option-team-create-name = A unique active Team name within its owner’s Teams.
 cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
 
@@ -758,7 +759,7 @@ cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
 cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename and close require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by Node ID.
-cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
+cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task =
     Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
 

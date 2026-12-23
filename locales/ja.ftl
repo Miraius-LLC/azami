@@ -314,7 +314,7 @@ cli-error-retry-same-command = サーバーが書き込みを記録した可能�
 cli-error-retry-same-command-stdin = サーバーが書き込みを記録した可能性があります。確認用コマンドで Task の履歴を確認できます。再試行用コマンドには標準入力で元の本文を渡し、同じサーバー、実行者、Command ID で実行してください。二重には記録されません。
 cli-error-report-retry-stdin = 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
-cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
+cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。 HTTPS のホスト名が証明書と一致し、このアカウントで発行元 CA が信頼されているか確認してください。使い捨てのローカル試行では、試行用 CA の PEM ファイルの絶対パスを SSL_CERT_FILE に設定します。
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
@@ -639,7 +639,7 @@ cli-command-team-close = 対象を明示し、終了条件を満たした Team �
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
 
-cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
+cli-command-member-show = 着席済みの窓で対象を指定せずに azami member show を実行すると、自分の席を確認できます。既存の Team に入るには司令塔に配席を依頼してください。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-member-list = Member を一覧表示します。Team を位置引数で指定すると、その Team のメッセージ宛先 ID を確認できます。
 cli-member-message-recipients = メッセージの宛先（Member | 役 | 窓）
@@ -747,6 +747,7 @@ cli-error-conflicting-target = 位置引数と { $flag } の対象が一致し�
 
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 
+cli-option-team-create-name = 所有者の稼働中の Team と重複しない名前です。
 cli-option-team = 稼働中の Team の正確な名前か、不変の Team ID で選びます。
 
 
@@ -758,7 +759,7 @@ cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選
 
 cli-root-shape = azami <物> <動詞>
 cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename と close には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
-cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
+cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
 

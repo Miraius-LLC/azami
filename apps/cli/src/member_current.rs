@@ -174,7 +174,7 @@ pub fn write_current(
         })
         .collect::<Vec<_>>();
     let empty = seats.is_empty();
-    const SEATING_HELP: &str = "azami help team";
+    const SEATING_HELP: &str = "azami member show --help";
     let message = |language, key| {
         product_message(language, key)
             .or_else(|| product_message(Language::English, key))
