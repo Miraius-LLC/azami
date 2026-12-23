@@ -194,21 +194,7 @@ impl Fixture {
             profile,
             server,
         };
-        let bundle = fixture.profile.path().join("trust.json");
-        fs::write(
-            &bundle,
-            serde_json::json!({"result":{"origin":fixture.peer.origin,"ca_pem":ca_pem}})
-                .to_string(),
-        )
-        .unwrap();
-        let imported = fixture
-            .command()
-            .args(["worker", "trust-import"])
-            .arg(bundle)
-            .output()
-            .await
-            .unwrap();
-        assert!(imported.status.success(), "{imported:?}");
+        fs::write(fixture.profile.path().join("trusted.pem"), ca_pem).unwrap();
         fixture
     }
 
@@ -217,6 +203,8 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
             .env("LOCALAPPDATA", root)
+            .env("AZAMI_TEST_SERVICE_HOME", root)
+            .env("SSL_CERT_FILE", root.join("trusted.pem"))
             // A matching explicit origin must not mask a missing saved origin on resume.
             .env("AZAMI_SERVER_URL", &self.peer.origin)
             .env("XDG_CONFIG_HOME", root.join("config"))
@@ -224,6 +212,8 @@ impl Fixture {
             .current_dir(root)
             .args(["--lang", "en"])
             .kill_on_drop(true);
+        const { assert!(azami_config::TEST_FIXTURES_ENABLED) };
+        fs::write(root.join(".azami-service-fixture"), "").unwrap();
         command
     }
 
@@ -231,11 +221,29 @@ impl Fixture {
         CredentialTarget::new(&self.peer.origin, CredentialScope::Worker).unwrap()
     }
 
-    async fn seed(&self, bearer: &str) {
-        let output = Command::new(std::env::current_exe().unwrap())
+    fn seed_command(&self) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args(["--exact", "seed_pending_in_child"])
             .env("LOCALAPPDATA", self.profile.path())
             .env("AZAMI_TEST_ENROLLMENT_ORIGIN", &self.peer.origin)
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn seed_origin(&self, origin: &str) {
+        let output = self
+            .seed_command()
+            .env("AZAMI_TEST_ENROLLMENT_SAVED_ORIGIN", origin)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    async fn seed(&self, bearer: &str) {
+        let output = self
+            .seed_command()
             .env("AZAMI_TEST_ENROLLMENT_BEARER", bearer)
             .env(
                 "AZAMI_TEST_ENROLLMENT_REPLACE",
@@ -276,7 +284,7 @@ impl Fixture {
         output.connect().await.unwrap();
         let mut command = self.command();
         command
-            .args(["worker", "join", &self.peer.origin, "--code"])
+            .args(["node", "add", &self.peer.origin])
             .stdin(Stdio::from(child_input))
             .stderr(Stdio::from(child_output))
             .stdout(Stdio::null());
@@ -317,6 +325,11 @@ fn seed_pending_in_child() {
     let Ok(origin) = std::env::var("AZAMI_TEST_ENROLLMENT_ORIGIN") else {
         return;
     };
+    if let Ok(saved) = std::env::var("AZAMI_TEST_ENROLLMENT_SAVED_ORIGIN") {
+        let path = azami_config::worker_origin_path(None, None).unwrap();
+        azami_config::save_worker_origin(&path, &saved).unwrap();
+        return;
+    }
     let bearer = std::env::var("AZAMI_TEST_ENROLLMENT_BEARER").unwrap();
     let replace = std::env::var("AZAMI_TEST_ENROLLMENT_REPLACE").unwrap() == "1";
     let slot = CredentialStore::from_environment()
@@ -394,7 +407,14 @@ async fn missing_each_enrollment_capability_preserves_windows_cli_state() {
                 .unwrap();
                 OsKeyring.write(&target, &OLD.into()).unwrap();
             }
-            let before = snapshot(&fixture.peer.worker_dir);
+            let worker_dir = &fixture.peer.worker_dir;
+            let state = || {
+                worker_dir
+                    .try_exists()
+                    .unwrap()
+                    .then(|| snapshot(worker_dir))
+            };
+            let before = state();
             let held_pending_lock = seeded.then(|| {
                 let credentials = fixture.peer.worker_dir.join("credentials");
                 let (lock, _) = snapshot(&credentials)
@@ -424,7 +444,7 @@ async fn missing_each_enrollment_capability_preserves_windows_cli_state() {
                 [HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure]
             );
             fixture.peer.calls.lock().unwrap().clear();
-            assert_eq!(snapshot(&fixture.peer.worker_dir), before);
+            assert_eq!(state(), before);
             let saved = OsKeyring.read(&target).unwrap();
             assert_eq!(
                 saved.as_ref().map(|secret| secret.expose_secret()),
@@ -439,7 +459,7 @@ async fn windows_origin_mismatch_guides_the_worker_back_to_its_saved_origin() {
     let fixture = Fixture::new(None, false).await;
     let saved = fixture.peer.worker_dir.join("worker-origin");
     let saved_origin = "https://original.example.test";
-    fs::write(&saved, saved_origin).unwrap();
+    fixture.seed_origin(saved_origin).await;
     let (exit, diagnostic) = fixture.join().await;
     assert_eq!(exit.code(), Some(5), "{diagnostic}");
     assert!(
@@ -536,6 +556,10 @@ async fn windows_cli_resumes_the_same_node_across_both_commit_boundaries() {
         let (exit, diagnostic) = fixture.join().await;
         assert!(exit.success(), "{diagnostic}");
         assert!(diagnostic.contains(NODE), "{diagnostic}");
+        assert_eq!(
+            fs::read_to_string(fixture.profile.path().join("scheduler-fixture-task")).unwrap(),
+            "azami-worker-fixture",
+        );
         assert_eq!(fixture.peer.completed.load(Ordering::SeqCst), 1);
         assert_eq!(
             OsKeyring.read(&target).unwrap().unwrap().expose_secret(),

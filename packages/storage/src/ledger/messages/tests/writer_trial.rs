@@ -141,6 +141,7 @@ async fn trial(url: &str) {
         "task-create",
         storage.append_prepared_task_fenced_delivery(
             &issue,
+            crate::TaskOfferChecks::default(),
             |_, _| Ok(("writer-generation".into(), true)),
             admission(&lead, &team),
         ),

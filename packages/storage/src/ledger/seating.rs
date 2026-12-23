@@ -111,14 +111,18 @@ pub(super) async fn validate_seating(
                         operator_id: authenticated,
                     },
                     None,
-                ) => operator_id == authenticated && !authenticated.is_empty(),
+                ) => {
+                    operator_id == authenticated
+                        && !authenticated.is_empty()
+                        && start.enrolled_create.is_none()
+                }
                 (SeatingActor::EnrolledWorker { node_id }, None) => {
                     operator_id == "operator"
                         && start.enrolled_create.as_ref().is_some_and(|source| {
                             &source.node_id == node_id && !source.pane_id.is_empty()
                         })
                 }
-                (SeatingActor::Member { .. }, Some(source)) => {
+                (SeatingActor::Member { member, .. }, Some(source)) => {
                     let source_history: Vec<_> =
                         read_run_events_through(transaction.connection(), source, i64::MAX)
                             .await?
@@ -129,6 +133,12 @@ pub(super) async fn validate_seating(
                         run.operator_id() == Some(operator_id)
                             && run.start_facts().definition.id == start.definition.id
                             && run.can_manage_seating(preconditions.actor)
+                            && start.enrolled_create.as_ref().is_none_or(|creator| {
+                                run.seat_binding(member).is_some_and(|binding| {
+                                    creator.node_id == binding.node_id
+                                        && creator.pane_id == binding.pane_id
+                                }) && entries[0].node_id.as_ref() == Some(&creator.node_id)
+                            })
                     })
                 }
                 _ => false,

@@ -10,7 +10,7 @@ deployment failures SHALL keep their existing classification.
 
 #### Scenario: Explain an invalid configuration in JSON
 
-- **WHEN** the user runs `azami config explain --json` and the shared file is unreadable or invalid
+- **WHEN** the user runs `azami config show --json` and the shared file is unreadable or invalid
 - **THEN** the command writes the structured `invalid_configuration` failure to standard error and exits with status 78
 - **AND** the report directs the user to correct the source and rerun the command
 

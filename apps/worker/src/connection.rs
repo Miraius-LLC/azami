@@ -538,7 +538,6 @@ async fn run_connections(
                 ));
             }
             let worker = if input_gate_enabled {
-                let client = client.clone().with_coordinator_guides();
                 let client = if cfg!(unix) && reports_observations {
                     client.with_direct_delivery()
                 } else {
@@ -550,7 +549,6 @@ async fn run_connections(
                     client
                 };
                 client
-                    .with_coordinator_guides()
                     .connect_input_worker(report.clone(), reports_observations)
                     .await?
             } else if reports_observations {

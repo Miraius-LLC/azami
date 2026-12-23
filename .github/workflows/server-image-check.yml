@@ -115,7 +115,6 @@ jobs:
           database_url = "postgres://postgres:$db_password@azami-smoke-db/postgres"
           tls_cert = "/fixture/cert.pem"
           tls_key = "/fixture/key.pem"
-          tls_ca = "/fixture/ca.pem"
           health_port = 8321
           [enrollment_admin]
           runtime_directory = "/run/azami-enrollment-smoke"
@@ -158,7 +157,7 @@ jobs:
             --publish 127.0.0.1::8320 azami-server:checked
 
           for attempt in {1..30}; do
-            if docker exec azami-smoke-api azami server check-ready; then
+            if docker exec azami-smoke-api azami server show; then
               break
             fi
             if [[ $attempt = 30 ]]; then exit 1; fi

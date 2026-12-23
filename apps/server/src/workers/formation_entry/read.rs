@@ -13,9 +13,8 @@ impl WorkerTransport {
             .map(|team| RunId(team.clone()));
         let check_operation_authority = matches!(
             pending.request.route,
-            Route::TaskRead | Route::TaskWait | Route::TaskWaitOpen | Route::MemberRebindPreview
+            Route::TaskRead | Route::TaskWait | Route::TaskWaitOpen
         );
-        let unseated_rebind_target = AtomicBool::new(false);
         let result = self
             .storage
             .with_member_entry_authority(
@@ -32,31 +31,21 @@ impl WorkerTransport {
                 false,
                 |run, placement| {
                     // Prepare has already resolved any short references in this scope.
-                    let authorized = !check_operation_authority
+                    !check_operation_authority
                         || operation_authorized(
                             &pending.request,
                             run,
                             placement,
                             &pending.binding,
                             None,
-                        );
-                    if authorized && rebind_target_unseated(&pending.request, run) {
-                        unseated_rebind_target.store(true, Ordering::Relaxed);
-                    }
-                    authorized
+                        )
                 },
                 |placements, _, authorized| {
                     let current = PreparedEntry {
                         placements,
                         ..pending.clone()
                     };
-                    if unseated_rebind_target.load(Ordering::Relaxed) {
-                        self.consume_entry_proof(&current, token)
-                            .map_err(|_| LedgerError::SeatBindingChanged)?;
-                        self.formation_observation(&current.binding)
-                            .map_err(|_| LedgerError::SeatBindingChanged)?;
-                        Err(LedgerError::TargetSessionIneligible)
-                    } else if authorized {
+                    if authorized {
                         self.consume_read_proof(&current, token)
                     } else {
                         // Preserve the read path's specific denial after proof validation.
@@ -157,34 +146,6 @@ impl WorkerTransport {
             scope
         };
         let result = match command {
-            WireCommand::PreviewMemberRebind(request) if route == Route::MemberRebindPreview => {
-                let [placement] = pending.placements.as_slice() else {
-                    return Err(EntryError::InvalidScope.rpc_error());
-                };
-                pending.check_payload(Intent::MemberRebindPreview {
-                    member: &request.member_id,
-                })?;
-                if placement.seat.run.0 != request.team_id
-                    || pending.request.targets.as_slice() != [request.member_id.as_str()]
-                {
-                    return Err(EntryError::Rejected.rpc_error());
-                }
-                self.consume_prepared_read(&pending, token).await?;
-                let result = self
-                    .preview_rebind(
-                        &placement.seat.run,
-                        &azami_storage::RebindAuthority::Coordinator {
-                            placement,
-                            admission: None,
-                        },
-                        request.member_id,
-                    )
-                    .await
-                    .map_err(crate::workers::rebind::rebind_error)?;
-                self.confirm_entry_live(&pending)
-                    .map_err(crate::workers::rebind::rebind_error)?;
-                WireResult::MemberRebindPreview(Box::new(result))
-            }
             WireCommand::ReadTask(request) if route == Route::TaskRead => {
                 let after = report_page_position(&request.page_token)?;
                 pending.check_payload(Intent::TaskRead {

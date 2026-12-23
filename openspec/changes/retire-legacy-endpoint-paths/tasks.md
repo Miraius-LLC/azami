@@ -14,11 +14,13 @@
   managed definitions on launchd and systemd. Cover originating-build
   repair for retired definitions, existing restart or live replacement
   as applicable, effective configuration, manager state and repeat install.
-- [ ] 2.2 (M2 and M4) Keep the preceding supported stable host running.
-  Replace its child with the candidate, then roll back to its stable
-  child through the same listener. Verify ordinary and late Receipts
-  after each transition. Defer the affected retirement until both
-  transitions use v3. Cover host control and replacement failure.
+- [ ] 2.2 (M2 and M4) With a managed host running, replace and roll back
+  its child between builds that implement the same contract. Verify host
+  control and ordinary and late Receipts through the same listener.
+  Confirm a different contract is refused before Prepare and the
+  running child stays active. For an update or rollback across
+  contracts, restart the host and child from the selected build and
+  verify forwarding of pending Receipts.
 
 ## 3. Native hooks and markers
 

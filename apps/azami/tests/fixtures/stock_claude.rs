@@ -522,7 +522,9 @@ impl Windows {
                     window.child.try_wait().unwrap().is_none(),
                     "{role} fixture exited"
                 );
-                window.screen.extend(window.terminal.read_output());
+                window
+                    .terminal
+                    .read_output(&mut window.screen, end.into_std());
             }
             if condition(self) {
                 return;

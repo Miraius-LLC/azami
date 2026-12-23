@@ -323,16 +323,29 @@ impl WorkerTransport {
                 Ok(WireResult::CanceledTask(Box::new(response.body)))
             }
             WireCommand::CreateTask(request) => {
-                pending.check_write(
-                    &request.run_id,
-                    &request.command_id,
-                    Some(&request.member_id),
+                let lookup = pending.request.reconcile_only && pending.request.targets.is_empty();
+                let intent = if lookup {
+                    if !request.member_id.is_empty()
+                        || !request.summary.is_empty()
+                        || !request.editable_paths.is_empty()
+                        || !request.acceptance_criteria.is_empty()
+                    {
+                        return Err(EntryError::InvalidScope.rpc_error());
+                    }
+                    Intent::TaskCreateLookup
+                } else {
                     Intent::TaskCreate {
                         recipient: &request.member_id,
                         summary: &request.summary,
                         editable_paths: &request.editable_paths,
                         acceptance: &request.acceptance_criteria,
-                    },
+                    }
+                };
+                pending.check_write(
+                    &request.run_id,
+                    &request.command_id,
+                    (!lookup).then_some(request.member_id.as_str()),
+                    intent,
                 )?;
                 if pending.request.reconcile_only {
                     return self

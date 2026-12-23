@@ -104,7 +104,7 @@ describes what identifiers and evidence to save.
    team='run:stage-b-acceptance'
    role='native-check'
    label='native-check-pane'
-   azami --json team show --team "$team"
+   azami --json team show "$team"
    azami --json member add --team "$team" \
        --new-role "$role@$label" --command-id stage-b-native-seat-1
    ```
@@ -133,7 +133,7 @@ describes what identifiers and evidence to save.
 
    ```sh
    task='task:stage-b-native-task-1'
-   azami --json team show --team "$team"
+   azami --json team show "$team"
    azami --json task read --team "$team" --task "$task"
    ```
 

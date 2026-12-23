@@ -553,6 +553,7 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
             coordinator_placement: placement.event_id.clone(),
             destination: moved.clone(),
             binding_revision: "revision-next".into(),
+            administrator_recovery: false,
         }],
     )
     .await;
@@ -993,6 +994,7 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding)
                 ..binding.clone()
             },
             binding_revision: "enrollment-moved".into(),
+            administrator_recovery: false,
         },
     )
     .await;
@@ -1437,6 +1439,7 @@ async fn current_seat_discovery_contract(
             coordinator_placement: "selected-1".into(),
             destination: moved.clone(),
             binding_revision: "moved-revision".into(),
+            administrator_recovery: false,
         }],
     )
     .await;
@@ -2267,6 +2270,7 @@ async fn append_generated_seat_history(
                             coordinator_placement: format!("{}-1", team.0),
                             destination: target.clone(),
                             binding_revision: "generated-revision".into(),
+                            administrator_recovery: false,
                         },
                     },
                 },

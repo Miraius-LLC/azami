@@ -65,7 +65,9 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
             };
             assert_eq!(
                 report.session_start_hint(&peer),
-                expected.map(|target| (target, session))
+                expected
+                    .filter(|_| cfg!(feature = "bundled-herdr"))
+                    .map(|target| (target, session))
             );
             acknowledge_use(&mut peer).await;
             assert!(hook.wait().await.unwrap().success());
@@ -558,6 +560,10 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
     CredentialStore::new(Some(root.join(".local/share/azami/credentials")), OsKeyring)
         .save_enrollment(&target, Ok(enrollment.credential))
         .unwrap();
+    // Start the enrolled Worker directly. This fixture exercises a foreground
+    // relay and has no managed user service.
+    let origin_path = azami_config::worker_origin_path(None, Some(root)).unwrap();
+    azami_config::save_worker_origin(&origin_path, &origin).unwrap();
     let cli = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
@@ -568,14 +574,6 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
             .kill_on_drop(true);
         command
     };
-    let joined = timeout(
-        Duration::from_secs(10),
-        cli().args(["worker", "recover", &origin]).output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(joined.status.success(), "{joined:?}");
     let log = std::fs::File::create(root.join("worker.log")).unwrap();
     let mut worker = cli()
         .args(["worker", "start"])
@@ -633,7 +631,7 @@ tool=$!
                 ;;
             before-loss|after-loss)
                 IFS= read -r team < team
-                set -- team rename --team "$team" --name "$operation" --command-id "$operation"
+                set -- team rename "$team" --name "$operation" --command-id "$operation"
                 ;;
             *) exit 1 ;;
         esac
@@ -680,7 +678,7 @@ done
             "-q",
             "-e",
             "-c",
-            r#"exec "$FIXTURE_AZAMI" --lang en agent run codex"#,
+            r#"exec "$FIXTURE_AZAMI" --lang en agent create codex"#,
             "/dev/null",
         ])
         .current_dir(root)
@@ -969,7 +967,7 @@ async fn worker_cutover_proceeds_with_only_closed_task_reservations() {
 #[cfg(unix)]
 #[tokio::test]
 async fn accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
-    verify_accepted_hook_receipt_recovery(None).await;
+    Box::pin(verify_accepted_hook_receipt_recovery(None)).await;
 }
 
 #[cfg(unix)]
@@ -978,7 +976,7 @@ async fn accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
 async fn postgres_accepted_hook_receipt_recovers_after_server_and_worker_replacement() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url();
-    verify_accepted_hook_receipt_recovery(Some(url)).await;
+    Box::pin(verify_accepted_hook_receipt_recovery(Some(url))).await;
 }
 
 #[cfg(unix)]
@@ -1406,7 +1404,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         ] {
             let output = tokio::process::Command::new(receipt_server_binary())
                 .args(options)
-                .args(["team", "show", "--operator", "--team", &run.0])
+                .args(["team", "show", "--operator", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
                 .env("XDG_DATA_HOME", root.path().join("data"))
                 .output()
@@ -1843,7 +1841,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             execute_formation_entry_request::Command as EntryCommand,
             execute_formation_entry_response::Result as EntryResult,
         },
-        team_messages::{PrepareTeamMessage, SubmitTeamMessage, prepare_team_message::Destination},
+        team_messages::{PrepareTeamMessage, SubmitTeamMessage},
     };
     use sha2::{Digest, Sha256};
 
@@ -2005,7 +2003,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .enrolled_client_id()
+                .connect()
                 .await
                 .is_err_and(ClientError::retry_safe)
         );
@@ -2103,20 +2101,29 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             let body = b"Keep delivering Messages to the previous Server";
             let digest: [u8; 32] = Sha256::digest(body).into();
             let intent = Intent::MessageWrite(digest);
-            let proof = operator
-                .prepare_formation_entry(PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(intent.route() as u8).into(),
-                    payload_digest: intent.payload_digest().to_vec(),
-                    operator_message: true,
-                    message_write: PrepareTeamMessage {
-                        destination: Some(Destination::AllCoordinators(true)),
-                        body_sha256: digest.to_vec(),
-                        ..Default::default()
-                    }
+            use buffa::Message as _;
+            let mut retired_destination = PrepareTeamMessage {
+                body_sha256: digest.to_vec(),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            retired_destination.extend([0x90, 0x01, 1]);
+            let mut retired_request = PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                message_write: PrepareTeamMessage::decode_from_slice(&retired_destination)
+                    .unwrap()
                     .into(),
-                    ..Default::default()
-                })
+                ..Default::default()
+            }
+            .encode_to_vec();
+            // This fixture talks to the explicitly supplied previous Server.
+            retired_request.extend([0xb8, 0x01, 1]);
+            let proof = operator
+                .prepare_formation_entry(
+                    PrepareFormationEntryRequest::decode_from_slice(&retired_request).unwrap(),
+                )
                 .await
                 .unwrap()
                 .unwrap();
@@ -2331,8 +2338,8 @@ impl azami_plugin::ObservationUpdates for ReplacementFixtureUpdates {
 
 #[cfg(unix)]
 #[test]
-fn managed_worker_probe_advertises_old_and_current_protocols() {
-    for (requested, expected) in [(None, "1"), (Some("2"), "2"), (Some("7"), "7")] {
+fn managed_worker_probe_requires_the_current_hello_contract() {
+    for requested in [None, Some("1"), Some("8"), Some("9"), Some("10")] {
         let mut probe = std::process::Command::new(receipt_server_binary());
         probe.arg("__azami-managed-worker-protocol").env_clear();
         if let Some(version) = requested {
@@ -2340,10 +2347,11 @@ fn managed_worker_probe_advertises_old_and_current_protocols() {
         }
         let output = probe.output().unwrap();
         assert!(output.status.success());
-        assert_eq!(
-            output.stdout,
-            format!("azami-managed-worker:{expected}\n").into_bytes()
-        );
+        if requested == Some("9") {
+            assert_eq!(output.stdout, b"azami-managed-worker:9\n");
+        } else {
+            assert!(output.stdout.is_empty(), "{requested:?}");
+        }
     }
 }
 

@@ -163,7 +163,7 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
     }
     let original_manifest = fs::read(paths.manifest()).unwrap();
     let original_definition = fs::read(&paths.plist).unwrap();
-    let command = WorkerCommand::Install {
+    let command = WorkerAction::Install {
         executable: None,
         working_directory: None,
     };
@@ -230,7 +230,7 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
     }
     let definition = fs::read(&paths.plist).unwrap();
     let manifest = fs::read(paths.manifest()).unwrap();
-    let action = WorkerCommand::Install {
+    let action = WorkerAction::Install {
         executable: None,
         working_directory: None,
     };
@@ -255,7 +255,7 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
                 .message
                 .contains(&plan.executable.display().to_string())
         );
-        assert!(report.message.contains("azami worker install"));
+        assert!(report.message.contains("azami node add SERVER"));
         assert!(
             !report
                 .next_commands
@@ -264,7 +264,16 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
         );
     }
     let observed = status(&paths, &NoManager).await.unwrap();
-    assert_eq!(observed.plan.as_ref(), Some(&plan));
+    assert_eq!(read_manifest(&paths).unwrap().unwrap().plan, plan);
+    let visible = observed.plan.as_ref().unwrap();
+    assert_eq!(visible.executable, plan.executable);
+    assert_eq!(visible.config, plan.config);
+    assert_eq!(visible.working_directory, plan.working_directory);
+    assert_eq!(
+        visible.environment.get("PATH"),
+        plan.environment.get("PATH")
+    );
+    assert!(visible.provider_socket.is_none());
     assert!(
         !observed
             .next_commands
@@ -288,12 +297,12 @@ async fn missing_codex_is_json_diagnostic_not_registration_failure() {
     assert_eq!(json["codex_delivery"], "unavailable");
     assert_eq!(
         json["codex_repair_commands"],
-        serde_json::json!(["azami worker install"])
+        serde_json::json!(["azami node add SERVER"])
     );
     for language in [Language::English, Language::Japanese] {
         let message = azami_cli::service_message(language, "codex-unavailable");
-        assert!(message.contains("azami worker install"));
-        assert!(message.contains("azami worker install"));
+        assert!(message.contains("azami node add SERVER"));
+        assert!(message.contains("azami node add SERVER"));
     }
 }
 
@@ -311,7 +320,7 @@ impl Manager for ExistingJob {
 
 #[tokio::test]
 async fn repeat_install_saves_path_atomically_for_the_next_start() {
-    let command = WorkerCommand::Install {
+    let command = WorkerAction::Install {
         executable: None,
         working_directory: None,
     };
@@ -357,7 +366,7 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                 assert_eq!(report.code, "service_worker_path_empty");
                 assert_eq!(report.exit_code, 5);
                 assert!(!report.retry_safe);
-                assert_eq!(report.next_commands, ["azami worker install"]);
+                assert_eq!(report.next_commands, ["azami node add SERVER"]);
                 assert_eq!(fs::read(paths.manifest()).unwrap(), original);
                 assert_eq!(fs::read(&paths.plist).unwrap(), definition);
             }
@@ -466,7 +475,7 @@ async fn install_recovers_missing_definition_with_saved_adapter() {
             &paths,
             &manager,
             None,
-            &WorkerCommand::Install {
+            &WorkerAction::Install {
                 executable: None,
                 working_directory: None,
             },

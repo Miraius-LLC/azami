@@ -15,6 +15,24 @@ title = "Resume the ninth through twelfth Tasks on capacity release"
 status = "Adopted"
 reason = "All four overflow offers skipped scheduled recovery in each pair; median simulated handoff wait fell from 8.06 s to 45.39 ms."
 anchor = "capacity-wake-twelve-tasks"
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Preserve same-window capacity order on reconnect"
+status = "Adopted"
+reason = "The former stream checked the second Task first; the candidate reoffers the first Task before the second and shows no consistent burst regression."
+anchor = "capacity-order-reconnect"
+
+[[trials]]
+date = "2026-12-21"
+topic = "server"
+trial_kind = "latency"
+title = "Measure Task writer cost with a long shared-window Team"
+status = "Adopted"
+reason = "With no peer deferral, history fell from 2,004 to 2 rows and median writer time from 21.76 to 1.31 ms; a historical deferral still reads the peer."
+anchor = "shared-window-writer-time"
 +++
 
 # Accept eight Tasks on one Worker subscription
@@ -225,3 +243,173 @@ maintainers with SHA-256
 (Linux red test and stopped attempt). The fixtures' processes exited
 with no persistent Ledger or listener. Rebuildable binaries remain in
 the shared test workspace.
+
+<a id="capacity-order-reconnect"></a>
+
+## Reconnect ordering preregistration
+
+Compare review head `01245ab8` and the reconnect ordering fix with the
+existing in-memory SQLite burst tests. Measure eight and twelve Tasks
+from creation through the final simulated handoff. Use one warm-up for
+each size and revision, then three serial A/A baseline pairs and three
+alternating A/B pairs. Keep initial offers, distinct handoffs and
+scheduled checks as correctness counters. Compare timing with the local
+A/A spread and report the earlier medians as historical context.
+
+Measure Ledger history reads in the actual Task creation writer using
+the existing awaited-statement and returned-row counters. Use two Teams
+seated in the same window, two Events in the issuing Team before Task
+creation and 2,002 Events in the peer Team. Compare the peer with and
+without a prior non-capacity delivery deferral. Use a fresh Ledger and
+one measured Task per revision and peer-history case. Measure the same fixture at both revisions.
+An unchanged statement count with rising rows is evidence of replay
+work. Keep the reconnect decision tied to the order regression; do not
+infer production latency from the local fixture.
+
+### Reconnect comparison conditions
+
+The burst tests are in `apps/server/src/workers/tests/capacity.rs:12`
+and `:42`. Run the Server library tests
+`eight_tasks_reach_one_worker_without_capacity_recovery` and
+`twelve_task_capacity_burst_trial --ignored`, with `--nocapture` to
+collect the counters. The writer measurement is
+`packages/storage/src/ledger/delivery_scan_tests.rs:224`. Run the Storage
+library test `shared_window_task_creation_read_trial --ignored --nocapture`.
+The measured query is in `packages/storage/src/ledger/recovery.rs:175`.
+Prepare the baseline from `01245ab8` with only the measurement fixture
+overlaid. The candidate is `05b724c9`, including `a0af8cea`'s
+shortcut for Teams with no delivery deferrals. The final candidate `8ed6c0eb` also reuses
+each peer Team projection within a recovery page. It uses a separate
+window for the existing ordinary reoffer fixture so it can still test
+that path without bypassing the new ordering rule. Repeat the paired
+comparison for the final candidate with the same baseline binary.
+
+Run serially in the shared check slot on an Apple M5 Pro, 18 logical
+CPUs, macOS 27.3, Rust 1.100.1 and the default test profile. Use fresh
+in-memory SQLite fixtures for each invocation. The one-minute host load
+was 4.39 after the first series and 4.61 after the final series. There was no CPU pinning
+and outside load was uncontrolled. An initial attempt collected
+candidate row counts but stopped before paired timing because the
+baseline build reused a target directory with candidate artifacts.
+Rebuild with separate targets. Both builds and all observations below
+then completed. Server test binary SHA-256 values:
+`069f59794c5677087bf9acb81e883fe2f080deb71ba138410cbb7693827ce2b5`
+(baseline),
+`f994fdfda4064e691ffb01085c44d71bfc2ffbec318e1aa26f994d6560009add`
+(first candidate) and
+`394a340b5bdfc832901e4c4f6dacdefcdd2d9c2b8907a5fddf8fd5efc4aa52ac`
+(final candidate).
+
+### Reconnect comparison results
+
+| Trial and Tasks | A/A max difference | Baseline p50 / p95 / p99 | Candidate p50 / p95 / p99 | Candidate minus baseline, each pair |
+| --- | ---: | ---: | ---: | ---: |
+| First 8 | 1.34 ms | 8.33 / 9.62 / 9.62 ms | 8.52 / 10.01 / 10.01 ms | +0.39, +0.19, +0.29 ms |
+| First 12 | 1.51 ms | 22.10 / 23.72 / 23.72 ms | 21.36 / 21.47 / 21.47 ms | −0.63, −2.36, −0.32 ms |
+| Final 8 | 0.48 ms | 8.18 / 8.26 / 8.26 ms | 8.34 / 8.46 / 8.46 ms | +0.28, +0.08, +0.05 ms |
+| Final 12 | 2.86 ms | 21.87 / 22.25 / 22.25 ms | 22.07 / 22.70 / 22.70 ms | +0.17, +0.45, +0.20 ms |
+
+All three A/A and three A/B pairs for each size and revision completed with eight
+initial offers, the expected distinct handoffs and zero scheduled
+checks. The tails are descriptive nearest ranks from three samples.
+There was no repeatable regression beyond A/A spread. The earlier
+28.56 ms and 45.39 ms medians came from separate trials under different
+conditions, so the numerical gap cannot establish a speedup.
+
+| Prior deferral on the peer Team | Baseline history reads / rows | Both candidates history reads / rows |
+| --- | ---: | ---: |
+| None | 2 / 2,004 | 1 / 2 |
+| One `worker_unavailable` deferral | 2 / 2,004 | 2 / 2,004 |
+
+The issuer's Task creation held the writer in each case. A past deferral
+can select the entire peer history even when the peer has no capacity
+waiter. These are history reads and returned Events, not every SQL
+statement or the database's internal row visits. The counts are from
+SQLite. No PostgreSQL row count or shared-window latency was measured.
+
+[Paired timing rows](eight-task-worker-burst/reconnect-burst-samples.tsv),
+[history counts](eight-task-worker-burst/reconnect-shared-window-reads.tsv)
+and [checksums](eight-task-worker-burst/SHA256SUMS) are preserved together.
+The first and final timer output SHA-256 values are
+`4f471842bac3aa3f1cf84e455f426ede467a908481855d60632fd5be9a2ecee6`
+and `c2adc05428f250514d0c2d4a2137f413d6767587f4ba86349521f6dfb12ac3be`.
+The original baseline, first and final history-test logs have SHA-256
+`2a3678ef242384dc16330ff1d24cc9a35e7ab8e89829099528f74b965abf3beb`
+`443c9f7fd4a6d02f5281dec359f36eaf633b3e6200b5d9b34f79eefd6a2964d0`
+and `f5c6fd0b19376600123d627347ade7d1f1177c8d09c20b1d982dc54449b6fb96`.
+
+### Reconnect decision and revisit conditions
+
+Adopt the reconnect ordering fix. The regression loses the subscription
+after the head's successor commits and before input admission. The prior
+code issues the later Task's check first. The candidate reoffers the
+original head on the replacement subscription and then delivers the
+later Task, once each. The burst fixture shows no consistent timing
+penalty. Retain the measured peer-history case as evidence of the separate
+writer cost. Revisit that case with the same Task writer and a long peer
+with historical deferrals if real shared windows experience slow Task
+creation. Require comparable ordering and fewer returned history rows
+before adopting a different lookup.
+
+<a id="shared-window-writer-time"></a>
+
+## Shared-window writer timing preregistration
+
+Time one Task creation from entry into the Storage writer until it returns.
+Keep the same 2,002-Event peer, both deferral cases, and the history
+counters from the reconnect comparison. Fixture construction and event
+count validation run before the timer. Compare the `01245ab8` review head
+and `8ed6c0eb` with the same timer added to the existing ignored test
+in both arms. After one warm-up each, collect three serial A/A and A/B
+pairs, alternating A/B order. Report p50 and descriptive nearest-rank
+tails. Compare the timed differences to baseline spread and support
+any claimed reduction with the history row count. This times the
+in-process Task writer, including its commit, rather than command
+startup or end-to-end CLI latency.
+
+### Conditions and results
+
+Use the same isolated macOS test-profile conditions described above.
+The shared check slot ran serially. Host load was 2.32 at completion.
+The timer excludes fixture creation, warm-up reads and the final
+assertion that the new offer is fenced. All three A/A and A/B pairs
+completed, with the expected history rows and unique Task in every
+sample. Run the Storage library test
+`shared_window_task_creation_read_trial --ignored --nocapture`.
+SHA-256 of the timing binaries was
+`f655d299b4030353b4d0f8d224be10837a401aca1db06e96b677aa486d6bd013`
+for the baseline and
+`fe5b036d81f88dfa10c56f89ae43eff81c216df12f93284ffc71408b95b3a21c`
+for the final implementation with the same timing fixture.
+
+| Prior peer deferral | A/A max difference | Baseline p50 / p95 / p99 | Candidate p50 / p95 / p99 | History rows |
+| --- | ---: | ---: | ---: | ---: |
+| None | 1.00 ms | 21.76 / 22.08 / 22.08 ms | 1.31 / 1.37 / 1.37 ms | 2,004 → 2 |
+| One non-capacity deferral | 1.61 ms | 21.53 / 23.53 / 23.53 ms | 21.75 / 21.93 / 21.93 ms | 2,004 → 2,004 |
+
+The [samples](eight-task-worker-burst/shared-window-writer-time.tsv)
+include warm-ups. The raw TSV SHA-256 was
+`c203187fbfe33a54187e4510bde6165af274d12e5a43c69ac95a37949964442b`.
+
+### Decision and revisit conditions
+
+Retain the no-deferral shortcut. It saved 20.36–20.70 ms per pair
+in the synthetic fixture, above the A/A spread. A historical deferral
+keeps the replay cost. Two pairs in that case moved by less than
+0.41 ms and one moved by −1.78 ms. The sample gives no consistent
+improvement there. Revisit with the same fixture if shared windows
+with historical deferrals exhibit slow Task creation in use.
+The history counts are specific to the fixture while its elapsed
+times also depend on the machine.
+
+The earlier PostgreSQL multi-Team CLI statement-count trial stopped in
+fixture setup. It closes each added Team before the fixture Worker
+subscribes to receive closure notices. In the retained disposable
+database, the failing close Command had exactly one stored range and
+one `run_ended` Event, about 5.02 seconds after the last notice was
+recorded. All four notice deliveries for that Team still waited.
+The CLI returned exit 9 with the existing inspection guidance. The
+fixture exercised the bounded notice wait. The close took effect and
+the CLI received no definitive reply. This trial produced no multi-Team CLI statement
+counts. It provides no evidence of a failed or duplicated close or a
+capacity-order regression.

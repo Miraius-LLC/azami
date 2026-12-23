@@ -35,7 +35,7 @@
   Verify the registration projection excludes revoked names.
 - [x] 2.2 Render the name beside the ID in the existing detail views. Verify
   that JSON preserves existing IDs and omits the optional field when absent.
-  Verify that recipient-only output and `--machine` selection keep their
+  Verify that recipient-only output and `--node` selection keep their
   existing contracts.
 - [x] 2.3 Exercise the preceding CLI against the new Server, the new CLI against
   the preceding Server, and Worker connection and Delivery in both versions of

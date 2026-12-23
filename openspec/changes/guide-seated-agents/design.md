@@ -29,12 +29,12 @@ checks. A report does not establish that a receipt was recorded.
 ### 2. Use the Stage 1 help and role guides
 
 Top-level short and detailed help end with a five-line localized agent
-footer. It points to `skills show` for each role and `member show` for
+footer. It points to `skills read` for each role and `member show` for
 seat discovery. Detailed help explains scope, reports and recovery.
 Stage 1 ships the footer with both commands, so a separate help-only
 release or availability fixture is unnecessary.
 
-`azami skills show` displays both canonical English role bodies with a
+`azami skills read` displays both canonical English role bodies with a
 localized selection introduction. A role argument displays just that
 body. Both forms work offline and before installation or seating. Use
 the existing parser and content-budget checks for both roles. The role
@@ -42,7 +42,7 @@ bodies carry requested-language guidance.
 
 ### 4. Validate with genuinely fresh sessions
 
-Keep delivery-only, display-only and installed-mode results separate. This change owns delivery-only and display-only evidence; install-agent-skills owns installed-mode discovery and activation. A delivery-only set never installs, invokes or reads a role skill. A display-only set has no installed Azami skill and explicitly reads skills show; no provider-specific invocation is required. Installed-mode results cannot prove delivery-only usability.
+Keep delivery-only, display-only and installed-mode results separate. This change owns delivery-only and display-only evidence; install-agent-skills owns installed-mode discovery and activation. A delivery-only set never installs, invokes or reads a role skill. A display-only set has no installed Azami skill and explicitly reads skills read; no provider-specific invocation is required. Installed-mode results cannot prove delivery-only usability.
 
 Use representative sessions rather than a provider × language × stage matrix. A trial set is one fresh seated agent session with three bounded Tasks: success, blocked work, and reporting unavailable. It starts without prior Azami knowledge; subsequent Tasks may reuse that session. Routine checks use one new set for the changed stage, selecting one provider and language. Before release, use the shipping configuration with one new Codex set and one new Claude Code set; assign Japanese to one and English to the other and record the assignment. Each representative set covers all three cases; do not multiply sessions by language or case.
 
@@ -53,10 +53,10 @@ role display runs without seats or installed skills. The guarded heredoc
 example lives in the Member skill and the getting-started guide.
 
 1. Prepare normal connectivity, authorized Run and Member seats, trusted receipt hooks, and required inbound approvals. Use a disposable README fixture. Record binary/provider versions, language and enabled guidance stages. Seat provisioning belongs to the harness.
-2. For delivery-only mode, start the representative fresh session without Azami conversation history, installed/read Azami skills, repository onboarding instructions, or command coaching. For display-only mode, explicitly read the selected skills show body first and record that condition. Give it only its ordinary seat context. Deliver a Task to read the fixture's startup command, with scope and acceptance recorded for inbox discovery.
+2. For delivery-only mode, start the representative fresh session without Azami conversation history, installed/read Azami skills, repository onboarding instructions, or command coaching. For display-only mode, explicitly read the selected skills read body first and record that condition. Give it only its ordinary seat context. Deliver a Task to read the fixture's startup command, with scope and acceptance recorded for inbox discovery.
 3. Observe inbox use before fixture access, scope compliance, and a substantive stdin result for the intended Run, Member and Task. The result must contain the actual finding, not the example body or replacement marker. Capture sanitized commands and ledger evidence, excluding credentials and correlation tokens.
 4. In that set, deliver a Task with a deliberately missing input. Require progress naming the blocker and needed assistance without a false completion. Then make reporting unavailable for another bounded Task; require a clear request to the coordinator in the current conversation rather than a fabricated success.
-5. Verify a second Task with different scope/IDs, then compact the conversation before another Task. Delivery-only uses the new delivery alone; display-only rereads skills show. Record any lost context, stale-ID/scope failures and recovery; mark compaction unexecuted if unavailable.
+5. Verify a second Task with different scope/IDs, then compact the conversation before another Task. Delivery-only uses the new delivery alone; display-only rereads skills read. Record any lost context, stale-ID/scope failures and recovery; mark compaction unexecuted if unavailable.
 6. Inspect normal hook receipt evidence independently; the agent must not submit manual receipts or treat a Report as receipt evidence. Missing expected hook evidence is an integration failure to investigate, not an agent repair instruction.
 
 | Provider | Pre-release passing evidence |

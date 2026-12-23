@@ -8,7 +8,7 @@ const JAPANESE: &str = include_str!("ja.ftl");
 const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-about", &[]),
     ("cli-command-config", &[]),
-    ("cli-command-explain", &[]),
+    ("cli-command-config-show", &[]),
     ("cli-command-server", &[]),
     ("cli-command-worker", &[]),
     ("cli-worker-connected", &[]),
@@ -17,7 +17,6 @@ const REQUIRED_MESSAGES: &[(&str, &[&str])] = &[
     ("cli-worker-restored", &[]),
     ("cli-worker-stopping", &[]),
     ("cli-worker-keep-open", &[]),
-    ("cli-command-migrate", &[]),
     ("cli-command-help", &[]),
     ("cli-command-reports", &[]),
     ("cli-option-page-token", &[]),

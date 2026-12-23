@@ -116,7 +116,7 @@ impl Storage {
             for (_, run, delivery) in rows {
                 let run = RunId(run); let delivery = DeliveryId(delivery);
                 let Some(projection) =
-                    restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
+                    restore_delivery_scan_team(&mut teams, tx.connection(), &run, skipped).await?
                 else { continue };
                 if projection.cancellation_offer_target(&delivery, generation).is_some() {
                     let (task,destination) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;

@@ -69,6 +69,28 @@ Azami SHALL automatically retry recoverable non-submission for an open Task usin
 - **THEN** draining the Server subscription or recording Worker progress, respectively, SHALL make the next eligible queued Task available to the existing Worker readiness check without waiting for its first scheduled retry
 - **AND** the readiness check and fenced input rules SHALL still apply, with the existing backoff after an unsuccessful check
 
+#### Scenario: Another Task arrives for the same window while an earlier Task is at capacity
+
+- **WHEN** a new Task is recorded for a window with an earlier capacity-waiting Task
+- **THEN** the new Task SHALL remain in Ledger order behind that Task even when a subscription slot opens
+- **AND** normal offers SHALL give the recovery stream an opportunity to run
+- **AND** an older capacity wait SHALL retain its place when the Worker reports progress and the Server subscription also held overflow
+
+#### Scenario: A capacity recovery reservation survives a Worker reconnect
+
+- **WHEN** the first capacity-waiting Task has a committed fenced successor and the Worker disconnects before input admission
+- **THEN** the successor SHALL retain the original Task's place in its window's queue
+- **AND** the new subscription SHALL reoffer that successor before advancing later capacity-waiting Tasks for the same window
+
+#### Scenario: Reconnect with Tasks already reserved for the same window
+
+- **WHEN** a Worker reconnects with multiple fenced Task reservations that can be replaced for the same window
+- **THEN** the Server SHALL select them by the original Ledger registration sequence across Teams
+- **AND** a later candidate blocked by an earlier eligible Task SHALL remain pending for reevaluation on the same subscription
+- **AND** a current observation that positively replaces an earlier destination SHALL allow the next eligible Task to proceed, while a missing observation SHALL preserve the earlier place
+- **AND** a matching Task creation retry SHALL retain its place from fence commit until the Worker subscription yields its offer
+- **AND** if the retry ends after committing the fence or with an uncertain commit, before handing off the offer, the Server SHALL retire that Worker generation before releasing the pending offer so the next generation can resume in order
+
 #### Scenario: Capacity recovery has no scheduled time yet
 
 - **WHEN** a Task is waiting for automatic capacity recovery and no next check time is available

@@ -29,8 +29,11 @@ Server RPC handlers. Run only the three seating commands from its
 scenario in this order:
 
 1. `azami --json member add helper-3@work-c --team run:member-cli`
-2. `azami --json member move helper-4=<added Member ID> --team run:member-cli`
+2. Move the added Member to Role `helper-4` using the measured revisions' positional Role assignment.
 3. `azami --json member delete <added Member ID> --team run:member-cli`
+
+The current CLI spells step 2 as
+`azami --json member move <added Member ID> --role helper-4 --team run:member-cli`.
 
 Exclude one warm-up round and 20 measured rounds per cohort.
 Use the same debug build profile and instruments, with one CLI child at

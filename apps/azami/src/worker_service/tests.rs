@@ -1,4 +1,5 @@
 use super::*;
+
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
@@ -159,11 +160,11 @@ async fn install_and_status_explain_a_writable_home_before_registering() {
     fs::set_permissions(&paths.home, fs::Permissions::from_mode(0o770)).unwrap();
     let manager = FakeManager::default();
     for action in [
-        WorkerCommand::Install {
+        WorkerAction::Install {
             executable: None,
             working_directory: None,
         },
-        WorkerCommand::Status,
+        WorkerAction::Status,
     ] {
         let Err(error) = apply_action(&paths, &manager, None, &action, None, None).await else {
             panic!("the service must reject a writable HOME");
@@ -176,7 +177,7 @@ async fn install_and_status_explain_a_writable_home_before_registering() {
             assert_eq!(report.code, "service_directory_writable");
             assert_eq!(report.exit_code, 5);
             assert!(!report.retry_safe);
-            assert_eq!(report.next_commands, ["azami worker status"]);
+            assert_eq!(report.next_commands, ["azami node show"]);
             assert!(report.message.contains(reason), "{}", report.message);
             assert!(report.message.contains(&*paths.home.to_string_lossy()));
             assert!(report.message.contains("chmod go-w"));
@@ -265,7 +266,7 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
     let manifest = fs::read(paths.manifest()).unwrap();
     register(&paths, &plan, &manager);
     let running = manager.job.borrow().clone().unwrap();
-    let command = WorkerCommand::Install {
+    let command = WorkerAction::Install {
         executable: None,
         working_directory: None,
     };
@@ -297,7 +298,7 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
             })
         );
         assert_eq!(status.plan.as_ref(), Some(&plan));
-        assert_eq!(status.provider_availability, "unknown");
+        assert_eq!(status.provider_availability, Some("unknown"));
         assert!(manager.actions.borrow().is_empty());
     }
     assert_eq!(fs::read(&paths.plist).unwrap(), definition);
@@ -330,6 +331,38 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
     assert!(manager.actions.borrow().is_empty());
     drop(receipt);
     assert!(!receipt_running(&socket).unwrap());
+}
+
+#[tokio::test]
+async fn status_rejects_a_different_loaded_definition_or_worker_environment() {
+    let (_temp, mut paths, plan) = fixture();
+    paths.platform = Platform::Mac;
+    paths.plist = paths.home.join("agents/worker.plist");
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    let loaded = manager.job.borrow().clone().unwrap();
+    let mut wrong_environment = loaded.clone();
+    let home = wrong_environment
+        .arguments
+        .iter_mut()
+        .find(|arg| arg.starts_with("HOME="))
+        .unwrap();
+    *home = "HOME=/different-home".into();
+    for wrong in [
+        Job {
+            path: paths.home.join("another.plist"),
+            ..loaded
+        },
+        wrong_environment,
+    ] {
+        *manager.job.borrow_mut() = Some(wrong);
+        assert!(matches!(
+            describe_registration(&paths, &manager, RegistrationView::Status).await,
+            Err(Error::DefinitionConflict)
+        ));
+    }
 }
 
 #[test]
@@ -844,7 +877,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
     assert_no_terminal_notices(&paths);
     assert_eq!(before.running_build.as_ref().unwrap().version, "0.0.3-dev");
     assert_eq!(before.state, "running");
-    assert_eq!(before.provider_availability, "unavailable");
+    assert_eq!(before.provider_availability, None);
     assert_eq!(before.server_connection, "unknown");
     assert_eq!(
         before.server_connection_log_events,
@@ -1078,8 +1111,8 @@ async fn legacy_worker_definition_status_explains_cutover_without_mutation() {
     for language in [Language::English, Language::Japanese] {
         let failure = Failure::Service(Error::DefinitionConflict);
         let report = failure.terminal_report(language);
-        assert!(report.message.contains("azami worker uninstall"));
-        assert!(report.message.contains("azami worker install"));
+        assert!(report.message.contains("azami node delete"));
+        assert!(report.message.contains("azami node add SERVER"));
     }
     assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
     assert!(manager.actions.borrow().is_empty());
@@ -1171,7 +1204,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
     register(&paths, &plan, &manager);
-    let mut status = describe_registration(&paths, &manager, false)
+    let mut status = describe_registration(&paths, &manager, RegistrationView::Inspect)
         .await
         .unwrap();
     for (language, outcomes) in [
@@ -1180,7 +1213,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
             [
                 "The Worker is already running the selected executable.",
                 "Switched the Worker to the selected executable.",
-                "Could not confirm the Worker switch. Check azami worker status.",
+                "Could not confirm the Worker switch. Check azami node show.",
                 "The Worker is still stopped.",
             ],
         ),
@@ -1189,7 +1222,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
             [
                 "Worker は選択済みの実行ファイルで動作しています。",
                 "Worker を選択した実行ファイルに切り替えました。",
-                "Worker の切り替えを確認できませんでした。azami worker status を実行してください。",
+                "Worker の切り替えを確認できませんでした。azami node show を実行してください。",
                 "Worker は停止したままです。",
             ],
         ),
@@ -1250,12 +1283,12 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
         assert!(report.message.contains("saved Worker service"));
         assert!(report.message.contains("leaves the saved setting in place"));
         assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
-        assert!(report.message.contains("azami worker uninstall"));
-        assert!(report.message.contains("azami worker install"));
+        assert!(report.message.contains("azami node delete"));
+        assert!(report.message.contains("azami node add SERVER"));
         let japanese = failure.terminal_report(Language::Japanese);
         assert!(japanese.message.contains("保存済み設定はそのまま"));
-        assert!(japanese.message.contains("azami worker uninstall"));
-        assert!(japanese.message.contains("azami worker install"));
+        assert!(japanese.message.contains("azami node delete"));
+        assert!(japanese.message.contains("azami node add SERVER"));
     }
     assert!(manager.actions.borrow().is_empty());
     assert_eq!(manager.job.borrow().as_ref().unwrap().pid, Some(12345));
@@ -1291,9 +1324,10 @@ fn delivery_executable_uses_the_supervisors_pinned_child() {
 #[tokio::test]
 async fn worker_status_distinguishes_delivery_and_supervisor_builds() {
     let (_temp, paths, _) = fixture();
-    let mut status = describe_registration(&paths, &FakeManager::default(), false)
-        .await
-        .unwrap();
+    let mut status =
+        describe_registration(&paths, &FakeManager::default(), RegistrationView::Inspect)
+            .await
+            .unwrap();
     status.running_build = Some(Build {
         version: "0.0.3-dev".into(),
         commit: "older".into(),

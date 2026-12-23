@@ -187,7 +187,7 @@ the withdrawal and delivery wake after commit.
 - **Unknown**: input may have reached the recipient. The Server can offer
   a check of the original window on a new subscription or changed observation.
   The sender can receive one unknown notice through the existing
-  non-delivery path and check the current stage with `azami message list --sent`.
+  non-delivery path and check the current stage with `azami message list`.
 
 When a Message is handed off or its turn starts, the Server excludes its
 pending failure notice from selection and claim. The same Ledger write

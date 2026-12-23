@@ -155,6 +155,13 @@ fn main() -> ExitCode {
                     "-D",
                     "warnings",
                 ])
+                && run(&[
+                    "check",
+                    "--workspace",
+                    "--all-targets",
+                    "--locked",
+                    "--no-default-features",
+                ])
                 && run_workspace_tests(postgres.is_some())
                 && run(&["test", "--doc", "--workspace", "--locked"]);
             if ok {
@@ -313,6 +320,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami-server",
         "workers::tests::capacity::twelve_task_capacity_burst_trial",
     ),
+    (
+        "azami-storage",
+        "ledger::delivery_scan_tests::shared_window_task_creation_read_trial",
+    ),
     // These native terminal cases require external PTY fixtures.
     (
         "azami-worker",
@@ -427,10 +438,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami::shared_entry_compat",
         "first_deployment_server_reopens_on_candidate_pg",
-    ),
-    (
-        "azami::shared_entry_compat",
-        "previous_cli_accepts_existing_role_commit_without_a_seat_receipt",
     ),
     (
         "azami::shared_entry_compat",

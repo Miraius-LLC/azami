@@ -127,7 +127,7 @@ CLI mapping for preserved server errors such as `ledger_command_conflict`.
 
 Shared resolver failures retain `invalid_configuration`. Client endpoint
 policy and TLS verification failures direct the caller to inspect the
-resolved origin with `azami config explain`. For a rejected Client or
+resolved origin with `azami config show`. For a rejected Client or
 Worker credential, direct the caller to restore enrollment with
 `azami setup`. For a rejected Member token, direct the caller to the
 Worker to verify the intended pane and session locally. The server

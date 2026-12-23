@@ -1,0 +1,32 @@
+## MODIFIED Requirements
+
+### Requirement: Inspect only authorized Teams
+
+Teams SHALL list authorized active Teams by their authoritative names and
+immutable IDs using the shared directory read. It SHALL fetch detail only
+for the selected Team ID using the shared status read. The TTY popup SHALL
+use the same seat and enrolled Node authority as the terminal CLI.
+
+#### Scenario: Inspect a selected Team
+
+- **WHEN** a caller selects a Team in an authorized directory page
+- **THEN** the detail shows the permitted state, Roles, Members and vacancies available from the status read
+- **AND** selection and refresh do not modify a Team
+
+#### Scenario: Distinguish empty and unavailable data
+
+- **WHEN** the directory or detail is empty, refused, fails to load, or contains unavailable observations
+- **THEN** Teams renders the distinct outcome without broadening access or interpreting absent observations as stopped work
+
+### Requirement: Inspect public settings and setup guidance
+
+Settings SHALL display the effective public endpoint, language, authority
+mode, and settings sources or correction locations. It SHALL perform no
+writes to local configuration or Herdr.
+
+#### Scenario: Set up a launch binding and coexist with Auto Title
+
+- **WHEN** the user reads setup guidance
+- **THEN** it shows the keys configured for `azami.open`, or explains how to invoke the action and choose an unused binding when no key is configured
+- **AND** it names the display language and explains missing Node registration
+- **AND** separate optional coexistence guidance describes `HERDR_AUTO_TITLE_PANES=false` without changing the environment or a pane label

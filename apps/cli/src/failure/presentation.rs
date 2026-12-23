@@ -64,15 +64,15 @@ impl Failure {
             );
             return Some(report);
         }
-        if let Self::CoordinatorRecoveryNeedsOwner(error) = self {
+        if let Self::CoordinatorRecoveryNeedsMove(error) = self {
             let mut report = error.terminal_report(language);
             report.message.push(' ');
             report.message.push_str(&crate::diagnostics::render(
                 language,
-                "cli-error-coordinator-recovery-needs-owner",
+                "cli-error-coordinator-recovery-needs-move",
                 &[],
             ));
-            report.next_commands.push("azami member rebind --help");
+            report.next_commands.push("azami member move --help");
             return Some(report);
         }
         if let Self::SameCommandRetry {

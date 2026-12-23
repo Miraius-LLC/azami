@@ -43,19 +43,21 @@ pub enum Role {
 #[derive(Subcommand)]
 pub enum SkillsCommand {
     /// Install or update both role skills in standard personal folders.
+    #[command(aliases = ["add", "update"])]
     Install {
         #[arg(long, value_enum)]
         agent: Option<Agent>,
     },
     /// Inspect bundled and installed skill revisions without changes.
-    Status,
+    Show,
     /// Remove unchanged owned skills, preserving local edits.
+    #[command(alias = "remove")]
     Uninstall {
         #[arg(long, value_enum)]
         agent: Option<Agent>,
     },
     /// Read the bundled English role guidance offline.
-    Show {
+    Read {
         #[arg(value_enum)]
         role: Option<Role>,
     },
@@ -204,7 +206,7 @@ pub enum SkillsError {
         config: PathBuf,
     },
     #[error(
-        "Linked skill parent at {0:?}; the link target was not changed. Read azami skills show instead."
+        "Linked skill parent at {0:?}; the link target was not changed. Read azami skills read instead."
     )]
     Linked(PathBuf),
     #[error(
@@ -212,7 +214,7 @@ pub enum SkillsError {
     )]
     Recovery(PathBuf),
     #[error(
-        "Duplicate skill discovery at {0:?}; nothing was changed. Use separate standard folders or skills show."
+        "Duplicate skill discovery at {0:?}; nothing was changed. Use separate standard folders or skills read."
     )]
     Duplicate(PathBuf),
     #[error("Preserved foreign, edited, linked, or incomplete skill files at {0:?}.")]
@@ -220,11 +222,11 @@ pub enum SkillsError {
     #[error("Another skill operation owns the lock at {0:?}.")]
     Busy(PathBuf),
     #[error(
-        "Skills at {0:?} are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills show."
+        "Skills at {0:?} are on a different filesystem from HOME backups. Cross-filesystem installation is unsupported; files were preserved. Use azami skills read."
     )]
     CrossDevice(PathBuf),
     #[error(
-        "Could not complete the operation at {path:?}; earlier destinations may have completed. Inspect skills status."
+        "Could not complete the operation at {path:?}; earlier destinations may have completed. Inspect skills show."
     )]
     Io {
         path: PathBuf,
@@ -259,17 +261,17 @@ impl SkillsError {
                 2,
             ),
             Self::Home | Self::Layout(_) | Self::Linked(_) | Self::CrossDevice(_) => {
-                ("skills_layout_unsupported", false, "azami skills show", 2)
+                ("skills_layout_unsupported", false, "azami skills read", 2)
             }
-            Self::CodexHome => ("skills_layout_unsupported", false, "azami skills status", 2),
+            Self::CodexHome => ("skills_layout_unsupported", false, "azami skills show", 2),
             Self::DisabledByCodex { .. } => {
-                ("skills_codex_disabled", false, "azami skills show", 2)
+                ("skills_codex_disabled", false, "azami skills read", 2)
             }
-            Self::Duplicate(_) => ("skills_duplicate", false, "azami skills show", 2),
+            Self::Duplicate(_) => ("skills_duplicate", false, "azami skills read", 2),
             Self::Recovery(_) => ("skills_recovery_required", false, "azami skills install", 1),
-            Self::Conflict(_) => ("skills_conflict", false, "azami skills status", 1),
-            Self::Busy(_) => ("skills_busy", true, "azami skills status", 1),
-            Self::Io { .. } => ("skills_io_failed", false, "azami skills status", 1),
+            Self::Conflict(_) => ("skills_conflict", false, "azami skills show", 1),
+            Self::Busy(_) => ("skills_busy", true, "azami skills show", 1),
+            Self::Io { .. } => ("skills_io_failed", false, "azami skills show", 1),
         }
     }
     pub(crate) fn message(&self, language: Language) -> String {
@@ -375,7 +377,7 @@ pub fn execute_to(
     mut out: impl Write,
     show_notices: bool,
 ) -> Result<(), Failure> {
-    if let SkillsCommand::Show { role } = command {
+    if let SkillsCommand::Read { role } = command {
         let selected: &[Bundle] = match role {
             Some(Role::Coordinator) => &BUNDLES[..1],
             Some(Role::Member) => &BUNDLES[1..],

@@ -127,7 +127,7 @@ service guides and the Server enrollment guide.
   `HOME`, `XDG_CONFIG_HOME`, and `--config` settings.
 - Removing the key or the file leaves the saved name on the Server. To
   clear it, set `display_name = ""`, restart the Worker, and verify the
-  change with `azami team show --team TEAM`.
+  change with `azami team show TEAM`.
 - Anyone who can read the seat can see its saved name even when the Worker
   is offline. Keep secrets and internal machine names out of the setting.
 

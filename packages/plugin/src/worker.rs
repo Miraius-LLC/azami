@@ -229,12 +229,27 @@ pub trait WorkerServiceAdapter: Send + Sync {
     /// Read the adapter-specific target of the current invocation.
     fn invoking_target(&self) -> Option<String>;
 
+    /// Check endpoint responsiveness without subscribing or verifying targets.
+    fn responds<'a>(&self, endpoint: &'a Path) -> HostFuture<'a, bool>;
+
     /// Check that the endpoint answers and, when requested, owns the current target.
     fn probe<'a>(
         &self,
         endpoint: &'a Path,
         expected_target: Option<&'a str>,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
+}
+
+/// Last observation of a local adapter endpoint by the Worker.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct AdapterObservation {
+    /// Endpoint that supplied the observation.
+    pub endpoint: std::path::PathBuf,
+    /// Whether an observation was available.
+    pub available: bool,
+    /// Time of the completed observation or detected disconnection.
+    pub observed_at_unix_ms: u64,
 }
 
 /// A direct Message for the verified owner of a live conversation.

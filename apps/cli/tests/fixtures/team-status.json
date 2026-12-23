@@ -279,7 +279,7 @@
         "latest_delivery_deferral": null,
         "latest_pending_delivery": {
           "delivery_id": "delivery:pending",
-          "guidance": "If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).\nCheck Receipts for this Delivery. Do not resend based on silence.\nIf the outcome is still unresolved, the Team coordinator can record the reason with azami team abandon-input after the input reservation and grace period expire.\nBefore starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.",
+          "guidance": "If the target is a Claude Code pane, approve the original message once while it is held. If the message is gone, the approval dialog may have expired (5 minutes by default).\nCheck Receipts for this Delivery. Do not resend based on silence.\nIf the outcome is still unresolved, the Server records it after the input reservation and grace period expire.\nBefore starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.",
           "reason_code": "handoff_outcome_unknown",
           "task_id": "assignment:legacy-task"
         },
