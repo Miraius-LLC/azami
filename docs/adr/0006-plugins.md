@@ -56,13 +56,10 @@ delivery. `azami setup` is the combined first-run workflow; a confirmed
 setup selection uses the same lifecycle implementation as the focused
 commands.
 
-The ongoing management command family is `azami config plugin`
-(decided 2026-12-20). `enable <id>` activates or repairs the integration.
-`disable <id>` deactivates it while keeping its registration and
-settings. `remove <id>` removes its managed registration. All three
-reconcile the declared skill through the shared installer. Disable
-and remove preserve locally edited files. The planned `list` command
-inspects installed plugins.
+For bundled terminal plugins, [ADR 0018](0018-keep-azami-independent-of-host-plugins.md#rules)
+defines the install and uninstall commands. The same operations
+reconcile the declared skill through the shared installer and preserve
+locally edited files.
 
 ### Localization in standalone Rust plugins
 

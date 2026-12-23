@@ -11,7 +11,7 @@ the caller and placement.
 #### Scenario: A verified launch identifies its own target
 
 - **GIVEN** multiple vacant targets, including targets with identical display labels
-- **WHEN** a verified unseated caller runs `azami target list`
+- **WHEN** a verified unseated caller runs `azami pane list`
 - **THEN** only its current launch is marked as the caller's target, with `is_self: true` in JSON
 - **AND** the returned target ID is usable as a selector and grants no authority
 
@@ -46,14 +46,14 @@ the caller and placement.
 
 ### Requirement: Migrate the target inventory command for v0.0.3
 
-Azami SHALL expose verified execution targets through `azami target list`
+Azami SHALL expose verified execution targets through `azami pane list`
 and preserve the caller's authorized visibility and target eligibility
-checks. The final release SHALL remove `azami pane list` and its JSON.
+checks. The final release SHALL remove `azami target list` and the previous inventory JSON.
 
 #### Scenario: Use the target inventory in the final v0.0.3 release
 
 - **WHEN** a caller uses the final v0.0.3 build
-- **THEN** the target inventory is available through `azami target list` and its neutral JSON
+- **THEN** the target inventory is available through `azami pane list` and its neutral JSON
 - **AND** the old command and its JSON are unavailable
 
 ### Requirement: Preserve foreground verification for owned seats
@@ -93,6 +93,12 @@ register and wire optional adapters.
 
 - **WHEN** the adapter reports a foreground target whose identifier resembles a native target
 - **THEN** only proof verified by the Worker can establish its kind and qualify it for a seat or Delivery
+
+#### Scenario: A Receipt arrives after its original target is withdrawn
+
+- **WHEN** valid Receipt evidence arrives for an admitted attempt after the target was withdrawn or rebound
+- **THEN** the original persisted Bind and admission determine whether the Receipt settles that attempt
+- **AND** a Receipt without matching persisted evidence is refused
 
 #### Scenario: No terminal adapter is installed
 
@@ -204,36 +210,33 @@ explicit lifecycle operation. Skipping an item or running general
 
 ### Requirement: Provide one command family for ongoing plugin management
 
-Azami SHALL use `azami config plugin enable <id>` to activate or repair
-an integration, `azami config plugin disable <id>` to deactivate it
-while retaining registration and settings, and
-`azami config plugin remove <id>` to remove its managed registration.
-Each invocation SHALL act on the named plugin and its declared skill.
-`azami setup` SHALL remain the combined first-run workflow and use the
-same plugin lifecycle operations.
+Azami SHALL use `azami plugin install <id>` (`add`, `update`) to
+activate or refresh an integration and `azami plugin uninstall <id>`
+(`remove`) to deactivate it and remove its managed registration.
+`azami setup` SHALL use the same installation operation after confirmation.
 
-#### Scenario: Disable, re-enable or remove a managed integration
+#### Scenario: Uninstall while the adapter is serving a running Worker
 
-- **WHEN** the user runs an explicit lifecycle command for a managed plugin
-- **THEN** disable retains its registration and settings, enable reuses the matching registration, and remove removes the managed registration
-- **AND** disable and remove reconcile only the named plugin's owned skill files, preserving local edits
-- **AND** retry addresses outstanding effects for that same plugin
+- **WHEN** the user uninstalls a plugin with an active subscription
+- **THEN** the operation withdraws the adapter and stops its subscription through the existing Worker service lifecycle
+- **AND** a restart uses current registration and does not resolve the old saved adapter endpoint
+- **AND** uninstall preserves local skill edits and leaves other plugins alone
 
 ### Requirement: Manage plugin-owned skills through the public contract
 
 The Herdr plugin SHALL package its dedicated skill under
 `plugins/herdr/skills/` and declare it through the public plugin
 contract. The shared installer SHALL reconcile the declared bundle on
-an explicit enable, disable or removal operation. Core role skills
+an explicit install or uninstall. Core role skills
 SHALL cover the CLI-only workflow, and their assets, revision
 inventory and installation code SHALL contain no Herdr skill
 identifiers or content.
 
-#### Scenario: Enable and disable the adapter
+#### Scenario: Install and uninstall the adapter
 
 - **WHEN** the user enables the adapter through the managed installation workflow
 - **THEN** the installer installs its declared skill through the existing ownership mechanism
-- **AND** on disable or removal it deletes the unchanged installation it owns and preserves user edits
+- **AND** on uninstall it deletes the unchanged installation it owns and preserves user edits
 
 ### Requirement: Verify the terminal boundary in the workspace check
 

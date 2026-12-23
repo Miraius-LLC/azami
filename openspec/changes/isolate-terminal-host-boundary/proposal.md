@@ -18,10 +18,10 @@ The staged work can land incrementally before release qualification.
   skills, documentation, initial setup and Rust interfaces. Keep Herdr
   names and pane conventions inside the plugin and one executable
   composition boundary.
-- Keep `azami target list` with target-oriented JSON and remove
-  `azami pane list` and its JSON from the release build.
+- Use `azami pane list` with neutral target-oriented JSON. Remove
+  `azami target list` and the old inventory JSON in the same change.
 - Use the Herdr-free CLI workflow to assign responsibility. Seating,
-  Task and Message commands, waiting, Results and `azami agent run codex`
+  Task and Message commands, waiting, Results and `azami agent create codex`
   belong to Azami. A Member workflow without Herdr needs verified
   placement and caller evidence before those commands are available,
   including an unseated CLI-owned coordinator that creates the first

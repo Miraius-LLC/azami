@@ -176,7 +176,7 @@ without waiting for A2 or changing what existing installations do.
     3.4 consume this evidence.
 
 - [ ] **3.3 Resolve self-targets and reuse enrolled Team creation.**
-  Implement verified `target list` with the self marker and scoped
+  Implement verified inventory with the self marker and scoped
   vacant targets. Connect enrolled first Team creation to the same
   caller and current target revisions. Check the verified CLI-owned
   coordinator at the existing write boundary. Exercise the path in
@@ -288,17 +288,18 @@ without waiting for A2 or changing what existing installations do.
     share public registration. 4.4 consumes the same operation
     implementation. Align CLI diagnostic edits with 5.1.
 
-- [ ] **4.4 Implement `azami config plugin enable/disable/remove <id>`.**
-  Use the command family recorded in [ADR 0006](../../../docs/adr/0006-plugins.md#loading-and-activation)
-  and the same apply path as initial setup. Distinguish disablement
-  with retained registration from removal.
+- [ ] **4.4 Use the approved top-level plugin command family.**
+  Use `plugin install` (`add`, `update`) and `plugin uninstall`
+  (`remove`) and the same installation path as explicit setup.
+  Stop active host I/O at deactivation through the existing Worker
+  stop and restart path.
   - **Files** `apps/cli/src/lib.rs`, `apps/azami/src/main.rs`,
     `apps/azami/src/setup.rs`, `apps/azami/tests/setup.rs`,
     `locales/en.ftl`, `locales/ja.ftl`.
   - **Needs** 4.3.
   - **Verify** Named operation affects only the selected integration
-    and skill. Disable then general setup preserves disablement.
-    Explicit enable reuses the managed registration; remove and retry
+    and skill. General setup after uninstall leaves it inactive.
+    Explicit install reuses a matching registration; uninstall and retry
     preserve edits and unrelated core components. Repeat the mixed
     edited/unchanged agent case from 4.3 and verify that the command
     identifies any unchanged copy still present after the conflict.
@@ -310,8 +311,8 @@ without waiting for A2 or changing what existing installations do.
 ## 5. Cut over public surfaces and qualify the release boundary
 
 - [ ] **5.1 Cut over public surfaces on a fresh Ledger.**
-  Ship `azami target list` with neutral JSON. Remove `azami pane list`
-  and its JSON, use neutral target and terminal identity on the Rust
+  Ship `azami pane list` with neutral JSON. Remove `azami target list`
+  and the previous JSON, use neutral target and terminal identity on the Rust
   and wire contracts, and update generated bindings. Move current
   Herdr guidance to the plugin and remove the unused Delivery setting.
   Preserve inventory visibility, target eligibility, Command ID
@@ -320,6 +321,9 @@ without waiting for A2 or changing what existing installations do.
   older-client branch in the same change as its replacement.
   Replace prefix-based authority and routing checks with the
   Worker-verified target kind. Normalize aliases at the adapter.
+  Delete stock Codex classification branches in Server and storage
+  with the stock route. Preserve late Receipt authority through
+  recorded Bind and admission, independent of the current target.
   - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
     `apps/cli/src/failure.rs`, `apps/azami/src/main.rs`,
     `locales/en.ftl`, `locales/ja.ftl`, `apps/cli/assets/skills/`,
@@ -328,7 +332,9 @@ without waiting for A2 or changing what existing installations do.
     `docs/worker-service-linux.md`, `plugins/herdr/` docs.
   - **Needs** 3.4, 4.1 and 4.4.
   - **Verify** Test target selection and rejection, reconnect and
-    receipt proofs on SQLite and PostgreSQL with matching builds.
+    Receipt proofs on SQLite and PostgreSQL with matching builds.
+    Cover a native-looking adapter ID and a valid late Receipt after
+    target withdrawal, plus a mismatched admission refusal.
     Verify the new CLI/JSON and diagnostics and regenerate the core
     skill inventory.
   - **Shared edits** 3.3 and 4.4 establish the earlier command surface.
@@ -356,6 +362,10 @@ without waiting for A2 or changing what existing installations do.
     point. The hook hint wiring can land before the remaining UI moves.
     On Windows and Unix, cover a disabled plugin with valid overrides,
     saved settings and a listening fake host that sees no calls.
+    Cover uninstall with an active subscription followed by restart,
+    leaving the bundled adapter and old endpoint present. Verify
+    no host subprocess, connection or subscription and confirm the
+    new Worker reports absence.
   - **Shared edits** 4.1 and 4.3 introduce registrations consumed here.
     5.3 enables the permanent gate.
 

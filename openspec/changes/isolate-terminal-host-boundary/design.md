@@ -61,7 +61,7 @@ both directions.
 [ADR 0002](../../../docs/adr/0002-layout-and-boundaries.md) reserves
 bundled plugin wiring for the executable and puts Herdr I/O in the
 adapter. [ADR 0006](../../../docs/adr/0006-plugins.md) supplies the public
-Rust contract and keeps external plugin compatibility separate. The
+Rust contract. The
 existing Claude and owned-launch methods extend the meaning of that
 contract beyond terminal services. [ADR 0008](../../../docs/adr/0008-separate-formation-from-integration.md)
 separates Formation from Integration. This extraction preserves that
@@ -88,7 +88,7 @@ implements part of the latter two local responsibilities.
 ### Fresh-Ledger cutover
 
 The remaining cutover replaces the public command, configuration and
-wire names together with their current consumers. Keep `azami target
+wire names together with their current consumers. Keep `azami pane
 list`, its existing authorized scopes and filters, and the seat
 argument structure. Cut the old inventory and JSON shape. Existing
 selection and replay within the new Ledger still use the verified
@@ -119,8 +119,8 @@ and tests. That is the audited surface, not the number of lines to move.
 | Runtime mapping in `packages/agent-runtime/{definitions,src}` and `apps/worker/src/host.rs` | Move the alias mapping | Resolve the exact Herdr label in the adapter and pass a runtime ID or an unknown observation. Core keeps the runtime catalog and still verifies the actual process and session. Remove the single-host alias table from runtime definitions. |
 | Session identifiers in `apps/worker/src/claude_binding.rs` and `plugins/herdr/src/observation.rs::session_binding`; classifier in `packages/storage/src/ledger.rs::is_stock_codex_session` and its Server callers | Use neutral identity in core | Keep the terminal's identifiers opaque and remove core parsing of the host-shaped tuple. Carry the routing/proof distinction through the existing verified observation and launch fields where possible. Add a typed runtime/launch fact only if those fields cannot express the distinction. The Ledger still enforces the same eligibility and receipt checks. |
 | Reconnect in `apps/worker/src/reconnect.rs`, `apps/server/src/workers/reconnect.rs` and `packages/storage/src/ledger/reconnect.rs` | Use neutral identity in core | Replace the `herdr` and `different_herdr` field and outcome labels with terminal incarnation and `different_terminal`. Update `formation.proto`, generated bindings and local control JSON together. A different incarnation remains a refusal with manual recovery. |
-| Pane contracts in `packages/plugin/src/worker.rs`, `packages/protocol/proto/azami/v1/formation.proto`, `apps/cli/src/{lib,formation}.rs` and Server/Worker observation and seating | Use neutral names in core | Use target IDs, observations and target inventory for the public Rust contract, wire and JSON, including seat references and delivery destinations. Keep owner and foreground evidence. Literal panes remain meaningful in adapter code and integration tests. Remove the legacy inventory command and unconsumed `delivery.allow_herdr` setting. |
-| Diagnostics and configuration in `packages/client/src/lib.rs`, `apps/cli/src/{failure,member_current,formation}.rs`, `packages/config/src/{explain,resolve}.rs` and the product catalogs | Use neutral names in core, move adapter text | Rename `LocalHerdr`, reconnect codes, shared picker-close message keys and pane-specific recovery. Keep timing and authorization classification, including next commands that use `target list`. Move popup-only messages and host-specific service hints to the adapter. |
+| Pane contracts in `packages/plugin/src/worker.rs`, `packages/protocol/proto/azami/v1/formation.proto`, `apps/cli/src/{lib,formation}.rs` and Server/Worker observation and seating | Use neutral names in core | Use target IDs, observations and target inventory for the public Rust contract, wire and JSON, including seat references and delivery destinations. Keep owner and foreground evidence. Literal panes remain meaningful in adapter code and integration tests. Remove the redundant inventory command and unconsumed `delivery.allow_herdr` setting. |
+| Diagnostics and configuration in `packages/client/src/lib.rs`, `apps/cli/src/{failure,member_current,formation}.rs`, `packages/config/src/{explain,resolve}.rs` and the product catalogs | Use neutral names in core, move adapter text | Rename `LocalHerdr`, reconnect codes, shared picker-close message keys and pane-specific recovery. Keep timing and authorization classification, including next commands that use `pane list`. Move popup-only messages and host-specific service hints to the adapter. |
 | Current guides, examples and skills in `docs/getting-started.md`, `docs/configuration.md`, `docs/worker-service*.md`, `apps/cli/assets/skills/` and `plugins/herdr/` | Move Herdr guidance, retain core guidance | Default installation and role skills describe the CLI and verified targets. The plugin documents panes, socket selection, its setup, popup and skill. Historical experiments, release evidence and ADR discussions may identify the host they document. |
 | `Cargo.toml`, `apps/azami/Cargo.toml`, executable composition, plugin manifest and bundled integration fixtures | Retain intentional references | Dependency declaration, registration and packaging must identify the bundled adapter. Host-specific end-to-end tests can identify their fixture. Neutral core tests and modules use generic observations. A renderer or manifest requires Herdr, whereas the shared vocabulary and assertions do not. |
 
@@ -139,10 +139,10 @@ historical where they show implicit activation or prefix-based proof.
 
 | Audit | Design | Acceptance |
 | --- | --- | --- |
-| 41 · One activation decision | Executable composition resolves the existing managed plugin registration into an optional enabled adapter. Require an installed, enabled registration. Missing, disabled or unreadable state supplies no adapter. Route Worker start and install, hooks, launch and private popup dispatch through that same decision. Resolve `HERDR_PANE_ID`, socket and executable overrides and saved endpoints only after activation. On Windows, check activation before finding `herdr.exe`, reading a Herdr socket override or opening its endpoint. | On Unix and Windows, use a bundled build with a reachable fixture, Herdr variables, and a saved endpoint. With the plugin missing or disabled, require zero host subprocesses and connections and a working native path. Enable it and verify that the override selects the intended endpoint. Verify disable and re-enable with the existing Worker lifecycle. |
+| 41 · One activation decision | Executable composition resolves the existing managed plugin registration into an optional enabled adapter. Require a current plugin installation registration. Missing, deactivated or unreadable state supplies no adapter. On Windows the registration written by `azami plugin install` is the activation record, as on Unix. Route Worker start and install, hooks, launch and private popup dispatch through that same decision. Resolve `HERDR_PANE_ID`, socket and executable overrides and saved endpoints only after activation. On Windows, check activation before finding `herdr.exe`, reading a Herdr socket override or opening its endpoint. | On Unix and Windows, use a bundled build with a reachable fixture, Herdr variables, and a saved endpoint. With the plugin missing or disabled, require zero host subprocesses and connections and a working native path. Enable it and verify that the override selects the intended endpoint. Uninstall while the Worker and fixture are live, then restart with the saved endpoint still present. Require zero host subprocesses, connections and subscriptions after deactivation on both platforms. |
 | 43 · Verified kind and opaque ID | A target carries a Worker-verified kind alongside its opaque ID. Distinguish an independent native target and an adapter-backed target through existing ownership evidence, with an unverified candidate unable to establish a seat. The Worker derives the kind after verifying the source and reports it with the target and current observation revision. The Server checks that bound fact in seating, Delivery, terminal withdrawal and reconnect; it does not infer kind from a selector, display label, session encoding or `tty:`/SQL `LIKE` test. Normalize current host-reported labels at the adapter entry. Remove the old readers in the same change that replaces the representation. | A plugin target with a `tty:`-shaped ID grants no native authority. A verified native target with no such prefix still works. Cover observation collision and withdrawal, managed and native delivery, receipt admission and reconnect on fresh SQLite and PostgreSQL databases. |
 | 44 · Facts cross the adapter boundary | Herdr reports pane/target and terminal incarnation, peer stamp, foreground process and raw reported session facts. The Worker owns Claude and Codex process, launch, session, hook and native socket verification and derives normalized agent identity and eligibility. Move the remaining verifier bodies from paths such as `plugins/herdr/src/observation.rs` (Codex thread probe and qualifier call) to the Worker side of `packages/plugin/src/worker.rs`. Preserve the same-process and same-incarnation observation boundaries. Picker views consume eligibility and status from the Worker, without deriving authority from Agent classes. | Exercise valid and missing evidence, process or terminal changes and a stale hook. A host hint can trigger a refreshed observation. It cannot qualify a target or admit delivery by itself. |
-| 45 · Move the existing Picker entry | Keep the existing manifest invocation as a private plugin-owned entry routed by composition after activation. Remove it from the core command tree. The plugin owns popup launch, rendering, keys and host operations. Keep `azami agent run claude` as a core native launch. The plugin may open its pane and invoke this same entry. Use the common scoped CLI/Worker operations for eligibility, review, authorization, seating and outcome lookup. | Bundled and enabled, the existing manifest opens the popup and the confirmed seating flow works. Disabled or excluded, its private entry does no host I/O. Core help and completion contain no popup entry. The standalone Claude launch can proceed with no adapter. |
+| 45 · Move the existing Picker entry | Keep the existing manifest invocation as a private plugin-owned entry routed by composition after activation. Remove it from the core command tree. The plugin owns popup launch, rendering, keys and host operations. Keep `azami agent create claude` as a core native launch. The plugin may open its pane and invoke this same entry. Use the common scoped CLI/Worker operations for eligibility, review, authorization, seating and outcome lookup. | Bundled and enabled, the existing manifest opens the popup and the confirmed seating flow works. Disabled or excluded, its private entry does no host I/O. Core help and completion contain no popup entry. The standalone Claude launch can proceed with no adapter. |
 
 For facts the running Worker already holds, the CLI reads its verified
 view through the existing local Worker boundary. This covers caller
@@ -182,6 +182,32 @@ ID lookup and Receipt reconciliation within the new Ledger.
 Stop the Server and all Nodes for replacement. Start matching
 binaries on the fresh Ledger. Qualification uses the new contract
 on both backends and needs no mixed-version or timed overlap phase.
+
+### Receipt authority after target withdrawal
+
+Use verified target kind for selecting or admitting a new attempt.
+A delayed Receipt is checked against the original attempt's persisted
+Bind and input admission. Resolve that attempt by its recorded
+Delivery and attempt identity and match the evidence to the recorded
+Node and session. Keep the existing proof and duplicate checks.
+An unavailable, withdrawn or rebound target cannot alter what that
+attempt admitted. A matching delayed Receipt may settle only the
+original attempt. Missing or mismatched Bind and admission evidence
+remains invalid.
+
+Replace the prefix predicates for live admission in
+`packages/storage/src/ledger/messages/direct.rs` with verified target
+facts where those predicates still enforce a live rule. Remove
+`is_stock_codex_session` from `packages/storage/src/ledger.rs` and
+delete its Server and storage caller branches with the retired stock
+route. Delayed Receipt logic uses the persisted attempt evidence
+throughout.
+
+Exercise SQLite and PostgreSQL with a host-backed ID shaped like
+`tty:`, a verified native ID without that prefix, and a Receipt
+arriving after the original target is withdrawn or rebound. Require
+the matching Receipt to settle the original attempt once. Reject an
+otherwise similar Receipt with a missing or mismatched admission.
 
 ## Responsibility by symbol
 
@@ -236,7 +262,7 @@ starts the Worker and observes an empty picker.
 | Write a Message with `message write` | Member writes use `formation_entry::send_message` and Member preparation. Unix Operator announcements take the separate saved-credential path through `operator_message`; that route cannot stand in for Member authority. | Send under the verified Member identity, preserving audience, content and retry checks. Retain the separate Operator command. |
 | Wait with `task wait` | `formation_entry::wait_reader` opens and renews the reader through Member Prepare. Flags and checkpoints cannot supply its missing local proof. | Open or resume a wait with the same deadline, task selection, placement and scope checks. |
 | Return a Result with `task write --kind result` | `dispatch_single_task` prepares the Result using the same local Member binding and sends the original Command ID. Codex's owned MCP can also return a Result after its launch has qualified. | Submit and reconcile the Result under the verified CLI-owned placement. Preserve same-Command-ID recovery and reject writes after loss of authority. |
-| Run `azami agent run codex` | `owned_codex::run` can start its local console and App Server. `owned_mcp::Launch::for_supported_worker` returns no Member launch without `HERDR_PANE_ID`. With a Team selected, `from_environment` returns `NotConnected` and `run` reports an owned Worker verification error. With no selection, the console runs without Member tools. | Launch the conversation in a normal terminal and make it seatable once the core establishes its local proof. An ordinary unseated launch retains its CLI behavior. |
+| Run `azami agent create codex` | `owned_codex::run` can start its local console and App Server. `owned_mcp::Launch::for_supported_worker` returns no Member launch without `HERDR_PANE_ID`. With a Team selected, `from_environment` returns `NotConnected` and `run` reports an owned Worker verification error. With no selection, the console runs without Member tools. | Launch the conversation in a normal terminal and make it seatable once the core establishes its local proof. An ordinary unseated launch retains its CLI behavior. |
 
 ## Decisions
 
@@ -459,18 +485,13 @@ Setup complete.
 
 #### Add or remove a plugin after setup
 
-**Decision (2026-12-20):** use the
-[ADR 0006 command family](../../../docs/adr/0006-plugins.md#loading-and-activation)
-for ongoing management. `azami config plugin enable <id>`,
-`azami config plugin disable <id>` and `azami config plugin remove <id>`
-each apply one action to one integration. `azami setup` remains the
-first-run workflow and uses the same lifecycle implementation.
+Use the approved top-level plugin commands. `azami setup` uses the same
+installation path after the user confirms the plugin item.
 
 | Intent | Command | Effect |
 | --- | --- | --- |
-| Add, re-enable or repair the bundled integration | `azami config plugin enable herdr` | Establish or reuse the matching managed registration and install its declared skill. |
-| Temporarily stop the integration | `azami config plugin disable herdr` | Keep the registration and its settings, persist the explicit disabled state, and remove the unchanged installed supplement. |
-| Remove the managed integration | `azami config plugin remove herdr` | Remove the managed registration and unchanged installed supplement. Keep edited files and the bundled package. |
+| Install or refresh the integration | `azami plugin install herdr` (aliases `add`, `update`) | Establish or refresh the managed registration and install its declared skill. |
+| Uninstall the integration | `azami plugin uninstall herdr` (alias `remove`) | Deactivate the integration, remove its managed registration and unchanged installed skill, and preserve edited files and the bundled package. |
 
 Core resolves a declared plugin ID and forwards the action through the
 public contract. Setup uses the same implementation and generic
@@ -487,14 +508,14 @@ the retry command, for example:
 Herdr integration: enabled
 Herdr agent skill: could not update the agent's skill directory
 Setup incomplete.
-  Retry: azami config plugin enable herdr
+  Retry: azami plugin install herdr
 ```
 
 Retry the same item against actual state: recognize a matching enabled
 registration and apply the missing bundle using existing ownership
 checks. If removal of a managed registration succeeds but skill cleanup
 fails, report the remaining effect and repeat
-`azami config plugin remove herdr` to finish cleanup. Keep the plugin
+`azami plugin uninstall herdr` to finish cleanup. Keep the plugin
 descriptor available for that operation, even after registration is
 gone. Report edited or unmanaged files as preserved. The Worker, role
 skills and hooks stay outside these plugin actions.
@@ -511,11 +532,20 @@ inputs differ and preserve the invocation-only scope of an override.
 If resolution is ambiguous or unavailable, keep the working plan and
 report the source to repair. Avoid selecting a guessed endpoint.
 
-Setup saves the approved adapter setting through the existing
-configuration path. When it differs from a running managed Worker,
-report **pending** and direct the user to `azami worker restart`, then
-`azami worker status`. Implement the definition update inside that
-existing restart path in `worker_service.rs` and its systemd branch.
+Save activation through the existing plugin registration path.
+Uninstall saves deactivation and withdraws active I/O in that operation.
+Use the existing stop and restart operations to end the current
+subscription and stop dispatch to the adapter. Stop the old running
+Worker before committing deactivation if stopping is needed to prevent
+it from using the old handle. A restart must recheck current registration
+and omit the adapter when it is inactive, even if the service definition
+still contains its former endpoint. Leave a previously stopped Worker
+stopped. Report a failed stop or restart through the existing service
+diagnostic. A failed restart must never restore a running adapter
+after deactivation has been saved.
+
+For endpoint changes on an installed plugin, update the managed
+definition through the existing restart path.
 Under the current service lock, validate the loaded job and saved
 manifest against the old definition, and render the approved plan with
 the change limited to that adapter. Stage the new definition and its
@@ -538,7 +568,11 @@ manifest, a process using the same binary, or a reachability probe
 cannot confirm application. Test an old live child using the original
 endpoint while both old and new endpoints are reachable. Status stays
 pending until the replacement child reports the approved endpoint.
-Also test absence after removal.
+For removal, also verify the active subscription closes and the
+replacement reports no adapter. Keep the bundled binary, an available
+endpoint and stale settings in the Unix and Windows fixtures. Probe the
+independent Worker path and assert zero new host subprocesses,
+connections and subscriptions after deactivation and restart.
 
 A foreground Worker applies the setting at its next start under the
 same invocation settings. Confirm from its own runtime observation
@@ -581,7 +615,7 @@ numbers refer to the two `SKILL.md` files under
 | Coordinator line 17 and Member line 14, Codex `/clear` and Claude forks or `/clear` | Keep the general requirement to reverify the seat after a conversation change. The Claude session-change warning applies to the runtime itself and can stay in provider guidance within the core skill. | The observed Herdr/Codex old-thread behavior, its Delivery consequence and the Herdr-specific `/clear` warning. |
 | Coordinator lines 37 and 39–40, replay after restart and Receipt checks | Keep replay by CLI and the distinction between a Task Report and a Delivery Receipt. Apply the Receipt check when a delivery attempt exists. | Explain a pane-specific delivery problem only where Herdr can contribute evidence. |
 | Coordinator lines 53–54, a normal prompt in a verified foreground Claude continuation can move a seat | Keep rechecking the current seat with `member show` and following qualified recovery commands. Avoid promising automatic movement in a CLI-only environment until that proof is qualified. | The current Herdr-backed foreground continuation behavior and its prerequisites. The core still owns the proof and movement rules. |
-| Coordinator lines 56–59 and 61, rebind and managed Claude restart | Keep validated references, coordinator-only Operator recovery, and the `azami agent run claude` path with its platform, exit, open-Task and unresolved-input conditions. Require the same authorization on either launch path. | Any instructions for locating a replacement pane and the eligibility of a pane opened through the Herdr launcher. |
+| Coordinator lines 56–59 and 61, rebind and managed Claude restart | Keep validated references, coordinator-only Operator recovery, and the `azami agent create claude` path with its platform, exit, open-Task and unresolved-input conditions. Require the same authorization on either launch path. | Any instructions for locating a replacement pane and the eligibility of a pane opened through the Herdr launcher. |
 
 The rest of the Task, Message, wait, retry and evidence instructions
 belong in core. Keep both the explicit-invocation front matter and the
@@ -627,13 +661,13 @@ selected plugin. Check the declared name against the core and other
 bundled names. Use the existing uninstall ownership checks against
 the selected plugin bundle. Keep startup and version probes read-only.
 
-- Use the plugin's explicit enable step in the setup flow above.
+- Use the explicit plugin install step in the setup flow above.
   Preflight the selected agent destinations. Once the existing Herdr
   status probe confirms the expected bundled registration is enabled,
   install the declared skill through the shared installer. A disabled
   registration leaves the supplement absent.
-- Add a narrow explicit disable/remove path through the same Azami
-  integration step. After Herdr confirms disablement or removal,
+- Use plugin uninstall through the same Azami integration.
+  After the managed registration is removed,
   apply the existing uninstall operation to the plugin's declared
   skill for all recorded provider destinations in the supported roots.
   Capture the descriptor before removing the package, and keep the
@@ -766,7 +800,7 @@ Start with the recorded Worker enrollment and no Operator credential
 or bearer in the fixture's CLI configuration, environment or process
 tree. The scripted provider runs the actual CLI commands as verified
 descendants of the appropriate foreground launch, without model calls
-or direct RPCs. `azami target list` marks the invoking launch
+or direct RPCs. `azami pane list` marks the invoking launch
 in human output as `(current launch)` and its JSON item with
 `is_self: true`. Derive the marker from caller proof for the current
 launch and match it to exactly one current target in the existing
@@ -779,10 +813,10 @@ creation.
 
 | Process | Command or action |
 | --- | --- |
-| Lead terminal | `azami agent run codex` and keep the verified launch foreground. |
-| Reviewer terminal | `azami agent run codex` and keep the verified launch foreground. |
-| Verified unseated reviewer descendant | `azami --json target list`; take `target_id` from the unique `is_self: true` row and pass it to lead as `REVIEWER_TARGET`. |
-| Verified unseated lead descendant | `azami --json target list`; take `LEAD_TARGET` from its own unique `is_self: true` row and verify the separately supplied `REVIEWER_TARGET` is still listed as eligible and vacant. |
+| Lead terminal | `azami agent create codex` and keep the verified launch foreground. |
+| Reviewer terminal | `azami agent create codex` and keep the verified launch foreground. |
+| Verified unseated reviewer descendant | `azami --json pane list`; take `target_id` from the unique `is_self: true` row and pass it to lead as `REVIEWER_TARGET`. |
+| Verified unseated lead descendant | `azami --json pane list`; take `LEAD_TARGET` from its own unique `is_self: true` row and verify the separately supplied `REVIEWER_TARGET` is still listed as eligible and vacant. |
 | Same verified unseated lead descendant | `azami team create first-review --formation formation.toml --seat "lead=lead@${LEAD_TARGET}" --seat "reviewer=reviewer@${REVIEWER_TARGET}"` creates the Team, seats its own launch as coordinator and seats the vacant reviewer through the enrolled creation transaction. |
 | Verified lead descendant | `azami member show --team first-review` and verify the coordinator placement. |
 | Verified reviewer descendant | `azami member show --team first-review` and verify the Member placement. |
@@ -802,7 +836,7 @@ an occupied participant in initial seating. A stale launch, another
 Team or placement, and an MCP attempt to act as coordinator each fail
 without a new Ledger effect.
 Qualify Windows independently before enabling the same CLI authority
-there. For now, `azami agent run claude` can launch and supervise a
+there. For now, `azami agent create claude` can launch and supervise a
 local interactive conversation on supported Unix. Without the adapter
 its managed seat relay cannot prove the terminal context. This design
 keeps it unseated in that environment: no CLI seat, managed seat

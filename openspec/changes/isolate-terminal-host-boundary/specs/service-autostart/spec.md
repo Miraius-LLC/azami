@@ -50,12 +50,17 @@ override. Setup SHALL report whether the running Worker reflects the
 approved configuration. If a restart or correction is required, setup
 SHALL identify the necessary existing operation or configuration source.
 
-#### Scenario: A plugin is added or removed while a Worker is running
+#### Scenario: An endpoint changes while an installed adapter is running
 
 - **WHEN** the approved configuration differs from the running configuration
 - **THEN** setup reports the Worker change pending and identifies the existing steps to apply it
 - **AND** Core continues providing the Worker service while the plugin change is pending
-- **AND** a disabled or removed adapter stops serving host operations before the change is reported applied
+
+#### Scenario: A plugin is uninstalled while a Worker is running
+
+- **WHEN** the named plugin is uninstalled on Unix or Windows
+- **THEN** the existing stop and restart operations end the active subscription and adapter operations at deactivation
+- **AND** a restarted Worker ignores the saved endpoint for that plugin and reports the adapter absent
 
 #### Scenario: Restart applies an approved managed Worker plan
 
