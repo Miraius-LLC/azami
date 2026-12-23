@@ -84,6 +84,7 @@ to disambiguate intents. Their final spelling also needs review.
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `server start` | `server start` (approved exception) | Runs a foreground process using the selected deployment. The deployment is already defined. |
+| No Server CLI stop or restart | `server stop` and `server restart` are allowed spellings | They describe the running process lifecycle. The naming decision does not add these commands to this change. |
 | `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
 | `server check-ready` | `server show` | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
 | `server trust-export ORIGIN` | `server show trust ORIGIN` | Inspect a public CA and its exact HTTPS origin. Preserve the same machine-readable trust artifact and the explicit origin. |
@@ -107,9 +108,10 @@ ordinary Member moves do not share an authorization entry point.
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `worker start` | `worker start` (approved exception) | Run the enrolled Worker in the foreground using its existing credential. |
+| No Worker CLI stop | `worker stop` is an allowed spelling | It would stop the process and retain the service registration. The naming decision does not add this command to this change. |
 | `worker install` | `worker add` (approved) | Register the login service or bring it up to the selected executable version. Repeating the command restarts an existing Worker only when the executable has changed. Keep executable and working-directory selections and platform availability. |
 | `worker status` | `worker show` | Inspect the local service or process and its reported readiness. The presence of a process alone does not confirm connectivity. |
-| `worker restart` | Remove; use `worker add` to apply an executable change (approved) | Executable replacement belongs to service registration and refresh. Keep the service and Node when starting the updated process. |
+| `worker restart` | `worker restart` (approved exception) | Explicitly cycle the existing managed process while retaining the service and Node. Separately, repeating `worker add` applies an executable change. |
 | `worker uninstall` | `worker delete service` | Remove the login service while retaining enrollment and logs. |
 | `worker join SERVER` (including code and replace forms) | `node add SERVER` and `node add SERVER --replace` | Add enrollment to the selected deployment. The replacement mode rotates the credential of the same Node. Proposed sole registration entry in coordination with the enrolled-Node change. |
 | `worker recover SERVER` | `worker write origin SERVER` | Record the origin locally after verifying the existing saved Worker credential. This keeps the Node identity. |
@@ -143,8 +145,9 @@ ordinary Member moves do not share an authorization entry point.
 
 #### Approved exceptions
 
-- `server start` and `worker start` launch foreground processes for an
-  existing deployment or enrollment. Their purpose is process execution.
+- Server and Worker may use `start`, `stop`, and `restart` for process
+  lifecycle operations. The existing `start` commands launch foreground
+  processes, and `worker restart` cycles the managed process on request.
 - `setup` applies several local preparations in one guided invocation.
   Enrollment still has a single explicit command.
 - `help` explains command usage and setup. It is available before a
