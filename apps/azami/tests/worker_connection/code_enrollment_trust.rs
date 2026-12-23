@@ -103,6 +103,10 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
                 assert!(!headers.contains_key(header::AUTHORIZATION));
                 let request = StartCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
                 assert!(!request.start_id.is_empty());
+                let [candidate] = request.candidates.as_slice() else {
+                    panic!("login must request exactly one Node credential");
+                };
+                assert_eq!(candidate.scope.as_known(), Some(EnrollmentScope::Worker));
                 start_calls.lock().unwrap().push(Call::Start);
                 let mut original = original_start.lock().unwrap();
                 if let Some(original) = original.as_ref() {
@@ -486,6 +490,74 @@ pub(super) async fn activate_enrollment(
         .unwrap();
     assert_eq!(active.state.as_known(), Some(State::Active));
     active
+}
+
+#[tokio::test]
+async fn both_login_spellings_reuse_the_same_node_credential_without_a_client() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let home = scratch.path().join("requester");
+    fs::create_dir_all(&home).unwrap();
+    let ca = FixtureCa::new();
+    let server = Server::start(&scratch.path().join("server"), &ca, false).await;
+    let origin = &server.origin;
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    import(&home, &bundle, origin).await;
+    let client = CodeEnrollmentClient::new(origin, 4_000)
+        .unwrap()
+        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .unwrap();
+    let bearer = "fixture-saved-worker-bearer-value";
+    activate_enrollment(
+        &client,
+        &server,
+        "login-saved-worker",
+        &[(EnrollmentScope::Worker, bearer)],
+    )
+    .await;
+    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
+    let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
+    store.save_enrollment(&worker, Ok(bearer.into())).unwrap();
+    for with_worker in [false, true] {
+        let request_home = home.clone();
+        let request_origin = origin.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            let mut terminal = Terminal::new();
+            let mut command = super::azami_command(&request_home);
+            command
+                .env_remove("AZAMI_TOKEN")
+                .args(["--lang", "en", "login", &request_origin]);
+            if with_worker {
+                command.arg("--with-worker");
+            }
+            let child = command
+                .stdin(terminal.slave.try_clone().unwrap())
+                .stderr(terminal.slave.try_clone().unwrap())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (finish(child), terminal.output())
+        })
+        .await
+        .unwrap();
+        assert!(output.0.status.success(), "{output:?}");
+        assert!(output.1.contains("Registration is ready"), "{output:?}");
+        assert!(store.pending_enrollment(origin).unwrap().is_none());
+        assert_eq!(
+            store
+                .resolve(&worker)
+                .unwrap()
+                .unwrap()
+                .secret
+                .expose_secret(),
+            bearer
+        );
+        let client = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
+        assert!(store.resolve(&client).unwrap().is_none());
+        assert_eq!(
+            azami_config::load_worker_origin(&home.join("config/azami/worker-origin")).unwrap(),
+            *origin
+        );
+    }
 }
 
 #[tokio::test]

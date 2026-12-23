@@ -180,6 +180,39 @@ pub(crate) async fn register(
     json: bool,
     language: Language,
 ) -> std::result::Result<(), Failure> {
+    register_with_resume(server, scopes, replace, None, json, language).await
+}
+
+pub(crate) async fn login(
+    server: &str,
+    with_worker: bool,
+    json: bool,
+    language: Language,
+) -> std::result::Result<(), Failure> {
+    let previous_scope = if with_worker {
+        Scopes::Both
+    } else {
+        Scopes::Operator
+    };
+    register_with_resume(
+        server,
+        Scopes::Worker,
+        false,
+        Some(previous_scope),
+        json,
+        language,
+    )
+    .await
+}
+
+async fn register_with_resume(
+    server: &str,
+    scopes: Scopes,
+    replace: bool,
+    previous_login_scope: Option<Scopes>,
+    json: bool,
+    language: Language,
+) -> std::result::Result<(), Failure> {
     Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
     {
@@ -190,16 +223,23 @@ pub(crate) async fn register(
         })?;
     }
     let origin_hint = canonical_hint(server);
-    let next = origin_hint.as_deref().map_or_else(
-        || {
-            if scopes == Scopes::Worker {
-                "azami worker join --help".into()
-            } else {
-                "azami login --help".into()
-            }
-        },
-        |origin| scopes.command(origin, replace),
-    );
+    let next = if let Some(previous) = previous_login_scope {
+        origin_hint.as_deref().map_or_else(
+            || "azami login --help".into(),
+            |origin| previous.command(origin, false),
+        )
+    } else {
+        origin_hint.as_deref().map_or_else(
+            || {
+                if scopes == Scopes::Worker {
+                    "azami worker join --help".into()
+                } else {
+                    "azami login --help".into()
+                }
+            },
+            |origin| scopes.command(origin, replace),
+        )
+    };
     let run = async {
         require_terminal(json)?;
         let paths = Paths::capture()?;
@@ -208,12 +248,6 @@ pub(crate) async fn register(
         client.check_capabilities().await?;
         let origin = client.origin();
         let store = CredentialStore::from_environment();
-        let local = LocalStores {
-            store: &store,
-            paths: &paths,
-            origin,
-            scopes,
-        };
         let _worker_lock = if scopes.worker() {
             Some(
                 crate::worker_registration::lock_enrollment(paths.worker()?).map_err(
@@ -230,7 +264,24 @@ pub(crate) async fn register(
             None
         };
         let slot = store.lock_pending_enrollment(origin)?;
-        let mut pending = match load_pending(&slot)? {
+        let saved = load_pending(&slot)?;
+        // A previous login may have committed already. Reconcile that
+        // attempt with its original scope, preserving its exact candidates.
+        let scopes = saved.as_ref().map_or(scopes, |pending| {
+            if previous_login_scope == Some(pending.scopes) && pending.may_have_completed() {
+                pending.scopes
+            } else {
+                scopes
+            }
+        });
+        let local = LocalStores {
+            store: &store,
+            paths: &paths,
+            origin,
+            scopes,
+        };
+        let terminal = Terminal { language };
+        let mut pending = match saved {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => {
                 if !pending.may_have_completed() {
                     local.check_origin()?;
@@ -240,6 +291,10 @@ pub(crate) async fn register(
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
                 local.check_origin()?;
+                if previous_login_scope.is_some() && local.reuse_worker().await? {
+                    terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
+                    return Ok(());
+                }
                 let replacement = local.replacement(replace).await?;
                 let pending = Pending::new(scopes, replace, replacement)?;
                 pending.save(&slot)?;
@@ -253,7 +308,6 @@ pub(crate) async fn register(
         } else {
             None
         };
-        let terminal = Terminal { language };
         let active = activate(
             &client,
             &local,

@@ -1501,14 +1501,7 @@ async fn run_command(
         Command::Login {
             server,
             with_worker,
-        } => {
-            let scopes = if with_worker {
-                code_enrollment::Scopes::Both
-            } else {
-                code_enrollment::Scopes::Operator
-            };
-            code_enrollment::register(&server, scopes, false, json, language).await
-        }
+        } => code_enrollment::login(&server, with_worker, json, language).await,
         Command::Approve { server } => {
             code_enrollment::approve(server.as_deref(), json, language).await
         }

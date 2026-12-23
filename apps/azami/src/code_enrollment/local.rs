@@ -170,6 +170,29 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         }
     }
 
+    pub(super) async fn reuse_worker(&self) -> Result<bool> {
+        let Some(previous) = self.active(CredentialScope::Worker)? else {
+            return Ok(false);
+        };
+        let worker = trusted_client(
+            self.origin,
+            self.paths.budget,
+            Credential::Worker(previous.secret),
+        )?;
+        worker.inspect_worker_enrollment().await?;
+        self.check_origin()?;
+        let path = self.paths.worker()?;
+        match load_worker_origin(path) {
+            Ok(origin) if origin == self.origin => {}
+            Ok(_) => return Err(LocalError::WorkerOrigin.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?;
+            }
+            Err(_) => return Err(LocalError::Store.into()),
+        }
+        Ok(true)
+    }
+
     pub(super) fn prepare(&self, pending: &Pending) -> Result<()> {
         let configured = self.check_origin()?;
         let origins =

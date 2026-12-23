@@ -173,10 +173,10 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCommand,
     },
-    /// Register an Operator credential using a live approval code.
+    /// Register this machine using an approval code, or verify its saved Node.
     Login {
         server: String,
-        /// Register a Worker Node with the same approval.
+        /// Compatibility spelling for the same Node registration.
         #[arg(long)]
         with_worker: bool,
     },

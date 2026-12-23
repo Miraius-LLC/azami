@@ -361,9 +361,10 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         assert!(!fixture_home.join("data/azami/credentials").exists());
         requester.send(format!("{origin}\r").as_bytes());
         let menu = requester.wait_output(&mut setup, "press Enter to skip.");
-        assert!(menu.contains("3. Operator and Worker"), "{menu}");
+        assert!(menu.contains("1. Worker registration"), "{menu}");
+        assert!(!menu.contains("Operator"), "{menu}");
         assert!(!fixture_home.join("data/azami/credentials").exists());
-        requester.send(b"2\r");
+        requester.send(b"1\r");
         requester.wait_output(&mut setup, "Waiting for approval.");
         nix::sys::signal::kill(
             nix::unistd::Pid::from_raw(setup.id().try_into().unwrap()),
@@ -455,9 +456,6 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
     );
     assert_eq!(
         repeat["result"]["registration_commands"],
-        serde_json::json!([format!(
-            "azami login {}",
-            azami_cli::quote_shell_word(&server.origin)
-        )]),
+        serde_json::json!([]),
     );
 }
