@@ -14,10 +14,7 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-join =
-    コード承認: 承認コードに対応する HTTPS サーバーには、端末で azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。JSON モードは使用できません。既存の登録を置き換えるには --replace が必要です。
-
-    従来のペアリング: 一度だけ使える登録用の文字列（ペアリング入力）を標準入力で渡します。端末での入力は表示せず、パイプやファイルでは最初の行を読みます。JSON モードでは入力案内を表示しません。既存の登録の置き換えは端末で確認するか、--replace を付けてください。
+cli-command-join = 端末で HTTPS の Server を指定して azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。JSON モードは使用できません。既存の Node を引き継いで資格情報を置き換えるには --replace を使います。同じ origin で Ledger を作り直したことを確認した場合は、azami worker forget SERVER を実行してから新しい Node として登録してください。
 cli-command-pairing = Operator として Worker のペアリング入力を発行します。標準入力から Client トークンを読み、端末の標準出力に Node ID とペアリング入力を見出し付きで表示し、標準エラー出力に次の join コマンドを示します。
 cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-trust-export = サーバーの CA 証明書と HTTPS オリジン（方式、ホスト名、ポート）を書き出します。
@@ -287,11 +284,10 @@ cli-error-server-configuration-invalid = サーバーを起動する前に設定
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
-cli-error-worker-enrollment-missing = 起動に使える保存済みの Worker 登録がありません。設定されたサーバーと、このアカウントの HOME または XDG_DATA_HOME を確認してください。HTTPS のコード登録は azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。従来方式では一度だけ使える登録用の文字列（ペアリング入力）を受け取り、azami worker join SERVER を実行してください。
-cli-error-worker-saved-credential-rejected = サーバーがこの Worker の保存済み資格情報を拒否しました。サーバーを切り替えた場合などは、Worker の起動時に使うサーバーのアドレスと設定を確認してください。資格情報が失効していれば、Operator に azami worker pairing SERVER で新しいペアリング入力を発行してもらってください。azami worker join --help で手順を確認し、その入力で azami worker join SERVER を実行してください。
+cli-error-worker-enrollment-missing = 起動に使える保存済みの Worker 登録がありません。設定された Server と、このアカウントの HOME または XDG_DATA_HOME を確認してください。確認した HTTPS の origin に対して azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。
+cli-error-worker-saved-credential-rejected = Server がこの Worker の保存済み資格情報を拒否しました。Worker の起動設定を調べ、接続先の origin を確認してください。資格情報が失効したか、同じ origin で Ledger を作り直したことを Operator に確認したら、その origin を指定して azami worker forget SERVER を実行してください。その後、azami worker join SERVER --code を実行し、Operator に承認を依頼してください。
 cli-error-worker-credential-store-windows = Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。
 cli-error-worker-enrollment-missing-windows = 起動に使える保存済みの Worker 登録がありません。この Windows アカウントで azami worker join SERVER --code を実行し、登録を承認できる Operator に承認を依頼してください。
-cli-error-worker-saved-credential-rejected-windows = サーバーがこの Worker の保存済み資格情報を拒否しました。起動時の接続先が登録に使ったサーバーか確認してください。資格情報が失効していれば、azami worker join SERVER --code で新しい登録の承認を依頼してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。

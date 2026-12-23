@@ -16,6 +16,12 @@ by the new delivery child and keep pending evidence scoped to its Node.
 - **AND** the CLI shows the `azami worker join SERVER --code` command for that origin
 - **AND** credentials for another origin or scope remain available
 
+#### Scenario: Worker startup is rejected after a Ledger rebuild
+
+- **WHEN** the Server rejects the saved Worker credential at startup
+- **THEN** the CLI retains `client_authentication_failed`, exit 12, and `retry_safe: false`
+- **AND** it asks the user to verify the configured origin and, after confirming a rebuild at that origin, use `azami worker forget SERVER` before `azami worker join SERVER --code`
+
 #### Scenario: The Server rejects the old Worker credential during replacement
 
 - **WHEN** an authenticated inspection for `worker join --code --replace` is refused because the Server rejects the saved Worker credential
