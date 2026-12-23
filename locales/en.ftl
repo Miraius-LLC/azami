@@ -21,8 +21,9 @@ cli-option-trust-import-file = Trust export file received from the Server admini
 cli-command-recover = Verify the saved Worker credential and restore its Server origin.
 cli-option-recover-origin = Original server address for the saved Worker credential. Include the scheme, host, and any nondefault port, with no path.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
+cli-option-move-pane = Destination pane ID from azami pane list, on the Member's current Node.
 cli-option-move-here = Restore this coordinator to the current registered window. Use the Member ID and the immutable Team ID.
-cli-option-move-reconcile = Look up the move from the same window using the original Command ID.
+cli-option-move-reconcile = Look up the move using its original Command ID and destination.
 cli-command-server-admin = Administer this Server through its private local socket.
 cli-command-server-admin-approve = Review and approve a registration from a verified device.
 cli-command-server-admin-client-status = Read the enrolled Client's current status.
@@ -681,7 +682,7 @@ cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use 
 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
-cli-command-member-move = Move Members and their sessions atomically using ROLE=MEMBER. Unfinished Tasks block moving; this does not transfer Tasks or recover conversations. Use --here MEMBER from the new window to restore the coordinator.
+cli-command-member-move = Move Members between Roles with ROLE=MEMBER. Unfinished Tasks block Role changes. To restore a Member's seat, use --member MEMBER --pane PANE. To restore the coordinator's seat, use --here MEMBER from the new window.
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
 
@@ -1123,11 +1124,7 @@ cli-message-audience-empty = No Messages recorded. No eligible coordinator is av
 cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
 
-cli-command-member-rebind = Restore an existing Member's seat after its agent session changes.
 cli-command-member-reconnect = Reconnect your seat after Claude Code restarts in the same pane.
-cli-member-rebind-preview = The replacement session will receive this Member's seat and access to its unexpired private Messages.
-cli-member-rebind-other-team-seats = Other Team seats:
-cli-member-rebind-no-candidates = No verified replacement is available. Start the replacement session on the Member's Worker and run this preview again.
 cli-member-rebind-restored = Restored seat
 cli-member-rebind-unsent = Tasks whose input was kept without resending
 cli-member-rebind-continue = From the restored Member's seat, read its Tasks with
@@ -1138,9 +1135,6 @@ cli-member-rebind-registered = Replacement Deliveries were registered. Input was
 cli-option-reconcile = Inspect the original Command ID and confirmed TARGET without writing. Use the immutable Team ID.
 cli-member-rebind-messages = From the restored coordinator's seat, read retained private Messages with
 cli-error-coordinator-recovery-needs-move = To restore the coordinator from a new registered window, see azami member move --help.
-cli-option-rebind-target = Use the preview's eight-digit confirmation reference within five minutes. Omit TARGET to preview.
-cli-option-rebind-team = Select a Team by name or immutable ID. Use the immutable ID with --operator.
-cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
 
 cli-command-agent = Launch an interactive agent in this terminal.
 cli-command-agent-run = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.

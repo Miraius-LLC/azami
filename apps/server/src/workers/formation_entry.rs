@@ -83,7 +83,7 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
-            Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
+            Route::MemberRebind => permits(RunIntent::Seat),
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
@@ -119,8 +119,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             | Route::TaskClose
             | Route::TaskCancel
             | Route::MemberRebind
-            | Route::MemberRestart
-            | Route::MemberRebindPreview => request.target_ids.len() == 1,
+            | Route::MemberRestart => request.target_ids.len() == 1,
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
@@ -415,7 +414,6 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::MessageRead
         | Route::MessageSent
         | Route::PaneList
-        | Route::MemberRebindPreview
         | Route::TaskCreate
         | Route::TaskWrite
         | Route::TaskWait
@@ -627,12 +625,6 @@ fn operation_authorized(
         Route::TaskWaitOpen | Route::TaskClose => permits(RunIntent::CloseTask),
         Route::TaskCancel => permits(RunIntent::CancelTask),
         Route::MemberRebind => permits(RunIntent::Seat),
-        Route::MemberRebindPreview => {
-            permits(RunIntent::Seat)
-                && targets
-                    .first()
-                    .is_some_and(|target| target != &seat.member.0)
-        }
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
@@ -649,13 +641,6 @@ fn operation_authorized(
         | Route::TeamClose
         | Route::MemberRestart => true,
     }
-}
-
-fn rebind_target_unseated(scope: &RequestedEntry, run: &azami_formation::Run) -> bool {
-    scope.route == Route::MemberRebindPreview
-        && run
-            .seat_binding(&azami_formation::MemberId(scope.targets[0].clone()))
-            .is_none()
 }
 
 use azami_application::RunPrincipal;
@@ -1032,22 +1017,11 @@ fn validate_recorded_intent(
         }
         RecordedMemberCommand::Rebind {
             member,
-            previous_placement,
             destination,
-            binding_revision,
-            short_reference,
             outcome,
+            ..
         } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
-            let target = match short_reference {
-                Some(reference) => reference,
-                None => super::rebind::recorded_rebind_reference(
-                    team,
-                    &member,
-                    &previous_placement,
-                    &destination,
-                    &binding_revision,
-                )?,
-            };
+            let target = destination.pane_id;
             let intent = Intent::MemberRebind {
                 member: &member.0,
                 target: &target,

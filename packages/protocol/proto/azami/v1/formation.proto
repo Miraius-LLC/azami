@@ -1832,7 +1832,8 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_RENAME = 15;
   FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 16;
   FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 17;
-  FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW = 18;
+  reserved 18;
+  reserved "FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW";
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19;
   FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 20;
   FORMATION_ENTRY_ROUTE_MESSAGE_SENT = 21;
@@ -1877,6 +1878,8 @@ message PrepareFormationEntryResponse {
 }
 
 message ExecuteFormationEntryRequest {
+  reserved 18;
+  reserved "preview_member_rebind";
   oneof command {
     CreateAssignmentRequest create_task = 1;
     SubmitReportRequest write_task = 2;
@@ -1895,7 +1898,6 @@ message ExecuteFormationEntryRequest {
     RenameTeamRequest rename_team = 14;
     EndRunRequest close_team = 15;
     ReadOpenTaskWait read_open_wait = 17;
-    PreviewMemberRebind preview_member_rebind = 18;
     RebindMember rebind_member = 19;
     RequestManagedRestartRequest restart_member = 20;
   }
@@ -1910,36 +1912,11 @@ message MoveCoordinatorRequest {
   bool lookup = 6;
 }
 
-message PreviewMemberRebind {
-  string team_id = 1;
-  string member_id = 2;
-}
-
 message RebindMember {
   string team_id = 1;
   string member_id = 2;
   string target = 3;
   string command_id = 4;
-}
-
-message MemberRebindCandidate {
-  string node_id = 1;
-  string target_id = 2;
-  optional string label = 3;
-  string short_session_id = 4;
-  string target = 5;
-  repeated RebindCandidateSeat other_team_seats = 6;
-}
-
-message RebindCandidateSeat {
-  string team_id = 1;
-  optional string team_name = 2;
-  string member_id = 3;
-}
-
-message MemberRebindPreview {
-  PickerSeat previous = 1;
-  repeated MemberRebindCandidate candidates = 2;
 }
 
 message MemberRebindResult {
@@ -2019,6 +1996,8 @@ message FormationEntryStatuses {
 }
 
 message ExecuteFormationEntryResponse {
+  reserved 18;
+  reserved "member_rebind_preview";
   oneof result {
     CreateAssignmentResponse created_task = 1;
     SubmitReportResponse written_task = 2;
@@ -2036,7 +2015,6 @@ message ExecuteFormationEntryResponse {
     RenameTeamResponse renamed_team = 13;
     EndRunResponse closed_team = 14;
     OpenTaskWait open_wait = 17;
-    MemberRebindPreview member_rebind_preview = 18;
     MemberRebindResult member_rebound = 19;
     ManagedRestartStatus managed_restart = 20;
   }

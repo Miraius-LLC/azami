@@ -5044,7 +5044,7 @@ async fn prepared_message_reads_and_lookup_finish_while_the_worker_is_disconnect
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
-async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
+async fn unauthorized_prepared_operations_are_refused_during_worker_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator =
@@ -5055,8 +5055,17 @@ async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
     for (args, expected_code) in [
         (&["team", "list"][..], "team_actor_required"),
         (
-            &["member", "rebind", "leader", "--team", TEAM][..],
-            "client_member_credential_rejected",
+            &[
+                "member",
+                "move",
+                "--member",
+                "leader",
+                "--pane",
+                REVIEW_PANE,
+                "--team",
+                TEAM,
+            ][..],
+            "team_actor_required",
         ),
         (
             &["message", "write", "--team", TEAM, "--command-id", &command][..],
@@ -5065,7 +5074,7 @@ async fn unauthorized_prepared_reads_are_refused_during_worker_replacement() {
     ] {
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
-        let before = usize::from(args.starts_with(&["member", "rebind"]));
+        let before = usize::from(args.starts_with(&["member", "move"]));
         let (arrived, resume) = trace.pause_request_after(EXECUTE_ENTRY, before);
         let output = wait_for_paused_seated_command(&fixture, REVIEW_PANE, args, arrived).await;
         stop(&mut worker).await;
@@ -5232,15 +5241,24 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
-async fn rebind_preview_rejects_an_unseated_target_during_worker_replacement() {
+async fn move_rejects_an_unseated_target_during_worker_replacement() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     let trace = fixture.trace.as_ref().unwrap();
     let (arrived, resume) = trace.pause_request_after(EXECUTE_ENTRY, 1);
-    let preview = ["member", "rebind", "reviewer", "--team", TEAM];
-    let output = wait_for_paused_seated_command(&fixture, PANE, &preview, arrived).await;
+    let command = [
+        "member",
+        "move",
+        "--member",
+        "reviewer",
+        "--pane",
+        REVIEW_PANE,
+        "--team",
+        TEAM,
+    ];
+    let output = wait_for_paused_seated_command(&fixture, PANE, &command, arrived).await;
     successful_member(
         &fixture,
         binary,
@@ -5263,7 +5281,7 @@ async fn rebind_preview_rejects_an_unseated_target_during_worker_replacement() {
 
     (worker, _) = start_worker(&fixture, binary, &operator).await;
     let (status, failure) = fixture
-        .invoke_from(binary, PANE, &preview, None, false)
+        .invoke_from(binary, PANE, &command, None, false)
         .await;
     assert!(!status.success(), "{failure}");
     assert_eq!(
@@ -7643,15 +7661,37 @@ async fn check_member_rebind(database: Option<&str>) {
             .to_string()
             .contains(MESSAGE_BODY)
     );
-    let preview = ["member", "rebind", "review", "--team", TEAM];
-    let live = successful_member(&fixture, binary, PANE, &preview, None).await;
-    assert_eq!(live["result"]["previous"]["member_id"], "reviewer");
-    assert_eq!(live["result"]["candidates"], serde_json::json!([]));
+    let command = [
+        "member",
+        "move",
+        "--member",
+        "review",
+        "--pane",
+        SUCCESSOR_PANE,
+        "--team",
+        TEAM,
+    ];
+    let before = history(&storage).await;
+    let (status, live) = fixture
+        .invoke_from(binary, PANE, &command, None, false)
+        .await;
+    assert!(!status.success(), "{live}");
+    assert_eq!(live["code"], "target_session_ineligible");
+    assert_eq!(history(&storage).await, before);
     let (_, missing) = fixture
         .invoke_from(
             binary,
             PANE,
-            &["member", "rebind", "missing-member", "--team", TEAM],
+            &[
+                "member",
+                "move",
+                "--member",
+                "missing-member",
+                "--pane",
+                SUCCESSOR_PANE,
+                "--team",
+                TEAM,
+            ],
             None,
             false,
         )
@@ -7665,7 +7705,7 @@ async fn check_member_rebind(database: Option<&str>) {
             .contains("No seated Member")
     );
     let denied = fixture
-        .invoke_from(binary, REVIEW_PANE, &preview, None, false)
+        .invoke_from(binary, REVIEW_PANE, &command, None, false)
         .await;
     assert_eq!(denied.0.code(), Some(6));
 
@@ -7766,57 +7806,25 @@ async fn check_member_rebind(database: Option<&str>) {
         .into();
     }
 
-    let before = successful_member(&fixture, binary, PANE, &preview, None).await;
-    assert!(!before.to_string().contains(MESSAGE_BODY));
-    let candidates = before["result"]["candidates"].as_array().unwrap();
-    assert!(
-        candidates[0]["next_command"]
-            .as_str()
-            .unwrap()
-            .contains("member rebind 'reviewer'")
-    );
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|row| row["target_id"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        [
-            REVIEW_PANE,
-            "zz-team-workspace",
-            "aa-reused-workspace",
-            SUCCESSOR_PANE
-        ],
-    );
-    assert_eq!(
-        candidates
-            .iter()
-            .find(|row| row["target_id"] == SUCCESSOR_PANE)
-            .unwrap()["other_team_seats"],
-        serde_json::json!([]),
-    );
-    assert_eq!(
-        candidates
-            .iter()
-            .filter(|candidate| candidate["label"] == "duplicate")
-            .count(),
-        2
-    );
-    let target = candidates
-        .iter()
-        .find(|candidate| candidate["target_id"] == SUCCESSOR_PANE)
-        .unwrap()["target"]
-        .as_str()
-        .unwrap();
     let wrong = fixture
         .invoke_from(
             binary,
             PANE,
-            &["member", "rebind", "leader", target, "--team", TEAM],
+            &[
+                "member",
+                "move",
+                "--member",
+                "leader",
+                "--pane",
+                SUCCESSOR_PANE,
+                "--team",
+                TEAM,
+            ],
             None,
             false,
         )
         .await;
-    assert_eq!(wrong.1["code"], "target_session_ineligible");
+    assert!(!wrong.0.success(), "{}", wrong.1);
     seats[1].target = SeatTarget {
         node_id: successor.node_id.clone(),
         pane_id: successor.pane.pane_id.clone(),
@@ -7832,49 +7840,17 @@ async fn check_member_rebind(database: Option<&str>) {
         initial_seats: seats,
         ..Default::default()
     }).await.unwrap();
-    let annotated = successful_member(&fixture, binary, PANE, &preview, None).await;
-    let candidates = annotated["result"]["candidates"].as_array().unwrap();
-    assert_eq!(candidates[0]["target_id"], REVIEW_PANE);
-    assert_eq!(
-        candidates
-            .iter()
-            .find(|row| row["target_id"] == SUCCESSOR_PANE)
-            .unwrap()["other_team_seats"],
-        serde_json::json!([{
-            "team_id": other_team.run_id,
-            "team_name": "rebind-reference-scope",
-            "member_id": "reviewer",
-        }]),
-    );
-    for (language, notice) in [
-        ("en", "Other Team seats: rebind-reference-scope / reviewer"),
-        ("ja", "他の Team の席: rebind-reference-scope / reviewer"),
-    ] {
-        let output = fixture_command(fixture.directory.path(), binary)
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
-            .env("HERDR_PANE_ID", PANE)
-            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
-            .args(["--lang", language])
-            .args(preview)
-            .output()
-            .await
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert!(
-            text.lines().any(|line| line.trim_start() == notice),
-            "{text}"
-        );
-    }
     let wrong_team = fixture
         .invoke_from(
             binary,
             PANE,
             &[
                 "member",
-                "rebind",
+                "move",
+                "--member",
                 "reviewer",
-                target,
+                "--pane",
+                SUCCESSOR_PANE,
                 "--team",
                 &other_team.run_id,
             ],
@@ -7885,11 +7861,13 @@ async fn check_member_rebind(database: Option<&str>) {
     assert_eq!(wrong_team.1["code"], "target_session_ineligible");
     seed_rebind_admission(&storage, "fixture-non-submission", true).await;
     seed_rebind_admission(&storage, "fixture-unresolved", false).await;
-    let mut apply = [
+    let apply = [
         "member",
-        "rebind",
+        "move",
+        "--member",
         "review",
-        target,
+        "--pane",
+        SUCCESSOR_PANE,
         "--team",
         TEAM,
         "--command-id",
@@ -7897,43 +7875,8 @@ async fn check_member_rebind(database: Option<&str>) {
     ];
     stop(&mut worker).await;
     let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
-    let stale = fixture.invoke_from(binary, PANE, &apply, None, false).await;
-    assert_eq!(stale.1["code"], "target_session_ineligible", "{}", stale.1);
-    assert!(
-        !history(&storage)
-            .await
-            .iter()
-            .any(|row| { row.entry.command_id.as_deref() == Some("fixture-rebind") })
-    );
-    let mut rolled_back = apply.to_vec();
-    rolled_back[2] = "reviewer";
-    rolled_back.push("--reconcile");
-    assert!(
-        !fixture
-            .invoke_from(binary, PANE, &rolled_back, None, false)
-            .await
-            .0
-            .success()
-    );
-    assert!(
-        !history(&storage)
-            .await
-            .iter()
-            .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
-    );
-    let current = successful_member(&fixture, binary, PANE, &preview, None).await;
-    apply[3] = current["result"]["candidates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|candidate| candidate["target_id"] == SUCCESSOR_PANE)
-        .unwrap()["target"]
-        .as_str()
-        .unwrap();
-    assert_ne!(apply[3], target);
-    assert!(azami_formation::ShortReference::parse(apply[3]).is_some());
     let mut noncanonical = apply;
-    noncanonical[3] = "bad-ref!";
+    noncanonical[5] = "absent-pane";
     let refused = fixture
         .invoke_from(binary, PANE, &noncanonical, None, false)
         .await;
@@ -7946,7 +7889,7 @@ async fn check_member_rebind(database: Option<&str>) {
             .any(|row| row.entry.command_id.as_deref() == Some("fixture-rebind"))
     );
     let mut inspect = apply.to_vec();
-    inspect[2] = "reviewer";
+    inspect[3] = "reviewer";
     inspect.push("--reconcile");
     let trace = fixture.trace.as_ref().unwrap();
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 1);
@@ -7971,7 +7914,7 @@ async fn check_member_rebind(database: Option<&str>) {
         lost.1["next_commands"].to_string().contains("--reconcile")
             && lost.1["next_commands"]
                 .to_string()
-                .contains("member rebind 'reviewer'"),
+                .contains("member move --member 'reviewer'"),
         "{}",
         lost.1
     );
@@ -8005,7 +7948,7 @@ async fn check_member_rebind(database: Option<&str>) {
             .starts_with("azami team show ")
     );
     let mut wrong_intent = inspect.clone();
-    wrong_intent[3] = target;
+    wrong_intent[5] = REVIEW_PANE;
     assert!(
         !fixture
             .invoke_from(binary, PANE, &wrong_intent, None, false)
@@ -8023,40 +7966,24 @@ async fn check_member_rebind(database: Option<&str>) {
             .unwrap()
             .starts_with("azami task list --team ")
     );
+    let recorded = history(&storage).await;
     assert_eq!(
         successful_member(&fixture, binary, PANE, &apply, None).await,
         restored
     );
-    let mut old_placement = apply;
-    old_placement[7] = "fresh-command-with-old-reference";
-    let changed = fixture
-        .invoke_from(binary, PANE, &old_placement, None, false)
+    assert_eq!(history(&storage).await, recorded);
+    let mut repeat = apply;
+    repeat[9] = "new-move-to-the-current-pane";
+    let refused = fixture
+        .invoke_from(binary, PANE, &repeat, None, false)
         .await;
-    assert_eq!(changed.1["code"], "seat_binding_changed");
-    assert!(
-        changed.1["next_commands"][0]
-            .as_str()
-            .unwrap()
-            .contains("--command-id 'fresh-command-with-old-reference' --reconcile")
-    );
-    assert_eq!(
-        azami_storage::test_fixtures::expire_and_sweep_rebind_reference(&storage, apply[3])
-            .await
-            .unwrap()
-            .as_deref(),
-        Some("fixture-rebind")
-    );
-    let recorded_after_sweep = history(&storage).await;
-    let expired = fixture.invoke_from(binary, PANE, &apply, None, false).await;
-    assert!(!expired.0.success(), "{}", expired.1);
-    assert_eq!(expired.1["code"], "target_session_ineligible");
-    assert_eq!(expired.1["next_commands"], lost.1["next_commands"]);
-    assert_eq!(history(&storage).await, recorded_after_sweep);
+    assert!(!refused.0.success(), "{}", refused.1);
+    assert_eq!(history(&storage).await, recorded);
     assert_eq!(
         successful_member(&fixture, binary, PANE, &inspect, None).await,
         restored
     );
-    assert_eq!(history(&storage).await, recorded_after_sweep);
+    assert_eq!(history(&storage).await, recorded);
     let inventory = successful_member(&fixture, binary, SUCCESSOR_PANE, &["pane", "list"], None)
         .await
         .to_string();

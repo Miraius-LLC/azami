@@ -744,7 +744,9 @@ mod tests {
             assert_eq!(body.lines().count(), 1);
             assert!(body.contains(expected));
             assert!(body.contains("task:review"));
-            assert!(body.ends_with("azami member rebind --team 'run:fixture' 'reader'"));
+            assert!(
+                body.ends_with("azami member move --team 'run:fixture' --member 'reader' --help")
+            );
         }
     }
 

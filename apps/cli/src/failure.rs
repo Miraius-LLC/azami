@@ -1562,7 +1562,7 @@ fn task_code(code: &'static str) -> &'static str {
 fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
-        "member-rebind" => "azami member rebind --help",
+        "member-rebind" => "azami member move --help",
         "member-restart" => "azami member restart --help",
         "start" => "azami team create --help",
         "rename" => "azami team rename --help",

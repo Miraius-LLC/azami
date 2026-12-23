@@ -766,17 +766,20 @@ async fn run_with_context(
     let mut binding = None;
     let mut command = match command {
         #[cfg(any(unix, windows))]
-        Command::Member(azami_cli::member_current::MemberCommand::Move(args)) => {
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+            if args.moves_here() =>
+        {
             return move_coordinator(args.into_here()?, &mut binding, json, language).await;
+        }
+        #[cfg(unix)]
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args)) => {
+            return formation_entry::move_member(args.into_seat()?, &mut binding, json, language)
+                .await;
         }
         other => other,
     };
     #[cfg(unix)]
     let mut report_input = None;
-    #[cfg(unix)]
-    if let Command::Member(azami_cli::member_current::MemberCommand::Rebind(args)) = &command {
-        return formation_entry::rebind_member(args, &mut binding, json, language).await;
-    }
     #[cfg(unix)]
     if formation_entry::dispatch_team_mutation(&command, &mut binding, json, language).await? {
         return Ok(());
@@ -1193,7 +1196,7 @@ async fn reconnect_member(
         },
         Err(_) => Reply::WorkerUnavailable,
     };
-    let manual = || vec!["azami member rebind --help".into()];
+    let manual = || vec!["azami member move --help".into()];
     let inspect = || {
         format!(
             "azami member reconnect --command-id {}",
@@ -1297,7 +1300,7 @@ async fn reconnect_member(
         error: azami_cli::member_current::ReconnectFailure::Unsupported,
         no_response: false,
         command: args.request_id(),
-        next: vec!["azami member rebind --help".into()],
+        next: vec!["azami member move --help".into()],
     })
 }
 
@@ -1356,9 +1359,6 @@ async fn run_command(
         }
         Command::Member(azami_cli::member_current::MemberCommand::Reconnect(args)) => {
             reconnect_member(args, output, json, language).await
-        }
-        Command::Member(azami_cli::member_current::MemberCommand::Rebind(_)) => {
-            Err(Failure::InvalidArguments)
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Member(azami_cli::member_current::MemberCommand::Restart(args)) => {

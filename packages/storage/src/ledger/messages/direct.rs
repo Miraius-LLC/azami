@@ -420,7 +420,7 @@ fn task_failure_body(
     let team = quote(&team.0);
     let next = match outcome {
         Outcome::BindingChanged | Outcome::InvalidIdentity => format!(
-            "azami member rebind --team={team} -- {}",
+            "azami member move --team={team} --member {} --help",
             quote(&task.member.0)
         ),
         Outcome::UnsupportedRuntime => format!("azami member list --team={team}"),

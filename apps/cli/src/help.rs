@@ -24,7 +24,6 @@ const OBJECTS: &[(&str, &[&str])] = &[
             "add",
             "delete",
             "move",
-            "rebind",
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             "restart",
         ],
@@ -94,7 +93,10 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         }
         (Some("member"), "add") => Some(("required_member_batch", &["entries", "add", "new_role"])),
         (Some("member"), "delete") => Some(("required_member_batch", &["entries", "member"])),
-        (Some("member"), "move") => Some(("required_member_batch", &["entries", "moves", "here"])),
+        (Some("member"), "move") => Some((
+            "required_member_batch",
+            &["entries", "moves", "here", "member"],
+        )),
         (Some("team"), "close" | "abandon-input") => {
             Some(("required_team_target", &["team_positional", "run"]))
         }
@@ -236,18 +238,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .map(|name| name.as_str());
         let suffix = match target {
             _ if parent == Some("member") && name == "move" && id == "here" => "move-here",
+            _ if parent == Some("member") && name == "move" && id == "pane" => "move-pane",
             _ if parent == Some("member") && name == "move" && id == "reconcile" => {
                 "move-reconcile"
             }
             _ if name == crate::SETUP_COMMAND && id == "server" => "setup-server",
             _ if name == crate::SETUP_COMMAND && id == "replace" => "setup-replace",
-            _ if parent == Some("member") && name == "rebind" => match id {
-                "target" => "rebind-target",
-                "team" => "rebind-team",
-                "command_id" => "rebind-command-id",
-                "member" => "member",
-                _ => id,
-            },
             Some("MEMBER")
                 if matches!(
                     (parent, name.as_str()),

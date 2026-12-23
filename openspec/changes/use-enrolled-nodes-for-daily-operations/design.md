@@ -137,6 +137,11 @@ The Ledger writer rechecks the credential and previous placement and pins
 the source and destination observations through commit. The move preserves
 the Member, Role, work, delivery fences, and gated Event version.
 Read-only reconciliation uses the original Command ID and caller binding.
+A seated coordinator moves another Member using
+`member move --member MEMBER --pane PANE --team TEAM` and the destination
+pane's current binding on the Member's original Node. Both forms move in
+one invocation. They mint no confirmation code and show no preview.
+`bind` and `rebind` name the same command.
 
 ### Delivery order
 

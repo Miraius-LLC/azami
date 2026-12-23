@@ -1078,27 +1078,20 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         })
         .await;
 
-        let preview = fixture
-            .step(
-                &mut lead,
-                "REBIND-PREVIEW",
-                &["member", "rebind", "reviewer", "--team", TEAM],
-                None,
-            )
-            .await;
-        let target = preview["result"]["candidates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|candidate| candidate["target_id"] == replacement)
-            .expect("the owned successor is available for rebind")["target"]
-            .as_str()
-            .unwrap();
         fixture
             .step(
                 &mut lead,
                 "REBIND",
-                &["member", "rebind", "reviewer", target, "--team", TEAM],
+                &[
+                    "member",
+                    "move",
+                    "--member",
+                    "reviewer",
+                    "--pane",
+                    &replacement,
+                    "--team",
+                    TEAM,
+                ],
                 None,
             )
             .await;

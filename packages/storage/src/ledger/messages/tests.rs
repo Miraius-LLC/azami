@@ -4185,80 +4185,10 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
         Err(LedgerError::TargetSessionIneligible)
     ));
     let authority = RebindAuthority::Owner("owner");
-    let targets = [crate::RebindReferenceTarget {
-        previous: lead.placement.event_id.clone(),
-        node: destination.node_id.clone(),
-        pane: destination.pane_id.clone(),
-        session: destination.session_id.clone(),
-        revision: "replacement-revision".into(),
-        server_epoch: "fixture-epoch".into(),
-    }];
-    let expired = storage
-        .save_rebind_references(&team, recipient, &authority, &targets)
-        .await
-        .unwrap()[0];
-    assert_eq!(
-        storage
-            .read_rebind_reference(&team, recipient, &authority, expired)
-            .await
-            .unwrap()
-            .binding(),
-        destination
-    );
-    assert!(matches!(
-        storage
-            .read_rebind_reference(
-                &team,
-                recipient,
-                &RebindAuthority::Owner("another-owner"),
-                expired
-            )
-            .await,
-        Err(LedgerError::TargetSessionIneligible)
-    ));
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    execute!(&mut tx, |connection| sqlx::query(
-        "UPDATE azami_rebind_references SET expires_ms = 0 WHERE reference = $1"
-    )
-    .bind(expired.to_string())
-    .execute(connection))
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    assert!(matches!(
-        storage
-            .read_rebind_reference(&team, recipient, &authority, expired)
-            .await,
-        Err(LedgerError::TargetSessionIneligible)
-    ));
-    assert!(matches!(
-        storage
-            .rebind_member_with_reference(
-                command("expired-reference"),
-                RebindAuthority::Owner("owner"),
-                Some(expired),
-                crate::RebindDelivery::Native,
-                async |_| -> Result<((), Result<Option<String>, LedgerError>), LedgerError> {
-                    panic!("expired reference reached final verification")
-                }
-            )
-            .await,
-        Err(LedgerError::TargetSessionIneligible)
-    ));
-    let before = storage.read_run_events(&team).await.unwrap();
-    assert!(!before.iter().any(|row| matches!(
-        row.entry.event.transition,
-        RunTransition::MemberRebound { .. }
-    )));
-    let reference = storage
-        .save_rebind_references(&team, recipient, &authority, &targets)
-        .await
-        .unwrap()[0];
-    assert_ne!(reference, expired);
     let outcome = storage
-        .rebind_member_with_reference(
+        .rebind_member_with_delivery(
             command("confirmed-rebind"),
             authority,
-            Some(reference),
             crate::RebindDelivery::Native,
             async |_| Ok(((), Ok(None))),
         )

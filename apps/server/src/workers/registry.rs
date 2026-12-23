@@ -1385,8 +1385,27 @@ impl WorkerConnections {
         self.picker_observations_for_node(None)
     }
 
-    pub(super) fn rebind_observations(&self, node: &str) -> Vec<PickerPaneObservation> {
-        self.picker_observations_for_node(Some(node))
+    pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
+        self.with_active_projection(node, |_, projection| {
+            let PaneView::Current(current) = projection.pane(pane) else {
+                return None;
+            };
+            let observation = &current.observation;
+            let session = if let Some(owned) = observation.owned_codex() {
+                owned.session()
+            } else {
+                observation.session.as_ref()?.session_id.clone()
+            };
+            let binding = SeatBinding {
+                node_id: node.into(),
+                pane_id: pane.into(),
+                session_id: session,
+                window_id: None,
+            };
+            let revision = projection.current_seating_binding_revision(&binding)?;
+            Some((binding.session_id, revision.opaque_token()))
+        })
+        .flatten()
     }
 
     fn picker_observations_for_node(&self, requested: Option<&str>) -> Vec<PickerPaneObservation> {

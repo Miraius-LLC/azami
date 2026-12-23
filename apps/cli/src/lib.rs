@@ -9,7 +9,7 @@ mod help;
 pub use failure::EnrollmentFailure;
 mod hook_settings;
 mod member_commands;
-pub use member_commands::MoveHere;
+pub use member_commands::{MoveHere, MoveSeat};
 pub mod member_current;
 pub mod member_selection;
 mod output;
@@ -685,7 +685,9 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Member(member_current::MemberCommand::Delete(args)) => Command::Run {
             action: args.command()?,
         },
-        Command::Member(member_current::MemberCommand::Move(args)) if !args.moves_here() => {
+        Command::Member(member_current::MemberCommand::Move(args))
+            if !args.moves_here() && !args.moves_seat() =>
+        {
             Command::Run {
                 action: args.command()?,
             }
@@ -912,6 +914,36 @@ mod tests {
             Cli::try_parse_from(["azami", "member", "add", "builder@a", "--add", "builder@b"])
                 .unwrap();
         assert!(validate_command(cli.command).is_err());
+    }
+
+    #[test]
+    fn seat_move_aliases_require_an_explicit_destination() {
+        for verb in ["move", "bind", "rebind"] {
+            let cli = Cli::try_parse_from([
+                "azami",
+                "member",
+                verb,
+                "--member",
+                "reviewer",
+                "--pane",
+                "p2",
+                "--team",
+                "run:example",
+            ])
+            .unwrap();
+            let Command::Member(member_current::MemberCommand::Move(args)) =
+                validate_command(cli.command).unwrap()
+            else {
+                panic!("the alias must select the same move command");
+            };
+            let args = args.into_seat().unwrap();
+            assert_eq!(args.member, "reviewer");
+            assert_eq!(args.pane, "p2");
+            assert!(!args.reconcile);
+            assert!(
+                Cli::try_parse_from(["azami", "member", verb, "--member", "reviewer"]).is_err()
+            );
+        }
     }
 
     #[test]

@@ -45,21 +45,35 @@ pub struct Delete {
 pub struct Move {
     #[command(flatten)]
     context: MembershipContext,
-    #[arg(value_name = "ROLE=MEMBER", required_unless_present_any = ["moves", "here"])]
+    #[arg(value_name = "ROLE=MEMBER", required_unless_present_any = ["moves", "here", "member"])]
     entries: Vec<ReseatSelection>,
     #[arg(long = "move", value_name = "ROLE=MEMBER", num_args = 1.., action = clap::ArgAction::Append)]
     moves: Vec<ReseatSelection>,
     /// Restore the named coordinator to this registered window.
     #[arg(long, value_name = "MEMBER", conflicts_with_all = ["entries", "moves", "operator"])]
     here: Option<String>,
-    /// Look up an earlier move from this window without writing to the Ledger.
-    #[arg(long, requires_all = ["here", "command_id"])]
+    /// Move a seated Member to the specified pane.
+    #[arg(long, requires = "pane", conflicts_with_all = ["entries", "moves", "here", "operator"])]
+    member: Option<String>,
+    /// Current destination pane ID on the Member's original Node.
+    #[arg(long, requires = "member")]
+    pane: Option<String>,
+    /// Look up an earlier move without writing to the Ledger.
+    #[arg(long, requires = "command_id")]
     reconcile: bool,
 }
 
 pub struct MoveHere {
     pub team: String,
     pub member: String,
+    pub command_id: String,
+    pub reconcile: bool,
+}
+
+pub struct MoveSeat {
+    pub team: String,
+    pub member: String,
+    pub pane: String,
     pub command_id: String,
     pub reconcile: bool,
 }
@@ -120,6 +134,35 @@ impl Move {
         self.here.is_some()
     }
 
+    pub(crate) fn moves_seat(&self) -> bool {
+        self.member.is_some()
+    }
+
+    pub fn into_seat(self) -> Result<MoveSeat, Failure> {
+        let team = self.context.actor.run;
+        let member = self
+            .member
+            .filter(|id| !id.trim().is_empty())
+            .ok_or(Failure::InvalidArguments)?;
+        let pane = self
+            .pane
+            .filter(|id| !id.trim().is_empty())
+            .ok_or(Failure::InvalidArguments)?;
+        if self.reconcile && !team.strip_prefix("run:").is_some_and(|id| !id.is_empty()) {
+            return Err(Failure::InvalidArguments);
+        }
+        Ok(MoveSeat {
+            team,
+            member,
+            pane,
+            command_id: self
+                .context
+                .command_id
+                .unwrap_or_else(|| crate::formation::new_command_id("member-move")),
+            reconcile: self.reconcile,
+        })
+    }
+
     pub fn into_here(self) -> Result<MoveHere, Failure> {
         let member = self.here.ok_or(Failure::InvalidArguments)?;
         let team = self.context.actor.run;
@@ -138,6 +181,9 @@ impl Move {
     }
 
     pub(crate) fn command(self) -> Result<RunSubcommand, Failure> {
+        if self.reconcile {
+            return Err(Failure::InvalidArguments);
+        }
         Ok(self
             .context
             .command(vec![], vec![], entries(self.entries, self.moves)?))

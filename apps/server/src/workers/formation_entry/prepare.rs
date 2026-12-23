@@ -142,7 +142,6 @@ impl WorkerTransport {
         }
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
         let missing_task_coordinators = AtomicUsize::new(0);
-        let unseated_rebind_target = AtomicBool::new(false);
         let full_task = match (scope.route, scope.targets.as_slice()) {
             (Route::TaskRead, [task]) if azami_formation::ShortReference::parse(task).is_none() => {
                 Some(azami_formation::TaskId(task.clone()))
@@ -282,11 +281,6 @@ impl WorkerTransport {
                     "member_pane_unseated",
                 )));
             }
-            if placements.len() == 1 && unseated_rebind_target.load(Ordering::Relaxed) {
-                return Ok(Err(crate::workers::rebind::rebind_error(
-                    LedgerError::TargetSessionIneligible,
-                )));
-            }
             if observation.is_none()
                 && !(permits_observation_gap(scope.route) && authorized && !placements.is_empty())
             {
@@ -423,17 +417,13 @@ impl WorkerTransport {
                                 if team_name.is_none() {
                                     record_missing_task(run, &placement.seat.role);
                                 }
-                                let authorized = operation_authorized(
+                                operation_authorized(
                                     &scope,
                                     run,
                                     placement,
                                     &binding,
                                     short_targets,
-                                );
-                                if authorized && rebind_target_unseated(&scope, run) {
-                                    unseated_rebind_target.store(true, Ordering::Relaxed);
-                                }
-                                authorized
+                                )
                             }
                         },
                         |placements, unseated, authorized, targets| {

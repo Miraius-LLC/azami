@@ -93,6 +93,7 @@ current destination, require evidence that the original session has ended,
 and recheck the credential, observations, and original placement at the
 Ledger writer. The move SHALL preserve the Member, Role, work, and delivery
 fences. The Command ID SHALL permit read-only lookup for the same caller.
+The move SHALL take one invocation without a preview or confirmation code.
 
 #### Scenario: The original session has ended
 
@@ -103,3 +104,16 @@ fences. The Command ID SHALL permit read-only lookup for the same caller.
 
 - **WHEN** the original session is still observed or its end cannot be established, the Member is not the coordinator, or the destination is unavailable, occupied, or no longer current
 - **THEN** the Server records no change in placement
+
+### Requirement: Move another Member by pane ID
+
+A seated coordinator SHALL be able to move another Member in one invocation
+using `member move --member MEMBER --pane PANE --team TEAM`. The destination
+SHALL be a verified pane on the Member's original Node. `bind` and `rebind`
+SHALL use the same command and argument rules.
+
+#### Scenario: An explicitly selected pane is eligible
+
+- **WHEN** a seated coordinator names another Member and an eligible destination pane
+- **THEN** the Server records the move without issuing a preview or confirmation code
+- **AND** a lookup by the original Command ID and pane is read-only

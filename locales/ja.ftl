@@ -21,8 +21,9 @@ cli-option-trust-import-file = サーバー管理者から受け取った信頼�
 cli-command-recover = 保存済みの Worker 資格情報を確認し、サーバーのアドレスを復元します。
 cli-option-recover-origin = Worker の資格情報を保存した元のサーバーのアドレス。方式、ホスト名、既定以外のポートまで指定し、パスは付けないでください。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
+cli-option-move-pane = azami pane list で確認した、Member と同じ Node にある移動先の窓の ID を指定します。
 cli-option-move-here = 現在の登録済みの窓で司令塔を復旧します。Member ID とチームの不変 ID を指定します。
-cli-option-move-reconcile = 同じ窓から、元の Command ID で移動の結果を照合します。
+cli-option-move-reconcile = 元の Command ID と移動先で結果を照合します。
 cli-command-server-admin = このサーバーを専用のローカルソケットから管理します。
 cli-command-server-admin-approve = 確認した端末からの登録内容を確認し、承認します。
 cli-command-server-admin-client-status = 登録済みのクライアントの現在の状態を読み取ります。
@@ -681,7 +682,7 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
-cli-command-member-move = ROLE=MEMBER で同じ Member とセッションをまとめて移します。未完了の Task があれば移せません。Task の引継ぎや会話の復旧ではありません。 司令塔を復旧するには、移動先の窓で --here MEMBER を指定します。
+cli-command-member-move = ROLE=MEMBER で Member の役割を移します。未完了の Task があれば役割を移せません。席を復旧するには --member MEMBER --pane PANE を使います。司令塔の席は、移動先の窓で --here MEMBER を指定して復旧します。
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
 
@@ -1123,11 +1124,7 @@ cli-message-audience-empty = 記録は0件です。お知らせを受け取れ�
 cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
 cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
 
-cli-command-member-rebind = エージェントの会話が変わった Member の席を立て直します。
 cli-command-member-reconnect = 同じペインで Claude Code を起動し直した後、自分の席をつなぎ直します。
-cli-member-rebind-preview = 新しい会話にこの Member の席と、有効期限内の非公開 Message を読む権限が移ります。
-cli-member-rebind-other-team-seats = 他の Team の席:
-cli-member-rebind-no-candidates = 確認済みの候補がありません。Member の Worker で新しい会話を始め、候補を表示し直してください。
 cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task
 cli-member-rebind-continue = 立て直した Member の席から Task を確認してください
@@ -1138,9 +1135,6 @@ cli-member-rebind-registered = 後継の Delivery を登録しました。登録
 cli-option-reconcile = 元の Command ID と確認済みの TARGET で、書き込みをせずに結果を確かめます。不変のチーム ID を指定してください。
 cli-member-rebind-messages = 立て直したコーディネーターの席から、保持されている非公開 Message を確認してください
 cli-error-coordinator-recovery-needs-move = 新しい登録済みの窓で司令塔を復旧するには、azami member move --help を参照してください。
-cli-option-rebind-target = 候補一覧が示す 8 桁の確認用参照を 5 分以内に指定します。省くと候補を表示します。
-cli-option-rebind-team = チームを名前か不変の ID で指定します。--operator では不変の ID が必要です。
-cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
 cli-command-agent-run = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
