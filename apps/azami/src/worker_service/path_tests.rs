@@ -255,7 +255,7 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
                 .message
                 .contains(&plan.executable.display().to_string())
         );
-        assert!(report.message.contains("azami worker install"));
+        assert!(report.message.contains("azami worker add"));
         assert!(
             !report
                 .next_commands
@@ -288,12 +288,12 @@ async fn missing_codex_is_json_diagnostic_not_registration_failure() {
     assert_eq!(json["codex_delivery"], "unavailable");
     assert_eq!(
         json["codex_repair_commands"],
-        serde_json::json!(["azami worker install"])
+        serde_json::json!(["azami worker add"])
     );
     for language in [Language::English, Language::Japanese] {
         let message = azami_cli::service_message(language, "codex-unavailable");
-        assert!(message.contains("azami worker install"));
-        assert!(message.contains("azami worker install"));
+        assert!(message.contains("azami worker add"));
+        assert!(message.contains("azami worker add"));
     }
 }
 
@@ -357,7 +357,7 @@ async fn repeat_install_saves_path_atomically_for_the_next_start() {
                 assert_eq!(report.code, "service_worker_path_empty");
                 assert_eq!(report.exit_code, 5);
                 assert!(!report.retry_safe);
-                assert_eq!(report.next_commands, ["azami worker install"]);
+                assert_eq!(report.next_commands, ["azami worker add"]);
                 assert_eq!(fs::read(paths.manifest()).unwrap(), original);
                 assert_eq!(fs::read(&paths.plist).unwrap(), definition);
             }

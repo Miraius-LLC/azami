@@ -25,7 +25,7 @@ order and reports each result:
 | --- | --- |
 | Receipt hooks and role skills | `azami hooks install` and `azami skills install` |
 | Herdr picker, when selected | Herdr's supported manifest install/link and explicit enablement |
-| Worker service | `azami worker install` where its preconditions are satisfied |
+| Worker service | `azami worker add` where its preconditions are satisfied |
 
 Use each installer's ownership, consent and compatibility rules.
 A compatible already managed Worker uses the

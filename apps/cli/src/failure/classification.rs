@@ -116,16 +116,16 @@ impl Failure {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
             Self::Service(ServiceFailure::ActivationBusy) => {
-                ("service_activation_busy", true, "azami worker install", 5)
+                ("service_activation_busy", true, "azami worker add", 5)
             }
             Self::Service(error @ ServiceFailure::WorkerPathEmpty) => {
-                (error.code(), false, "azami worker install", 5)
+                (error.code(), false, "azami worker add", 5)
             }
             Self::Service(error @ ServiceFailure::ProviderUnavailable) => {
                 (error.code(), false, "azami worker status", 5)
             }
             Self::Service(error @ ServiceFailure::ProviderTargetUnverified) => {
-                (error.code(), false, "azami worker install --help", 5)
+                (error.code(), false, "azami worker add --help", 5)
             }
             Self::Service(
                 error @ (ServiceFailure::AdapterRestartRequired

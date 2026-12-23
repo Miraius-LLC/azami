@@ -289,7 +289,7 @@ cli-error-worker-credential-store-windows = The Worker credential store could no
 cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available for startup. Use azami worker join SERVER --code under this Windows account and ask an Operator who can approve registrations to approve it.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
 cli-error-worker-receipt-socket-path-too-long = The Worker receipt socket path exceeds the Unix socket limit: { $path }. Use a shorter XDG_RUNTIME_DIR or unset it to use the default.
-cli-error-service-receipt-socket-path-too-long = The saved Worker service receipt socket path exceeds the Unix socket limit: { $path }. Changing XDG_RUNTIME_DIR in this shell leaves the saved setting in place. Use azami worker uninstall, then azami worker install with a shorter XDG_RUNTIME_DIR.
+cli-error-service-receipt-socket-path-too-long = The saved Worker service receipt socket path exceeds the Unix socket limit: { $path }. Changing XDG_RUNTIME_DIR in this shell leaves the saved setting in place. Use azami worker delete service, then azami worker add with a shorter XDG_RUNTIME_DIR.
 cli-error-output-failed = The result could not be written. Check the output destination and inspect the command's effects before retrying.
 cli-error-recorded-output = Result output failed. Use the command below to inspect the recorded change.
 cli-error-invalid-team-directory-cursor = This Team page token is invalid for the current selection or filters. Repeat the same team list command without --page-token to start from the first page.
@@ -375,10 +375,10 @@ cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the 
 
 cli-error-service-manager-unavailable = The login service manager is unavailable. Execute this command in your logged-in user session with its service manager available.
 
-cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami worker install from the terminal with the PATH you want the Worker to use.
+cli-error-service-worker-path-empty = The invoking PATH contains no usable absolute directories. To fix this, run azami worker add from the terminal with the PATH you want the Worker to use.
 cli-error-service-configuration-invalid = The service configuration is invalid. Check absolute executable, configuration, and runtime paths.
 
-cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed with an older Worker start command, run azami worker uninstall with the old executable, then azami worker install with the new one. Do not edit the owned files to bypass this check.
+cli-error-service-definition-conflict = The service files or loaded job do not match the owned definition. Inspect them before making changes. If this service was installed with an older Worker start command, run azami worker delete service with the old executable, then azami worker add with the new one. Do not edit the owned files to bypass this check.
 cli-error-service-directory-writable = Other users can write to { $path }. Use chmod go-w on this directory before retrying.
 cli-error-service-directory-not-private = The Worker state directory { $path } needs owner-only access. Set this directory to mode 0700 before retrying.
 cli-error-service-configuration-ancestor-unsafe = Azami cannot trust the configuration directory ancestor { $path }. If the Worker unit is already registered, ask the administrator to check the existing path. If no unit is registered, set XDG_CONFIG_HOME to a trusted absolute directory you own.
@@ -388,7 +388,7 @@ cli-error-service-start-failed = The service did not start. Inspect its status a
 cli-error-service-stop-timeout = The Worker has not stopped within 30 seconds. No replacement was started and no force kill was sent.
 
 cli-error-service-operation-failed = The service operation failed. Inspect its status and retained files before retrying.
-cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami worker install when it is ready.
+cli-error-service-activation-busy = The Worker could not reach a safe point. Retry azami worker add when it is ready.
 cli-error-service-activation-target-changed = The installed Worker executable changed during activation. Check worker status before retrying.
 cli-error-service-activation-uncertain = The Worker replacement could not be confirmed. Inspect worker status before taking another action.
 cli-error-service-activation-replacement-waiting = The previous Worker stopped sending messages. Delivery stays paused while the replacement checks that the server is ready.
@@ -397,15 +397,15 @@ cli-error-service-activation-replacement-unsupported = The server does not suppo
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
 cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
-cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker install with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
+cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami worker add with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
 
-cli-command-worker-install = Start the enrolled Worker at login or refresh its saved PATH.
+cli-command-worker-add = Start the enrolled Worker at login or refresh its saved PATH.
 
 cli-command-worker-status = Inspect the owned login service, process, and logs.
 
 cli-command-worker-restart = Gracefully stop and restart the owned login service. Restart after changing the Worker display name.
 
-cli-command-worker-uninstall = Remove the owned login service, retaining enrollment and logs.
+cli-command-worker-delete = Remove the owned login service, retaining enrollment and logs.
 
 cli-service-plan = Worker login service plan:
 
@@ -425,7 +425,7 @@ cli-service-absent = No login service is installed. Enrollment and logs are reta
 
 cli-service-unknown = unknown
 
-cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Check its configuration or disable the optional integration. If the socket moved, run azami worker uninstall, then set AZAMI_WORKER_PROVIDER_SOCKET to the new socket when running azami worker install. Enrollment and receipts are retained.
+cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Check its configuration or disable the optional integration. If the socket moved, run azami worker delete service, then set AZAMI_WORKER_PROVIDER_SOCKET to the new socket when running azami worker add. Enrollment and receipts are retained.
 
 cli-service-connection-unknown = Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
 
@@ -567,9 +567,9 @@ cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROL
 cli-service-codex = Codex executable (saved service environment)
 cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
 cli-service-path-next-start = Saved the new PATH. It will apply the next time the Worker starts.
-cli-service-saved-path = Uses the saved PATH. To change it, run azami worker install from the intended terminal.
-cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker install.
-cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker install from the intended terminal.
+cli-service-saved-path = Uses the saved PATH. To change it, run azami worker add from the intended terminal.
+cli-service-codex-unavailable = No usable Codex queue command was found in the saved PATH. Installation can continue, but delivery to Codex windows will not work. Make codex and its dependencies available on PATH, then run azami worker add.
+cli-service-minimal-path = The saved PATH contains only system directories. To include tools installed elsewhere, run azami worker add from the intended terminal.
 
 cli-error-team-not-found = The Team does not exist. Verify the Team ID and server origin.
 
@@ -786,7 +786,7 @@ cli-details-message = Targets and authority: --team selects your verified sendin
 cli-details-pane = Targets and authority: list uses authorized panes across your verified seats. --machine filters by machine ID. Use --operator to inspect as the Operator.
 cli-details-skills = Targets and authority: read accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.
 cli-error-hook-ownership-conflict = Azami could not verify the existing receipt hook in { $path }. Review the entries there. Remove a stale entry only after confirming its purpose, then run azami hooks install again.
-cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami worker install. The registration and process were left as found.
+cli-error-service-executable-unavailable = The saved Worker executable is unavailable at { $path }. Restore an executable at that exact path, then retry azami worker add. The registration and process were left as found.
 
 cli-service-delivery-child = Worker delivery process PID
 cli-service-activation-pending = A committed Worker activation is pending.

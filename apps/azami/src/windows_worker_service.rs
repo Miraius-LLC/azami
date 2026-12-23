@@ -177,7 +177,7 @@ async fn manage(
                 runtime = control::inspect(registration, deadline).await?;
             }
         }
-        WorkerCommand::Restart | WorkerCommand::Uninstall if task.registered => {
+        WorkerCommand::Restart | WorkerCommand::Uninstall { .. } if task.registered => {
             let state = state.as_ref().ok_or(ServiceFailure::DefinitionConflict)?;
             let registration = registration
                 .as_ref()
@@ -205,7 +205,7 @@ async fn manage(
             };
         }
         WorkerCommand::Restart => return Err(ServiceFailure::StartFailed),
-        WorkerCommand::Uninstall => {}
+        WorkerCommand::Uninstall { .. } => {}
         _ => return Err(ServiceFailure::ConfigurationInvalid),
     }
     Ok(Status {

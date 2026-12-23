@@ -153,7 +153,7 @@ After installation the Worker SHALL wait and retry with backoff until Herdr beco
 
 - **WHEN** Herdr now listens at another path and the saved endpoint is unavailable
 - **THEN** status shows the saved path and unavailable provider, without claiming a connection failure proves a path change
-- **AND** it explains restoring the saved path or selecting the new endpoint and running `azami worker uninstall` followed by `azami worker install`, preserving enrollment and receipts
+- **AND** it explains restoring the saved path or selecting the new endpoint and running `azami worker delete service` followed by `azami worker add`, preserving enrollment and receipts
 - **AND** it does not select the new endpoint automatically
 
 ### Requirement: Establish and report boot persistence

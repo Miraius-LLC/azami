@@ -374,6 +374,7 @@ pub enum WorkerCommand {
     Start,
     /// Start the enrolled Worker at login or refresh its saved PATH.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[command(name = "add")]
     Install {
         /// Preserve this executable entry for future restarts.
         #[arg(long)]
@@ -390,7 +391,12 @@ pub enum WorkerCommand {
     Restart,
     /// Remove the owned login service, retaining enrollment and logs.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    Uninstall,
+    #[command(name = "delete")]
+    Uninstall {
+        /// Remove the login service.
+        #[arg(value_parser = ["service"])]
+        target: String,
+    },
     /// Register a Worker with a live approval code.
     Join {
         server: String,
@@ -1193,16 +1199,24 @@ mod tests {
             ])
             .is_ok()
         );
-        for action in ["install", "status", "restart", "uninstall"] {
+        for action in ["add", "status", "restart"] {
             assert_eq!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
                 cfg!(any(target_os = "macos", target_os = "linux", windows))
             );
         }
+        assert_eq!(
+            Cli::try_parse_from(["azami", "worker", "delete", "service"]).is_ok(),
+            cfg!(any(target_os = "macos", target_os = "linux", windows))
+        );
+        for action in ["install", "uninstall", "delete"] {
+            assert!(Cli::try_parse_from(["azami", "worker", action]).is_err());
+        }
+        assert!(Cli::try_parse_from(["azami", "worker", "delete", "node"]).is_err());
         assert!(
             Cli::try_parse_from(["azami", "worker", "join", "https://example.invalid"]).is_ok()
         );
-        assert!(Cli::try_parse_from(["azami", "worker", "install", "--token", "example"]).is_err());
+        assert!(Cli::try_parse_from(["azami", "worker", "add", "--token", "example"]).is_err());
     }
 
     #[test]

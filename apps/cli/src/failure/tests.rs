@@ -406,8 +406,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         ) {
             for report in [&diagnostic, &localized] {
                 assert!(report.message.contains("azami worker status"));
-                assert!(!report.message.contains("azami worker uninstall"));
-                assert!(!report.message.contains("azami worker install"));
+                assert!(!report.message.contains("azami worker delete service"));
+                assert!(!report.message.contains("azami worker add"));
             }
         } else if next == "azami worker status" {
             for report in [&diagnostic, &localized] {
@@ -1002,7 +1002,7 @@ fn unverified_install_pane_explains_how_to_select_the_socket() {
         assert_eq!(report.code, "service_provider_pane_unverified");
         assert_eq!(report.exit_code, 5);
         assert!(!report.retry_safe);
-        assert_eq!(report.next_commands, ["azami worker install --help"]);
+        assert_eq!(report.next_commands, ["azami worker add --help"]);
         assert!(report.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
     }
     assert!(en.message.contains("before registration"));

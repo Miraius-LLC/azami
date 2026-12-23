@@ -356,7 +356,7 @@ async fn run_invocation(
             action: WorkerCommand::Install { .. }
                 | WorkerCommand::Status
                 | WorkerCommand::Restart
-                | WorkerCommand::Uninstall,
+                | WorkerCommand::Uninstall { .. },
             ..
         }))
     );
@@ -3270,13 +3270,14 @@ async fn run_worker(
     if let action @ (WorkerCommand::Install { .. }
     | WorkerCommand::Status
     | WorkerCommand::Restart
-    | WorkerCommand::Uninstall) = &action
+    | WorkerCommand::Uninstall { .. }) = &action
     {
         return worker_service::run(deployment, action, json, language).await;
     }
     #[cfg(windows)]
-    if let action @ (WorkerCommand::Status | WorkerCommand::Restart | WorkerCommand::Uninstall) =
-        &action
+    if let action @ (WorkerCommand::Status
+    | WorkerCommand::Restart
+    | WorkerCommand::Uninstall { .. }) = &action
     {
         return windows_worker_service::run(deployment, action, json, language, None).await;
     }
@@ -3389,7 +3390,7 @@ async fn run_worker(
         WorkerCommand::Install { .. }
         | WorkerCommand::Status
         | WorkerCommand::Restart
-        | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
+        | WorkerCommand::Uninstall { .. } => Err(Failure::InvalidArguments),
         WorkerCommand::Join {
             replace, server, ..
         } => {

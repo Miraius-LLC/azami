@@ -3,7 +3,7 @@
 ### Requirement: Windows Worker login startup
 
 An enrolled Windows user SHALL be able to manage the Worker's automatic
-interactive login startup with `azami worker install`, `status`, `restart`
+interactive login startup with `azami worker add`, `status`, `restart`
 and `uninstall`. The installation SHALL use a single limited login task
 scoped to the installing user and SHALL reuse the user's existing Worker
 configuration, enrollment and trust. Azami SHALL verify ownership before
