@@ -2021,6 +2021,50 @@ fn retired_migration_rejects_before_reading_server_settings() {
 }
 
 #[test]
+fn server_rejects_retired_tls_ca_with_removal_guidance() {
+    for (relative, source, config) in [
+        (
+            "deployment.toml",
+            "tls_ca = 'private-value-ca.pem'\n",
+            Some("deployment.toml"),
+        ),
+        (
+            "xdg/azami/config.toml",
+            "version = 1\n[server]\ntls_ca = 'private-value-ca.pem'\n",
+            None,
+        ),
+    ] {
+        let fixture = ServerConfigFixture::new(if config.is_some() {
+            "retired-ca-deployment"
+        } else {
+            "retired-ca-shared"
+        });
+        fixture.write(relative, source);
+        for action in [&["start"][..], &["show", "config"][..]] {
+            let mut command = fixture.azami();
+            command.args(["--json", "server"]).args(action);
+            if let Some(config) = config {
+                command.args(["--config", config]);
+            }
+            let output = command.output().unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let diagnostic: serde_json::Value =
+                serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(output.status.code(), Some(78), "{diagnostic}");
+            assert_eq!(diagnostic["code"], "server_configuration_invalid");
+            assert_eq!(diagnostic["retry_safe"], false);
+            let message = diagnostic["message"].as_str().unwrap();
+            assert!(
+                message.contains("Remove the retired setting tls_ca"),
+                "{message}"
+            );
+            assert!(!stderr.contains("private-value-ca.pem"), "{stderr}");
+            assert!(!fixture.0.join("ledger.sqlite").exists());
+        }
+    }
+}
+
+#[test]
 fn server_config_preflight_reports_all_remote_upgrade_requirements_on_startup() {
     let fixture = ServerConfigFixture::new("old-remote");
     fixture.write(
