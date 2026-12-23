@@ -1497,7 +1497,7 @@ cli-service-member-reconnect-list-tasks = 残っている Task の確認コマ�
 
 cli-error-reconnect-worker-unavailable = ローカルの Worker が要求を受け付けられませんでした。再接続する前に Worker の状態を確認してください。
 
-cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。対応プロバイダーを使っている場合は Worker を更新し、管理サービスを再起動してください。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
+cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
 cli-error-reconnect-caller-unverified = 呼び出し元を前景の Claude 会話として確認できませんでした。Worker が観測できる状態になってから、その会話内でコマンドを実行してください。
 
@@ -1509,15 +1509,15 @@ cli-error-reconnect-source-unknown = 元の会話に対応するすべての起�
 
 cli-error-reconnect-missing-history = Worker に元の起動の観測が残っていません。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
-cli-error-reconnect-different-terminal = 元と現在の端末ホストが同じインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+cli-error-reconnect-different-terminal = 元と現在の端末が同じ稼働中のインスタンスだと確認できませんでした。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
-cli-error-reconnect-no-placement = この窓で指定に合う席を一つに絞れませんでした。Team ID を確認してください。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に rebind を頼んでください。
+cli-error-reconnect-no-placement = この窓で指定に合う席を一つに絞れませんでした。Team ID を確認してください。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
 cli-error-reconnect-ambiguous = 引き継げる席が複数の Team にあります。次のコマンドから対象の Team を選んでください。
 
 cli-error-reconnect-cannot-confirm = 結果を確認できませんでした。書き込みはやり直さず、元の Command ID で照会してください。
 
-cli-error-reconnect-no-response = Worker が返答せずに接続を閉じました。古い Worker または管理サービスが動いている可能性があります。Worker を更新して管理サービスを再起動し、書き込みは繰り返さずに元の Command ID で照会してください。
+cli-error-reconnect-no-response = Worker が返答せずに接続を閉じました。Worker の状態を確認し、次の移動を試す前に元の Command ID で照会してください。
 
 cli-window-loss-notice = 窓の消失の通知 { $id } — { $state ->
     [waiting_for_coordinator] コーディネーター待ち

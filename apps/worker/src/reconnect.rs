@@ -8,7 +8,7 @@ use crate::claude::{
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_client::{
-    ClientError, ConnectedWorker, ContinuationBinding, ReconnectMemberSeatRequest,
+    ConnectedWorker, ContinuationBinding, ReconnectMemberSeatRequest,
     reconnect_member_seat_request::{ExitEvidence, Source},
     reconnect_member_seat_response::Outcome,
 };
@@ -245,7 +245,6 @@ impl VerifiedReconnect {
             .await;
         let response = match result {
             Ok(response) => response,
-            Err(ClientError::ProtocolIncompatible) => return Reply::Unsupported,
             Err(_) => return Reply::CannotConfirm,
         };
         match response.outcome.as_known() {
@@ -278,19 +277,26 @@ mod tests {
         let reply = serde_json::from_str::<Reply>(original).unwrap();
         assert!(matches!(reply, Reply::DifferentTerminal));
         assert_eq!(serde_json::to_string(&reply).unwrap(), original);
+        assert!(serde_json::from_str::<Reply>(r#"{"status":"different_herdr"}"#).is_err());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn reconnect_evidence_round_trips_the_terminal_incarnation() {
+    fn reconnect_evidence_uses_the_current_terminal_tuple() {
         let original = serde_json::json!({
-            "command": "resume", "generation": "worker", "team": null, "lookup": false,
+            "command": "resume", "generation": "worker", "team": null, "member": "lead", "lookup": false,
             "pane": "pane", "binding": "binding", "native_session": "session",
             "claude": [1, 2], "terminal": [3, 4, 5], "sources": [],
         });
         let proof = serde_json::from_value::<VerifiedReconnect>(original.clone()).unwrap();
         assert_eq!(proof.terminal, (3, 4, NonZeroU64::new(5).unwrap()));
         assert_eq!(serde_json::to_value(&proof).unwrap(), original);
+
+        let mut retired = original;
+        let fields = retired.as_object_mut().unwrap();
+        let terminal = fields.remove("terminal").unwrap();
+        fields.insert("herdr".into(), terminal);
+        assert!(serde_json::from_value::<VerifiedReconnect>(retired).is_err());
     }
 
     #[tokio::test]
