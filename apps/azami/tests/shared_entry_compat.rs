@@ -2948,11 +2948,13 @@ async fn writes_keep_the_local_observation_error_before_execute() {
             .unwrap();
         let local = tempfile::tempdir_in("/tmp").unwrap();
         fixture.socket = local.path().join("cli-herdr");
+        fixture.member_runtime = Some(local.path().into());
+        let _local_worker = fixture.publish_local_terminal();
         if stall {
             std::fs::write(
                 fixture.directory.path().join("config/azami/config.toml"),
                 format!(
-                    "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 1200\n",
+                    "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 1200\n[plugins.herdr.worker]\nenabled = true\n",
                     fixture.origin
                 ),
             )
@@ -3017,7 +3019,10 @@ async fn writes_keep_the_local_observation_error_before_execute() {
         }
         if !stall {
             assert_eq!(failure["code"], "client_unavailable");
-            assert_eq!(failure["diagnostic"]["observation_stage"], "local_herdr");
+            assert_eq!(
+                failure["diagnostic"]["observation_stage"],
+                "local_observation"
+            );
         }
         assert_eq!(history(&storage).await.len(), before.len());
         stop(&mut worker).await;
