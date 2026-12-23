@@ -6928,6 +6928,7 @@ mod worker_connection {
         let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
+        #[cfg(feature = "bundled-herdr")]
         let _member_terminal =
             crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket);
         let write_member_config = |source: &str| {
