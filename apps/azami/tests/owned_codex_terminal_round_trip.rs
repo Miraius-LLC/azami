@@ -850,7 +850,11 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             let panes = listing["result"]["targets"].as_array()?;
             panes
                 .iter()
-                .any(|pane| pane["target_id"] == reviewer && pane["binding_revision"].is_string())
+                .any(|pane| {
+                    pane["target_id"] == reviewer
+                        && pane["label"] == "fixture-reviewer"
+                        && pane["binding_revision"].is_string()
+                })
                 .then(|| {
                     panes.iter().find(|pane| {
                         pane["target_id"]

@@ -3272,8 +3272,7 @@ impl MemberConfiguration {
 
         let claude_session = std::env::var_os("CLAUDE_CODE_SESSION_ID");
         #[cfg(feature = "bundled-herdr")]
-        if let Some(pane) = azami_plugin_herdr::hook_target().filter(|pane| !pane.trim().is_empty())
-        {
+        if let Some(pane) = composition::hook_target().filter(|pane| !pane.trim().is_empty()) {
             return Self::new(TargetId(pane), MemberCaller::Adapter, claude_session);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3333,13 +3332,12 @@ impl LocalWorkerConfiguration {
     }
 
     fn resolve(&self) -> Result<ResolvedSettings<'_>, Failure> {
-        let provider_socket = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
         let mut settings = resolve_worker(
             self.local.inputs(),
             &self.environment,
             &Invocation::default(),
             None,
-            provider_socket.as_deref().map(Path::new),
+            None,
         )
         .map_err(worker_config_failure)?;
         apply_saved_worker_origin(&mut settings, self.origin_path.as_deref())?;
@@ -3536,15 +3534,15 @@ async fn observe_member_connection(
                     Ok((host, session, String::new()))
                 }
                 MemberCaller::Adapter => {
-                    #[cfg(feature = "bundled-herdr")]
+                    #[cfg(all(
+                        feature = "bundled-herdr",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     {
-                        let terminal = member_host(settings)?;
-                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        let terminal = member_host()?;
                         let host: Arc<dyn WorkerHost> = Arc::new(
                             azami_worker::claude::ClaudeHost::with_terminal(Arc::new(terminal)),
                         );
-                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                        let host: Arc<dyn WorkerHost> = Arc::new(terminal);
                         let expected =
                             caller.map(azami_plugin_herdr::HerdrWorkerHost::claude_member_binding);
                         let session = host
@@ -3561,7 +3559,10 @@ async fn observe_member_connection(
                         }
                         Ok((host, session, String::new()))
                     }
-                    #[cfg(not(feature = "bundled-herdr"))]
+                    #[cfg(not(all(
+                        feature = "bundled-herdr",
+                        any(target_os = "linux", target_os = "macos")
+                    )))]
                     {
                         let _ = caller;
                         Err(Failure::MemberConnection(ClientError::MemberBinding(
@@ -3592,41 +3593,28 @@ async fn observe_member_connection(
     Ok((host, binding))
 }
 
-#[cfg(all(feature = "bundled-herdr", unix))]
-fn member_host(
-    settings: &ResolvedSettings<'_>,
-) -> Result<azami_plugin_herdr::HerdrWorkerHost, Failure> {
-    let provider = if settings.worker_provider_socket.is_none() {
-        let socket = azami_worker::hook_receipts::socket_path()
-            .and_then(|path| azami_worker::hook_receipts::active_provider_socket(&path))
-            .map_err(|_| {
-                Failure::MemberConnection(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable(None),
-                ))
-            })?;
-        socket.map(azami_plugin_herdr::HerdrWorkerProvider::new)
-    } else {
-        None
-    }
-    .unwrap_or_default();
-    provider
-        .host(
-            settings
-                .worker_provider_socket
-                .as_ref()
-                .map(|socket| socket.value.as_path()),
-        )
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+fn member_host() -> Result<azami_plugin_herdr::HerdrWorkerHost, Failure> {
+    let socket = composition::active_terminal_endpoint().ok_or(Failure::MemberConnection(
+        ClientError::MemberBinding(MemberBindingFailure::ObservationMissing),
+    ))?;
+    azami_plugin_herdr::HerdrWorkerProvider::new(socket)
+        .host(None)
         .map(configure_herdr_host)
         .map_err(formation_configuration_failure)
 }
 
-#[cfg(all(feature = "bundled-herdr", unix))]
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn configure_herdr_host(
     host: azami_plugin_herdr::HerdrWorkerHost,
 ) -> azami_plugin_herdr::HerdrWorkerHost {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let host = host.with_codex_thread_probe(azami_worker::native_input::codex_loaded_conversation);
-    host
+    host.with_codex_thread_probe(azami_worker::native_input::codex_loaded_conversation)
 }
 
 #[cfg(not(unix))]
@@ -4076,12 +4064,7 @@ async fn run_worker(
             let native_host = adapter_endpoint
                 .as_ref()
                 .map(|endpoint| {
-                    let provider = if endpoint.source == "default" {
-                        azami_plugin_herdr::HerdrWorkerProvider::default()
-                    } else {
-                        azami_plugin_herdr::HerdrWorkerProvider::new(endpoint.path.clone())
-                    };
-                    provider
+                    azami_plugin_herdr::HerdrWorkerProvider::new(endpoint.path.clone())
                         .host(None)
                         .map(configure_herdr_host)
                         .map(std::sync::Arc::new)
@@ -4090,22 +4073,6 @@ async fn run_worker(
                         })
                 })
                 .transpose()?;
-            #[cfg(all(
-                feature = "bundled-herdr",
-                all(unix, not(any(target_os = "linux", target_os = "macos")))
-            ))]
-            let plugin = {
-                let socket = settings
-                    .worker_provider_socket
-                    .as_ref()
-                    .map(|socket| socket.value.as_path());
-                let host = azami_plugin_herdr::HerdrWorkerProvider::default()
-                    .host(socket)
-                    .map_err(|error| Failure::InvalidConfiguration {
-                        diagnostic: error.to_string(),
-                    })?;
-                Some(std::sync::Arc::new(host) as std::sync::Arc<dyn WorkerHost>)
-            };
             #[cfg(all(
                 feature = "bundled-herdr",
                 any(target_os = "linux", target_os = "macos")
@@ -4134,15 +4101,7 @@ async fn run_worker(
             );
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let host = Some(local_host.clone() as std::sync::Arc<dyn WorkerHost>);
-            #[cfg(all(
-                feature = "bundled-herdr",
-                all(unix, not(any(target_os = "linux", target_os = "macos")))
-            ))]
-            let host = plugin;
-            #[cfg(all(
-                not(feature = "bundled-herdr"),
-                all(unix, not(any(target_os = "linux", target_os = "macos")))
-            ))]
+            #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
             let host: Option<std::sync::Arc<dyn WorkerHost>> = None;
             #[cfg(not(unix))]
             let host = if settings.worker_provider_socket.is_some() {
@@ -4295,11 +4254,10 @@ async fn run_worker(
             let (hook_listener, hook_deadline) = {
                 let listener = azami_worker::hook_receipts::Listener::bind(&receipt_socket)
                     .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
-                if cfg!(feature = "bundled-herdr")
-                    && let Some(socket) = &settings.worker_provider_socket
-                {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if let Some(endpoint) = &adapter_endpoint {
                     listener
-                        .publish_provider_socket(&socket.value)
+                        .publish_provider_socket(&endpoint.path)
                         .map_err(|_| worker_failure(ClientError::InvalidConfiguration))?;
                 }
                 let deadline =

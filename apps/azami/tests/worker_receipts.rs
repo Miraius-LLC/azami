@@ -1,3 +1,7 @@
+#[cfg(all(unix, feature = "bundled-herdr"))]
+#[path = "support/herdr_registration.rs"]
+mod herdr_registration;
+
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
 
@@ -33,6 +37,13 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
 
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
     let listener = Listener::bind(&runtime.path().join("azami-hooks/receipt.sock")).unwrap();
+    let config = runtime.path().join("config");
+    #[cfg(feature = "bundled-herdr")]
+    {
+        azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+            .unwrap();
+        herdr_registration::register(&config);
+    }
     let session = "10000000-0000-4000-8000-000000000000";
     let input = serde_json::json!({
         "hook_event_name": "SessionStart", "source": "startup", "session_id": session
@@ -55,6 +66,7 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
                 .arg("hook-receipt")
                 .env_clear()
                 .env("HOME", runtime.path())
+                .env("XDG_CONFIG_HOME", &config)
                 .env("XDG_RUNTIME_DIR", runtime.path())
                 .stdin(std::process::Stdio::piped())
                 .kill_on_drop(true);

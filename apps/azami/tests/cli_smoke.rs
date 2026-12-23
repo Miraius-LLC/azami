@@ -2663,22 +2663,6 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
             "member_pane_context_missing"
         );
         assert_eq!(diagnostic["next_commands"][0], "azami help team");
-        #[cfg(feature = "bundled-herdr")]
-        {
-            let (status, configured_pane) = run(&member, &[("HERDR_PANE_ID", "fixture-pane")]);
-            assert_eq!(status, Some(78), "{configured_pane}");
-            let mut member: serde_json::Value = serde_json::from_str(&configured_pane).unwrap();
-            assert!(
-                member.get("actor").is_none(),
-                "no seat has been selected yet"
-            );
-            member.as_object_mut().unwrap().remove("actor");
-            assert_eq!(
-                member,
-                serde_json::from_str::<serde_json::Value>(&worker).unwrap()
-            );
-        }
-        #[cfg(not(feature = "bundled-herdr"))]
         assert_eq!(
             run(&member, &[("HERDR_PANE_ID", "fixture-pane")]),
             (Some(15), missing_pane)
@@ -3249,40 +3233,71 @@ async fn operator_status_obeys_its_unary_deadline() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-#[cfg(feature = "bundled-herdr")]
-fn member_status_explains_how_to_correct_an_invalid_herdr_session() {
-    let fixture = ServerConfigFixture::new("member-status-invalid-herdr-session");
+#[cfg(all(unix, feature = "bundled-herdr"))]
+#[tokio::test]
+async fn member_status_does_not_contact_an_unapproved_terminal() {
+    use std::os::unix::net::UnixListener;
+
+    let fixture = ServerConfigFixture::new("member-status-unapproved-terminal");
     let runtime = tempfile::tempdir_in("/tmp").unwrap();
-    fixture.write(
-        "xdg/azami/config.toml",
-        "version = 1\nserver_url = 'http://127.0.0.1:1'\n",
-    );
-    let output = fixture
-        .azami()
-        .args(["--json", "team", "show", "fixture-run"])
-        .env("HERDR_PANE_ID", "fixture-pane")
-        .env("HERDR_SESSION", "../main")
-        .env("XDG_RUNTIME_DIR", runtime.path())
-        .output()
+    let socket = runtime.path().join("herdr.sock");
+    let terminal = UnixListener::bind(&socket).unwrap();
+    terminal.set_nonblocking(true).unwrap();
+    let receipt =
+        azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime.path())).unwrap();
+    let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+    let config = fixture.0.join("xdg");
+    let config_file = config.join("azami/config.toml");
+
+    for (registered, enabled, published) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        if registered {
+            herdr_registration::register(&config);
+        }
+        azami_config::save_worker_adapter(&config_file, "herdr", enabled, Some(&socket)).unwrap();
+        if published {
+            worker.publish_provider_socket(&socket).unwrap();
+        } else {
+            std::fs::remove_file(receipt.with_file_name("provider-socket")).unwrap();
+        }
+        let output = fixture
+            .azami()
+            .args(["--json", "team", "show", "fixture-run"])
+            .env("HERDR_PANE_ID", "fixture-pane")
+            .env("HERDR_SESSION", "../main")
+            .env("HERDR_SOCKET_PATH", &socket)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .output()
+            .unwrap();
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            diagnostic["diagnostic"]["reason"], "member_pane_context_missing",
+            "{diagnostic}"
+        );
+        assert_eq!(
+            terminal.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[cfg(all(unix, feature = "bundled-herdr"))]
+fn publish_fixture_terminal(
+    config: &std::path::Path,
+    socket: &std::path::Path,
+) -> azami_worker::hook_receipts::Listener {
+    azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
         .unwrap();
-    assert_eq!(output.status.code(), Some(78), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(diagnostic["code"], "invalid_configuration", "{diagnostic}");
-    assert_eq!(diagnostic["retry_safe"], false, "{diagnostic}");
-    assert_eq!(
-        diagnostic["next_commands"][0], "azami config show",
-        "{diagnostic}"
-    );
-    assert!(
-        diagnostic["message"]
-            .as_str()
-            .unwrap()
-            .contains("Correct or unset HERDR_SESSION"),
-        "{diagnostic}"
-    );
+    herdr_registration::register(config);
+    let receipt = azami_worker::hook_receipts::socket_path_for_runtime(socket.parent()).unwrap();
+    let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+    worker.publish_provider_socket(socket).unwrap();
+    worker
 }
 
 #[cfg(unix)]
@@ -3301,11 +3316,12 @@ async fn member_status_bounds_a_stalled_herdr_observation() {
     let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
+    let _worker = publish_fixture_terminal(&fixture.0.join("xdg"), &socket);
     let mut command = fixture.azami();
     command
         .args(["--json", "team", "show", "fixture-run"])
         .env("HERDR_PANE_ID", "fixture-pane")
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket);
+        .env("XDG_RUNTIME_DIR", socket_directory.path());
     let mut child = tokio::task::spawn_blocking(move || command.output().unwrap());
     let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
         .await
@@ -3346,6 +3362,7 @@ async fn task_wait_initial_preparation_obeys_the_unary_deadline() {
     let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
+    let _worker = publish_fixture_terminal(&fixture.0.join("xdg"), &socket);
     let mut command = fixture.azami();
     command
         .args([
@@ -3359,7 +3376,7 @@ async fn task_wait_initial_preparation_obeys_the_unary_deadline() {
             "task:fixture",
         ])
         .env("HERDR_PANE_ID", "fixture-pane")
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket);
+        .env("XDG_RUNTIME_DIR", socket_directory.path());
     let mut child = tokio::task::spawn_blocking(move || command.output().unwrap());
     let (connection, _) = timeout(Duration::from_secs(5), listener.accept())
         .await
@@ -3400,6 +3417,7 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
     let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
     let socket = socket_directory.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
+    let _worker = publish_fixture_terminal(&fixture.0.join("xdg"), &socket);
     let body = "A private report body";
     let next =
         "azami task write 'assignment:fixture' --team='fixture-run' -k result -c 'fixture-report'";
@@ -3420,7 +3438,7 @@ async fn report_retry_diagnostic_requires_the_original_stdin() {
             "fixture-report",
         ])
         .env("HERDR_PANE_ID", "fixture-pane")
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+        .env("XDG_RUNTIME_DIR", socket_directory.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -4541,6 +4559,9 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let _member_terminal = popup
+            .is_none()
+            .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket));
         let proxy = if matches!(popup, Some(picker::Scenario::Create(_))) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
@@ -4695,6 +4716,7 @@ mod worker_connection {
                 .env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .args(prefix)
                 .args([
@@ -5053,6 +5075,7 @@ mod worker_connection {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "lead-pane")
+            .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
             .args(["--json", "team", "list"]);
         let seated = tokio::task::spawn_blocking(move || seated_directory.output().unwrap())
@@ -5077,6 +5100,7 @@ mod worker_connection {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "operator-pane")
+            .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
             .args(["--json", "team", "show", &retained.run_id]);
         let retained_show = tokio::task::spawn_blocking(move || retained_show.output().unwrap())
@@ -5089,6 +5113,7 @@ mod worker_connection {
                 .env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .args([
                     "--json",
@@ -5130,6 +5155,7 @@ mod worker_connection {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "verify-pane")
+            .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
             .args(["--json", "team", "list"]);
         let directory = tokio::task::spawn_blocking(move || own_directory.output().unwrap())
@@ -5145,6 +5171,7 @@ mod worker_connection {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "verify-pane")
+            .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
             .args(["--json", "pane", "list"]);
         let panes = tokio::task::spawn_blocking(move || panes.output().unwrap())
@@ -5169,6 +5196,7 @@ mod worker_connection {
             show.env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "verify-pane")
+                .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .args(["--json", "team", "show", selector]);
             let show = tokio::task::spawn_blocking(move || show.output().unwrap())
@@ -5196,6 +5224,7 @@ mod worker_connection {
                 .env_remove("AZAMI_SERVER_URL")
                 .env_remove(azami_config::CLIENT_TOKEN_ENV)
                 .env("HERDR_PANE_ID", "verify-pane")
+                .env("XDG_RUNTIME_DIR", socket_dir.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .arg("--json")
                 .args(args);
@@ -5252,6 +5281,7 @@ mod worker_connection {
             .env_remove("AZAMI_SERVER_URL")
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "lead-pane")
+            .env("XDG_RUNTIME_DIR", socket_dir.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
             .args([
                 "--json",
@@ -6898,6 +6928,14 @@ mod worker_connection {
         let socket_directory = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_directory.path().join("herdr.sock");
         let listener = UnixListener::bind(&socket).unwrap();
+        let _member_terminal =
+            crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket);
+        let write_member_config = |source: &str| {
+            fixture.directory.write(
+                "xdg/azami/config.toml",
+                &format!("{source}\n[plugins.herdr.worker]\nenabled = true\n"),
+            );
+        };
         enum SnapshotReply {
             Pause(
                 tokio::sync::oneshot::Sender<()>,
@@ -6983,6 +7021,7 @@ mod worker_connection {
                 }
                 command
                     .env("HERDR_PANE_ID", pane)
+                    .env("XDG_RUNTIME_DIR", socket_directory.path())
                     .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                     .args(prefix)
                     .args(args)
@@ -7014,6 +7053,7 @@ mod worker_connection {
             }
             command
                 .env("HERDR_PANE_ID", pane)
+                .env("XDG_RUNTIME_DIR", socket_directory.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .arg("--json")
                 .args(args);
@@ -7024,6 +7064,7 @@ mod worker_connection {
                 let mut command = fixture.directory.azami_at(executable);
                 command
                     .env("HERDR_PANE_ID", pane)
+                    .env("XDG_RUNTIME_DIR", socket_directory.path())
                     .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                     .arg("--json")
                     .args(args);
@@ -7104,10 +7145,7 @@ mod worker_connection {
                 &proxy.origin,
             )
             .unwrap();
-            fixture.directory.write(
-                "xdg/azami/config.toml",
-                "version = 1\n[client]\nunary_deadline_ms = 1200\n",
-            );
+            write_member_config("version = 1\n[client]\nunary_deadline_ms = 1200\n");
             let close_args = ["team", "close", &team, "--command-id", "member-close"];
             let status = operator
                 .read_run_status(azami_client::ReadRunStatusRequest {
@@ -7783,6 +7821,7 @@ mod worker_connection {
                 let mut lookup = fixture.directory.azami();
                 lookup
                     .env("HERDR_PANE_ID", "lead-pane")
+                    .env("XDG_RUNTIME_DIR", socket_directory.path())
                     .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                     .args([
                         "--json",
@@ -7808,6 +7847,7 @@ mod worker_connection {
                 let mut short_lookup = fixture.directory.azami();
                 short_lookup
                     .env("HERDR_PANE_ID", "lead-pane")
+                    .env("XDG_RUNTIME_DIR", socket_directory.path())
                     .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                     .args(["--json", "message", "write", "--team", run, "-c", reference])
                     .stdin(std::fs::File::open("/dev/null").unwrap());
@@ -8021,6 +8061,7 @@ mod worker_connection {
             let mut sending = fixture.directory.azami();
             sending
                 .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_directory.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .args(["--json", "message", "write", target, "--team", run])
                 .stdin(Stdio::piped())
@@ -8056,6 +8097,7 @@ mod worker_connection {
             let mut lookup = fixture.directory.azami();
             lookup
                 .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_directory.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .args([
                     "--json",
@@ -8771,6 +8813,7 @@ mod worker_connection {
                         };
                         command
                             .env("HERDR_PANE_ID", "lead-pane")
+                            .env("XDG_RUNTIME_DIR", socket_directory.path())
                             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                             .arg("--json")
                             .args(&args);
@@ -8922,10 +8965,7 @@ mod worker_connection {
         assert!(explicit.status.success(), "{explicit:?}");
 
         // With no explicit origin the Member must use the same saved origin as the Worker.
-        fixture.directory.write(
-            "xdg/azami/config.toml",
-            "version = 1\n[client]\nunary_deadline_ms = 1200\n",
-        );
+        write_member_config("version = 1\n[client]\nunary_deadline_ms = 1200\n");
         fixture
             .directory
             .write("xdg/azami/worker-origin", &fixture.origin);
@@ -8934,19 +8974,13 @@ mod worker_connection {
 
         // The saved credential belongs to the enrolled origin. An explicit
         // selection of a different origin must not silently use that credential.
-        fixture.directory.write(
-            "xdg/azami/config.toml",
-            "version = 1\nserver_url = 'https://example.com'\n",
-        );
+        write_member_config("version = 1\nserver_url = 'https://example.com'\n");
         let different = invoke("lead-pane", &member_status, None).await.unwrap();
         assert_eq!(different.status.code(), Some(12), "{different:?}");
-        fixture.directory.write(
-            "xdg/azami/config.toml",
-            &format!(
-                "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 1200\n",
-                fixture.origin
-            ),
-        );
+        write_member_config(&format!(
+            "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 1200\n",
+            fixture.origin
+        ));
         // Account for the initial observation and the post-preparation recheck.
         snapshot_replies
             .lock()
@@ -9858,12 +9892,9 @@ mod worker_connection {
         )
         .save_enrollment(&proxy_target, Ok(enrollment.credential))
         .unwrap();
-        fixture.directory.write(
-            "xdg/azami/config.toml",
-            &format!(
-                "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 10000\n"
-            ),
-        );
+        write_member_config(&format!(
+            "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 10000\n"
+        ));
         let (committed, response_lost) = tokio::sync::oneshot::channel();
         let (unavailable, retry_observed) = tokio::sync::oneshot::channel();
         let (preparation, preparation_before_worker) = tokio::sync::oneshot::channel();
@@ -10139,12 +10170,9 @@ mod worker_connection {
 
         // Lose the acknowledged reply and then exercise both ways a lookup
         // can reach its deadline. The fault order does not depend on Server timing.
-        fixture.directory.write(
-            "xdg/azami/config.toml",
-            &format!(
-                "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 1500\n"
-            ),
-        );
+        write_member_config(&format!(
+            "version = 1\nserver_url = '{proxy_origin}'\n[client]\nunary_deadline_ms = 1500\n"
+        ));
         let next = format!(
             r#""next_commands":["azami task read 'task:assign-fixture' --team='{run}' --history"]"#
         );
@@ -10247,13 +10275,10 @@ mod worker_connection {
             1,
             "the same Report is recorded once across lookup and replay",
         );
-        fixture.directory.write(
-            "xdg/azami/config.toml",
-            &format!(
-                "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 1200\n",
-                fixture.origin
-            ),
-        );
+        write_member_config(&format!(
+            "version = 1\nserver_url = '{}'\n[client]\nunary_deadline_ms = 1200\n",
+            fixture.origin
+        ));
 
         let status = invoke("review-pane", &["team", "show", run], None)
             .await
@@ -10284,6 +10309,7 @@ mod worker_connection {
                 .env("XDG_CONFIG_HOME", fixture.directory.0.join("xdg"))
                 .env("XDG_DATA_HOME", fixture.directory.0.join("data"))
                 .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_directory.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .args(["-c", &script]);
             let output = tokio::task::spawn_blocking(move || shell.output().unwrap())
@@ -10392,6 +10418,7 @@ mod worker_connection {
             .env("XDG_CONFIG_HOME", fixture.directory.0.join("xdg"))
             .env("XDG_DATA_HOME", fixture.directory.0.join("data"))
             .env("HERDR_PANE_ID", "review-pane")
+            .env("XDG_RUNTIME_DIR", socket_directory.path())
             .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
             .args(["-c", &script])
             .stdin(Stdio::piped())
@@ -11132,6 +11159,7 @@ mod worker_connection {
             let mut command = fixture.directory.azami();
             command
                 .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_directory.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .arg("--json")
                 .args(cancel_args)
@@ -11709,6 +11737,7 @@ mod worker_connection {
             let mut create = fixture.directory.azami();
             create
                 .env("HERDR_PANE_ID", "lead-pane")
+                .env("XDG_RUNTIME_DIR", socket_directory.path())
                 .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
                 .args([
                     "--json",
@@ -12270,7 +12299,6 @@ mod worker_connection {
             None,
         )
         .unwrap();
-        crate::herdr_registration::register(socket_directory);
         let socket = socket_directory.join("herdr/herdr.sock");
         let default_listener = UnixListener::bind(&socket).unwrap();
         let deployed = socket_directory.join("herdr/deployed.sock");
@@ -12300,6 +12328,51 @@ mod worker_connection {
                 let _ = self.0.wait();
             }
         }
+
+        let receipt =
+            azami_worker::hook_receipts::socket_path_for_runtime(Some(socket_directory)).unwrap();
+        for enabled in [true, false] {
+            azami_config::save_worker_adapter(
+                &socket_directory.join("azami/config.toml"),
+                "herdr",
+                enabled,
+                None,
+            )
+            .unwrap();
+            let mut command = tokio::process::Command::from(fixture.directory.azami());
+            command
+                .args(["worker", "start", "--config", "worker.toml"])
+                .env("XDG_CONFIG_HOME", socket_directory)
+                .env("XDG_DATA_HOME", &data_home)
+                .env("XDG_RUNTIME_DIR", socket_directory)
+                .env("HERDR_PANE_ID", "pane")
+                .env("HERDR_SOCKET_PATH", &socket)
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .kill_on_drop(true);
+            let mut worker = command.spawn().unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            tokio::select! {
+                biased;
+                connection = default_listener.accept() => panic!("unapproved terminal was contacted: {connection:?}"),
+                status = worker.wait() => panic!("Worker exited before opening its receipt listener: {status:?}"),
+                ready = crate::receipt_socket::wait_for_listener(&receipt, deadline) => ready.unwrap(),
+            }
+            assert_eq!(
+                azami_worker::hook_receipts::active_provider_socket(&receipt).unwrap(),
+                None
+            );
+            worker.kill().await.unwrap();
+            if enabled {
+                crate::herdr_registration::register(socket_directory);
+            }
+        }
+        azami_config::save_worker_adapter(
+            &socket_directory.join("azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap();
 
         let absent = socket_directory.join("absent.sock");
         let assert_member_socket =
@@ -12379,18 +12452,17 @@ mod worker_connection {
                 status = worker.wait_for_exit() => {
                     panic!("Worker exited before Herdr recovery (explicit socket: {explicit}): {status}");
                 }
-                subscription = recovery => subscription,
+                subscription = timeout(Duration::from_secs(5), recovery) => {
+                    subscription.expect("Worker must reconnect to the selected terminal")
+                },
             };
             if deployment_only {
                 assert_member_socket(listener, None, Some(&absent)).await;
-                assert_member_socket(&default_listener, Some(&socket), Some(&absent)).await;
+                assert_member_socket(listener, Some(&socket), Some(&absent)).await;
             }
             // Closing the socket first could let this Worker reconnect into the next case.
             drop(worker);
             drop(subscription);
-            if deployment_only {
-                assert_member_socket(&default_listener, None, None).await;
-            }
         }
 
         // Unlink the old address before replacing it with an endpoint that

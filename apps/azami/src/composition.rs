@@ -31,21 +31,38 @@ pub(super) fn registered_terminal()
 
 #[cfg(unix)]
 pub(super) fn hook_target() -> Option<String> {
-    #[cfg(feature = "bundled-herdr")]
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     {
         let target = azami_plugin_herdr::hook_target()?;
         active_terminal_endpoint()?;
         Some(target)
     }
-    #[cfg(not(feature = "bundled-herdr"))]
+    #[cfg(not(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    )))]
     {
         None
     }
 }
 
-#[cfg(all(unix, feature = "bundled-herdr"))]
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(super) fn active_terminal_endpoint() -> Option<std::path::PathBuf> {
     use azami_worker::hook_receipts::{active_provider_socket, socket_path};
+
+    super::capture_config_environment(|config, home| {
+        let local = azami_cli::LocalConfig::load(config.as_deref(), home.as_deref())
+            .map_err(super::worker_config_failure)?;
+        Ok(approved_terminal(&local, home.as_deref(), config.as_deref()).is_some())
+    })
+    .ok()
+    .filter(|(approved, _)| *approved)?;
 
     active_provider_socket(&socket_path().ok()?).ok().flatten()
 }
