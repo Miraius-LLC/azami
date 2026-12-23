@@ -324,9 +324,7 @@ pub(super) async fn restart(paths: &Paths, manager: &impl Manager) -> Result<(),
     if job.as_ref().is_none_or(|job| job.pid.is_none()) && receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }
-    if job.is_some() {
-        stop(paths, manager).await?;
-    }
+    super::stop_for_restart(paths, manager, job.as_ref(), super::RestartDefinition::Keep).await?;
     if receipt_running(&socket)? {
         return Err(Error::ForegroundWorker);
     }

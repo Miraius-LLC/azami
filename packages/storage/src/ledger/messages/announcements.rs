@@ -493,6 +493,7 @@ impl Storage {
         + Send,
     ) -> Result<AnnouncementReceipt, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
+        let mut commit_guard = None;
         let result = async {
             let (sender, owner) = scope.verify(&mut tx.0).await?;
             consume()?;
@@ -557,10 +558,16 @@ impl Storage {
                 error => error,
             };
             close_submission(&mut tx, id, recorded.is_err()).await?;
+            if recorded.is_ok()
+                && let (AnnouncementScope::Member(member), Sender::Member(actor)) = (scope, &sender)
+                && member.commit_gate.is_some()
+            {
+                commit_guard = self.fence_message_commit(member, actor).await?;
+            }
             Ok(recorded)
         }
         .await;
-        self.finish_message_submission(tx, result, |receipt| {
+        self.finish_message_submission(tx, result, commit_guard, |receipt| {
             receipt
                 .recipients
                 .into_iter()

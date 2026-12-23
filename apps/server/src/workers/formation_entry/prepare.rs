@@ -81,10 +81,11 @@ impl WorkerTransport {
             request.version = 1;
         }
         let mut scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
-        // The two-tool channel supplies its restricted actor. The CLI instead
-        // proves a process-owned ordinary terminal on the current Worker.
+        // The tool channel supplies its restricted actor. The Message CLI
+        // can also prove a process-owned launch inside a terminal host.
         scope.cli_owned = request.owned_actor.as_option().is_none()
-            && request.pane_id.starts_with("tty:")
+            && (request.pane_id.starts_with("tty:")
+                || matches!(scope.route, Route::MessageWrite | Route::MessageRead))
             && ExternalSession::classify(&request.session_id).is_owned_codex()
             && !request.owned_generation.is_empty();
         if !scope.cli_owned

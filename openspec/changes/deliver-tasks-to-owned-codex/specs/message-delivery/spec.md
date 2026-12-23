@@ -139,8 +139,14 @@ target SHALL remain manual.
 - **THEN** Azami delivers the same reason automatically without a prompt or nudge
 - **AND** a stale destination is not used and a submission with unknown outcome remains in reconciliation
 
-#### Scenario: Reseat after a machine or provider restart
+#### Scenario: Continue work after Worker replacement
+
+- **WHEN** a replacement Worker verifies the same live owner and conversation
+- **THEN** delivery SHALL use the current Worker generation and the same placement and thread
+- **AND** an uncertain submission SHALL stay with the original attempt for Receipt settlement or read-only reconciliation
+
+#### Scenario: Recover work after opening a fresh launch
 
 - **WHEN** a new launch replaces the old conversation
-- **THEN** it needs an authorized seat before recovering the original Task and its Messages
+- **THEN** it needs an authorized seat through verified same-window rebind or existing explicit seating before recovering work
 - **AND** only work proven unsent can continue through the existing admission and recovery rules

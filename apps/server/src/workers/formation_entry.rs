@@ -196,7 +196,7 @@ pub(super) struct PreparedEntry {
 }
 
 impl PreparedEntry {
-    fn is_owned(&self) -> bool {
+    pub(super) fn is_owned(&self) -> bool {
         !ExternalSession::classify(&self.binding.session_id).is_native()
     }
 

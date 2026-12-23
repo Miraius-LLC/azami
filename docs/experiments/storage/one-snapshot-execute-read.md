@@ -24,7 +24,7 @@ revisit_when = "Verify changed sources in the release archive, then rerun the fo
 ## Preregistration
 
 Use product baseline `d04231f8`, PostgreSQL 19 on disposable loopback
-TCP, release builds, and the [census fixture](../cli/all-commands-census.md).
+TCP, release builds, and the [census fixture](../cli/startup/all-commands-census.md).
 Seed one 11,800-Event Team with the same 24 registrations per Node,
 three Worker peers, and synthetic observations. Use isolated archives
 for measurement hooks. Record binary and fixture checksums, platform,

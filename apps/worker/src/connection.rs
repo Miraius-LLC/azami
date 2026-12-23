@@ -304,12 +304,12 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
     .await
 }
 
-/// Maintain an enrolled Windows generation and optional observations without a Delivery subscription.
+/// Maintain a Windows Worker generation and subscribe to owned Messages when its host supports them.
 #[cfg(windows)]
 pub async fn run_foreground_worker(
     client: &Client,
     timing: WorkerTiming,
-    (host, owned_messages): (Option<Box<dyn WorkerHost>>, bool),
+    host: Option<Box<dyn WorkerHost>>,
     shutdown: impl Future<Output = ()>,
     (observe, on_connected): (impl Fn(WorkerLifecycle), impl FnMut(&ConnectedWorker)),
 ) -> Result<(), ClientError> {
@@ -317,7 +317,10 @@ pub async fn run_foreground_worker(
         shutdown.await;
         observe(WorkerLifecycle::Stopping);
     };
-    let client = if owned_messages && host.is_some() {
+    let owned_messages = host
+        .as_ref()
+        .is_some_and(|host| host.supports_owned_observations());
+    let client = if owned_messages {
         client
             .clone()
             .with_delivery_offers()

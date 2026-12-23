@@ -67,6 +67,147 @@ async fn sqlite_verified_window_rebinds_its_member_and_open_task() {
 }
 
 #[tokio::test]
+async fn sqlite_owned_window_rebind_moves_only_the_confirmed_ended_launch() {
+    use azami_protocol::azami::v1::{OwnedLaunchObservation, OwnedLaunchProvider};
+    use azami_protocol::owned_session::OwnedSessionProvider;
+
+    const PANE: &str = "same-pane";
+    const WINDOW: &str = "same-window";
+    let a = "a".repeat(32);
+    let b = "b".repeat(32);
+    let c = "c".repeat(32);
+    let session = |launch: &str| OwnedSessionProvider::Codex.session_id(launch);
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    Fixture::with_database(database.url())
+        .await
+        .run(async |fixture| {
+            let transport = &fixture.transport;
+            let definition = FormationDefinition::from_toml(
+                "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n",
+            )
+            .unwrap();
+            let team_a = RunId("owned-window-a".into());
+            let team_b = RunId("owned-window-b".into());
+            for (team, launch) in [(&team_a, &a), (&team_b, &b)] {
+                let session = session(launch);
+                transport
+                    .lifecycle
+                    .start_with_seating(
+                        &SeatingCommand {
+                            run: team,
+                            command_id: &format!("start-{}", team.0),
+                            occurred_at: 1,
+                            actor: &SeatingActor::Operator {
+                                operator_id: "owner".into(),
+                            },
+                        },
+                        InitialSeating {
+                            start: RunStart {
+                                definition: definition.clone(),
+                                definition_digest: "fixture".into(),
+                                azami_version: "test".into(),
+                                policy_version: "1".into(),
+                                enrolled_create: None,
+                            },
+                            operator_id: "owner".into(),
+                            communication_tag: None,
+                            source_run: None,
+                            seats: vec![SeatingChange::Add {
+                                role: RoleId("lead".into()),
+                                member: MemberId("leader".into()),
+                                binding: SeatBinding {
+                                    node_id: "node".into(),
+                                    pane_id: PANE.into(),
+                                    session_id: session.clone(),
+                                    window_id: None,
+                                },
+                            }],
+                        },
+                        |_| true,
+                    )
+                    .await
+                    .unwrap();
+                transport
+                    .storage
+                    .remember_direct_window("node", PANE, &session, WINDOW)
+                    .await
+                    .unwrap();
+            }
+            transport.connections.connect(
+                "node",
+                "generation",
+                WorkerResources::default(),
+                [
+                    WORKER_OBSERVATIONS_CAPABILITY,
+                    WORKER_DIRECT_DELIVERY_CAPABILITY,
+                    azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
+                    azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY,
+                ]
+                .map(str::to_owned)
+                .into(),
+            );
+            fixture
+                .rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(
+                    encode_proto(&ReportObservationsRequest {
+                        connection_generation: "generation".into(),
+                        sequence: 1,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![ObservedPane {
+                                    pane_id: PANE.into(),
+                                    window_id: Some(WINDOW.into()),
+                                    session: ObservedSession {
+                                        session_id: session(&c),
+                                        agent_runtime_id: Some("codex".into()),
+                                        owned_launch: OwnedLaunchObservation {
+                                            launch_id: c.clone(),
+                                            provider: OwnedLaunchProvider::Codex.into(),
+                                            message_delivery_supported: true,
+                                            ended_launch_id: Some(b.clone()),
+                                            ..Default::default()
+                                        }
+                                        .into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            for (team, launch) in [(&team_a, &a), (&team_b, &c)] {
+                let seats = transport.storage.direct_seats_for_team(team).await.unwrap();
+                let events: Vec<_> = transport
+                    .storage
+                    .read_run_events(team)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|event| event.entry.event)
+                    .collect();
+                let run = azami_formation::Run::replay(&events).unwrap();
+                let member = run.seat_binding(&MemberId("leader".into())).unwrap();
+                assert_eq!(member.session_id, session(launch), "{}", team.0);
+                assert_eq!(seats["leader"].2.as_deref(), Some(WINDOW));
+            }
+        })
+        .await;
+    database.close().unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_verified_window_rebinds_its_member_and_open_task() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
