@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use crate::connection::{FirstRequestError, connect_and_write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::worker::{CodexThreadProbe, codex_launch_directory, dedicated_codex_socket};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -30,7 +31,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     net::UnixStream,
     time::Instant,
 };
@@ -1117,16 +1118,17 @@ pub(crate) async fn wait_for_session(
             if delay_ms != 0 {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
-            let Ok(mut wire) = Wire::connect(socket).await else {
+            let Ok(mut wire) = Wire::request(
+                socket,
+                "pane",
+                "pane.get",
+                json!({"pane_id": target.0}),
+                None,
+            )
+            .await
+            else {
                 return false;
             };
-            if wire
-                .request("pane", "pane.get", json!({"pane_id": target.0}))
-                .await
-                .is_err()
-            {
-                return false;
-            }
             let Ok(mut reply) = wire.response("pane", "pane_info").await else {
                 return false;
             };
@@ -1149,8 +1151,8 @@ pub(crate) async fn wait_for_session(
 }
 
 pub(crate) async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, ContinuityLost> {
-    let mut wire = Wire::connect(socket).await?;
-    wire.request(
+    let mut wire = Wire::request(
+        socket,
         SUBSCRIPTION_ID,
         "events.subscribe",
         json!({"subscriptions": [
@@ -1161,6 +1163,7 @@ pub(crate) async fn subscribe_lifecycle(socket: &Path) -> Result<Wire, Continuit
             {"type": "pane.exited"},
             {"type": "pane.agent_detected"}
         ]}),
+        None,
     )
     .await?;
     wire.response(SUBSCRIPTION_ID, "subscription_started")
@@ -1293,14 +1296,12 @@ pub(crate) async fn fresh_window_at(
 pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
     socket: &Path,
 ) -> Result<T, ContinuityLost> {
-    read_snapshot_from(Wire::connect(socket).await?).await
+    read_snapshot_from(snapshot_request(socket).await?).await
 }
 
 pub(crate) async fn endpoint_responds(socket: &Path) -> bool {
     tokio::time::timeout_at(snapshot_deadline(), async {
-        let mut wire = Wire::connect(socket).await?;
-        wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
-            .await?;
+        let mut wire = snapshot_request(socket).await?;
         let reply: SnapshotProbeReply = wire.decode_frame().await?;
         Ok::<_, ContinuityLost>(reply.id == SNAPSHOT_ID && reply.result.kind == "session_snapshot")
     })
@@ -1308,11 +1309,13 @@ pub(crate) async fn endpoint_responds(socket: &Path) -> bool {
     .is_ok_and(|result| matches!(result, Ok(true)))
 }
 
+async fn snapshot_request(socket: &Path) -> Result<Wire, FirstRequestError> {
+    Wire::request(socket, SNAPSHOT_ID, "session.snapshot", json!({}), None).await
+}
+
 async fn read_snapshot_from<T: serde::de::DeserializeOwned>(
     mut wire: Wire,
 ) -> Result<T, ContinuityLost> {
-    wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
-        .await?;
     let response = wire.response(SNAPSHOT_ID, "session_snapshot").await?;
     let snapshot: SnapshotResponse<T> =
         serde_json::from_value(response).map_err(|_| ContinuityLost::Gap)?;
@@ -1324,9 +1327,9 @@ pub(crate) async fn receipt_snapshot_match(
     id: &str,
     agent: Option<&str>,
 ) -> Result<ReceiptSessionMatch, HostUnavailable> {
-    let wire = match UnixStream::connect(socket).await {
-        Ok(stream) => Wire::from_stream(stream),
-        Err(error)
+    let wire = match snapshot_request(socket).await {
+        Ok(wire) => wire,
+        Err(FirstRequestError::Connect(error))
             if matches!(
                 error.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
@@ -1510,9 +1513,7 @@ pub(crate) async fn foreground_processes(
     socket: &Path,
     target: &TargetId,
 ) -> Result<Vec<ForegroundProcess>, NativeRouteRejection> {
-    let mut wire = Wire::connect(socket)
-        .await
-        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+    let mut wire = foreground_request(socket, target).await?;
     query_foreground(&mut wire, target).await
 }
 
@@ -1522,9 +1523,7 @@ pub(crate) async fn stamped_foreground(
     target: &TargetId,
     uid: u32,
 ) -> Result<(Vec<TerminalProcess>, Option<TerminalPeer>), NativeRouteRejection> {
-    let mut wire = Wire::connect(socket)
-        .await
-        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
+    let mut wire = foreground_request(socket, target).await?;
     let peer = wire.socket.get_ref().peer_cred().ok().and_then(|peer| {
         if peer.uid() != uid {
             return None;
@@ -1566,6 +1565,22 @@ pub(crate) async fn terminal_foreground(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn foreground_request(
+    socket: &Path,
+    target: &TargetId,
+) -> Result<Wire, NativeRouteRejection> {
+    Wire::request(
+        socket,
+        "process",
+        "pane.process_info",
+        json!({"pane_id": target.0}),
+        None,
+    )
+    .await
+    .map_err(|_| NativeRouteRejection::ObservationUnavailable)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn query_foreground(
     wire: &mut Wire,
     target: &TargetId,
@@ -1579,9 +1594,6 @@ async fn query_foreground(
         pane_id: String,
         foreground_processes: Vec<ForegroundProcess>,
     }
-    wire.request("process", "pane.process_info", json!({"pane_id": target.0}))
-        .await
-        .map_err(|_| NativeRouteRejection::ObservationUnavailable)?;
     let result = wire
         .response("process", "pane_process_info")
         .await
@@ -1731,18 +1743,19 @@ pub(crate) async fn check_seating_screen(
     target: &TargetId,
 ) -> Result<(), SeatingNoticeWait> {
     let unavailable = |_| SeatingNoticeWait::ScreenUnavailable;
-    let mut wire = Wire::connect(socket).await.map_err(unavailable)?;
-    wire.request(
+    let mut wire = Wire::request(
+        socket,
         "seating-screen",
         "pane.read",
         json!({"pane_id": target.0, "source": "visible", "format": "ansi"}),
+        None,
     )
     .await
     .map_err(unavailable)?;
     let reply = wire
         .response("seating-screen", "pane_read")
         .await
-        .map_err(unavailable)?;
+        .map_err(|_| SeatingNoticeWait::ScreenUnavailable)?;
     let read = &reply["read"];
     if read["pane_id"].as_str() != Some(target.0.as_str())
         || read["source"].as_str() != Some("visible")
@@ -1912,17 +1925,16 @@ pub(crate) async fn seating_prompt_before(
     if Instant::now() >= deadline {
         return Err(elapsed);
     }
-    let mut wire = tokio::time::timeout_at(deadline, Wire::connect(socket))
+    let mut wire = Wire::request(socket, method, method, params, Some(deadline))
         .await
-        .map_err(|_| elapsed.clone())?
-        .map_err(|_| SubmissionOutcome::Unavailable)?;
-    if Instant::now() >= deadline {
-        return Err(elapsed);
-    }
+        .map_err(|error| match error {
+            FirstRequestError::Connect(_) => SubmissionOutcome::Unavailable,
+            FirstRequestError::DeadlineBeforeWrite => elapsed,
+            FirstRequestError::Encode | FirstRequestError::Write => SubmissionOutcome::Uncertain,
+        })?;
     // Herdr closes the connection after each ordinary request. A lost reply
     // once writing has started cannot prove that no input was sent.
     tokio::time::timeout_at(deadline, async {
-        wire.request(method, method, params).await.ok()?;
         let frame = wire.frame().await.ok()?;
         (frame["id"] == method).then_some(frame)
     })
@@ -1938,34 +1950,21 @@ pub(crate) struct Wire {
 }
 
 impl Wire {
-    async fn connect(path: &Path) -> Result<Self, ContinuityLost> {
-        let socket = UnixStream::connect(path)
-            .await
-            .map_err(|_| ContinuityLost::Disconnected)?;
-        Ok(Self::from_stream(socket))
-    }
-
-    fn from_stream(stream: UnixStream) -> Self {
-        Self {
-            socket: BufReader::new(stream),
-            frame: Vec::new(),
-        }
-    }
-
     async fn request(
-        &mut self,
+        path: &Path,
         id: &str,
         method: &str,
         params: Value,
-    ) -> Result<(), ContinuityLost> {
+        deadline: Option<Instant>,
+    ) -> Result<Self, FirstRequestError> {
         let mut bytes = serde_json::to_vec(&json!({"id": id, "method": method, "params": params}))
-            .map_err(|_| ContinuityLost::Gap)?;
+            .map_err(|_| FirstRequestError::Encode)?;
         bytes.push(b'\n');
-        self.socket
-            .get_mut()
-            .write_all(&bytes)
-            .await
-            .map_err(|_| ContinuityLost::Disconnected)
+        let socket = connect_and_write(path, &bytes, deadline).await?;
+        Ok(Self {
+            socket: BufReader::new(socket),
+            frame: Vec::new(),
+        })
     }
 
     async fn frame(&mut self) -> Result<Value, ContinuityLost> {
@@ -2015,7 +2014,7 @@ impl Wire {
 mod tests {
     use std::time::Duration;
 
-    use tokio::{net::UnixListener, time::timeout};
+    use tokio::{io::AsyncWriteExt as _, net::UnixListener, time::timeout};
 
     use super::*;
 

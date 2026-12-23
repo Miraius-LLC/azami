@@ -2,6 +2,8 @@
 //! sessions in Herdr panes.
 
 #[cfg(unix)]
+mod connection;
+#[cfg(unix)]
 mod observation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod picker;
