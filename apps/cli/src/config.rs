@@ -25,21 +25,16 @@ use crate::{Failure, SuccessReport, write_json};
 pub enum ConfigCommand {
     /// Show effective public settings and their sources.
     Explain,
-    /// Manage one bundled integration and its agent skill.
-    Plugin {
-        #[command(subcommand)]
-        action: PluginCommand,
-    },
 }
 
 #[derive(Subcommand)]
 pub enum PluginCommand {
     /// Enable or repair the named integration.
-    Enable { id: String },
-    /// Disable the named integration and retain its registration.
-    Disable { id: String },
+    #[command(aliases = ["add", "update"])]
+    Install { id: String },
     /// Remove the named integration's managed registration.
-    Remove { id: String },
+    #[command(alias = "remove")]
+    Uninstall { id: String },
 }
 
 /// Shared configuration files used by CLI processes.

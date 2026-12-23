@@ -414,11 +414,9 @@ impl Failure {
             Self::SetupPluginSkillCleanup { next } => {
                 ("setup_plugin_skill_cleanup", false, next.as_str(), 5)
             }
-            Self::UnknownPlugin { .. } => {
-                ("unknown_plugin", false, "azami config plugin --help", 2)
-            }
+            Self::UnknownPlugin { .. } => ("unknown_plugin", false, "azami plugin --help", 2),
             Self::PluginUnavailable { .. } => {
-                ("plugin_unavailable", false, "azami config plugin --help", 5)
+                ("plugin_unavailable", false, "azami plugin --help", 5)
             }
             Self::PluginWorkerConfigMismatch { next, .. } => {
                 ("plugin_worker_config_mismatch", false, next.as_str(), 5)

@@ -319,6 +319,7 @@ async fn run_invocation(
                     ..
                 }
                 | Command::Config { .. }
+                | Command::Plugin { .. }
                 | Command::Login { .. }
                 | Command::Approve { .. }
                 | Command::Operator { .. }
@@ -1490,9 +1491,9 @@ async fn run_command(
         Command::Config {
             action: ConfigCommand::Explain,
         } => explain_config(json, language_option, &mut *output),
-        Command::Config {
-            action: ConfigCommand::Plugin { action },
-        } => setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await,
+        Command::Plugin { action } => {
+            setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await
+        }
         Command::Login {
             server,
             with_worker,

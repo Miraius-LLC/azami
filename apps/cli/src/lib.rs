@@ -167,11 +167,16 @@ pub enum Command {
         #[command(subcommand)]
         action: PaneCommand,
     },
-    /// Inspect settings and manage integrations.
+    /// Inspect effective settings.
     #[command(display_order = 102)]
     Config {
         #[command(subcommand)]
         action: ConfigCommand,
+    },
+    /// Manage bundled integrations and their agent skills.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCommand,
     },
     /// Register an Operator credential using a live approval code.
     Login {

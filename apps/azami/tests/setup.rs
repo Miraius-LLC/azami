@@ -949,55 +949,42 @@ fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
     stub_managed_herdr(root.path());
     let run = |action: &str| {
         env(root.path(), &["claude", "codex"])
-            .args(["config", "plugin", action, "herdr", "--json"])
+            .args(["plugin", action, "herdr", "--json"])
             .output()
             .unwrap()
     };
     let home = root.path().join("home");
     let claude = home.join(".claude/skills/azami-herdr/SKILL.md");
     let codex = home.join(".agents/skills/azami-herdr/SKILL.md");
-    let enabled = result(&run("enable"));
+    let enabled = result(&run("install"));
     assert_eq!(enabled["plugin_id"], "herdr");
     assert_eq!(enabled["outcome"], "ready");
     assert!(claude.is_file() && codex.is_file());
     assert!(!home.join(".claude/skills/azami-member").exists());
     assert!(!home.join(".claude/settings.json").exists());
     let registration = fs::read_to_string(home.join("manifest")).unwrap();
-
-    let disabled = result(&run("disable"));
-    assert_eq!(disabled["outcome"], "disabled");
-    assert!(!claude.exists() && !codex.exists());
+    let config = home.join(".config/azami/config.toml");
+    let installed_config = fs::read(&config).unwrap();
+    assert!(!run("disable").status.success());
+    assert!(claude.is_file() && codex.is_file());
+    assert_eq!(fs::read(&config).unwrap(), installed_config);
     assert_eq!(
         fs::read_to_string(home.join("manifest")).unwrap(),
         registration
     );
-    let config = home.join(".config/azami/config.toml");
-    assert!(
-        fs::read_to_string(&config)
-            .unwrap()
-            .contains("enabled = false")
-    );
 
-    let general = result(
+    result(
         &env(root.path(), &["claude", "codex"])
-            .args(["setup", "--yes", "--json"])
+            .args(["setup", "--yes", "--agent", "claude", "--json"])
             .output()
             .unwrap(),
     );
-    assert!(
-        general["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|step| step.get("plugin_id").is_none())
-    );
-    assert!(!claude.exists() && !codex.exists());
     let role = home.join(".claude/skills/azami-member/SKILL.md");
     let hooks = home.join(".claude/settings.json");
     let original_role = fs::read(&role).unwrap();
     let original_hooks = fs::read(&hooks).unwrap();
 
-    assert_eq!(result(&run("enable"))["outcome"], "ready");
+    assert_eq!(result(&run("update"))["outcome"], "ready");
     assert_eq!(
         fs::read_to_string(home.join("manifest")).unwrap(),
         registration
@@ -1010,10 +997,10 @@ fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
         .open(home.join(".agents/skills/.azami-skills.lock"))
         .unwrap();
     busy.try_lock().unwrap();
-    let initial = failed_setup(&run("remove"));
+    let initial = failed_setup(&run("uninstall"));
     let step = &initial["steps"][0];
     assert_eq!(step["registration"], "removed");
-    assert_eq!(step["next_command"], "azami config plugin remove herdr");
+    assert_eq!(step["next_command"], "azami plugin uninstall herdr");
     let copies = step["plugin_skills"].as_array().unwrap();
     for (agent, outcome) in [("claude", "preserved"), ("codex", "failed")] {
         assert!(
@@ -1046,14 +1033,14 @@ fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
     );
     assert!(!codex.exists());
 
-    let retry = failed_setup(&run("remove"));
+    let retry = failed_setup(&run("uninstall"));
     let copies = retry["steps"][0]["plugin_skills"].as_array().unwrap();
     assert_eq!(copies.len(), 1, "{copies:?}");
     assert_eq!(copies[0]["agent"], "claude");
     assert_eq!(copies[0]["outcome"], "preserved");
     assert_eq!(
         fs::read_to_string(home.join("herdr-operations")).unwrap(),
-        "--enabled\ndisable\nenable\nunlink\n"
+        "--enabled\nunlink\n"
     );
     assert_eq!(fs::read(role).unwrap(), original_role);
     assert_eq!(fs::read(hooks).unwrap(), original_hooks);
@@ -1062,7 +1049,7 @@ fn named_plugin_lifecycle_retries_and_reports_each_owned_skill() {
 #[test]
 #[cfg(all(unix, feature = "bundled-herdr"))]
 fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
-    for action in ["disable", "remove"] {
+    for action in ["uninstall", "remove"] {
         let root = setup_root();
         stub_managed_herdr(root.path());
         let home = root.path().join("home");
@@ -1073,7 +1060,7 @@ fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
         let operations = home.join("herdr-operations");
         result(
             &env(root.path(), &["claude"])
-                .args(["config", "plugin", "enable", "herdr", "--json"])
+                .args(["plugin", "install", "herdr", "--json"])
                 .output()
                 .unwrap(),
         );
@@ -1112,7 +1099,7 @@ fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
 
         let output = env(root.path(), &["claude"])
             .env("XDG_CONFIG_HOME", &elsewhere)
-            .args(["config", "plugin", action, "herdr", "--json"])
+            .args(["plugin", action, "herdr", "--json"])
             .output()
             .unwrap();
         let failure = failed_setup(&output);
@@ -1129,22 +1116,15 @@ fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
         assert_eq!(fs::read(&operations).unwrap(), initial_operations);
 
         let retry = format!(
-            "XDG_CONFIG_HOME='{}' azami config plugin {action} herdr",
+            "XDG_CONFIG_HOME='{}' azami plugin uninstall herdr",
             home.join(".config").display()
         );
         assert_eq!(step["next_command"], retry);
         let retried = env(root.path(), &["claude"])
-            .args(["config", "plugin", action, "herdr", "--json"])
+            .args(["plugin", action, "herdr", "--json"])
             .output()
             .unwrap();
-        assert_eq!(
-            result(&retried)["outcome"],
-            if action == "disable" {
-                "disabled"
-            } else {
-                "removed"
-            }
-        );
+        assert_eq!(result(&retried)["outcome"], "removed");
         assert!(!skill.exists());
         assert!(!other_config.exists());
     }
@@ -1156,7 +1136,7 @@ fn named_plugin_reports_exact_id_and_available_operations() {
     let root = setup_root();
     stub_managed_herdr(root.path());
     let unknown = env(root.path(), &[])
-        .args(["config", "plugin", "enable", "her", "--json"])
+        .args(["plugin", "install", "her", "--json"])
         .output()
         .unwrap();
     assert_eq!(unknown.status.code(), Some(2));
@@ -1164,13 +1144,13 @@ fn named_plugin_reports_exact_id_and_available_operations() {
     assert_eq!(report["code"], "unknown_plugin");
     assert_eq!(
         report["next_commands"],
-        serde_json::json!(["azami config plugin --help"])
+        serde_json::json!(["azami plugin --help"])
     );
     assert!(!root.path().join("home/.config/azami/config.toml").exists());
     assert!(!root.path().join("home/herdr-operations").exists());
     let missing = setup_root();
     let unavailable = env(missing.path(), &[])
-        .args(["config", "plugin", "enable", "herdr", "--json"])
+        .args(["plugin", "install", "herdr", "--json"])
         .output()
         .unwrap();
     let report: Value = serde_json::from_slice(&unavailable.stderr).unwrap();
@@ -1191,12 +1171,12 @@ fn named_plugin_reports_exact_id_and_available_operations() {
             .exists()
     );
     let help = env(root.path(), &[])
-        .args(["config", "plugin", "--help"])
+        .args(["plugin", "--help"])
         .output()
         .unwrap();
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    for action in ["enable", "disable", "remove"] {
+    for action in ["install (add, update)", "uninstall (remove)"] {
         assert!(help.contains(action), "{help}");
     }
 }

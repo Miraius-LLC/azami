@@ -6,7 +6,7 @@ your PATH. For a new Codex integration, run `herdr integration install codex`.
 Run `herdr` in its own terminal and leave it open. Select the Herdr plugin in
 `azami setup`.
 
-To enable the integration from Azami, run `azami config plugin enable herdr`.
+To enable the integration from Azami, run `azami plugin install herdr`.
 For Herdr's own plugin commands, use its registered ID `azami`, for example
 `herdr plugin list --plugin azami`.
 

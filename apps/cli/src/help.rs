@@ -55,6 +55,7 @@ pub(super) fn topic_parser() -> clap::builder::PossibleValuesParser {
         PossibleValue::new("worker"),
         PossibleValue::new("hooks"),
         PossibleValue::new("config"),
+        PossibleValue::new("plugin"),
         PossibleValue::new("operator"),
         PossibleValue::new("setup"),
         PossibleValue::new("teams").hide(true),
@@ -81,7 +82,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("server"), "admin") => "cli-command-server-admin".to_owned(),
         (Some("admin"), _) => format!("cli-command-server-admin-{name}"),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
-        (Some("config"), "plugin") => "cli-command-config-plugin".to_owned(),
         (Some("worker"), "install" | "status" | "restart" | "uninstall") => {
             format!("cli-command-worker-{name}")
         }
@@ -147,7 +147,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                         template.push_str(&format!("  {name:<12} {verbs}\n"));
                     }
                 }
-            } else if matches!(name.as_str(), "hooks" | "skills") {
+            } else if matches!(name.as_str(), "hooks" | "skills" | "plugin") {
                 template.push_str(&format!("\n\n{commands}:\n"));
                 let mut children: Vec<_> = command
                     .get_subcommands()
@@ -353,6 +353,7 @@ pub(super) fn topic(language: Language, topic: Option<&str>) -> String {
             ("worker", None),
             ("hooks", None),
             ("config", None),
+            ("plugin", None),
             ("operator", None),
             ("skills", None),
         ] {
@@ -390,7 +391,7 @@ mod tests {
     fn installation_aliases_share_canonical_actions_and_help_rows() {
         for language in [Language::English, Language::Japanese] {
             let cli = command(language);
-            for object in ["hooks", "skills"] {
+            for object in ["hooks", "skills", "plugin"] {
                 for (alias, canonical) in [
                     ("add", "install"),
                     ("update", "install"),
@@ -398,7 +399,11 @@ mod tests {
                 ] {
                     let parsed = cli
                         .clone()
-                        .try_get_matches_from(["azami", object, alias])
+                        .try_get_matches_from(
+                            ["azami", object, alias]
+                                .into_iter()
+                                .chain((object == "plugin").then_some("fixture")),
+                        )
                         .unwrap();
                     assert_eq!(
                         parsed.subcommand_matches(object).unwrap().subcommand_name(),
@@ -407,7 +412,11 @@ mod tests {
                 }
                 assert!(
                     cli.clone()
-                        .try_get_matches_from(["azami", object, "delete"])
+                        .try_get_matches_from(
+                            ["azami", object, "delete"]
+                                .into_iter()
+                                .chain((object == "plugin").then_some("fixture")),
+                        )
                         .is_err()
                 );
                 let help = topic(language, Some(object));
@@ -425,8 +434,12 @@ mod tests {
                 ["azami", "skills", "status", "--json"],
                 ["azami", "skills", "show", "member"],
                 ["azami", "hooks", "show", "--json"],
+                ["azami", "config", "plugin", "--help"],
             ] {
-                assert!(cli.clone().try_get_matches_from(args).is_err());
+                assert_ne!(
+                    cli.clone().try_get_matches_from(args).unwrap_err().kind(),
+                    clap::error::ErrorKind::DisplayHelp
+                );
             }
         }
     }
@@ -475,9 +488,8 @@ mod tests {
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
             ("worker join", &["承認コードを使って"]),
-            ("config plugin enable", &["有効にするか、設定を修復"]),
-            ("config plugin disable", &["登録は保持"]),
-            ("config plugin remove", &["管理対象の登録を削除"]),
+            ("plugin install", &["有効にするか、設定を修復"]),
+            ("plugin uninstall", &["管理対象の登録を削除"]),
         ] {
             let help = cli
                 .clone()

@@ -415,18 +415,17 @@ Setup complete.
 
 #### Add or remove a plugin after setup
 
-**Decision (2026-12-20):** use the
+**Decision (2026-12-23):** use the
 [ADR 0006 command family](../../../docs/adr/0006-plugins.md#loading-and-activation)
-for ongoing management. `azami config plugin enable <id>`,
-`azami config plugin disable <id>` and `azami config plugin remove <id>`
+for ongoing management. `azami plugin install <id>` and
+`azami plugin uninstall <id>`
 each apply one action to one integration. `azami setup` remains the
 first-run workflow and uses the same lifecycle implementation.
 
 | Intent | Command | Effect |
 | --- | --- | --- |
-| Add, re-enable or repair the bundled integration | `azami config plugin enable herdr` | Establish or reuse the matching managed registration and install its declared skill. |
-| Temporarily stop the integration | `azami config plugin disable herdr` | Keep the registration and its settings, persist the explicit disabled state, and remove the unchanged installed supplement. |
-| Remove the managed integration | `azami config plugin remove herdr` | Remove the managed registration and unchanged installed supplement. Keep edited files and the bundled package. |
+| Add, re-enable or repair the bundled integration | `azami plugin install herdr` | Establish or reuse the matching managed registration and install its declared skill. |
+| Remove the managed integration | `azami plugin uninstall herdr` | Remove the managed registration and unchanged installed supplement. Keep edited files and the bundled package. |
 
 Core resolves a declared plugin ID and forwards the action through the
 public contract. Setup uses the same implementation and generic
@@ -443,14 +442,14 @@ the retry command, for example:
 Herdr integration: enabled
 Herdr agent skill: could not update the agent's skill directory
 Setup incomplete.
-  Retry: azami config plugin enable herdr
+  Retry: azami plugin install herdr
 ```
 
 Retry the same item against actual state: recognize a matching enabled
 registration and apply the missing bundle using existing ownership
 checks. If removal of a managed registration succeeds but skill cleanup
 fails, report the remaining effect and repeat
-`azami config plugin remove herdr` to finish cleanup. Keep the plugin
+`azami plugin uninstall herdr` to finish cleanup. Keep the plugin
 descriptor available for that operation, even after registration is
 gone. Report edited or unmanaged files as preserved. The Worker, role
 skills and hooks stay outside these plugin actions.
