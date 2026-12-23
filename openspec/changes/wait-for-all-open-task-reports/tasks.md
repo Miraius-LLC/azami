@@ -56,9 +56,9 @@ replacement, close and cancellation races, coordinator and assignee
 handover, and expired and oversized bodies. The CLI unit tests fix both
 languages, the text and JSON actions, and cursor preservation on refusal.
 
-The [PostgreSQL cost comparison](../../../docs/experiments/cli/open-task-wait-cost.md)
+The [PostgreSQL cost comparison](../../../docs/experiments/cli/task/open-task-wait-cost.md)
 records RPCs, SQL exchanges, and decoded history rows for matched and
-idle workloads. The [post-integration held-wait qualification](../../../docs/experiments/cli/open-task-wait-qualification.md)
+idle workloads. The [post-integration held-wait qualification](../../../docs/experiments/cli/task/open-task-wait-qualification.md)
 records the long-idle, large-history and mixed-Report comparisons, the explicit
 fast path and the 32-waiter drain on SQLite.
 

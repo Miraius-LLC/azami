@@ -67,12 +67,12 @@ not spill into the next sample.
 
 ## Results
 
-The [coverage matrix](fixtures/command-latency-baseline/coverage.tsv)
+The [coverage matrix](../fixtures/command-latency-baseline/coverage.tsv)
 maps each of the 63 public or explicitly advertised leaves to a runtime
 case or a reason for its gap. All 63 detailed-help cases returned
 success, 21 times per case. There are 47 leaves with a successful
 or ready runtime observation, four with only a refusal recorded,
-and 12 with help only. See [the fixture guide](fixtures/command-latency-baseline/README.md)
+and 12 with help only. See [the fixture guide](../fixtures/command-latency-baseline/README.md)
 for the raw data, per-command summaries, and reproduction commands.
 Warm range and the medians of both ten-sample halves describe
 within-run variability. A/A across independent deployments is unmeasured.
@@ -170,13 +170,13 @@ fixture does not attribute a cause.
 | Prior record | Historical result | Current baseline | Assessment |
 | --- | --- | --- | --- |
 | [Early help dispatch](cli-runtime-startup.md#trial-help-and-version) | Adopted on paired instruction and elapsed-time gates. | Root help 6.57 / 7.68 ms, version 5.63 / 6.86 ms. | Local path is still short. Instruction counts and a paired old-binary comparison were unmeasured here. |
-| [Long-history live reads](../storage/live-read-latency.md#results) | Team show 481 / 737 ms and Task list 464 / 588 ms in the instrumented live cohort. | 22.30 / 138.77 and 17.50 / 235.33 ms on this live seat. | Median and p95 are lower. Team cardinality, load and build differ. |
-| [Committed history reuse](../storage/committed-history-reads.md) | Warm Event decode counts fell from 75,414 to 0 for Team show, 75,408 to 0 for Task list and 150,828 to 0 for Task read. | The matching current p50 values are 22.30, 17.50 and 22.84 ms. | Low medians are consistent with less replay. Decode counts were unmeasured on the deployed Server. |
-| [Seated lists](seated-list-entry.md#results) and [Task completion](seated-task-completion-entry.md) | 3 connections / 7 RPCs became 1 / 2 on their fixtures. The [older census](all-commands-census.md#results) measured PG task close at 146.3 / 337.1 ms for its base condition. | Task close on fresh PG 23.78 / 59.08 ms; live Member and Task list 19.47 and 17.50 ms p50. | Shorter wall time in the fresh fixture. Counts and older long-history workload were unmeasured on this revision. |
+| [Long-history live reads](../../storage/live-read-latency.md#results) | Team show 481 / 737 ms and Task list 464 / 588 ms in the instrumented live cohort. | 22.30 / 138.77 and 17.50 / 235.33 ms on this live seat. | Median and p95 are lower. Team cardinality, load and build differ. |
+| [Committed history reuse](../../storage/committed-history-reads.md) | Warm Event decode counts fell from 75,414 to 0 for Team show, 75,408 to 0 for Task list and 150,828 to 0 for Task read. | The matching current p50 values are 22.30, 17.50 and 22.84 ms. | Low medians are consistent with less replay. Decode counts were unmeasured on the deployed Server. |
+| [Seated lists](../team/seated-list-entry.md#results) and [Task completion](../task/seated-task-completion-entry.md) | 3 connections / 7 RPCs became 1 / 2 on their fixtures. The [older census](all-commands-census.md#results) measured PG task close at 146.3 / 337.1 ms for its base condition. | Task close on fresh PG 23.78 / 59.08 ms; live Member and Task list 19.47 and 17.50 ms p50. | Shorter wall time in the fresh fixture. Counts and older long-history workload were unmeasured on this revision. |
 | [TCP_NODELAY](tcp-nodelay-routine-reads.md#results) | Loopback Member list 51.21 → 10.42 ms, Member show 92.66 → 11.09 ms, Task list 51.42 → 10.60 ms at p50. | Deployed HTTPS 19.47, 17.92 and 17.50 ms p50. p95 is 124.96–235.33 ms across the three cases. | The old median gap is absent in these medians. The cause of the current tails remains unmeasured. |
-| [Held Task wait](held-task-wait-qualification.md#results) | 34.2 → 31.3 ms median in its report-arrival check; that comparison starts after the waiter opens. | 143.73 / 560.40 ms from process launch to receipt of an already recorded Result. | **Follow up.** The current path has a measurable tail. The report-arrival boundary differs. |
+| [Held Task wait](../task/held-task-wait-qualification.md#results) | 34.2 → 31.3 ms median in its report-arrival check; that comparison starts after the waiter opens. | 143.73 / 560.40 ms from process launch to receipt of an already recorded Result. | **Follow up.** The current path has a measurable tail. The report-arrival boundary differs. |
 | No-subscription Team close, R27 record in `67a60262b:docs/experiments/server/team-close-notice-wait.md` | R27 experiment 5,036.09 / 5,046.38 → 30.45 / 46.18 ms. Its candidate was on the separate review branch. | 5,014.68 / 5,021.23 ms on SQLite and 5,043.69 / 5,109.53 ms on PG without a subscription. Subscribed with receipt, 116.73 / 118.53 and 160.72 / 211.42 ms. | The current policy retains the no-subscription upper bound. The old experiment used two seats, while these cohorts use one auxiliary seat. |
-| [First Message wake](../server/fixed-wait-survey.md#first-message-through-the-worker) | Provider input 929.5 → 51.5 ms in the wake trial. | CLI write 10.60 / 25.87 ms on SQLite and 34.98 / 80.32 ms on PG. | Provider input and Receipt arrival were unmeasured. CLI return measures a different boundary. |
+| [First Message wake](../../server/fixed-wait-survey.md#first-message-through-the-worker) | Provider input 929.5 → 51.5 ms in the wake trial. | CLI write 10.60 / 25.87 ms on SQLite and 34.98 / 80.32 ms on PG. | Provider input and Receipt arrival were unmeasured. CLI return measures a different boundary. |
 
 The original R27 exit 9 was absent from the two no-subscription
 cohorts. The subscribed cohorts completed promptly once the Worker
@@ -206,7 +206,7 @@ hit enrollment capacity on the fourth registration in a fresh
 fixture. The accepted run uses longer synthetic credentials and
 seeds the additional Client outside the timed revocation.
 
-The [evidence checksum manifest](fixtures/command-latency-baseline/evidence/SHA256SUMS)
+The [evidence checksum manifest](../fixtures/command-latency-baseline/evidence/SHA256SUMS)
 covers all published timing files and the help inventory. All
 disposable database containers were removed after the runs.
 
@@ -264,15 +264,15 @@ unresolved.
 
 The Client requested a hold budget for the report batch. The reply's
 held bit indicates that the Server acquired a hold slot. In the
-[current Server reader](../../../apps/server/src/workers/formation_entry/read.rs)
+[current Server reader](../../../../apps/server/src/workers/formation_entry/read.rs)
 the initial nonempty snapshot can return through that path immediately.
 No client idle-sleep marker appeared and the first batch already
 contained the Result. The long invocations spent their additional
 time outside the report RPC, primarily in local verification.
 
-See the [paired trace](fixtures/command-latency-baseline/evidence/wait-phase.raw),
-[phase summary](fixtures/command-latency-baseline/evidence/wait-phase.tsv)
-and [rerun instructions](fixtures/command-latency-baseline/README.md#repeat-the-existing-result-wait-trace).
+See the [paired trace](../fixtures/command-latency-baseline/evidence/wait-phase.raw),
+[phase summary](../fixtures/command-latency-baseline/evidence/wait-phase.tsv)
+and [rerun instructions](../fixtures/command-latency-baseline/README.md#repeat-the-existing-result-wait-trace).
 The diagnosis touches no application or Server behavior on the
 published experiment branch.
 
@@ -295,22 +295,22 @@ the first.
 | Message write to one Member, isolated | 2 | 1 | 2 + 2 | 0.338 / 0.398 ms |
 
 All four commands enter `prepare_entry` in
-[Formation entry](../../../apps/azami/src/formation_entry.rs).
+[Formation entry](../../../../apps/azami/src/formation_entry.rs).
 Its first check supplies the live pane and session to Prepare. The
 second compares the current binding against the one Prepare used,
 before issuing Execute or Submit. On an existing-Result Task wait,
 the two later checks occur before the batch Execute that finds the
 Result and before the Execute that fetches the report body. Those
 checks compare against the reader's original binding in
-[`run_task_wait`](../../../apps/azami/src/main.rs). The measured
+[`run_task_wait`](../../../../apps/azami/src/main.rs). The measured
 warm p50 / p95 by position was 53.568 / 221.292 ms, 53.506 /
 127.237 ms, 1.598 / 227.242 ms and 2.060 / 111.621 ms. Per-position
 percentiles cannot be added to reproduce the invocation percentile.
 Recovery or repeated wait batches can add checks.
 
 On the observed route, the local CLI enters the in-process
-[qualified host](../../../apps/worker/src/claude/qualified/mod.rs),
-which calls [Herdr's pane lookup](../../../plugins/herdr/src/worker.rs).
+[qualified host](../../../../apps/worker/src/claude/qualified/mod.rs),
+which calls [Herdr's pane lookup](../../../../plugins/herdr/src/worker.rs).
 Each lookup opens a lifecycle subscription, waits for its
 acknowledgment, opens a separate connection for `session.snapshot`,
 reads and decodes the full snapshot under continuity checking, then
@@ -364,11 +364,11 @@ failed its instrumentation assertion because the test launcher clears
 the environment. The fixture now explicitly passes the probe switch
 to the CLI. The isolated SQLite test completed 21 successful Messages.
 
-See the [live trace](fixtures/command-latency-baseline/evidence/seat-live.tsv),
-[exit statuses](fixtures/command-latency-baseline/evidence/seat-live-status.tsv),
-[isolated Message trace](fixtures/command-latency-baseline/evidence/seat-message.tsv),
-[stopped live trace](fixtures/command-latency-baseline/evidence/pilot-seat-live.tsv),
-and [reproduction steps](fixtures/command-latency-baseline/README.md#member-binding-profile).
+See the [live trace](../fixtures/command-latency-baseline/evidence/seat-live.tsv),
+[exit statuses](../fixtures/command-latency-baseline/evidence/seat-live-status.tsv),
+[isolated Message trace](../fixtures/command-latency-baseline/evidence/seat-message.tsv),
+[stopped live trace](../fixtures/command-latency-baseline/evidence/pilot-seat-live.tsv),
+and [reproduction steps](../fixtures/command-latency-baseline/README.md#member-binding-profile).
 
 ## Recheck against earlier latency improvements
 
@@ -381,15 +381,15 @@ times use the boundary named in each record.
 
 | Prior record | Then | Now on `8fbcc3d6` | Assessment |
 | --- | --- | --- | --- |
-| [Seated lists](seated-list-entry.md#results) | Team, Member and Pane lists each went from 3 connections / 7 RPCs to 1 / 2. Local p50 was 15.310 → 10.670, 15.548 → 10.110 and 16.030 → 12.414 ms, respectively. | Live Member and Pane list p50 was 19.472 and 15.777 ms. Live Member and Pane lists and an isolated Coordinator Team list each used 1 / 2. | **Retained in counts.** The live non-Coordinator Team list returned exit 6 after the same RPC pair. The successful Team list was isolated. |
-| [Seated Task completion](seated-task-completion-entry.md#results) | Close and cancel each went from 3 / 7 to 1 / 2 on SQLite and PostgreSQL. | The earlier current-baseline p50 for close and cancel was 9.368 and 9.688 ms on SQLite and 23.784 and 25.546 ms on PostgreSQL. Both used 1 / 2 in the current SQLite trace. | **Retained in counts on SQLite.** Current PostgreSQL was timed in the baseline but not traced. |
-| [Seated Team mutation](seated-team-mutation-entry.md#results) | Rename and close each went from 3 / 7 to 1 / 2 on both databases. | Both used 1 / 2 in the current seated SQLite trace. The earlier 5,014.677 ms SQLite Team close median used Operator authority with no Worker subscription. | **Retained in counts on SQLite.** Current PostgreSQL mutation counts were not traced. |
+| [Seated lists](../team/seated-list-entry.md#results) | Team, Member and Pane lists each went from 3 connections / 7 RPCs to 1 / 2. Local p50 was 15.310 → 10.670, 15.548 → 10.110 and 16.030 → 12.414 ms, respectively. | Live Member and Pane list p50 was 19.472 and 15.777 ms. Live Member and Pane lists and an isolated Coordinator Team list each used 1 / 2. | **Retained in counts.** The live non-Coordinator Team list returned exit 6 after the same RPC pair. The successful Team list was isolated. |
+| [Seated Task completion](../task/seated-task-completion-entry.md#results) | Close and cancel each went from 3 / 7 to 1 / 2 on SQLite and PostgreSQL. | The earlier current-baseline p50 for close and cancel was 9.368 and 9.688 ms on SQLite and 23.784 and 25.546 ms on PostgreSQL. Both used 1 / 2 in the current SQLite trace. | **Retained in counts on SQLite.** Current PostgreSQL was timed in the baseline but not traced. |
+| [Seated Team mutation](../team/seated-team-mutation-entry.md#results) | Rename and close each went from 3 / 7 to 1 / 2 on both databases. | Both used 1 / 2 in the current seated SQLite trace. The earlier 5,014.677 ms SQLite Team close median used Operator authority with no Worker subscription. | **Retained in counts on SQLite.** Current PostgreSQL mutation counts were not traced. |
 | [CLI runtime startup](cli-runtime-startup.md#apple-silicon-first-output-profile) | macOS first-output p50 / p95 was 3.817 / 4.156 ms for help and 3.793 / 4.185 ms for version. One Tokio worker previously reduced config/status instructions by 5.45% / 5.67% in paired Linux tests. | Whole-process p50 / p95 was 6.569 / 7.681 ms for root help and 5.634 / 6.862 ms for version. Launch to entry into wait preparation was 5.18 / 6.21 ms. Early presentation return and the one-worker short-command runtime are present. | **Retained in code.** The first-output and process-exit boundaries, workloads and host load differ. |
 | [Shared Fluent presentation catalog](cli-presentation-startup.md#results) | Linux debug Japanese version used 6,952,387 → 7,226,310.5 median instructions (+3.94%, inside the 5% tolerance), p50 12.153 → 11.836 ms. | The per-language `OnceLock` is still present. The current arm64 release version p50 is 5.634 ms. | **Retained in code.** Debug Japanese instruction cost and release wall time measure different things. |
 | [TCP_NODELAY](tcp-nodelay-routine-reads.md#deployed-cli-comparison) | Deployed HTTPS p50 before → after was 180 → 29 ms (Member list), 85 → 42 (Member show), 117 → 34 (Task list), 122 → 29 (sent Message list). | The same command forms gave p50 19.472, 17.915, 17.501 and 17.503 ms. The client connector still enables the option. | **Retained in code.** The median signature is consistent with the improvement. The old/new crossover was not repeated. Current tails can grow before HTTPS starts. |
-| [Claude session-start pane read](../herdr/pane-creation-notice-gap.md#claude-session-start-signals) | Targeted `pane.get` following a startup hint reduced report-to-observation p50 from 4,937.405 to 73.454 ms. | The bounded startup path still calls `pane.get`. Ordinary wait verification instead made four `events.subscribe` and four `session.snapshot` calls. Binding-check p50 was 224.227 ms in that series. | **Retained in code for startup.** The authorization path is a candidate for the same scope reduction. Its timings are distinct from startup publication. |
-| [Unchanged Worker Snapshot admission](../server/worker-observation-admission.md#decision) | Wait p95 13.031 → 3.803 ms and 14.098 → 4.569 ms by bypassing the seated-window read on unchanged layouts. | The Server still checks possible window loss from the current-generation projection before reading seated window IDs. The CLI opened a fresh lifecycle subscription at every binding check. | **Retained in code on the Server.** The admission p95 was not remeasured. The Server fast path starts from a newly received Snapshot with known generation. |
-| [Shared current-seat comparison](../decisions/share-current-seat-comparison.md) | Deferred. No latency result. Revisit a pure predicate with distinct authorization and replay tests on SQLite and PostgreSQL. | The CLI pins origin, pane, session and launch generation. Its current repeated cost is acquiring evidence, not comparing the fields. No predicate change was benchmarked. | **On hold.** Keep separate enforcement, including the transaction-time binding/session check, Role lookup and rejection order. |
+| [Claude session-start pane read](../../herdr/pane-creation-notice-gap.md#claude-session-start-signals) | Targeted `pane.get` following a startup hint reduced report-to-observation p50 from 4,937.405 to 73.454 ms. | The bounded startup path still calls `pane.get`. Ordinary wait verification instead made four `events.subscribe` and four `session.snapshot` calls. Binding-check p50 was 224.227 ms in that series. | **Retained in code for startup.** The authorization path is a candidate for the same scope reduction. Its timings are distinct from startup publication. |
+| [Unchanged Worker Snapshot admission](../../server/worker-observation-admission.md#decision) | Wait p95 13.031 → 3.803 ms and 14.098 → 4.569 ms by bypassing the seated-window read on unchanged layouts. | The Server still checks possible window loss from the current-generation projection before reading seated window IDs. The CLI opened a fresh lifecycle subscription at every binding check. | **Retained in code on the Server.** The admission p95 was not remeasured. The Server fast path starts from a newly received Snapshot with known generation. |
+| [Shared current-seat comparison](../../decisions/share-current-seat-comparison.md) | Deferred. No latency result. Revisit a pure predicate with distinct authorization and replay tests on SQLite and PostgreSQL. | The CLI pins origin, pane, session and launch generation. Its current repeated cost is acquiring evidence, not comparing the fields. No predicate change was benchmarked. | **On hold.** Keep separate enforcement, including the transaction-time binding/session check, Role lookup and rejection order. |
 
 The RPC counts start at the outgoing client transport. Local Herdr
 connections have a separate boundary. Task wait kept one HTTPS
@@ -417,14 +417,14 @@ and foreground changes, a way to verify that revision across each
 boundary, and fail-closed handling of gaps. A previous snapshot or the
 absence of a notification does not provide that proof.
 
-The [current transport count trace](fixtures/command-latency-baseline/evidence/formation-transport.tsv)
+The [current transport count trace](../fixtures/command-latency-baseline/evidence/formation-transport.tsv)
 contains 15 successful live reads, three expected live Team list
 refusals, and 18 successful calls across three fresh SQLite fixture
 runs. All 36 reached the same one-connection, two-RPC shape. The
 isolated Message writes and live Team show, Task list and sent Message
 list also used that shape. The first runner attempt stopped on the
 system awk's reserved `index` name before collecting a count. The
-[next pilot](fixtures/command-latency-baseline/evidence/pilot-formation-transport.tsv)
+[next pilot](../fixtures/command-latency-baseline/evidence/pilot-formation-transport.tsv)
 passed an unsupported Team filter to Team list and reached an invalid
 Team rename missing its required command ID. The successful series
 fixed both arguments and kept product code, parameters of the other
@@ -433,9 +433,9 @@ commands and protocol timing unchanged.
 ## Cases at or above 500 ms
 
 The threshold applies when either the warm median or p95 in the
-[original summary](fixtures/command-latency-baseline/evidence/summary.tsv)
+[original summary](../fixtures/command-latency-baseline/evidence/summary.tsv)
 is at least 500 ms. It flags 3 of 63 commands, or 5 case and backend
-rows. The [full coverage table](fixtures/command-latency-baseline/coverage.tsv)
+rows. The [full coverage table](../fixtures/command-latency-baseline/coverage.tsv)
 marks the command families. The table retains diagnostic rows whose
 baseline p50 or p95 reached 100 ms. Only rows marked **†** meet the
 500 ms threshold. Commands without a measured runtime result remain
@@ -511,8 +511,8 @@ is elapsed time outside those probes. Figures are milliseconds.
   comparison reduced the no-subscription median from 5,036.09 to
   30.45 ms. Retain the pre-R27 flag as the before measurement.
 
-The [selected trace rows](fixtures/command-latency-baseline/evidence/delay-selected.tsv)
-and [reproduction steps](fixtures/command-latency-baseline/README.md#latency-attribution-traces)
+The [selected trace rows](../fixtures/command-latency-baseline/evidence/delay-selected.tsv)
+and [reproduction steps](../fixtures/command-latency-baseline/README.md#latency-attribution-traces)
 retain the exact counts and subphases. The first live pass did not
 instrument cancellation of the outstanding wait RPC. A second pass
 added that diagnostic without changing the budget. The initial build
