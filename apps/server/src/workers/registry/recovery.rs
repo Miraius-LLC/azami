@@ -124,8 +124,9 @@ impl WorkerConnections {
             check.processing = true;
             check.clone()
         };
+        let mut publication = None;
         // An interrupted transaction may have committed without returning its result.
-        // Retire that generation so durable fenced reoffer owns the uncertain reservation.
+        // Retire that generation before releasing its publication slot on cancellation.
         let completion = DropGuard::new((), |()| self.request_disconnect(node, generation));
         let confirm = || {
             (self
@@ -137,7 +138,6 @@ impl WorkerConnections {
             .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
         };
         let probe = self.task_order_probe();
-        let mut publication = None;
         let (successor, notice) = match storage
             .recover_deferred_delivery(
                 &check.candidate,
