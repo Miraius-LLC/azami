@@ -19,6 +19,9 @@ discover and can lead people to recovery commands that cannot succeed.
   fallback. Keep the matching-version Windows wait path.
 - Settle expired, unresolved input on the Server and notify the sender.
   Retire the manual input-abandonment command.
+- Put the protected Server-local Node commands under `server node`.
+  Apply Ledger schema changes at Server startup and retire the standalone
+  migration command.
 - Ship the parser, generated help and completion, public guides,
   generated next commands, and bundled skills together.
 
@@ -35,6 +38,8 @@ discover and can lead people to recovery commands that cannot succeed.
   automatic unknown-outcome recording and notification.
 - `team-names`: Apply explicit Team-ID confirmation to the remaining
   irreversible Team commands.
+- `cli-failures`: Classify and explain startup migration failures using
+  the remaining Server entry points.
 
 ## Impact
 

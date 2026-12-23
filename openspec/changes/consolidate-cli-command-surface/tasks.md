@@ -11,6 +11,12 @@ changes and confirm the specialized process and setup exceptions.
 Use Node terminology for enrollment, status, withdrawal, and the pane
 filter in the parser and user-facing guidance. Keep Worker terminology
 for the process and its login service.
+Move protected Node enrollment administration under `server node` with
+a read-only inventory of pending and registered Nodes. Retire standalone
+migration and verify that startup, recovery guidance, and the deployment
+runbook use the existing startup migration path. Get approval for the
+backup-recovery reset and coordinator-recovery spellings before applying
+those names.
 
 - [ ] 2.1 Write a table-driven clap test in every applicable platform build that rejects each removed flag and alias, including the composed aliases, plural help topics, `target list`, the retired Team seating verb and explicit acting-Member flag, Worker code mode, and ignored Worker config options. Pair each changed intent with a current accepted command. Preserve default selection, Member batch behavior, and the distinct acting Team and Operator flag behavior.
 - [ ] 2.2 Move the eligible unseated discovery route to Pane list, with test cases for verified own launch, stale or unrelated panes, and seated inventory. Move Message sending to one positional grammar with tests for an ID colliding with a Role, an exact ID that is absent, an explicit announcement versus a Team with the same name, sent listing by default, and read-only reconciliation.

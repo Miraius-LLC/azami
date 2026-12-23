@@ -53,6 +53,40 @@ existing explicit target and immutable-ID requirements.
 - **AND** the pane inventory's `--node` selector uses the existing immutable identifier and authorized scope
 - **AND** Worker process and service operations use Worker terminology and preserve the Node's identity
 
+### Requirement: Administer Nodes from the protected Server-local CLI
+
+The protected Server-local entry point SHALL expose Node operations
+through `server node`. Node administration SHALL preserve the existing
+local authorization boundary.
+
+#### Scenario: Inspect Node registrations
+
+- **WHEN** an authorized caller runs `server node list`
+- **THEN** it shows pending approvals and registered Nodes without modifying them or exposing credentials
+
+#### Scenario: Approve, revoke, or cancel Node enrollment
+
+- **WHEN** an authorized caller runs `server node add`, `server node delete NODE`, or `server node cancel ATTEMPT`
+- **THEN** add retains the existing code review and confirmation, delete revokes the selected Node, and cancel closes the selected enrollment attempt without enrolling it
+
+#### Scenario: Retire the Operator credential operations
+
+- **WHEN** the deployment removes enrolled Operator credentials
+- **THEN** the former Client status and revocation commands are refused before dispatch
+
+### Requirement: Apply required Ledger schema changes at Server startup
+
+`server start` SHALL apply required schema changes for a supported Ledger
+before reporting readiness. The CLI SHALL reject the standalone migration
+command. Offline configuration validation and live readiness inspection
+SHALL retain their distinct read-only behavior.
+
+#### Scenario: Start with a Ledger that requires supported schema changes
+
+- **WHEN** the caller starts the Server with an empty or supported Ledger that requires schema changes
+- **THEN** startup validates the destination and performs the required changes under its existing lock, transaction, and deadline rules
+- **AND** the Server remains unready if the changes fail or the destination is incompatible
+
 ### Requirement: Discover seating targets through Pane list
 
 `pane list` SHALL serve both window inspection and discovery of verified

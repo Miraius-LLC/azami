@@ -82,25 +82,33 @@ to disambiguate intents. Their final spelling also needs review.
 
 | Current | Proposed | Reason |
 | --- | --- | --- |
-| `server start` | `server start` (approved exception) | Runs a foreground process using the selected deployment. The deployment is already defined. |
+| `server start` | `server start` (approved exception) | Runs a foreground process using the selected deployment and applies the required Ledger schema changes during startup. |
 | No Server CLI stop or restart | `server stop` and `server restart` are allowed spellings | They describe the running process lifecycle. The naming decision does not add these commands to this change. |
 | `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
 | `server check-ready` | `server show` | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
 | `server trust-export ORIGIN` | `server show trust ORIGIN` | Inspect a public CA and its exact HTTPS origin. Preserve the same machine-readable trust artifact and the explicit origin. |
-| `server migrate` | `server migrate` (exception below) | Applies pending Ledger schema versions under the existing migration rules. |
-| `server admin` | `server admin` | Keep the protected local administration group. Entering the group performs no action. |
-| `server admin approve` | `server admin add node` | Approving a live request authorizes a Node registration. Keep preview, verification phrase, and confirmation at the Server-local boundary. |
-| `server admin client-status ORIGIN ID` | Remove with Client credentials | This reconciles a retired Client credential. The Client retirement owns the status query and its removal. |
-| `server admin revoke-client ID` | Remove with Client credentials | The object is retired by the same enrollment change. |
-| `server admin revoke-worker NODE` | `server admin delete node NODE-ID` | Remove that Node's active registration at the Server. Keep the revocation and audit record. |
-| `server admin cancel ATTEMPT` | `server admin cancel ATTEMPT` | Ends one pending or approved attempt without completing enrollment. |
-| `server admin reset` | `server admin delete enrollments` | Revoke the restored set of registrations and end pending approvals in backup recovery mode. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
+| `server migrate` | Remove; schema migration runs on `server start` (approved) | Startup owns schema changes for the selected Ledger before readiness. Keep existing destination, transaction, deadline, and compatibility checks. |
+| `server admin` (Node operations) | `server node` (approved) | Find Node operations under their subject and retain Server-local authorization. Entering the group performs no action. |
+| No dedicated Server Node inventory | `server node list` (approved) | Inspect pending approvals and registered Nodes under the same local authority. |
+| `server admin approve` | `server node add` (approved) | Authorize a Node registration with its approval code. Keep preview, verification phrase, and confirmation. |
+| `server admin client-status ORIGIN ID` | Remove with Operator credentials (approved) | The Client retirement owns the status query and its removal. |
+| `server admin revoke-client ID` | Remove with Operator credentials (approved) | The Client retirement owns revocation and its removal. |
+| `server admin revoke-worker NODE` | `server node delete NODE` (approved) | Remove that Node's active registration at the Server. Keep the revocation and audit record. |
+| `server admin cancel ATTEMPT` | `server node cancel ATTEMPT` (approved) | End one pending or approved attempt without completing enrollment. |
+| `server admin reset` | `server node delete --all` (pending approval) | Revoke restored registrations and close pending approvals in backup recovery mode only. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
 | `server admin announce` (planned) | `server admin write message` | Record a Message for the reviewed coordinator audience. Keep audience confirmation and read-only lookup by Command ID under `server admin read message COMMAND`. |
-| `server admin recover-coordinator` (planned) | `server admin move member TEAM-ID` | Move the existing coordinator Member to the verified same-window replacement. Keep the immutable Team selector, old-session proof, explicit confirmation, and Command ID lookup under `server admin read member COMMAND`. |
+| `server admin recover-coordinator` (planned) | `server member move TEAM-ID` (proposed) | Move the existing coordinator Member to the verified same-window replacement through the private Server socket. Keep the immutable Team selector, old-session proof, explicit confirmation, and Command ID lookup under `server member read COMMAND`. |
 
 All Server administration proposals use the same protected local
 authority. In particular, the administrator's coordinator move and
 ordinary Member moves do not share an authorization entry point.
+
+Keep the offline configuration check and the live readiness probe
+separate from schema changes. A readiness retry continues to probe the
+running Server. A startup recovery command uses `server start` with the
+original deployment settings when it is safe to retry. Apply only
+supported migration histories and keep the Server unready if migration
+fails or exceeds its startup budget.
 
 #### Worker processes and service
 
@@ -125,10 +133,10 @@ enrollment. A Worker can restart using the same Node identity.
 | `worker recover SERVER` | `node write origin SERVER` | Record the origin locally after verifying the existing saved Node credential. This keeps the Node identity. |
 | `worker forget SERVER` | `node delete credential SERVER` | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
 | `worker trust-import FILE` | `node add trust FILE` | Store the CA and exact origin for enrollment from the verified artifact displayed by `server show trust`. |
-| `worker revoke SERVER NODE` | Remove; use `server admin delete node NODE-ID` at the Server | Public revocation is retired by the enrolled-Node change. |
+| `worker revoke SERVER NODE` | Remove; use `server node delete NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
 | `pane list --machine MACHINE-ID` and the same filter on the retired target listing | `pane list --node NODE-ID` | Select the same immutable identity with the common Node name. Preserve the filter input format and the existing authority and scope. |
 | `login SERVER`, including the combined Worker form | Remove; use `node add SERVER` for enrollment | Daily use relies on the enrolled Node. Do not add a second Client login flow. |
-| `approve` (remote) | Remove; use `server admin add node` at the Server | Approval resides at the protected local socket. |
+| `approve` (remote) | Remove; use `server node add` at the Server | Approval resides at the protected local socket. |
 | `operator forget`, `operator revoke-self` | Remove with Client credentials | Their local and remote Client stores or routes are retired by the enrolled-Node change. |
 | `setup --server SERVER` (planned) | `node add SERVER` (approved) | Share the one approved enrollment flow. Move its guidance and deferred setup handoff with it. |
 | `setup` (local preparation) | `setup` (approved exception) | Prepare skills, hooks and service together. Show the single enrollment command when needed and preserve deferred setup after approval. |
@@ -173,9 +181,6 @@ commands together. Keep the existing wire and Ledger identities.
 
 - `agent start` would use the same foreground process verb for agent
   launches. The agent spelling still needs review.
-- `server migrate` advances an existing Ledger schema under its migration
-  policy. `write` would suggest recording ordinary content and `move`
-  would suggest relocating the Ledger.
 
 The earlier Worker and Team spellings in this design describe the
 separate alias-removal proposal. Apply the naming table only after
