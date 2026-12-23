@@ -57,8 +57,8 @@ pub use announcements::{
     AnnouncementAudience, AnnouncementReceipt, AnnouncementRecipient, AnnouncementScope,
 };
 pub use direct::{
-    DirectDeliveryDecodeError, DirectDeliveryNotice, DirectMessage, MalformedDirectDelivery,
-    WaitingDirectMessages,
+    DirectDeliveryDecodeError, DirectDeliveryNotice, DirectMessage, DirectWindowKind,
+    MalformedDirectDelivery, WaitingDirectMessages,
 };
 
 /// Private correspondence failures. None includes submitted text or credentials.

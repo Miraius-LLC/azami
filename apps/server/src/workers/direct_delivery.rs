@@ -7,7 +7,7 @@ use azami_protocol::azami::v1::{
     ReportDirectDeliveryOutcomeResponse,
 };
 use azami_storage::ClosureRecipient;
-use azami_storage::messages::DirectMessage;
+use azami_storage::messages::{DirectMessage, DirectWindowKind};
 use sha2::{Digest as _, Sha256};
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -828,6 +828,13 @@ impl DirectDispatcher {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
                 };
+                let window_kind = if observation.target_kind
+                    == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
+                {
+                    DirectWindowKind::NativeTerminal
+                } else {
+                    DirectWindowKind::Adapter
+                };
                 let owned = observation.owned_message_revision.as_ref();
                 if owned.is_some() && !message.delivery_id.starts_with("delivery:message:") {
                     continue;
@@ -881,6 +888,7 @@ impl DirectDispatcher {
                                 &message.recipient.member,
                                 pane,
                                 observation.native_claude || owned.is_some(),
+                                window_kind,
                             ),
                             &reference,
                         )
@@ -900,11 +908,11 @@ impl DirectDispatcher {
                                 "Delivery cannot be checked until the recipient's Worker is updated.",
                             )
                         } else if observation.native_claude
-                            || window.starts_with("tty:")
+                            || window_kind == DirectWindowKind::NativeTerminal
                             || message.report.is_some()
                         {
                             (
-                                (false, Some(session)),
+                                (false, Some((session, window_kind))),
                                 "The seated conversation could not be verified. Check the seat and rebind it to the intended target if needed.",
                             )
                         } else {

@@ -671,6 +671,13 @@ pub enum DirectMessageOutcome<'a> {
     InputUnknown(&'a str),
 }
 
+/// The verification source for the window in a live direct delivery decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DirectWindowKind {
+    Adapter,
+    NativeTerminal,
+}
+
 pub(in crate::ledger) async fn state(
     tx: &mut LedgerTransaction,
     command: &str,
@@ -944,7 +951,7 @@ impl Storage {
             node,
             window,
             session,
-            (recipient.0, recipient.1, false),
+            (recipient.0, recipient.1, false, DirectWindowKind::Adapter),
             preferred_reference,
         )
         .await
@@ -964,7 +971,12 @@ impl Storage {
         node: &str,
         window: &str,
         session: &str,
-        (member, pane, require_seated_session): (&MemberId, &str, bool),
+        (member, pane, require_seated_session, window_kind): (
+            &MemberId,
+            &str,
+            bool,
+            DirectWindowKind,
+        ),
         preferred_reference: &str,
     ) -> Result<Option<(String, bool, Option<String>, String)>, MessageError> {
         // Replay against one committed reader snapshot before taking the writer.
@@ -1097,10 +1109,10 @@ impl Storage {
                            WHERE s.team_id = azami_direct_deliveries.team_id AND s.member_id = azami_direct_deliveries.member_id
                              AND s.node_id = $2 AND s.window_id = $3
                              AND s.session_id <> ''
-                             AND (s.window_id NOT LIKE 'tty:%' OR s.session_id <> s.window_id)
+                             AND (NOT $16 OR s.session_id <> s.window_id)
                              AND (s.session_id = $9 OR (
                                  azami_direct_deliveries.kind = 'message' AND NOT $14
-                                 AND s.window_id NOT LIKE 'tty:%' AND s.pane_id <> $13)))
+                                 AND NOT $16 AND s.pane_id <> $13)))
                        AND ((kind NOT IN ('message', 'report') AND NOT $10) OR offer_route IS DISTINCT FROM 'direct'
                          OR input_unknown = 2
                          OR EXISTS (SELECT 1 FROM azami_delivery_references r
@@ -1139,6 +1151,7 @@ impl Storage {
                 .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).expect("short notice prefix"))
                 .bind(pane).bind(require_seated_session)
                 .bind(report_cutoff - crate::ledger::report_content::REPORT_RETENTION_MS)
+                .bind(window_kind == DirectWindowKind::NativeTerminal)
                 .fetch_optional(conn)
             })?;
             let Some(placement) = placement else {
@@ -1500,7 +1513,7 @@ impl Storage {
         node: &str,
         pane: &str,
         window: &str,
-        (unknown_only, observed_session): (bool, Option<&str>),
+        (unknown_only, observed_session): (bool, Option<(&str, DirectWindowKind)>),
         reason: &str,
     ) -> Result<Option<MessageEndpoint>, MessageError> {
         let mut tx = crate::ledger::ledger_write!(self).await?;
@@ -1523,10 +1536,12 @@ impl Storage {
                            WHERE s.team_id = d.team_id AND s.member_id = d.member_id
                              AND s.node_id = $2 AND s.pane_id = $3 AND s.window_id = $4
                              AND (CAST($9 AS TEXT) IS NULL OR s.session_id <> $9
-                                 OR (s.window_id LIKE 'tty:%' AND s.session_id = s.window_id)))",
+                                 OR ($10 AND s.session_id = s.window_id)))",
                 )
                 .bind(delivery).bind(node).bind(pane).bind(window).bind(now).bind(reason)
-                .bind(unknown_only).bind(CODEX_THREAD_MISSING).bind(observed_session)
+                .bind(unknown_only).bind(CODEX_THREAD_MISSING)
+                .bind(observed_session.map(|(session, _)| session))
+                .bind(observed_session.is_some_and(|(_, kind)| kind == DirectWindowKind::NativeTerminal))
                 .execute(conn)
             })?;
             if changed == 0 {
