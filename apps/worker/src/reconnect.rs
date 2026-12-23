@@ -245,7 +245,6 @@ impl VerifiedReconnect {
             .await;
         let response = match result {
             Ok(response) => response,
-            Err(ClientError::ProtocolIncompatible) => return Reply::Unsupported,
             Err(_) => return Reply::CannotConfirm,
         };
         match response.outcome.as_known() {
