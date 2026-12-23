@@ -729,7 +729,18 @@ mod tests {
                 let mut line = String::new();
                 wire.read_line(&mut line).await.unwrap();
                 let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                let pane = request["params"]["pane_id"].as_str().unwrap();
+                let Some(pane) = request["params"]["pane_id"].as_str() else {
+                    assert_eq!(request["method"], "session.snapshot");
+                    let reply = serde_json::json!({
+                        "id": request["id"],
+                        "result": {"type": "session_snapshot", "snapshot": {"panes": []}}
+                    });
+                    wire.get_mut()
+                        .write_all(format!("{reply}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    continue;
+                };
                 let processes = if pane == "verified" && observed_foreground.load(Ordering::SeqCst)
                 {
                     serde_json::json!([{"pid": std::process::id(), "name": "azami"}])
