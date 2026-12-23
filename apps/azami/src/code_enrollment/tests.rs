@@ -512,12 +512,10 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
         let advice = failure.terminal_report(Language::Japanese);
         assert_eq!(advice.code, "enrollment_code_expired");
         assert!(advice.message.contains("コードの期限が切れました。"));
-        let command = if scopes == Scopes::Worker {
-            "azami login 'https://registration.example:8443'"
-        } else {
-            "azami login 'https://registration.example:8443'"
-        };
-        assert_eq!(advice.next_commands, [command]);
+        assert_eq!(
+            advice.next_commands,
+            ["azami login 'https://registration.example:8443'"]
+        );
     }
 }
 
