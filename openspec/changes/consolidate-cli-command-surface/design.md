@@ -16,7 +16,7 @@ command without moving that path would break first seating.
   ID reconciliation path, and matching-version non-Unix behavior.
 - Leave Operator commands, `--operator`, credentials, and RPC policy to
   the separate Operator change. Only update the Node ID diagnostic.
-- Keep `hook-receipt`, `team abandon-input`, `worker forget`, and
+- Keep `hook-receipt`, `worker forget`, and
   same-Node `worker join --replace`.
 - The separate Herdr picker migration owns the popup, its command, and
   its integration. Leave `herdr-picker-popup` and `herdr_picker` outside
@@ -37,7 +37,7 @@ review settles them.
 | Read, write, or wait for a Task | `task read [TASK]`, `task write [TASK]`, `task wait [TASK ...]`. Acting scope stays `--team`. |
 | Create, close, or cancel a Task | `task create MEMBER`, `task close TASK`, `task cancel TASK`. |
 | Add, delete, move, or show Members | `member add ROLE@LABEL ...`, `member delete MEMBER ...`, `member move ROLE=MEMBER ...`, `member show [MEMBER]`. Keep distinct creation of a role through `--new-role`. |
-| Select the Team being listed, shown, or changed | `member list [TEAM]`, `team show [TEAM]`, `team rename TEAM-ID`, `team close TEAM-ID`, `team abandon-input TEAM-ID`. The rename destination still uses `--name`. |
+| Select the Team being listed, shown, or changed | `member list [TEAM]`, `team show [TEAM]`, `team rename TEAM-ID`, `team close TEAM-ID`. The rename destination still uses `--name`. |
 | Select a source Team while creating a Team | `team create NAME --team SOURCE`. The source differs from the positional name. |
 | Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator`, `message write TEAM`, `message write @all-coordinators`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
 | Read sent Messages | `message list [--undelivered]`. |
@@ -145,7 +145,7 @@ commands together. Keep the existing wire and Ledger identities.
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `help [TOPIC]` | `help [TOPIC]` (approved exception) | Explain how to use the CLI and show setup guidance. |
-| `team abandon-input` | `delivery write DELIVERY --unknown --team TEAM-ID` | Records an unknown input outcome after the lease and grace period while the Task stays open. `task cancel` would cancel the Task. Preserve explicit immutable Team, Delivery reference, reason, Command ID, and existing authority. |
+| `team abandon-input` | Remove without a replacement command (approved) | After the lease and grace period, the Server records still-unknown input and notifies the original sender. The Task stays open. |
 | `member rebind MEMBER TARGET` | `member move MEMBER TARGET` | Move the same Member to a verified target while retaining work and Role. Keep the existing distinct Role-move syntax and require an unambiguous target. |
 | `member rebind MEMBER` (preview) | `pane list --for MEMBER` | Enumerate the authorized replacement targets for that Member. Preserve Team selection and the current preview's authorization and evidence. |
 | `member rebind` (reconciliation) | `member read COMMAND` | Read the recorded move outcome using its original Team, Member and target as required. Keep explicit reconciliation and its scope. |
@@ -183,6 +183,40 @@ review, and reconcile overlaps with enrollment and service changes at
 the same time. The review does not select an implementation order.
 `node add` enrolls a Node. `worker add` registers or refreshes the
 Worker login service.
+
+### Settle expired input on the Server
+
+Use the durable admission and original Delivery ID to find expired
+unresolved input. Reuse the writer's existing lease and grace check,
+database clock, and conservative monotonic check after Server restart.
+Recheck matching Receipt, confirmed non-submission, and prior settlement
+under the writer before recording anything. Wake settlement without
+requiring further commands, a connected Worker, or Team activity.
+
+The existing `delivery_input_abandoned` payload and Formation
+`AbandonDeliveryInput` transition already preserve the difference
+between unknown input and proven non-submission. The v1 Event cannot
+record a Server decision with honest provenance. Both append and replay
+require a lifecycle actor for that transition, and the current command
+writer only allows a Member or Operator. Propose v2 of the same Event
+kind for Server-originated expiry. Keep v1 and its historical actor
+checks readable. The v2 Event links to the original admission and uses
+one deterministic identity per Delivery; reuse the state transition
+and replay semantics without borrowing a human actor or Command ID.
+Confirm the Event proposal before implementation.
+
+Reuse the existing direct Message and Report unknown-outcome state and
+the per-Delivery non-delivery notice where those routes already carry the
+outcome. The existing notice insert resolves the original sender from
+the Message or Report facts. The Task failure helper excludes abandoned
+input and targets the current coordinator, so reuse the notice queue
+and rendering for Task without calling that definitive-failure helper
+as-is. Resolve the original Task issuer from the issuance record.
+Record the outcome and its single notice in the same transaction, then
+wake the sender's existing delivery route. The notice states that input
+could not be confirmed. Preserve late matching Receipts as evidence,
+including after Team end, and keep settled attempts ineligible for new
+input. At cutover, remove manual dispatch and its guidance together.
 
 ### Move discovery without widening scope
 

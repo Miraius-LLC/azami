@@ -21,3 +21,9 @@ for the process and its login service.
 - [ ] 3.1 Trace the Unix shared wait construction and renewal from matching-peer Prepare replies. Prove that no valid path opens a standalone reader, including missing, unimplemented, or incompatible replies. Verify the non-Unix independent reader keeps its same-version behavior before deleting the Unix fallback.
 - [x] 3.2 Remove old-peer Handshake and old-text inference on unsupported shared entry routes. Check typed refusal, zero Handshake or standalone dispatch, and unchanged successful matching-peer entry. Retain the tests for reader recovery, scope, deadlines, and continuation.
 - [ ] 3.3 Run relevant focused tests and OpenSpec validation. Run `mise run check` once at default parallelism and record the exit and counts. Verify the committed parser, help, completion, documentation, and skills agree.
+
+## 4. Settle unknown input after the lease and grace period
+
+- [ ] 4.1 Review the Server-authored v2 Event proposal before implementation. Keep v1 replay and verify the existing notice paths for Task, Message, and Report.
+- [ ] 4.2 On SQLite and PostgreSQL, prove settlement without a caller or connected Worker, both expiry boundaries including Server restart, a Receipt or confirmed non-submission that commits first, and settlement winning before a late Receipt. Verify one record and notice to the original sender under competing writers and repeated wakeups, including a changed coordinator. Verify zero new input and no synthetic Receipt or Task cancellation.
+- [ ] 4.3 Remove the manual command and dispatch, update guidance to show the known status and that settlement is automatic, and check parser refusal before dispatch.

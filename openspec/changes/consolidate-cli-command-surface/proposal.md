@@ -17,6 +17,8 @@ discover and can lead people to recovery commands that cannot succeed.
   pairing prompts, failure variants, and translations.
 - Remove obsolete old-peer negotiation and unreachable Unix wait
   fallback. Keep the matching-version Windows wait path.
+- Settle expired, unresolved input on the Server and notify the sender.
+  Retire the manual input-abandonment command.
 - Ship the parser, generated help and completion, public guides,
   generated next commands, and bundled skills together.
 
@@ -29,7 +31,10 @@ discover and can lead people to recovery commands that cannot succeed.
 
 ### Modified Capabilities
 
-None.
+- `formation-run-lifecycle`: Replace manual input abandonment with
+  automatic unknown-outcome recording and notification.
+- `team-names`: Apply explicit Team-ID confirmation to the remaining
+  irreversible Team commands.
 
 ## Impact
 

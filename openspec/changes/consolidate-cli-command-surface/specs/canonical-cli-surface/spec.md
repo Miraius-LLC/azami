@@ -34,6 +34,12 @@ existing explicit target and immutable-ID requirements.
 - **AND** `node add SERVER` uses approval-code enrollment and `message list` lists the acting Member's sent Messages
 - **AND** sent-list `--undelivered` retains its existing meaning
 
+#### Scenario: Reject manual Delivery input abandonment
+
+- **WHEN** a caller invokes the former `team abandon-input` command
+- **THEN** the CLI refuses it before dispatch
+- **AND** the Server owns expired unknown-input settlement without another CLI command
+
 #### Scenario: Select a deployment file
 
 - **WHEN** a Worker action outside the Operator work has no use for a supplied deployment file
