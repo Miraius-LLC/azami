@@ -1,3 +1,7 @@
+#[cfg(all(unix, feature = "bundled-herdr"))]
+#[path = "support/herdr_registration.rs"]
+mod herdr_registration;
+
 #[cfg(unix)]
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
@@ -562,6 +566,8 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
         None,
     )
     .unwrap();
+    #[cfg(feature = "bundled-herdr")]
+    herdr_registration::register(&root.path().join("home/.config"));
     let input = pairing_terminal::Terminal::new();
     let mut output = pairing_terminal::Terminal::new();
     rustix::termios::tcsetwinsize(
@@ -963,7 +969,12 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     fs::remove_file(root.path().join("home/source")).unwrap();
     let mut command = setup_command();
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
-    terminal.wait_output(&mut child, "Esc Cancel");
+    let checklist = terminal.wait_output(&mut child, "Esc Cancel");
+    assert!(checklist.contains("[ ] Herdr"), "{checklist}");
+    for _ in 0..3 {
+        terminal.send(b"\x1b[B");
+    }
+    terminal.send(b" ");
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
@@ -2010,6 +2021,8 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
         session.map(|_| socket.as_path()),
     )
     .unwrap();
+    #[cfg(feature = "bundled-herdr")]
+    herdr_registration::register(&root.path().join("home/.config"));
     let unnamed = directory.join("herdr.sock");
     let _stale_socket = stale_default.then(|| socket_fixture::bind_without_listening(&unnamed));
     let default_listener =

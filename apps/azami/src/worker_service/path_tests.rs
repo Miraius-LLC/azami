@@ -178,7 +178,9 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
     )
     .await
     .unwrap();
-    assert_eq!(result.plan, Some(plan.clone()));
+    let mut visible = plan.clone();
+    set_adapter(&mut visible, None, "plugin").unwrap();
+    assert_eq!(result.plan, Some(visible));
     assert_eq!(result.pid, None);
     assert!(
         result
@@ -264,7 +266,9 @@ async fn repeat_install_reports_a_missing_saved_executable_without_changing_regi
         );
     }
     let observed = status(&paths, &NoManager).await.unwrap();
-    assert_eq!(observed.plan.as_ref(), Some(&plan));
+    let mut visible = plan.clone();
+    set_adapter(&mut visible, None, "plugin").unwrap();
+    assert_eq!(observed.plan.as_ref(), Some(&visible));
     assert!(
         !observed
             .next_commands
@@ -456,6 +460,8 @@ async fn install_recovers_missing_definition_with_saved_adapter() {
         if had_socket && cfg!(feature = "bundled-herdr") {
             let registration = azami_config::user_config_path(None, Some(&paths.home)).unwrap();
             azami_config::save_worker_adapter(&registration, "herdr", true, None).unwrap();
+            #[cfg(feature = "bundled-herdr")]
+            herdr_registration::register(&paths.home.join(".config"));
         }
         {
             let _lock = lock(&paths).unwrap();

@@ -1522,11 +1522,14 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
         return Err(Failure::InvalidArguments);
     }
     let (local, environment) = super::capture_config_environment(|xdg, home| {
-        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(|_| Failure::InvalidArguments)
+        let local = LocalConfig::load(xdg.as_deref(), home.as_deref())
+            .map_err(|_| Failure::InvalidArguments)?;
+        if super::composition::approved_terminal(&local, home.as_deref(), xdg.as_deref()).is_none()
+        {
+            return Err(Failure::PluginUnavailable { id: "herdr".into() });
+        }
+        Ok(local)
     })?;
-    if super::composition::approved_terminal(&local).is_none() {
-        return Err(Failure::PluginUnavailable { id: "herdr".into() });
-    }
     let catalog = product_catalog(language).map_err(|_| Failure::InvalidArguments)?;
     let settings = public_settings(&local, &environment);
     let mut popup = Popup::start(settings);

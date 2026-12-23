@@ -1,6 +1,10 @@
 //! Opt-in macOS acceptance using the real Codex CLI and a local Responses endpoint.
 #![cfg(target_os = "macos")]
 
+#[cfg(feature = "bundled-herdr")]
+#[path = "support/herdr_registration.rs"]
+mod herdr_registration;
+
 #[path = "support/enrolled_worker.rs"]
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
@@ -771,6 +775,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             None,
         )
         .unwrap();
+        herdr_registration::register(&home.join("config"));
         // Keep the stale Herdr hints on agent launches, not the Worker.
         let output = herdr
             .command(&fixture, &["status", "server", "--json"])

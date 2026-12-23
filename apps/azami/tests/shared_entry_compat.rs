@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(feature = "bundled-herdr")]
+#[path = "support/herdr_registration.rs"]
+mod herdr_registration;
+
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
 
@@ -1645,6 +1649,8 @@ async fn start_worker_after(
             None,
         )
         .unwrap();
+        #[cfg(feature = "bundled-herdr")]
+        herdr_registration::register(&fixture.directory.path().join("config"));
     }
     let mut observation = fixture
         .trace

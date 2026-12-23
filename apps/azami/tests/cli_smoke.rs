@@ -1,3 +1,7 @@
+#[cfg(all(unix, feature = "bundled-herdr"))]
+#[path = "support/herdr_registration.rs"]
+mod herdr_registration;
+
 #[path = "support/enrolled_worker.rs"]
 mod enrolled_worker;
 #[path = "support/fixture_operator.rs"]
@@ -11958,6 +11962,7 @@ mod worker_connection {
             None,
         )
         .unwrap();
+        crate::herdr_registration::register(socket_directory);
         let socket = socket_directory.join("herdr/herdr.sock");
         let default_listener = UnixListener::bind(&socket).unwrap();
         let deployed = socket_directory.join("herdr/deployed.sock");

@@ -19,6 +19,7 @@ use rustix::{
 };
 
 use super::{ServerFixture, enrolled_team_create_fixture};
+use crate::herdr_registration;
 
 pub(super) enum Scenario {
     Create(&'static str, Guide),
@@ -113,6 +114,7 @@ impl Popup {
             None,
         )
         .unwrap();
+        herdr_registration::register(&fixture.directory.0.join("xdg"));
         let runtime = opening.parent().unwrap();
         let receipt_socket =
             azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();

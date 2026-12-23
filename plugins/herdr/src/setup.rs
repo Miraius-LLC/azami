@@ -45,7 +45,10 @@ pub(super) fn discover(selection: Selection) -> Option<Offer> {
     let minimum = minimum_version(&manifest)?;
     let selected = match selection {
         Selection::Automatic { enabled } => {
-            let disabled = installed_without_writes()?.is_some_and(|plugin| !plugin.enabled);
+            let home = env::var_os("HOME").map(PathBuf::from);
+            let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+            let disabled = installed_without_writes(home.as_deref(), config.as_deref())?
+                .is_some_and(|plugin| !plugin.enabled);
             enabled != Some(false) && !disabled
         }
         Selection::Explicit => true,
@@ -82,10 +85,17 @@ fn minimum_version(manifest: &Path) -> Option<Option<semver::Version>> {
 
 // The upstream list command can create a registry lock. Consult the existing
 // registry only to establish the default; recheck it through the CLI on apply.
-fn installed_without_writes() -> Option<Option<HerdrPlugin>> {
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+fn installed_without_writes(
+    home: Option<&Path>,
+    config: Option<&Path>,
+) -> Option<Option<HerdrPlugin>> {
+    let config = config
+        .filter(|path| path.is_absolute())
+        .map(Path::to_owned)
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })?;
     let path = config.join("herdr/plugins.json");
     let registry = match fs::metadata(&path) {
         Ok(metadata) if metadata.is_file() => fs::read(path).ok()?,
@@ -98,6 +108,25 @@ fn installed_without_writes() -> Option<Option<HerdrPlugin>> {
             .into_iter()
             .find(|plugin| plugin.plugin_id.as_deref() == Some("azami")),
     )
+}
+
+pub(super) fn registered(home: Option<&Path>, config: Option<&Path>) -> bool {
+    installed_without_writes(home, config)
+        .flatten()
+        .is_some_and(|plugin| {
+            plugin.enabled
+                && bundled_manifest().is_some_and(|manifest| plugin.belongs_to(&manifest))
+        })
+}
+
+impl HerdrPlugin {
+    fn belongs_to(&self, manifest: &Path) -> bool {
+        self.source
+            .as_ref()
+            .is_none_or(|source| source.kind == "local")
+            && (self.manifest_path == manifest
+                || same_homebrew_package(&self.manifest_path, manifest))
+    }
 }
 
 struct HerdrRegistration {
@@ -143,10 +172,7 @@ impl Registration for HerdrRegistration {
                     .source
                     .as_ref()
                     .is_none_or(|source| source.kind == "local");
-                if !local
-                    || (plugin.manifest_path != self.manifest
-                        && !same_homebrew_package(&plugin.manifest_path, &self.manifest))
-                {
+                if !plugin.belongs_to(&self.manifest) {
                     return Ok(Applied::Preserved {
                         enabled: plugin.enabled,
                         next: if action.enables() && local {

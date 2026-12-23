@@ -117,6 +117,7 @@ fn fixture(platform: Platform) -> (tempfile::TempDir, Paths, Plan) {
 
 fn approve(paths: &Paths, plan: &Plan, setting: &str) {
     let config = Path::new(&plan.environment["XDG_CONFIG_HOME"]);
+    herdr_registration::register(config);
     let path = azami_config::user_config_path(Some(config), Some(&paths.home)).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(
@@ -159,6 +160,101 @@ fn endpoint_fixture(path: &Path) -> tokio::task::JoinHandle<()> {
             }
         }
     })
+}
+
+#[tokio::test]
+async fn a_saved_endpoint_without_plugin_registration_is_never_contacted() {
+    for (platform, repair) in [
+        (Platform::Linux, false),
+        (Platform::Linux, true),
+        (Platform::Mac, false),
+        (Platform::Mac, true),
+    ] {
+        let (_home, paths, plan) = fixture(platform);
+        let config = Path::new(&plan.environment["XDG_CONFIG_HOME"]);
+        approve(&paths, &plan, "enabled = true");
+        let registry = config.join("herdr/plugins.json");
+        if registry.exists() {
+            fs::remove_file(&registry).unwrap();
+        }
+        let endpoint = plan.provider_socket.as_deref().unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(endpoint).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let no_connection = || {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        };
+        let local = service_config(&paths, Some(config)).unwrap();
+        assert!(
+            resolve_adapter(
+                &local,
+                Some(endpoint),
+                true,
+                Some(&paths.home),
+                Some(config),
+                false
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            desired_plan(&paths, &plan)
+                .unwrap()
+                .provider_socket
+                .is_none()
+        );
+        no_connection();
+
+        {
+            let _lock = lock(&paths).unwrap();
+            prepare_files(&paths, &plan).unwrap();
+        }
+        let manager = FakeManager {
+            paths: &paths,
+            job: RefCell::new(None),
+            actions: RefCell::new(Vec::new()),
+            fail_bootstrap: Cell::new(false),
+            needs_reload: Cell::new(false),
+        };
+        let report = status(&paths, &manager).await.unwrap();
+        no_connection();
+        assert_eq!(report.provider_availability, "absent");
+        assert!(report.plan.unwrap().provider_socket.is_none());
+
+        let startup = load_host_plan(
+            &paths,
+            |name| plan.environment.get(name).map(OsString::from),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(!startup.environment.contains_key(WORKER_PROVIDER_SOCKET_ENV));
+        no_connection();
+
+        let action = if repair {
+            fs::remove_file(&paths.plist).unwrap();
+            WorkerCommand::Install {
+                executable: None,
+                working_directory: None,
+            }
+        } else {
+            WorkerCommand::Restart
+        };
+        let applied = apply_action(
+            &paths,
+            &manager,
+            None,
+            &action,
+            None,
+            Some(OsStr::new(MINIMAL_PATH)),
+        )
+        .await
+        .unwrap();
+        assert!(applied.plan.unwrap().provider_socket.is_none());
+        no_connection();
+    }
 }
 
 async fn reply_status(socket: &UnixListener, endpoint: Option<&Path>) {
@@ -662,6 +758,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
             format!("{source}\n[plugins.herdr.worker]\nenabled = true\n"),
         )
         .unwrap();
+        herdr_registration::register(&config_home);
         assert!(matches!(
             apply_action(
                 &paths,
@@ -719,6 +816,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
             crate::worker_service_adapter().unwrap().id()
         );
         fs::write(&config, &enabled).unwrap();
+        herdr_registration::register(&config_home);
         let failure = apply_action(
             &paths,
             &manager,

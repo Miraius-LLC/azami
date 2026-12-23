@@ -473,26 +473,13 @@ async fn apply_plugin(
             bundle.preflight_install()?;
         }
     }
-    // A saved endpoint belongs to the service plan, and a start-time
-    // override belongs to that invocation. Keep both scopes intact.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let socket = action
-        .enables()
-        .then(|| super::worker_service::setup_adapter_socket(plugin.name(), xdg.as_deref()))
-        .flatten();
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let socket: Option<PathBuf> = None;
     let config_error = |source| Failure::SetupPluginConfig {
         path: Some(config.clone()),
         source,
     };
-    let publish = azami_config::prepare_worker_adapter(
-        &config,
-        plugin.name(),
-        action.enables(),
-        socket.as_deref(),
-    )
-    .map_err(config_error)?;
+    let publish =
+        azami_config::prepare_worker_adapter(&config, plugin.name(), action.enables(), None)
+            .map_err(config_error)?;
 
     #[cfg(windows)]
     let paused = if !action.enables() {
@@ -975,14 +962,26 @@ pub(super) async fn run(
         report.steps.push(Step::new(Component::WorkerService));
     }
     if !yes && agent.is_none() && !plugins.is_empty() {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let (home, xdg) = (
+            azami_config::user_home_from(|name| std::env::var_os(name)),
+            std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        );
+        #[cfg(windows)]
+        let (home, xdg): (_, Option<PathBuf>) = (super::composition::plugin_home(), None);
         let local = azami_cli::LocalConfig::load(xdg.as_deref(), home.as_deref()).ok();
         for &plugin in plugins {
             let enabled = local
                 .as_ref()
                 .and_then(|local| local.worker_adapter(plugin.name()))
                 .map(|worker| worker.enabled);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let enabled = enabled.map(|_| {
+                local.as_ref().is_some_and(|local| {
+                    super::composition::approved_terminal(local, home.as_deref(), xdg.as_deref())
+                        .is_some()
+                })
+            });
             if let Some(offer) = plugin.setup(Selection::Automatic { enabled }).await {
                 report.steps.push(Step::plugin(plugin, offer));
             }

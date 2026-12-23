@@ -1,13 +1,15 @@
 //! Composition of the executable's optional host adapter.
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(super) fn approved_terminal(
-    local: &azami_cli::LocalConfig,
-) -> Option<&azami_config::WorkerAdapterConfig> {
+pub(super) fn approved_terminal<'a>(
+    local: &'a azami_cli::LocalConfig,
+    home: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
+) -> Option<&'a azami_config::WorkerAdapterConfig> {
     let adapter = super::worker_service_adapter()?;
     local
         .worker_adapter(adapter.id())
-        .filter(|registration| registration.enabled)
+        .filter(|registration| registration.enabled && adapter.registered(home, config))
 }
 
 #[cfg(windows)]

@@ -218,6 +218,9 @@ pub trait WorkerServiceAdapter: Send + Sync {
     /// Stable identifier used for plugin-scoped settings.
     fn id(&self) -> &'static str;
 
+    /// Check whether the plugin has an enabled local registration without contacting the host.
+    fn registered(&self, home: Option<&Path>, config: Option<&Path>) -> bool;
+
     /// Locate the configured endpoint or detect that the adapter is absent.
     fn endpoint(
         &self,

@@ -1098,10 +1098,17 @@ fn configured_endpoint(
         .map_err(|_| Error::ProviderUnavailable)
 }
 
+fn adapter_enabled(paths: &Paths, plan: &Plan) -> Result<bool, Error> {
+    let xdg = plan.environment.get("XDG_CONFIG_HOME").map(Path::new);
+    let local = service_config(paths, xdg)?;
+    Ok(crate::composition::approved_terminal(&local, Some(&paths.home), xdg).is_some())
+}
+
 fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
     let xdg = saved.environment.get("XDG_CONFIG_HOME").map(Path::new);
     let local = service_config(paths, xdg)?;
-    let Some(approval) = crate::composition::approved_terminal(&local) else {
+    let Some(approval) = crate::composition::approved_terminal(&local, Some(&paths.home), xdg)
+    else {
         if saved.provider_socket.is_none() {
             return Ok(saved.clone());
         }
@@ -1177,7 +1184,7 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
                     return Ok(());
                 }
             }
-            preflight_adapter_restart(&desired).await?;
+            preflight_adapter_restart(paths, &desired).await?;
             return if running.is_some() {
                 // The matching definition is already installed. Keep the update
                 // record until the replacement child confirms its endpoint.
@@ -1189,7 +1196,7 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
                 finish_update(paths, manager, update).await
             };
         }
-        preflight_adapter_restart(&desired).await?;
+        preflight_adapter_restart(paths, &desired).await?;
         restore_update(paths, manager, &update).await?;
         Some(desired)
     } else {
@@ -1202,7 +1209,7 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
     } else {
         let desired = desired_plan(paths, &saved.plan)?;
         if desired != saved.plan {
-            preflight_adapter_restart(&desired).await?;
+            preflight_adapter_restart(paths, &desired).await?;
         }
         desired
     };
@@ -1236,9 +1243,9 @@ async fn apply_adapter_on_restart(paths: &Paths, manager: &impl Manager) -> Resu
     finish_update(paths, manager, update).await
 }
 
-async fn preflight_adapter_restart(plan: &Plan) -> Result<(), Error> {
+async fn preflight_adapter_restart(paths: &Paths, plan: &Plan) -> Result<(), Error> {
     executable_entry(Some(&plan.executable), &plan.working_directory)?;
-    verify_install_provider(plan, true, None).await
+    verify_install_provider(paths, plan, true, None).await
 }
 
 #[derive(Clone, Copy)]
@@ -1383,7 +1390,7 @@ pub(crate) fn resolve_adapter(
     config: Option<&Path>,
     managed: bool,
 ) -> Result<Option<WorkerEndpoint>, Failure> {
-    let Some(approved) = crate::composition::approved_terminal(local) else {
+    let Some(approved) = crate::composition::approved_terminal(local, home, config) else {
         return Ok(None);
     };
     let Some(adapter) = crate::worker_service_adapter() else {
@@ -1428,6 +1435,7 @@ async fn provider_available(path: &Path) -> bool {
 }
 
 async fn verify_install_provider(
+    paths: &Paths,
     plan: &Plan,
     saved: bool,
     invoking_target: Option<&str>,
@@ -1435,6 +1443,9 @@ async fn verify_install_provider(
     let Some(socket) = plan.provider_socket.as_deref() else {
         return Ok(());
     };
+    if !adapter_enabled(paths, plan)? {
+        return Ok(());
+    }
     let expected = invoking_target.filter(|_| !saved && plan.provider_source == "default");
     let adapter = crate::worker_service_adapter().ok_or(Error::ProviderUnavailable)?;
     match adapter.probe(socket, expected).await {
@@ -1444,12 +1455,15 @@ async fn verify_install_provider(
     }
 }
 
-async fn verify_install_adapter(plan: &mut Plan, saved: bool) -> Result<(), Error> {
+async fn verify_install_adapter(paths: &Paths, plan: &mut Plan, saved: bool) -> Result<(), Error> {
     if plan.provider_socket.is_none() {
         return Ok(());
     }
+    if !adapter_enabled(paths, plan)? {
+        return set_adapter(plan, None, "plugin");
+    }
     let target = crate::worker_service_adapter().and_then(|adapter| adapter.invoking_target());
-    match verify_install_provider(plan, saved, target.as_deref()).await {
+    match verify_install_provider(paths, plan, saved, target.as_deref()).await {
         Err(Error::ProviderUnavailable) if !saved && plan.provider_source == "default" => {
             set_adapter(plan, None, "default")
         }
@@ -1552,7 +1566,7 @@ async fn plan(
     let cwd = std::env::current_dir().map_err(|_| Failure::Service(Error::ConfigurationInvalid))?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let local = service_config(paths, xdg.as_deref()).map_err(Failure::Service)?;
-    let approval = crate::composition::approved_terminal(&local);
+    let approval = crate::composition::approved_terminal(&local, Some(&paths.home), xdg.as_deref());
     let config = config
         .map(|path| absolute(path, &cwd))
         .transpose()
@@ -1655,7 +1669,7 @@ async fn plan(
     };
     set_adapter(&mut plan, socket, source).map_err(Failure::Service)?;
     if !require_enrollment {
-        verify_install_adapter(&mut plan, false)
+        verify_install_adapter(paths, &mut plan, false)
             .await
             .map_err(Failure::Service)?;
     }
@@ -1774,7 +1788,11 @@ async fn describe_registration(
     } else {
         owned(paths, manager)?
     };
+    let adapter_enabled = manifest
+        .as_ref()
+        .is_some_and(|manifest| adapter_enabled(paths, &manifest.plan).unwrap_or(false));
     let provider_availability = match manifest.as_ref().filter(|_| probe_provider) {
+        Some(_) if !adapter_enabled => "absent",
         Some(manifest) => match manifest.plan.provider_socket.as_deref() {
             Some(endpoint) if provider_available(endpoint).await => "available",
             Some(_) => "unavailable",
@@ -1792,7 +1810,13 @@ async fn describe_registration(
     } else {
         Some(false)
     };
-    let plan = manifest.as_ref().map(Manifest::worker_plan);
+    let mut plan = manifest.as_ref().map(Manifest::worker_plan);
+    if !adapter_enabled
+        && let Some(plan) = &mut plan
+        && plan.provider_socket.is_some()
+    {
+        set_adapter(plan, None, "plugin")?;
+    }
     let codex_executable = match plan.as_ref() {
         Some(plan) => service_codex(paths, plan).await,
         None => None,
@@ -2134,7 +2158,7 @@ pub(super) async fn inspect_setup_state(enrolled: bool) -> Result<(), Failure> {
         }
         Some(saved) => {
             let desired = desired_plan(&paths, &saved.plan).map_err(Failure::Service)?;
-            verify_install_provider(&desired, true, None)
+            verify_install_provider(&paths, &desired, true, None)
                 .await
                 .map_err(Failure::Service)
         }
@@ -2181,28 +2205,6 @@ pub(super) fn inspect_adapter_approval(
     open_approval(path, uid)
         .map(|_| ())
         .map_err(Failure::Service)
-}
-
-pub(super) fn setup_adapter_socket(plugin: &str, xdg: Option<&Path>) -> Option<PathBuf> {
-    if plugin != crate::worker_service_adapter()?.id() {
-        return None;
-    }
-    let paths = service_paths().ok()?;
-    if paths.manifest().try_exists().ok()? {
-        // Restart reads the owned plan in its original service context.
-        return None;
-    }
-    let local = service_config(&paths, xdg).ok()?;
-    if local
-        .worker_adapter(plugin)
-        .and_then(|approval| approval.socket.as_ref())
-        .is_some()
-    {
-        return None;
-    }
-    configured_endpoint(&paths, xdg, None)
-        .ok()?
-        .filter(|path| path.is_absolute())
 }
 
 pub(super) struct PausedPluginWorker {
@@ -2394,7 +2396,7 @@ async fn apply_action(
                 if job.is_none() && receipt_running(&socket).map_err(Failure::Service)? {
                     return Err(Failure::Service(Error::ForegroundWorker));
                 }
-                verify_install_adapter(&mut plan, saved.is_some())
+                verify_install_adapter(paths, &mut plan, saved.is_some())
                     .await
                     .map_err(Failure::Service)?;
             }
@@ -2703,3 +2705,7 @@ mod path_tests;
 
 #[cfg(all(test, feature = "bundled-herdr"))]
 mod adapter_tests;
+
+#[cfg(all(test, feature = "bundled-herdr"))]
+#[path = "../tests/support/herdr_registration.rs"]
+mod herdr_registration;

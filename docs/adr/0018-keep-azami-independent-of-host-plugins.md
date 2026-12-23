@@ -63,7 +63,9 @@ to Azami.
    optional plugin for explicit confirmation. General `azami setup --yes`
    leaves activation unchanged. After setup, use `azami plugin install`
    (`add`, `update`) and `azami plugin uninstall` (`remove`).
-   Only an active installation registration allows host I/O.
+   Only an active installation registration allows host I/O. When the host has
+   its own plugin registry, the executable checks both its Worker setting and
+   the active installation in that registry before it uses a host endpoint.
 
 When a change needs an exception, amend this ADR first and explain why
 neither owner can provide the behavior through the contract.
