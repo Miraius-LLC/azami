@@ -4,6 +4,8 @@
 pub mod brand_logo;
 mod build_identity;
 mod code_enrollment;
+#[cfg(unix)]
+mod composition;
 mod formation_copy;
 #[cfg(unix)]
 mod formation_entry;
@@ -121,7 +123,7 @@ fn main() -> ExitCode {
     }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
         #[cfg(unix)]
-        run_hook_receipt(_hook, azami_plugin_herdr::hook_target);
+        run_hook_receipt(_hook, composition::hook_target);
         return ExitCode::SUCCESS;
     }
     ExitCode::from(run_parsed(azami_cli::parse()))

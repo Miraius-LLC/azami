@@ -40,7 +40,7 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
     .to_string();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     tokio::time::timeout_at(deadline, async {
-        for expected in [Some("fixture-pane"), None] {
+        for target in [Some("fixture-pane"), None] {
             let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_azami"));
             command
                 .arg("hook-receipt")
@@ -49,7 +49,7 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
                 .env("XDG_RUNTIME_DIR", runtime.path())
                 .stdin(std::process::Stdio::piped())
                 .kill_on_drop(true);
-            if let Some(target) = expected {
+            if let Some(target) = target {
                 command.env("HERDR_PANE_ID", target);
             }
             let mut hook = command.spawn().unwrap();
@@ -65,7 +65,9 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
             };
             assert_eq!(
                 report.session_start_hint(&peer),
-                expected.map(|target| (target, session))
+                target
+                    .filter(|_| cfg!(feature = "bundled-herdr"))
+                    .map(|target| (target, session))
             );
             acknowledge_use(&mut peer).await;
             assert!(hook.wait().await.unwrap().success());
