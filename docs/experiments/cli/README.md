@@ -29,6 +29,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Wake Team close when a notice receipt commits | Adopted | Receipt wakeup reduced prompt-handoff median from 172.042 to 121.632 ms and unconfirmed closure from 152 to 60 median SQL exchanges while retaining the wait. | [Record](../cli/team/team-close-receipt-signal.md) |
 | 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/pane/picker-overlay-opening.md) |
 | 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/pane/picker-staged-opening.md) |
 | 2026-12-21 | Latency | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/startup/tcp-nodelay-routine-reads.md) |

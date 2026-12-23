@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | cli | Wake Team close when a notice receipt commits | Adopted | Receipt wakeup reduced prompt-handoff median from 172.042 to 121.632 ms and unconfirmed closure from 152 to 60 median SQL exchanges while retaining the wait. | [Record](../cli/team/team-close-receipt-signal.md) |
 | 2026-12-24 | server | Keep Team close notices available during Worker reconnect | Adopted | PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End. | [Record](../server/team-close-notice-wait.md#postgresql-19-reconnect-results) |
 | 2026-12-23 | storage | Separate Ledger reader renewal writer and commit time | Adopted | Unchanged SQLite renewals omit one activation statement. Four-reader median hold fell from 0.989 to 0.426 ms in the confirmation, with one sync per renewal on both revisions. | [Record](../storage/ledger-reader-renewal-writer.md) |
 | 2026-12-22 | check | Compare SQLite Ledger fixture runtime under default parallelism | Adopted | A private-cache WAL fixture preserves the production read and write overlap. Library test timings are descriptive. | [Record](../check/sqlite-runtime-fixtures.md) |

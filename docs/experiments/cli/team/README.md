@@ -28,6 +28,14 @@ subscribed rows include waiting for the notice receipt. The
 [Server experiment](../../server/team-close-notice-wait.md#postgresql-19-reconnect-results)
 records the R27 candidate separately, including Worker reconnects.
 
+## Receipt-driven Team close
+
+In the [paired PostgreSQL 19 trial](team-close-receipt-signal.md#results),
+the confirmed-receipt p50 / p95 moved from 172.042 / 186.640 to
+121.632 / 128.948 ms, with 61 median SQL exchanges. An unconfirmed or
+disconnected recipient still waited about five seconds, while median SQL
+exchanges fell from 152 to 60 per EndRun.
+
 ## Earlier records
 
 | Operation | p50 / p95 (ms) | RPCs | Adopted change |
