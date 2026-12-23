@@ -148,16 +148,20 @@ impl WorkerTransport {
         &self,
         team: &RunId,
         command: &str,
-        recipients: Vec<ClosureRecipient>,
+        mut recipients: Vec<ClosureRecipient>,
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
+        let notice = format!("team-close:advance:{command}");
+        // A replacement generation can complete Handshake before opening its
+        // delivery subscription. Keep its chance to receive the notice.
         if !self
             .connections
-            .has_delivery_subscription(recipients.iter().map(|seat| seat.node_id.as_str()))
+            .has_live_recipient_connection(recipients.iter().map(|seat| seat.node_id.as_str()))
         {
+            self.remove_confirmed_closure_notices(&notice, &mut recipients)
+                .await;
             return recipients.into_iter().map(|seat| seat.role).collect();
         }
-        let notice = format!("team-close:advance:{command}");
         let _ = tokio::time::timeout_at(
             deadline,
             self.direct_dispatcher()
@@ -176,20 +180,8 @@ impl WorkerTransport {
     ) -> Vec<String> {
         let _ = tokio::time::timeout_at(deadline, async {
             while !recipients.is_empty() {
-                let mut index = 0;
-                while let Some(seat) = recipients.get(index) {
-                    if matches!(
-                        self.storage
-                            .formation_notice_status(notice, &seat.member)
-                            .await
-                            .as_str(),
-                        "received" | "turn_started"
-                    ) {
-                        recipients.remove(index);
-                    } else {
-                        index += 1;
-                    }
-                }
+                self.remove_confirmed_closure_notices(notice, &mut recipients)
+                    .await;
                 if !recipients.is_empty() {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
@@ -197,6 +189,27 @@ impl WorkerTransport {
         })
         .await;
         recipients.into_iter().map(|seat| seat.role).collect()
+    }
+
+    async fn remove_confirmed_closure_notices(
+        &self,
+        notice: &str,
+        recipients: &mut Vec<ClosureRecipient>,
+    ) {
+        let mut index = 0;
+        while let Some(seat) = recipients.get(index) {
+            if matches!(
+                self.storage
+                    .formation_notice_status(notice, &seat.member)
+                    .await
+                    .as_str(),
+                "received" | "turn_started"
+            ) {
+                recipients.remove(index);
+            } else {
+                index += 1;
+            }
+        }
     }
 
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {

@@ -610,7 +610,7 @@ impl WorkerConnections {
             .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
     }
 
-    pub(super) fn has_delivery_subscription<'a>(
+    pub(super) fn has_live_recipient_connection<'a>(
         &self,
         mut recipient_nodes: impl Iterator<Item = &'a str>,
     ) -> bool {
@@ -619,14 +619,7 @@ impl WorkerConnections {
         recipient_nodes.any(|node| {
             nodes
                 .get(node)
-                .and_then(|entry| entry.connection.as_ref())
-                .is_some_and(|connection| {
-                    connection.is_live(now)
-                        && connection
-                            .deliveries
-                            .as_ref()
-                            .is_some_and(|sender| !sender.is_closed())
-                })
+                .is_some_and(|entry| entry.has_live_connection(now))
         })
     }
 
