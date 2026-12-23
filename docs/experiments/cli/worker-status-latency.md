@@ -178,18 +178,31 @@ size, not a count of successful conversation matches.
   the subscription and performs both reconciliation phases anyway.
   The serial pass is at lines 220–234. This is the work obscured
   by the single availability flag.
-- The prior [startup trial](cli-runtime-startup.md#trial-help-and-version)
-  reduced Linux English help p50/p95 from 6.284/10.664 to
-  5.129/10.218 ms and version from 6.603/12.627 to 3.842/6.357 ms.
-  Its [one-worker test](cli-runtime-startup.md#trial-single-worker)
-  moved the local status fixture from 38.660/66.210 to
-  33.536/49.221 ms. That fixture was an unavailable endpoint and
-  measured first output. The current loaded service measures complete
-  process elapsed time. Current parse and runtime are about 1 ms in
-  sum, so the startup mechanism is a small contributor here.
-- The installed command baseline at `4b9803b6` used the same command and the same installed CLI revision. The large
-  change in absolute times within the two A/A series makes a
-  cross-window timing comparison insufficient to attribute causes.
+
+#### Earlier startup and service measurements
+
+| Record | Measured boundary | Earlier result (ms) |
+| --- | --- | --- |
+| [All-commands census](all-commands-census.md#command-coverage) | CLI launch through exit. The ranked census excluded Worker install, status, restart and uninstall as local service management. | `--version` 8.5 p50 / 19.4 max in the base series. Cohort medians 8.2–10.8. Worker status unmeasured. |
+| [CLI presentation startup](cli-presentation-startup.md#results) | Linux debug `azami --lang ja --version`, fresh configuration, whole process, 40 samples per A/B arm. | p50 / p95 12.153 / 15.120 → 11.836 / 15.537. The A/A baseline was 14.354 / 35.519. Release startup was outside the trial. |
+| [Early help and version dispatch](cli-runtime-startup.md#stage-1-results) | Linux release, whole process, 30 A/B pairs per command. | English help p50 / p95 6.284 / 10.664 → 5.129 / 10.218. English version 6.603 / 12.627 → 3.842 / 6.357. |
+| [One Tokio worker for short-lived commands](cli-runtime-startup.md#stage-2-results) | Linux release, whole process. `status --run` used a deliberately unavailable loopback endpoint. Worker commands retained the original runtime setting. | `config explain` p50 / p95 7.557 / 24.638 → 4.412 / 20.133. `status --run` 38.660 / 66.210 → 33.536 / 49.221. |
+| [Managed restart rehearsal](../worker/stage-one-managed-rehearsal.md#results) | Disposable macOS LaunchAgent. The rehearsal invoked install, status and restart and checked the reported PID, build and observations. | Individual service calls and Worker status elapsed time unmeasured. The timed 910 ms observation was a hook during an injected outage. |
+| [Installed Worker restart follow-up](../worker/single-worker-stage1.md#installed-worker-restart-follow-up) | Hook invocation through durable local intake during actual service restarts, 20 per OS. The harness requested startup 50 ms after launching the hook. | Linux p50 / p95 111.00 / 163.60. macOS 512.55 / 556.20. These include the fixture gap and service scheduling. |
+| [End-to-end wait survey](../worker/end-to-end-wait-survey.md#results) | Managed Worker replacement through active, five local fixture runs. The phase includes image pinning, child launch and readiness. | 414.6 p50 / 429.2 max. There is no service inspection subprocess timing in the phase. |
+| [This trial](#first-level-attribution) | Loaded macOS Worker status, 20 warmed calls with one launchctl invocation per operation. | `print` 30.527 / 33.884 p50 / p95. `print-disabled` 28.410 / 32.181. Their per-sample sum was 58.757 / 64.931. |
+
+The Worker records and their raw journals measure surrounding startup,
+restart, or Receipt milestones. They do not give elapsed samples for
+individual `launchctl`, `systemctl`, or `loginctl` queries. The
+figures for the two launchctl queries above come from this trial.
+Current parse and runtime together account for about 1 ms at the
+median. The much larger current variation is in the Herdr probe.
+
+The installed command baseline at `4b9803b6` used the same command
+and installed CLI revision. Large absolute differences within the
+two current A/A series prevent attributing the differences between
+time windows to a code change.
 
 ## Decision
 
