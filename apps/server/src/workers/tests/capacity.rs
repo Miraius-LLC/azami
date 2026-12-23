@@ -468,6 +468,7 @@ enum ReconnectOrder {
     Reserved,
     ChangedSession,
     Publishing,
+    CanceledReplay,
 }
 
 #[tokio::test]
@@ -498,6 +499,21 @@ async fn sqlite_reconnect_waits_for_replay_publication_in_the_same_window() {
 async fn postgres_reconnect_waits_for_replay_publication_in_the_same_window() {
     let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
     reconnect_order(fixture.url(), ReconnectOrder::Publishing).await;
+}
+
+#[tokio::test]
+async fn sqlite_reconnect_reoffers_a_canceled_task_creation_replay() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::CanceledReplay).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_reconnect_reoffers_a_canceled_task_creation_replay() {
+    let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::CanceledReplay).await;
 }
 
 async fn reconnect_order(url: &str, case: ReconnectOrder) {
@@ -616,7 +632,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                     binding: seat.clone(),
                 },
                 Task {
-                    id: TaskId(format!("assignment:{command}")),
+                    id: TaskId(format!("task:{command}")),
                     member: member.clone(),
                     summary: command.into(),
                     touching: vec![],
@@ -742,6 +758,59 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
             assert_eq!(offer.expected_session_id, second_binding.session_id);
             return;
         }
+        ReconnectOrder::CanceledReplay => {
+            let run = RunId("team-z".into());
+            let committed = Arc::new(tokio::sync::Notify::new());
+            *transport.connections.task_publication_pause.lock().unwrap() =
+                Some((Arc::clone(&committed), Arc::new(tokio::sync::Notify::new())));
+            let mut replay = Box::pin(crate::run_commands::create_task_with_authority(
+                &transport.lifecycle,
+                &transport.connections,
+                RunPrincipal::Member {
+                    placement_event: None,
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                CreateAssignmentRequest {
+                    run_id: run.0.clone(),
+                    command_id: "first".into(),
+                    member_id: member.0.clone(),
+                    summary: "first".into(),
+                    acceptance_criteria: vec!["Deliver once".into()],
+                    ..Default::default()
+                },
+                None,
+                None,
+            ));
+            tokio::time::timeout_at(deadline, async {
+                tokio::select! {
+                    result = &mut replay => panic!("Task replay completed before cancellation: {result:?}"),
+                    () = committed.notified() => {}
+                }
+            }).await.unwrap();
+            let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert_eq!(
+                projection.fenced_delivery_generation(&DeliveryId("delivery:first".into())),
+                Some("replacement")
+            );
+
+            drop(replay);
+            // Keep the old subscription open until the canceled request retires it.
+            assert!(
+                transport.connections.renew(node, "replacement").is_err(),
+                "the canceled request must retire its generation before another Task can use it"
+            );
+            assert!(
+                tokio::time::timeout_at(deadline, replacement.next())
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            drop(replacement);
+            replacement = connect("after-cancel", &binding);
+        }
         ReconnectOrder::Publishing => {
             let run = RunId("team-z".into());
             let first = DeliveryId("delivery:first".into());
@@ -762,7 +831,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                         binding: binding.clone(),
                     },
                     Task {
-                        id: TaskId("assignment:first".into()),
+                        id: TaskId("task:first".into()),
                         member: member.clone(),
                         summary: "first".into(),
                         touching: vec![],
@@ -797,7 +866,7 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
             let offer = crate::run_commands::task_offer(
                 &run,
                 "first",
-                "assignment:first",
+                "task:first",
                 "member",
                 &binding,
                 "first".into(),
@@ -818,5 +887,12 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
         assert_eq!(offer.delivery_id, delivery.0);
         assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
         record_handoff(command).await;
+    }
+    if case == ReconnectOrder::CanceledReplay {
+        let (_, pending) = storage
+            .pending_delivery_reoffers(node, "next-generation", 0, &mut Default::default())
+            .await
+            .unwrap();
+        assert!(pending.is_empty());
     }
 }

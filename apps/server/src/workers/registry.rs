@@ -64,7 +64,7 @@ pub struct WorkerConnections {
     input_admissions: Mutex<HashMap<DeliveryId, Instant>>,
     recovery_checks: Mutex<HashMap<String, RecoveryCheck>>,
     #[cfg(test)]
-    pub(super) recovery_commit_pause:
+    pub(super) task_publication_pause:
         Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     recovery_schedule: Mutex<HashMap<DeliveryId, i64>>,
     recovery_unavailable: Mutex<HashSet<DeliveryId>>,
@@ -371,7 +371,7 @@ impl WorkerConnections {
             report_wait_slots: tokio::sync::Semaphore::new(64),
             recovery_checks: Mutex::default(),
             #[cfg(test)]
-            recovery_commit_pause: Mutex::default(),
+            task_publication_pause: Mutex::default(),
             recovery_schedule: Mutex::default(),
             recovery_unavailable: Mutex::default(),
             owned_delivery_events_active: AtomicBool::new(false),
@@ -994,8 +994,8 @@ impl WorkerConnections {
     }
 
     #[cfg(test)]
-    async fn pause_after_recovery_commit(&self) {
-        let pause = self.recovery_commit_pause.lock().unwrap().take();
+    pub(crate) async fn pause_before_task_publication(&self) {
+        let pause = self.task_publication_pause.lock().unwrap().take();
         if let Some((committed, resume)) = pause {
             committed.notify_one();
             resume.notified().await;

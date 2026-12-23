@@ -179,7 +179,7 @@ impl WorkerConnections {
             Err(error) => return Err(recovery_error(error)),
         };
         #[cfg(test)]
-        self.pause_after_recovery_commit().await;
+        self.pause_before_task_publication().await;
         let short_reference = if successor.is_some() {
             let candidate = &check.candidate;
             storage

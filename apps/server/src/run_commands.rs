@@ -1086,6 +1086,8 @@ pub(super) async fn create_task_with_authority(
         offer.destination_team_name = projection
             .name()
             .map_or_else(String::new, |name| name.as_str().to_owned());
+        #[cfg(test)]
+        workers.pause_before_task_publication().await;
         offer.short_reference = lifecycle
             .task_delivery_reference(&run, &TaskId(id.clone()), member, &destination)
             .await

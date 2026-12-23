@@ -5487,7 +5487,7 @@ id = 'other'
                 .unwrap();
             let committed = Arc::new(tokio::sync::Notify::new());
             let resume = Arc::new(tokio::sync::Notify::new());
-            *before.connections.recovery_commit_pause.lock().unwrap() =
+            *before.connections.task_publication_pause.lock().unwrap() =
                 Some((Arc::clone(&committed), resume));
             let mut recovery = Box::pin(complete());
             tokio::time::timeout(Duration::from_secs(5), async {
@@ -5527,7 +5527,7 @@ id = 'other'
         if completion == RecoveryCompletion::ExpireCheck && i == 0 {
             let committed = Arc::new(tokio::sync::Notify::new());
             let resume = Arc::new(tokio::sync::Notify::new());
-            *before.connections.recovery_commit_pause.lock().unwrap() =
+            *before.connections.task_publication_pause.lock().unwrap() =
                 Some((Arc::clone(&committed), Arc::clone(&resume)));
             let expire = async {
                 committed.notified().await;
