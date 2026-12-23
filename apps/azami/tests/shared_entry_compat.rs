@@ -3299,23 +3299,7 @@ async fn member_add_settles_a_lost_response_and_records_once() {
             .count(),
         2,
     );
-    let events = history_after(&storage, "formation notice deferred", |events| {
-        let notice = events.iter().find(|row| {
-            row.entry
-                .event_id
-                .starts_with("delivery:message:formation-notice:")
-        });
-        notice.is_some_and(|notice| {
-            events.iter().any(|row| {
-                matches!(
-                    &row.entry.event.transition,
-                    azami_formation::RunTransition::DeferDelivery { delivery, .. }
-                        if delivery.0 == notice.entry.event_id
-                )
-            })
-        })
-    })
-    .await;
+    let events = history_after_formation_notice(&storage).await;
     assert_eq!(
         events
             .iter()
@@ -3379,7 +3363,7 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let before = history(&storage).await;
+    let before = history_after_formation_notice(&storage).await;
     assert_eq!(
         before
             .iter()
@@ -6829,6 +6813,29 @@ async fn history_after(
     .unwrap_or_else(|_| panic!("timed out waiting for {milestone} before comparing Ledger Events"))
 }
 
+#[cfg(feature = "bundled-herdr")]
+async fn history_after_formation_notice(
+    storage: &azami_storage::Storage,
+) -> Vec<azami_storage::LedgerEvent> {
+    history_after(storage, "formation notice deferred", |events| {
+        let notice = events.iter().find(|row| {
+            row.entry
+                .event_id
+                .starts_with("delivery:message:formation-notice:")
+        });
+        notice.is_some_and(|notice| {
+            events.iter().any(|row| {
+                matches!(
+                    &row.entry.event.transition,
+                    azami_formation::RunTransition::DeferDelivery { delivery, .. }
+                        if delivery.0 == notice.entry.event_id
+                )
+            })
+        })
+    })
+    .await
+}
+
 async fn exercise_matrix_case(
     bins: [&Path; 2],
     [cli, server, worker]: [usize; 3],
@@ -8246,7 +8253,23 @@ async fn check_member_rebind(database: Option<&str>) {
             .unwrap()
             .starts_with("azami task list --team ")
     );
-    let recorded = history(&storage).await;
+    let delivery = restored["result"]["registered_deliveries"][1]["delivery_id"]
+        .as_str()
+        .unwrap();
+    let recorded = history_after(
+        &storage,
+        "rebound Task delivery recovery recorded",
+        |events| {
+            events.iter().any(|row| {
+                matches!(
+                    &row.entry.event.transition,
+                    RunTransition::RecordDeliveryRecovery { delivery: recovered, .. }
+                        if recovered.0 == delivery
+                )
+            })
+        },
+    )
+    .await;
     assert_eq!(
         successful_member(&fixture, binary, PANE, &inspect, None).await,
         restored

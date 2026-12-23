@@ -5160,7 +5160,7 @@ mod worker_connection {
             assert!(show["result"]["roles"][0].get("node_id").is_none());
         }
         for args in [
-            vec!["member", "list", "--team", status.run_id.as_str()],
+            vec!["member", "list", status.run_id.as_str()],
             vec![
                 "member",
                 "show",
