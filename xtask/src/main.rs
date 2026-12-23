@@ -310,6 +310,11 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // The macOS Worker status trial requires two release binaries and a disposable LaunchAgent.
+    (
+        "azami::bin/azami",
+        "worker_service::status_trial::paired_worker_status_on_an_isolated_launch_agent",
+    ),
     // The first Task trial needs native Codex and Herdr in the macOS sandbox with SQLite.
     (
         "azami::owned_codex_terminal_round_trip",
