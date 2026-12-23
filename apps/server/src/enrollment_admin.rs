@@ -59,6 +59,7 @@ pub enum Request {
     Reset,
     CoordinatorRecoveryPreview {
         team: String,
+        member: String,
         replacement: Option<(String, String)>,
     },
     CoordinatorRecoveryConfirm {
@@ -70,6 +71,7 @@ pub enum Request {
     },
     CoordinatorRecoveryLookup {
         team: String,
+        member: String,
         command: String,
     },
 }
@@ -528,10 +530,16 @@ async fn execute(
             );
         }
         Request::Reset => return change(storage.reset_enrollment_registry(&authority).await),
-        Request::CoordinatorRecoveryPreview { team, replacement } => {
-            if replacement.as_ref().is_some_and(|(node, pane)| {
-                !recovery_identifier(node) || !recovery_identifier(pane)
-            }) {
+        Request::CoordinatorRecoveryPreview {
+            team,
+            member,
+            replacement,
+        } => {
+            if !recovery_identifier(member)
+                || replacement.as_ref().is_some_and(|(node, pane)| {
+                    !recovery_identifier(node) || !recovery_identifier(pane)
+                })
+            {
                 return Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible);
             }
             let replacement = replacement
@@ -540,7 +548,7 @@ async fn execute(
             return match recovery_team(team) {
                 Some(team) => review_recovery(
                     workers
-                        .preview_local_coordinator_recovery(config, &team, replacement)
+                        .preview_local_coordinator_recovery(config, &team, member, replacement)
                         .await,
                 ),
                 None => Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible),
@@ -575,11 +583,17 @@ async fn execute(
                     .await,
             );
         }
-        Request::CoordinatorRecoveryLookup { team, command } => {
-            return match recovery_team(team).filter(|_| recovery_identifier(command)) {
+        Request::CoordinatorRecoveryLookup {
+            team,
+            member,
+            command,
+        } => {
+            return match recovery_team(team)
+                .filter(|_| recovery_identifier(member) && recovery_identifier(command))
+            {
                 Some(team) => recorded_recovery(
                     workers
-                        .lookup_local_coordinator_recovery(origin, &team, command)
+                        .lookup_local_coordinator_recovery(origin, &team, member, command)
                         .await,
                 ),
                 None => Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible),

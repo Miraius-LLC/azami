@@ -88,12 +88,12 @@ delivery evidence.
 
 ### Requirement: Recover a coordinator through the protected local entry
 
-`server admin recover-coordinator` SHALL require confirmation of the
-previous placement and replacement binding for one immutable Team ID.
-The writer SHALL verify the reviewed revision of a current replacement
-on an active Node enrolled at the Server origin. Recovery SHALL preserve the
-original Member, Role, work, and delivery fences. The original Command
-ID SHALL permit read-only lookup.
+`server member move TEAM MEMBER --node NODE --pane PANE` SHALL require
+confirmation of the named coordinator's previous placement and replacement
+binding for one immutable Team ID. The writer SHALL verify the reviewed
+revision of a current replacement on an active Node at the Server origin.
+Recovery SHALL preserve the Member, Role, work, and delivery fences.
+The Command ID SHALL permit read-only lookup for the same Team and Member.
 
 #### Scenario: The previous Node is offline
 
@@ -102,5 +102,5 @@ ID SHALL permit read-only lookup.
 
 #### Scenario: A recovery request has stale or insufficient proof
 
-- **WHEN** the request comes from a remote peer, the reviewed replacement has changed, the old session is still current, or the replacement is unavailable or occupied by another Team Member
+- **WHEN** the request comes from a remote peer, names a Member other than the current coordinator, refers to a changed replacement, or the old session is still current or the replacement is unavailable or occupied
 - **THEN** the Server grants no recovery authority and records no change in placement

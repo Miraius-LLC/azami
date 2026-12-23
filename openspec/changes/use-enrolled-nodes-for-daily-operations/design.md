@@ -128,11 +128,11 @@ same recipient rules and Message delivery. Remove public Operator rebind
 and its lookup. Keep verified same-seat reconnect and its placement and
 delivery fences.
 
-Use the existing protected `server admin` socket for coordinator recovery.
+Use the existing protected Server socket for coordinator recovery.
 Apply its peer UID, deployment, origin, and running instance checks.
 
-`server admin recover-coordinator` reviews one immutable Team ID, the
-previous coordinator placement, and an exact current replacement. The
+`server member move TEAM MEMBER --node NODE --pane PANE` reviews one
+immutable Team ID, the named coordinator's placement, and an exact current replacement. The
 administrator can explicitly select another enrolled Node and pane even
 when the old machine is offline. Bind confirmation to both placements,
 require a current destination, and reject an old binding that is still
@@ -142,7 +142,8 @@ version is eligible for activation at reader registration. Retain the
 Member, Role, work and delivery fences. The replacement can read earlier
 Messages and Tasks, including deliveries whose input outcome is still
 unknown. Changes in placement or insufficient evidence require a fresh
-review. The original Command ID permits read-only lookup.
+review. Use `server member move TEAM MEMBER --command-id ID` for read-only
+lookup of the original result.
 
 ### Delivery order
 

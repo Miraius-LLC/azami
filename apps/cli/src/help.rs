@@ -79,6 +79,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
         (Some("server"), "start") => "cli-command-server-start".to_owned(),
         (Some("server"), "admin") => "cli-command-server-admin".to_owned(),
+        (Some("server"), "member") => "cli-command-server-member".to_owned(),
+        (Some("server member"), "move") => "cli-command-server-member-move".to_owned(),
         (Some("admin"), _) => format!("cli-command-server-admin-{name}"),
         (Some("worker"), "start") => "cli-command-worker-start".to_owned(),
         (Some("config"), "plugin") => "cli-command-config-plugin".to_owned(),
@@ -122,7 +124,11 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         } else {
             child
         };
-        localize(child, catalog, Some(&name))
+        let child_parent = match (parent, name.as_str()) {
+            (Some("server"), "member") => "server member",
+            _ => &name,
+        };
+        localize(child, catalog, Some(child_parent))
     });
 
     let heading = |key| catalog.render(key, &[]);
@@ -235,6 +241,14 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
+            _ if parent == Some("server member") && name == "move" => match id {
+                "team" => "server-member-move-team",
+                "member" => "server-member-move-member",
+                "node" => "server-member-move-node",
+                "pane" => "server-member-move-pane",
+                "command_id" => "server-member-move-command-id",
+                _ => id,
+            },
             _ if name == crate::SETUP_COMMAND && id == "server" => "setup-server",
             _ if name == crate::SETUP_COMMAND && id == "replace" => "setup-replace",
             _ if parent == Some("member") && name == "rebind" => match id {

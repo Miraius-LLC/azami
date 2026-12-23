@@ -2,13 +2,13 @@
 
 use std::{
     cell::OnceCell,
-    io::{self, BufRead as _},
+    io::{self, BufRead as _, Write as _},
     path::Path,
 };
 
 use azami_cli::{
-    COORDINATOR_RECOVERY_COMMAND, CoordinatorRecoveryFailure, EnrollmentAdminCommand, Failure,
-    Language, SuccessReport, quote_shell_word, write_json,
+    CoordinatorRecoveryFailure, EnrollmentAdminCommand, Failure, Language, ServerMemberCommand,
+    SuccessReport, quote_shell_word, write_json,
 };
 use azami_server::{
     Config,
@@ -40,23 +40,6 @@ pub(crate) async fn run(
         .ok_or_else(|| configuration(enrollment_admin::Error::MissingConfiguration))?;
 
     let (request, credential_id) = match action {
-        EnrollmentAdminCommand::RecoverCoordinator {
-            team_id,
-            node,
-            pane,
-            command_id,
-        } => {
-            return recover_coordinator(
-                &config,
-                team_id,
-                node.zip(pane),
-                command_id,
-                json,
-                language,
-                output,
-            )
-            .await;
-        }
         EnrollmentAdminCommand::Approve => {
             return review_approval(
                 &LocalApproval {
@@ -131,17 +114,28 @@ pub(crate) async fn run(
     .map_err(Failure::OutputFailed)
 }
 
-async fn recover_coordinator(
-    config: &Config,
-    team: String,
-    replacement: Option<(String, String)>,
-    lookup: Option<String>,
+pub(crate) async fn run_member(
+    config: Option<&Path>,
+    action: ServerMemberCommand,
     json: bool,
     language: Language,
     mut output: impl io::Write,
 ) -> std::result::Result<(), Failure> {
-    let command = format!("azami server admin {COORDINATOR_RECOVERY_COMMAND}");
-    let mut review_command = format!("{command} {}", quote_shell_word(&team));
+    let ServerMemberCommand::Move {
+        team,
+        member,
+        node,
+        pane,
+        command_id: lookup,
+    } = action;
+    let replacement = node.zip(pane);
+    let config = Config::load(config, None, None).map_err(configuration)?;
+    let command = "azami server member move";
+    let mut review_command = format!(
+        "{command} {} {}",
+        quote_shell_word(&team),
+        quote_shell_word(&member),
+    );
     if let Some(path) = config.deployment_file() {
         review_command.push_str(&format!(
             " --config {}",
@@ -151,7 +145,7 @@ async fn recover_coordinator(
     if lookup.is_none() {
         require_terminal(json).map_err(|error| error.failure(format!("{command} --help")))?;
     }
-    let selected = SelectedEndpoint::select(config).map_err(configuration)?;
+    let selected = SelectedEndpoint::select(&config).map_err(configuration)?;
     let id = lookup
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -177,6 +171,7 @@ async fn recover_coordinator(
         selected
             .request(Request::CoordinatorRecoveryLookup {
                 team,
+                member,
                 command: id.clone(),
             })
             .await
@@ -184,6 +179,7 @@ async fn recover_coordinator(
         let preview = selected
             .request(Request::CoordinatorRecoveryPreview {
                 team: team.clone(),
+                member: member.clone(),
                 replacement,
             })
             .await
@@ -191,33 +187,36 @@ async fn recover_coordinator(
         let Response::CoordinatorRecoveryReview(preview) = preview else {
             return Err(failure(CoordinatorRecoveryFailure::Ineligible));
         };
-        writeln!(
-            output,
-            "{} {team}",
-            azami_cli::service_message(language, "cli-coordinator-recovery-review")
-        )
-        .map_err(Failure::OutputFailed)?;
-        writeln!(
-            output,
-            "{} / {}: {} / {} ({:?}) → {} / {} ({:?})",
-            preview.member.escape_debug(),
-            preview.role.escape_debug(),
-            preview.node.escape_debug(),
-            preview.pane.escape_debug(),
-            preview.before_session,
-            preview.replacement_node.escape_debug(),
-            preview.replacement_pane.escape_debug(),
-            preview.after_session
-        )
-        .map_err(Failure::OutputFailed)?;
-        writeln!(output, "Command ID: {id}").map_err(Failure::OutputFailed)?;
-        write!(
-            output,
-            "{} ",
-            azami_cli::service_message(language, "cli-coordinator-recovery-confirm")
-        )
-        .and_then(|()| output.flush())
-        .map_err(Failure::OutputFailed)?;
+        {
+            let mut terminal = io::stderr().lock();
+            writeln!(
+                terminal,
+                "{} {team}",
+                azami_cli::service_message(language, "coordinator-recovery-review")
+            )
+            .map_err(Failure::OutputFailed)?;
+            writeln!(
+                terminal,
+                "{} / {}: {} / {} ({:?}) → {} / {} ({:?})",
+                preview.member.escape_debug(),
+                preview.role.escape_debug(),
+                preview.node.escape_debug(),
+                preview.pane.escape_debug(),
+                preview.before_session,
+                preview.replacement_node.escape_debug(),
+                preview.replacement_pane.escape_debug(),
+                preview.after_session
+            )
+            .map_err(Failure::OutputFailed)?;
+            writeln!(terminal, "Command ID: {id}").map_err(Failure::OutputFailed)?;
+            write!(
+                terminal,
+                "{} ",
+                azami_cli::service_message(language, "coordinator-recovery-confirm")
+            )
+            .and_then(|()| terminal.flush())
+            .map_err(Failure::OutputFailed)?;
+        }
         let mut confirmation = String::new();
         io::stdin()
             .lock()
@@ -229,7 +228,7 @@ async fn recover_coordinator(
         selected
             .request(Request::CoordinatorRecoveryConfirm {
                 team,
-                member: preview.member,
+                member,
                 reference: preview.reference,
                 command: id.clone(),
                 relocate,
@@ -268,7 +267,7 @@ async fn recover_coordinator(
         writeln!(
             output,
             "{} {} @ {} ({}), Command ID: {id}",
-            azami_cli::service_message(language, "cli-coordinator-recovery-recorded"),
+            azami_cli::service_message(language, "coordinator-recovery-recorded"),
             recorded.member.escape_debug(),
             recorded.pane.escape_debug(),
             recorded.session.escape_debug(),

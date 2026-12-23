@@ -7393,15 +7393,17 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         None,
     )
     .unwrap();
-    let preview = || {
+    let preview_for = |member: &str| {
         request(
             &config,
             Request::CoordinatorRecoveryPreview {
                 team: TEAM.into(),
+                member: member.into(),
                 replacement: None,
             },
         )
     };
+    let preview = || preview_for("leader");
     let confirm = |reference: String, id: &str| {
         request(
             &config,
@@ -7419,6 +7421,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
             &config,
             Request::CoordinatorRecoveryLookup {
                 team: TEAM.into(),
+                member: "leader".into(),
                 command: id.into(),
             },
         )
@@ -7626,7 +7629,26 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         Response::CoordinatorRecoveryRefused(RecoveryRefusal::Changed)
     ));
     let target = review().await.reference;
-    let id = "recover-coordinator";
+    let before = history(&storage).await;
+    assert!(matches!(
+        preview_for("reviewer").await.unwrap(),
+        Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible)
+    ));
+    let (old_command, diagnostic) = fixture
+        .invoke(binary, &["server", "admin", "recover-coordinator", TEAM])
+        .await;
+    assert!(!old_command);
+    assert_eq!(diagnostic["code"], "invalid_arguments");
+    let (missing_pane, diagnostic) = fixture
+        .invoke(
+            binary,
+            &["server", "member", "move", TEAM, "leader", "--node", "node"],
+        )
+        .await;
+    assert!(!missing_pane);
+    assert_eq!(diagnostic["code"], "invalid_arguments");
+    assert_eq!(history(&storage).await, before);
+    let id = "coordinator-move";
     assert!(matches!(
         lookup(id).await.unwrap(),
         Response::CoordinatorRecoveryRefused(_)
@@ -7647,9 +7669,10 @@ async fn check_coordinator_recovery(database: Option<&str>) {
                 "server",
                 "--config",
                 "server.toml",
-                "admin",
-                azami_cli::COORDINATOR_RECOVERY_COMMAND,
+                "member",
+                "move",
                 TEAM,
+                "leader",
                 "--command-id",
                 id,
             ],
@@ -7660,6 +7683,24 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         cli_lookup["result"]["restored"]["session"],
         recovered.session
     );
+    let (success, diagnostic) = fixture
+        .invoke(
+            binary,
+            &[
+                "server",
+                "--config",
+                "server.toml",
+                "member",
+                "move",
+                TEAM,
+                "reviewer",
+                "--command-id",
+                id,
+            ],
+        )
+        .await;
+    assert!(!success, "{diagnostic}");
+    assert!(diagnostic.get("result").is_none(), "{diagnostic}");
     assert_eq!(
         azami_storage::test_fixtures::expire_and_sweep_rebind_reference(&storage, &target)
             .await
@@ -7680,7 +7721,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     assert_eq!(
         stored_result
             .iter()
-            .filter(|row| row.entry.command_id.as_deref() == Some("recover-coordinator"))
+            .filter(|row| row.entry.command_id.as_deref() == Some(id))
             .count(),
         2
     );
@@ -7799,6 +7840,7 @@ async fn check_coordinator_recovery(database: Option<&str>) {
             &config,
             Request::CoordinatorRecoveryPreview {
                 team: TEAM.into(),
+                member: "leader".into(),
                 replacement: Some((node.clone(), PANE.into())),
             },
         )
@@ -7828,20 +7870,47 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         Response::CoordinatorRecoveryRefused(RecoveryRefusal::Changed)
     ));
     assert_eq!(history(&storage).await, before);
-    let command = "relocate-coordinator";
-    let relocation = Request::CoordinatorRecoveryConfirm {
-        team: TEAM.into(),
-        member: relocation.member,
-        reference: relocation.reference,
-        command: command.into(),
-        relocate: true,
-    };
+    let directory = fixture.directory.path().to_owned();
+    let replacement_node = node.clone();
+    let command = tokio::task::spawn_blocking(move || {
+        let mut terminal = fixture_terminal::Terminal::new();
+        let mut child = fixture_command(&directory, binary)
+            .into_std()
+            .args([
+                "--lang",
+                "en",
+                "server",
+                "--config",
+                "server.toml",
+                "member",
+                "move",
+                TEAM,
+                "leader",
+                "--node",
+                &replacement_node,
+                "--pane",
+                PANE,
+            ])
+            .stdin(terminal.slave.try_clone().unwrap())
+            .stdout(terminal.slave.try_clone().unwrap())
+            .stderr(terminal.slave.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let review = terminal.wait_output(&mut child, "[y/N]");
+        let command = review
+            .lines()
+            .find_map(|line| line.strip_prefix("Command ID: "))
+            .expect("move preview exposes its Command ID")
+            .to_owned();
+        terminal.send(b"y\n");
+        terminal.wait_output(&mut child, "Coordinator restored.");
+        assert!(fixture_terminal::finish(child).status.success());
+        command
+    })
+    .await
+    .unwrap();
     assert!(matches!(
-        request(&config, relocation).await.unwrap(),
-        Response::CoordinatorRecoveryRecorded(_)
-    ));
-    assert!(matches!(
-        lookup(command).await.unwrap(),
+        lookup(&command).await.unwrap(),
         Response::CoordinatorRecoveryRecorded(_)
     ));
     let rows = history(&storage).await;

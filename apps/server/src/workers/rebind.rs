@@ -468,6 +468,7 @@ impl WorkerTransport {
         &self,
         admin: &crate::config::EnrollmentAdmin,
         team: &RunId,
+        requested_member: &str,
         replacement: Option<(&str, &str)>,
     ) -> Result<MemberRebindPreview, ConnectError> {
         let member = self
@@ -475,6 +476,9 @@ impl WorkerTransport {
             .local_recovery_coordinator(team)
             .await
             .map_err(rebind_error)?;
+        if member.0 != requested_member {
+            return Err(rebind_error(LedgerError::RunActorRequired));
+        }
         self.preview_rebind_at(
             team,
             &RebindAuthority::LocalRecovery {
@@ -512,6 +516,7 @@ impl WorkerTransport {
         &self,
         origin: &str,
         team: &RunId,
+        requested_member: &str,
         command: &str,
     ) -> Result<MemberRebindResult, ConnectError> {
         let (member, outcome) = self
@@ -519,6 +524,9 @@ impl WorkerTransport {
             .recorded_local_recovery(team, origin, command)
             .await
             .map_err(rebind_error)?;
+        if member.0 != requested_member {
+            return Err(rebind_error(LedgerError::RunActorRequired));
+        }
         rebind_result(outcome, &member)
     }
 

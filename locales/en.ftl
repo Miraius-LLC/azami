@@ -22,6 +22,13 @@ cli-command-recover = Verify the saved Worker credential and restore its Server 
 cli-option-recover-origin = Original server address for the saved Worker credential. Include the scheme, host, and any nondefault port, with no path.
 cli-command-migrate = Apply pending ledger migrations using the server's database settings.
 cli-command-server-admin = Administer this Server through its private local socket.
+cli-command-server-member = Manage seats through this Server's private local socket.
+cli-command-server-member-move = Review and restore the coordinator in a registered window.
+cli-option-server-member-move-team = Immutable Team ID.
+cli-option-server-member-move-member = Member ID of the current coordinator.
+cli-option-server-member-move-node = Registered replacement Node ID.
+cli-option-server-member-move-pane = Exact replacement pane ID on that Node.
+cli-option-server-member-move-command-id = Look up an earlier move without changing the Team.
 cli-command-server-admin-approve = Review and approve a registration from a verified device.
 cli-command-server-admin-client-status = Read the enrolled Client's current status.
 cli-command-server-admin-revoke-client = Revoke a Client credential belonging to this deployment.
@@ -1578,9 +1585,9 @@ cli-window-loss-notice = Window loss notice { $id } — { $state ->
 }
 cli-window-loss-pending-work = Member { $member }, open Tasks: { $count } ({ $tasks })
 
-cli-coordinator-recovery-review = Review coordinator recovery for
-cli-coordinator-recovery-confirm = Restore this coordinator in the reviewed window? [y/N]
-cli-coordinator-recovery-recorded = Coordinator restored.
+cli-service-coordinator-recovery-review = Review coordinator recovery for
+cli-service-coordinator-recovery-confirm = Restore this coordinator in the reviewed window? [y/N]
+cli-service-coordinator-recovery-recorded = Coordinator restored.
 cli-error-coordinator-recovery-ineligible = No verified replacement is available for the coordinator in this window.
 cli-error-coordinator-recovery-changed = Review the current coordinator again because the placement, reference, or observation changed.
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.

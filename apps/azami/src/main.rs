@@ -341,7 +341,7 @@ async fn run_invocation(
         || matches!(
             invocation.command,
             Ok(Some(Command::Server {
-                action: ServerCommand::Admin { .. },
+                action: ServerCommand::Admin { .. } | ServerCommand::Member { .. },
                 ..
             }))
         );
@@ -1385,6 +1385,20 @@ async fn run_command(
         } => {
             code_enrollment::admin::run(config.as_deref(), action, json, language, &mut *output)
                 .await
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Command::Server {
+            config,
+            action: ServerCommand::Member { action },
+        } => {
+            code_enrollment::admin::run_member(
+                config.as_deref(),
+                action,
+                json,
+                language,
+                &mut *output,
+            )
+            .await
         }
         Command::Server { config, action } => {
             let (listen, bind_address) = match &action {

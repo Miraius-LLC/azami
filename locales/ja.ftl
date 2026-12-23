@@ -22,6 +22,13 @@ cli-command-recover = 保存済みの Worker 資格情報を確認し、サー�
 cli-option-recover-origin = Worker の資格情報を保存した元のサーバーのアドレス。方式、ホスト名、既定以外のポートまで指定し、パスは付けないでください。
 cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
 cli-command-server-admin = このサーバーを専用のローカルソケットから管理します。
+cli-command-server-member = このサーバーの専用ローカルソケットから席を管理します。
+cli-command-server-member-move = 移動先を確認し、登録済みの窓で司令塔を復旧します。
+cli-option-server-member-move-team = チームの不変 ID を指定します。
+cli-option-server-member-move-member = 現在の司令塔の Member ID を指定します。
+cli-option-server-member-move-node = 移動先の登録済み Node の ID を指定します。
+cli-option-server-member-move-pane = 移動先の Node にある窓の ID を指定します。
+cli-option-server-member-move-command-id = チームを変更せず、過去の移動結果を照合します。
 cli-command-server-admin-approve = 確認した端末からの登録内容を確認し、承認します。
 cli-command-server-admin-client-status = 登録済みのクライアントの現在の状態を読み取ります。
 cli-command-server-admin-revoke-client = このサーバーに登録されたクライアントの資格情報を失効させます。
@@ -1574,9 +1581,9 @@ cli-window-loss-notice = 窓の消失の通知 { $id } — { $state ->
 }
 cli-window-loss-pending-work = Member { $member } の未完了 Task { $count } 件（{ $tasks }）
 
-cli-coordinator-recovery-review = 司令塔の復旧を確認するチーム
-cli-coordinator-recovery-confirm = 確認した窓で司令塔を復旧しますか？ [y/N]
-cli-coordinator-recovery-recorded = 司令塔を復旧しました。
+cli-service-coordinator-recovery-review = 司令塔の復旧を確認するチーム
+cli-service-coordinator-recovery-confirm = 確認した窓で司令塔を復旧しますか？ [y/N]
+cli-service-coordinator-recovery-recorded = 司令塔を復旧しました。
 cli-error-coordinator-recovery-ineligible = この窓で司令塔を引き継ぐ会話を確認できません。
 cli-error-coordinator-recovery-changed = 席・確認内容・観測が変わりました。今の司令塔の席を確認し直してください。
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。

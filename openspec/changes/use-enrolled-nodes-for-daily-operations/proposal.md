@@ -20,7 +20,8 @@ credential can also approve or revoke a Worker remotely.
   Setup displays that command. Remove `login --with-worker` and
   `worker join`.
 - Keep approval, revocation, and reset on the protected Server
-  administration entry point. Use that entry point for coordinator recovery.
+  administration entry point. Use the same protected socket for
+  `server member move` to recover a coordinator.
   Preserve the seated coordinator’s `--all` and retire the public Operator
   announcement and rebind.
 - **BREAKING** Ship Server, Worker, and CLI together. Remove the Operator
