@@ -172,7 +172,7 @@ operation.
 | --- | --- | --- |
 | `help [TOPIC]` | `help [TOPIC]` (approved exception) | Explain how to use the CLI and show setup guidance. |
 | `team abandon-input` | Remove without a replacement command (approved) | After the lease and grace period, the Server records still-unknown input and notifies the original sender. The Task stays open. |
-| `member rebind MEMBER TARGET` | `member move MEMBER TARGET` | Move the same Member to a verified target while retaining work and Role. Keep the existing distinct Role-move syntax and require an unambiguous target. |
+| `member rebind MEMBER TARGET` | `member move MEMBER TARGET` (aliases `bind` and `rebind`) | Move the same Member to a verified target while retaining work and Role. Keep the existing distinct Role-move syntax and require an unambiguous target. |
 | `member rebind MEMBER` (preview) | `pane list --for MEMBER` | Enumerate the authorized replacement targets for that Member. Preserve Team selection and the current preview's authorization and evidence. |
 | `member rebind` (reconciliation) | `member read COMMAND` | Read the recorded move outcome using its original Team, Member and target as required. Keep explicit reconciliation and its scope. |
 | `member reconnect` | `member move --here` | Move the same Member's binding to the verified current pane and session. Keep the same-window and stale-source checks and immutable Team selection. Use `member read COMMAND` for lookup. |
@@ -190,6 +190,11 @@ operation.
 | `pane list` and `target list` | `pane list` | Keep the existing pane inventory and authorized, eligible unseated discovery under one listing. |
 
 #### Approved exceptions
+
+Declare `bind` and `rebind` as clap aliases of `member move`. All three
+spellings use the same arguments, authorization, and implementation.
+Show one help row as `move (bind, rebind)` and use `member move` in
+generated next commands.
 
 For hooks, skills, and plugins, declare `add` and `update` as clap aliases
 of `install` and `remove` as the alias of `uninstall`. Each alias uses

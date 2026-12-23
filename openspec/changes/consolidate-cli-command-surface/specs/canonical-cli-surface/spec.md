@@ -54,6 +54,13 @@ existing explicit target and immutable-ID requirements.
 - **THEN** parsing and execution use `node add` with the same arguments and checks
 - **AND** Node enrollment help presents `node add` and the parser rejects `node install` and `node uninstall`
 
+#### Scenario: Accept the approved Member move aliases
+
+- **WHEN** a caller uses `member bind` or `member rebind`
+- **THEN** the CLI runs `member move` with the same arguments and authorization
+- **AND** Member help shows the single row `move (bind, rebind)`
+- **AND** generated next commands use `member move`
+
 #### Scenario: Verify an existing Node registration
 
 - **WHEN** a caller runs `node add SERVER` and the Server accepts the saved credential for that exact origin
