@@ -881,6 +881,22 @@ impl<K: CredentialKeyring> CredentialStore<K> {
         })
     }
 
+    /// Remove the active Worker credential for this origin from its platform store.
+    ///
+    /// # Errors
+    /// Returns an error if the origin is invalid or the store cannot confirm removal.
+    pub fn forget_worker(&self, origin: &str) -> Result<(), CredentialError> {
+        let target = CredentialTarget::new(origin, CredentialScope::Worker)?;
+        #[cfg(windows)]
+        self.keyring.forget(&target)?;
+        #[cfg(not(windows))]
+        {
+            require_protected_storage()?;
+            self.forget_file(&target, None)?;
+        }
+        Ok(())
+    }
+
     fn forget_file(
         &self,
         target: &CredentialTarget,

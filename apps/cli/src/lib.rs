@@ -56,7 +56,9 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_registration::{write_worker_recovery, write_worker_revocation};
+pub use worker_registration::{
+    write_worker_forget, write_worker_recovery, write_worker_revocation,
+};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -381,6 +383,11 @@ pub enum WorkerCommand {
     },
     /// Restore the server origin using the saved Worker credential.
     Recover { server: String },
+    /// Remove this machine's saved Worker credential for the given origin.
+    ///
+    /// After a Ledger rebuild, use this before joining as a new Node.
+    /// Use join --replace to keep an existing Node.
+    Forget { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
     /// Revoke a Worker using the saved Operator credential for the HTTPS origin.

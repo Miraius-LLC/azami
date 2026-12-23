@@ -700,6 +700,17 @@ Run the same `azami login` or `azami worker join --code` command again to
 request a fresh code. Requests already approved can still complete, and
 active credentials remain valid.
 
+After deliberately creating a fresh Ledger at the same HTTPS origin,
+run `azami worker forget SERVER` on each affected Worker account. The
+command clears that origin's local Worker credential without contacting
+the Server. Follow the displayed `azami worker join SERVER --code`
+command and approve the new enrollment. Restart the managed Worker
+after joining. New Receipts use the new Node's queue, and evidence for
+the previous Node remains in its own queue.
+
+Use `azami worker join SERVER --code --replace` for credential replacement
+on a reused Ledger when the previous credential still proves the Node.
+
 To keep unapproved codes valid across restarts or planned server
 replacements, set `enrollment_code_key` in the protected deployment
 configuration. This is the secret the server uses to look up approval
