@@ -45,7 +45,7 @@ revisit_when = "Use the expanded history probes and compare the same command cas
 ## Preregistration
 
 Use revision `ec282484`, a release CLI and Server built together, and
-the [idle-history fixture](../storage/fixtures/idle-history/README.md)
+the [idle-history fixture](../../storage/fixtures/idle-history/README.md)
 with disposable PostgreSQL 19, three connected Worker streams, 24
 registrations per Node, and synthetic pane observations. The fixture's
 revision and committed source are the input specification. Record
@@ -56,7 +56,7 @@ per sample. Run through the shared resource queue without reserving a
 quiet window. Use no production service or settings.
 
 Enumerate every compiled leaf from
-[`command_definition`](../../../apps/cli/src/lib.rs#L95), including
+[`command_definition`](../../../../apps/cli/src/lib.rs#L95), including
 hidden leaves. Aliases share a canonical leaf. Record each path,
 exact synthetic arguments or exclusion reason, and distinguish
 materially different forms such as Message status and send. Lifecycle
@@ -100,7 +100,7 @@ synthetic Herdr provider. The peers received offers without starting
 real agents. The seed supplies 24 Delivery registrations and four
 cancellation notices per Node. Process timing ends when the CLI exits.
 
-[Fixture source and reproduction](fixtures/all-commands-census/README.md)
+[Fixture source and reproduction](../fixtures/all-commands-census/README.md)
 include the exact case arguments. The seed counts are at cohort start.
 Each round used fresh write IDs and retired an auxiliary Team created
 for the lifecycle cases. Cases with ordered prerequisites ran after the
@@ -120,27 +120,27 @@ sampled at 10 ms intervals, so its wall time includes that fixture cost.
 
 ### Fixture attempts
 
-The [setup attempt record](fixtures/all-commands-census/evidence/setup-attempts.txt)
+The [setup attempt record](../fixtures/all-commands-census/evidence/setup-attempts.txt)
 covers the tool, compile, PostgreSQL client and PTY failures. The
 database startup pilot exited 134 at the client before any timed command.
 The PTY pilot stopped after 25 warm-up measurements. The next pilot
 completed at 5,900 Events with a warm-up and one timed call per case.
 Keep all pilot observations outside the ranked cohorts. The fixture sources have their own
-[SHA-256 manifest](fixtures/all-commands-census/FIXTURE-SHA256SUMS).
+[SHA-256 manifest](../fixtures/all-commands-census/FIXTURE-SHA256SUMS).
 The binary hashes and published samples are preserved with the
-[evidence manifest](fixtures/all-commands-census/evidence/SHA256SUMS).
+[evidence manifest](../fixtures/all-commands-census/evidence/SHA256SUMS).
 
 <a id="range-only"></a>
 
 ### First pass with the range probe
 
-The [first four cohorts](fixtures/all-commands-census/evidence/range-only/)
+The [first four cohorts](../fixtures/all-commands-census/evidence/range-only/)
 completed with the requested sample counts. The probe covered
 range-based full histories and omitted streams grouped by Team.
-Review found that [seat discovery](../../../packages/storage/src/ledger.rs#L4133)
-and [seat occupancy](../../../packages/storage/src/ledger/enrolled_seats.rs#L46)
+Review found that [seat discovery](../../../../packages/storage/src/ledger.rs#L4133)
+and [seat occupancy](../../../../packages/storage/src/ledger/enrolled_seats.rs#L46)
 share the stream reader. Named lookup has its own
-[decoder](../../../packages/storage/src/ledger/team_names.rs#L27).
+[decoder](../../../../packages/storage/src/ledger/team_names.rs#L27).
 The final pass adds those observation points and reruns the complete
 sequence. Keep the first timings and counts as collected. Use the final
 pass for total history reads.
@@ -156,7 +156,7 @@ RPCs plus the direct HTTP Worker management and readiness calls.
 Connections are successful new Server connections. SQL includes one
 inferred transaction BEGIN when a completion is logged without it.
 Individual logged statements and inferred totals are both in the
-[evidence summary](fixtures/all-commands-census/evidence/summary.tsv).
+[evidence summary](../fixtures/all-commands-census/evidence/summary.tsv).
 
 The history column counts full reads per Team, including reads with
 no rows for a new Team. The underlying row counts separate repeated
@@ -218,7 +218,7 @@ and endpoints.
 
 ### Command coverage
 
-The [compiled clap inventory](fixtures/all-commands-census/evidence/inventory.txt)
+The [compiled clap inventory](../fixtures/all-commands-census/evidence/inventory.txt)
 contains 43 leaves including hidden commands. The table covers 25
 distinct server-facing leaves and 27 invocation forms. Message inbox,
 exact read, send and status have separate rows. Version is a
@@ -252,8 +252,8 @@ Ranked follow-ups, based on cross-command reach and measured work:
    The potential saving is one full read, about 11,800 returned Event
    rows per call at this size. Preserve the recheck after preparation,
    including seat generation and current observation.
-   [Proof consumption](../../../apps/server/src/workers/formation_entry.rs#L1007)
-   and [authorized history](../../../packages/storage/src/ledger/member_entry.rs#L364).
+   [Proof consumption](../../../../apps/server/src/workers/formation_entry.rs#L1007)
+   and [authorized history](../../../../packages/storage/src/ledger/member_entry.rs#L364).
 2. **Reuse verified entry for the legacy seated command paths.**
    Seat discovery, handshake, credential preparation and exchange
    occur before the useful work on Message, Team directory, pane
@@ -262,8 +262,8 @@ Ranked follow-ups, based on cross-command reach and measured work:
    The existing two-request shared path is a comparison for the
    authorization prefix. Measure Message first, preserving sender
    and recipient validation and the write admission boundary.
-   [Message call path](../../../apps/azami/src/team_messages.rs#L45)
-   and [shared client](../../../packages/client/src/formation_entry.rs#L93).
+   [Message call path](../../../../apps/azami/src/team_messages.rs#L45)
+   and [shared client](../../../../packages/client/src/formation_entry.rs#L93).
 3. **Stop directory and seat discovery from reading unrelated closed
    histories.** Team list's full-read count increases within each
    cohort as auxiliary Teams close. Its page size does not limit the
@@ -272,9 +272,9 @@ Ranked follow-ups, based on cross-command reach and measured work:
    Keep Team-directory ordering and late-Receipt eligibility for
    callers that need it. Test counts with many closed Teams before
    choosing a predicate.
-   [Team directory snapshot](../../../packages/storage/src/ledger.rs#L1220),
-   [grouped discovery](../../../packages/storage/src/ledger.rs#L4133),
-   and [enrolled seat candidates](../../../packages/storage/src/ledger/enrolled_seats.rs#L12).
+   [Team directory snapshot](../../../../packages/storage/src/ledger.rs#L1220),
+   [grouped discovery](../../../../packages/storage/src/ledger.rs#L4133),
+   and [enrolled seat candidates](../../../../packages/storage/src/ledger/enrolled_seats.rs#L12).
 4. **Qualify read-only Message lookups without their final writer
    lock.** Inbox and exact-body read take three locks, compared with
    two for Message status. The body and inbox paths still acquire the
@@ -282,8 +282,8 @@ Ranked follow-ups, based on cross-command reach and measured work:
    read-snapshot and live-observation checks can preserve the
    original recipient, revocations and private-body access while
    removing that one acquisition. Preserve both send write phases.
-   [Message status](../../../packages/storage/src/ledger/messages.rs#L688)
-   and [body and inbox reads](../../../packages/storage/src/ledger/messages.rs#L878).
+   [Message status](../../../../packages/storage/src/ledger/messages.rs#L688)
+   and [body and inbox reads](../../../../packages/storage/src/ledger/messages.rs#L878).
 
 No candidate was measured. The page-local Delivery scan improvement
 from the earlier trial is already in the pinned base. This study

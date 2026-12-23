@@ -15,9 +15,9 @@ Compare explicit targets (A) with omitted targets (B) using the same
 instrumented build of `3758357f`. This isolates the invocation mode.
 The [earlier PostgreSQL cost comparison](open-task-wait-cost.md) left
 long idle, larger history, mixed workload, latency and drain open.
-Use the [held-wait fixture](held-task-wait-fixture/scenario.rs) with its
+Use the [held-wait fixture](../held-task-wait-fixture/scenario.rs) with its
 synthetic verified panes, real CLI children and commit wake. The
-[updated overlay](open-task-wait-qualification-fixture/instrument.ts)
+[updated overlay](../open-task-wait-qualification-fixture/instrument.ts)
 adapts that fixture to the shared prepared read entry point.
 Use Linux x86-64 and the Cargo test profile, with one matrix at a time
 under the shared heavy-check queue. Use the fixture's fresh file-backed
@@ -61,7 +61,7 @@ Run a warm-up per arm and cohort. Run three A/A pairs and three A/B
 pairs per comparison cohort, alternating A/B order. Drain uses one
 warm-up and three explicit A/A pairs. Use a new fixture process and
 Ledger per sample. The budget is 90 seconds per sample. Use
-[the runner](open-task-wait-qualification-fixture/run.sh) with the
+[the runner](../open-task-wait-qualification-fixture/run.sh) with the
 instrumented test and CLI binaries. Apply the overlay with Bun from a
 disposable checkout root, then build with
 `cargo test --locked -p azami --test cli_smoke --no-run -j8`. Set
@@ -174,9 +174,9 @@ number of successful readers after restart.
 
 | Journal | SHA-256 |
 | --- | --- |
-| [Completed SQLite comparison](open-task-wait-qualification-fixture/sqlite.txt) | `0aa534b51ddb648c74ad028ec6222ab59a853220c066c6fd55bd1a8cfe243898` |
-| [Stopped writer-counter attempt](open-task-wait-qualification-fixture/matrix.txt) | `4d41f028e2cc28d942fa9290529e45f68f17b04d2969ee126422607e0e079db8` |
-| [Stopped SQLite-dispatcher attempt](open-task-wait-qualification-fixture/restarted.txt) | `2d54a0cffaab77d2cf976598f6fd8f32809cf32f278bbdcd2d2b5463128fb2d1` |
+| [Completed SQLite comparison](../open-task-wait-qualification-fixture/sqlite.txt) | `0aa534b51ddb648c74ad028ec6222ab59a853220c066c6fd55bd1a8cfe243898` |
+| [Stopped writer-counter attempt](../open-task-wait-qualification-fixture/matrix.txt) | `4d41f028e2cc28d942fa9290529e45f68f17b04d2969ee126422607e0e079db8` |
+| [Stopped SQLite-dispatcher attempt](../open-task-wait-qualification-fixture/restarted.txt) | `2d54a0cffaab77d2cf976598f6fd8f32809cf32f278bbdcd2d2b5463128fb2d1` |
 
 The full per-process logs and queue journal are retained as restricted
 originals. Request them from the project maintainers with this record

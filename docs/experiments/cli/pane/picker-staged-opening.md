@@ -29,8 +29,8 @@ about tail latencies on other machines follow from these samples.
 
 ## Conditions
 
-- Entry point: [Picker terminal loop](../../../apps/azami/src/herdr_picker/terminal.rs)
-  and the staged read in [herdr_picker.rs](../../../apps/azami/src/herdr_picker.rs).
+- Entry point: [Picker terminal loop](../../../../apps/azami/src/herdr_picker/terminal.rs)
+  and the staged read in [herdr_picker.rs](../../../../apps/azami/src/herdr_picker.rs).
 - One Apple M5 Pro workstation, macOS 27.3 build 26C62, Rust 1.100.1,
   optimized binaries, a 150 × 39 disposable PTY, and color disabled.
   CPU utilization and background activity were not measured. The live
@@ -93,7 +93,7 @@ first invocation and 5.3–5.7 ms on the second. That control did not
 reproduce the 237.2 ms delay and cannot locate it in the Picker path.
 It does not establish a machine-independent performance bound.
 
-The [raw samples and SHA-256 checksums](fixtures/picker-staged-opening/)
+The [raw samples and SHA-256 checksums](../fixtures/picker-staged-opening/)
 retain every measured opening. The baseline executable SHA-256 was
 `f0db0b10d95b98180beb6c4c31335508840049527d4be2959499b22a89378c5d`.
 The final executable SHA-256 was
