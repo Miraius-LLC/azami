@@ -130,6 +130,16 @@ without waiting for A2 or changing what existing installations do.
     observation files. Keep the picker and setup service interfaces
     from 4.1 and 4.3 out of the native Worker contract.
 
+- [ ] **2.5 Remove Agent verification from the adapter call path.**
+  Move remaining Claude and Codex verification to the Worker where
+  the evidence is consumed. Replace adapter-initiated verifier calls
+  with raw pane, peer and foreground observations. Keep host operations
+  in the adapter and preserve the observation's incarnation and deadline.
+  - **Verify** Use the existing owned and attached fixtures to check the
+    same native approval, refusal, hook and Receipt behavior. Cover
+    a stale or mismatched reported process or session. Feed Picker
+    eligibility from the Worker view.
+
 ## 3. Qualify the independent CLI workflow
 
 - [x] **3.1 Compose independent observations in the Worker.** Assign
@@ -212,9 +222,10 @@ without waiting for A2 or changing what existing installations do.
   `plugins/herdr`. Supply only the reviewed inventory, preview,
   apply and Command ID lookup operations through a scoped host handle.
   The renderer and event loop have moved. Finish the controller,
-  shortcuts, configuration and popup strings. Update the manifest
-  for private dispatch in composition and remove the host-specific
-  clap entry.
+  shortcuts, configuration and popup strings. Route the existing
+  manifest invocation through the enabled plugin and remove the
+  host-specific clap entry. Keep managed Claude on the existing
+  core launch entry.
   - **Files** `apps/azami/src/herdr_picker.rs`,
     `apps/azami/src/herdr_picker/`, `apps/cli/src/formation_picker/`,
     `packages/plugin/src/lib.rs`, `plugins/herdr/src/lib.rs`,
@@ -265,9 +276,9 @@ without waiting for A2 or changing what existing installations do.
     `locales/en.ftl`, `locales/ja.ftl`.
   - **Needs** 1.1, 1.2, 4.1 and 4.2. Reuse the existing setup recovery
     guidance until 4.4 supplies the focused command family.
-  - **Verify** New installed Herdr preselected, absent Herdr with no
+  - **Verify** Explicit selection of a new Herdr installation, absent Herdr with no
     optional stage, deselection, explicit disablement preserved,
-    and `--yes` matching each initial selection. Cover partial
+    and general `--yes` preserving activation. Cover partial
     registration or skill effects and retry, conflicts and removed
     owned files. On disable or removal with a locally edited skill in
     one agent and an unchanged copy in another, verify that setup
@@ -305,6 +316,8 @@ without waiting for A2 or changing what existing installations do.
   Herdr guidance to the plugin and remove the unused Delivery setting.
   Preserve inventory visibility, target eligibility, Command ID
   lookup, reconnect refusal and Receipt scoping.
+  Replace prefix-based authority and routing checks with the
+  Worker-verified target kind. Normalize aliases at the adapter.
   - **Files** `apps/cli/src/lib.rs`, `apps/cli/src/formation.rs`,
     `apps/cli/src/failure.rs`, `apps/azami/src/main.rs`,
     `locales/en.ftl`, `locales/ja.ftl`, `apps/cli/assets/skills/`,
@@ -325,6 +338,9 @@ without waiting for A2 or changing what existing installations do.
   and Unix launch wiring. Keep the default bundled release and its assets, including
   the integration-owned skill. Produce a core CLI build without the
   adapter and its assets.
+  Resolve explicit activation at assembly before resolving endpoints,
+  reading host context or performing host I/O. Reuse the local Worker
+  response for facts it already holds.
   - **Files** `apps/azami/Cargo.toml`, `apps/azami/src/main.rs` and
     its composition module (new if needed), `Cargo.lock`,
     `plugins/herdr/Cargo.toml`, `.github/workflows/release.yml`.
@@ -336,6 +352,8 @@ without waiting for A2 or changing what existing installations do.
     resolved graph and packaged assets exclude Herdr and run the
     qualified CLI workflow and session-start hook from the built entry
     point. The hook hint wiring can land before the remaining UI moves.
+    On Windows and Unix, cover a disabled plugin with valid overrides,
+    saved settings and a listening fake host that sees no calls.
   - **Shared edits** 4.1 and 4.3 introduce registrations consumed here.
     5.3 enables the permanent gate.
 

@@ -77,6 +77,23 @@ guarded actions, presentation, setup and connection settings through
 public plugin contracts. The executable's composition boundary SHALL
 register and wire optional adapters.
 
+#### Scenario: Bundled adapter with settings but without enablement
+
+- **WHEN** the plugin has no enabled registration and the installation still supplies an override, saved endpoint or bundled executable
+- **THEN** setup, Worker start, native launch and hooks operate without contacting the terminal host
+- **AND** an override selects an endpoint only after the adapter is explicitly enabled
+
+#### Scenario: Worker-held target identity is available
+
+- **WHEN** the CLI needs the current caller, target or terminal fact held by the Worker
+- **THEN** the CLI consumes the authenticated Worker view without querying the host itself
+- **AND** a target ID or label cannot supply the verified target kind
+
+#### Scenario: An adapter reports a target with a native-looking identifier
+
+- **WHEN** the adapter reports a foreground target whose identifier resembles a native target
+- **THEN** only proof verified by the Worker can establish its kind and qualify it for a seat or Delivery
+
 #### Scenario: No terminal adapter is installed
 
 - **WHEN** a user runs setup or starts the Worker without a terminal adapter
@@ -88,6 +105,11 @@ register and wire optional adapters.
 - **WHEN** a user confirms a proposed seat through the adapter
 - **THEN** the adapter submits that selection through the scoped public contract
 - **AND** core verifies the actor, target and placement through the existing seating authority path
+
+#### Scenario: The private Popup entry is invoked with the adapter disabled
+
+- **WHEN** the existing manifest entry is invoked without an enabled plugin
+- **THEN** it does not open the popup or contact the host
 
 #### Scenario: A session start hook runs without a terminal adapter
 
@@ -128,15 +150,16 @@ Worker generation change SHALL invalidate evidence from both sources.
 Interactive setup SHALL present agent skills, hooks and Worker service
 options in a core stage independent of plugin availability. If any
 plugins report available setup items through the public contract, setup
-SHALL present those items in a following stage. Setup SHALL apply the
-same initial selection with `--yes`. Skipping an item SHALL leave its
-installation unchanged.
+SHALL present those items in a following stage. Enabling a new or
+disabled plugin SHALL require explicit confirmation of its item or an
+explicit lifecycle operation. Skipping an item or running general
+`setup --yes` SHALL leave plugin activation unchanged.
 
 #### Scenario: Herdr reports that it is available
 
 - **WHEN** the Herdr plugin reports that it is usable in the current environment and has no explicit disablement
-- **THEN** interactive setup starts with the Herdr item selected and allows the user to clear it
-- **AND** setup with `--yes` applies that item, including its declared skill, through the same application path
+- **THEN** interactive setup offers the Herdr item for explicit confirmation
+- **AND** general `setup --yes` keeps an uninstalled plugin inactive
 
 #### Scenario: An existing installation was explicitly disabled
 

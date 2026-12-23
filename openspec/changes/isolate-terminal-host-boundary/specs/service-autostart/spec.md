@@ -14,12 +14,11 @@ changing the effective endpoint.
 
 ### Requirement: Verify an optional adapter endpoint before saving an implicit selection
 
-Worker service installation SHALL support a plan without a terminal
-adapter. When a selected adapter derives an implicit default endpoint
-from the invoking terminal context for a new registration, the adapter
-SHALL verify that context in the selected endpoint's read-only snapshot
-before core writes or starts the service. The check SHALL require no
-agent session ID and SHALL NOT try another endpoint.
+Worker install and start SHALL run without an adapter unless its plugin
+is explicitly enabled. For a new registration using an implicit endpoint,
+the enabled adapter SHALL verify the invoking context in that endpoint's
+read-only snapshot before core writes or starts the service. This check
+SHALL require no agent session ID and SHALL NOT try another endpoint.
 
 #### Scenario: The selected endpoint cannot verify the current context
 
@@ -39,8 +38,9 @@ agent session ID and SHALL NOT try another endpoint.
 
 #### Scenario: No adapter is selected
 
-- **WHEN** a user installs the Worker without an optional terminal adapter
-- **THEN** the service plan omits the adapter endpoint and the Worker can start
+- **WHEN** a user installs or starts the Worker without an enabled adapter, including on Windows
+- **THEN** the service uses its native path without resolving or probing an adapter endpoint or executable
+- **AND** bundling, saved settings and environment overrides do not change that behavior
 
 ### Requirement: Report when plugin settings take effect on the Worker
 
@@ -55,6 +55,7 @@ SHALL identify the necessary existing operation or configuration source.
 - **WHEN** the approved configuration differs from the running configuration
 - **THEN** setup reports the Worker change pending and identifies the existing steps to apply it
 - **AND** Core continues providing the Worker service while the plugin change is pending
+- **AND** a disabled or removed adapter stops serving host operations before the change is reported applied
 
 #### Scenario: Restart applies an approved managed Worker plan
 

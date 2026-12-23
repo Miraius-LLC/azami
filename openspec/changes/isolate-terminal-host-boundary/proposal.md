@@ -32,11 +32,16 @@ The staged work can land incrementally before release qualification.
   registration and Herdr endpoint configuration. Keep shared command
   authorization, general setup and the full Worker service lifecycle in
   Azami.
+- Use one composition decision for explicit plugin activation on
+  Unix and Windows. Use Worker-held verified target kind and caller
+  context for CLI operations. Keep Agent-specific verification in
+  the Worker and move host alias mapping to the adapter.
 - Give interactive setup a core stage followed by an optional plugin
-  stage driven by contributions that declare their availability and
-  initial selection. Preselect a new available Herdr installation, preserve
-  an explicit disablement, and use the same defaults for `--yes`. Complete setup with CLI guidance when no plugin
-  is selected. Document the Herdr workflow
+  stage driven by contributions that declare their availability.
+  Require confirmation of the plugin item to activate a new or
+  disabled integration. General `--yes` leaves its activation unchanged.
+  Complete setup with CLI guidance when no plugin is selected.
+  Document the Herdr workflow
   with the plugin.
 - Package the dedicated skill under `plugins/herdr/skills/` in the
   plugin payload. The core role skills and revision inventory ship
