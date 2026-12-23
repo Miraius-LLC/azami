@@ -5221,8 +5221,11 @@ id = 'lead'
             let resume = Arc::new(tokio::sync::Notify::new());
             *before.connections.recovery_commit_pause.lock().unwrap() =
                 Some((Arc::clone(&committed), Arc::clone(&resume)));
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             let expire = async {
-                committed.notified().await;
+                tokio::time::timeout_at(deadline, committed.notified())
+                    .await
+                    .expect("timed out waiting for the durable recovery reservation");
                 // Durable reservation, before the RPC publishes its result.
                 assert!(
                     before

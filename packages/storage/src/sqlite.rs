@@ -459,21 +459,28 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 
         let migration = migrate(&pool, deadline);
         tokio::pin!(migration);
-        let early_result = tokio::select! {
-            biased;
-            result = &mut migration => Some(result),
-            () = rollback_entered.notified() => {
-                poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
-                    Poll::Ready(result) => Some(result),
-                    Poll::Pending => None,
-                })).await
+        let rollback_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let early_result = tokio::time::timeout_at(rollback_deadline, async {
+            tokio::select! {
+                biased;
+                result = &mut migration => Some(result),
+                () = rollback_entered.notified() => {
+                    poll_fn(|cx| Poll::Ready(match migration.as_mut().poll(cx) {
+                        Poll::Ready(result) => Some(result),
+                        Poll::Pending => None,
+                    })).await
+                }
             }
-        };
+        })
+        .await
+        .expect("timed out waiting for the incomplete-schema rollback hook");
         release_rollback.send(()).unwrap();
         let returned_before_rollback = early_result.is_some();
         let result = match early_result {
             Some(result) => result,
-            None => migration.await,
+            None => tokio::time::timeout_at(rollback_deadline, migration)
+                .await
+                .expect("timed out waiting for the incomplete-schema rollback to finish"),
         };
         let failure = result.expect_err("an applied ledger migration must have its table");
         assert_eq!(failure.code(), "ledger_schema_incomplete");
@@ -493,27 +500,81 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 #[cfg(test)]
 #[tokio::test]
 async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
-    fresh_sqlite_expiry_rolls_back(false).await;
+    use sqlx::SqlSafeStr as _;
+
+    let baseline = compatibility::release_baseline(&MIGRATIONS).unwrap();
+    // Keep both metadata notifications in one SQLite statement. The SQLite
+    // worker can then reach the second hook even after the async deadline.
+    let sql = sqlx::AssertSqlSafe(format!(
+        "{}\nCREATE TRIGGER test_repeat_history_write AFTER INSERT ON _sqlx_migrations
+         BEGIN UPDATE _sqlx_migrations SET execution_time = 0 WHERE version = NEW.version; END;",
+        baseline.sql.as_str(),
+    ))
+    .into_sql_str();
+    let baseline = sqlx::migrate::Migration::new(
+        baseline.version,
+        baseline.description.clone(),
+        baseline.migration_type,
+        sql,
+        baseline.no_tx,
+    );
+    let migrations = Migrator {
+        migrations: vec![baseline].into(),
+        ..Migrator::DEFAULT
+    };
+    bounded_fresh_sqlite_expiry_rollback(false, &migrations).await;
 }
 
 #[cfg(test)]
 #[tokio::test]
 async fn fresh_sqlite_expiry_rolls_back_before_the_first_schema_write() {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        fresh_sqlite_expiry_rolls_back(true),
-    )
-    .await
-    .expect("the rollback fixture timed out before releasing the hook");
+    bounded_fresh_sqlite_expiry_rollback(true, &MIGRATIONS).await;
 }
 
 #[cfg(test)]
-async fn fresh_sqlite_expiry_rolls_back(expire_before_write: bool) {
+async fn bounded_fresh_sqlite_expiry_rollback(expire_before_write: bool, migrations: &Migrator) {
+    use std::{
+        cell::Cell,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stage = Cell::new("opening SQLite connections");
+    let write_pauses = Arc::new(AtomicUsize::new(0));
+    let result = tokio::time::timeout_at(
+        deadline,
+        fresh_sqlite_expiry_rolls_back(
+            expire_before_write,
+            migrations,
+            &stage,
+            Arc::clone(&write_pauses),
+        ),
+    )
+    .await;
+    assert!(
+        result.is_ok(),
+        "SQLite rollback fixture timed out while {} (write pauses: {})",
+        stage.get(),
+        write_pauses.load(Ordering::Relaxed),
+    );
+}
+
+#[cfg(test)]
+async fn fresh_sqlite_expiry_rolls_back(
+    expire_before_write: bool,
+    migrations: &Migrator,
+    stage: &std::cell::Cell<&str>,
+    write_pauses: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
     use std::{
         future::{Future, poll_fn},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicUsize, Ordering},
             mpsc,
         },
         task::Poll,
@@ -537,27 +598,34 @@ async fn fresh_sqlite_expiry_rolls_back(expire_before_write: bool) {
             .await
             .unwrap();
 
-    let written = Arc::new(AtomicBool::new(false));
+    let metadata_writes = Arc::new(AtomicUsize::new(0));
     let paused = Arc::new(Notify::new());
     let rolled_back = Arc::new(Notify::new());
     let (release_write, blocked_write) = mpsc::channel();
     let (release_rollback, blocked_rollback) = mpsc::channel();
+    stage.set("installing the SQLite hooks");
     let mut connection = pool.acquire().await.unwrap();
     {
         let mut handle = connection.lock_handle().await.unwrap();
         handle.set_update_hook({
-            let written = Arc::clone(&written);
+            let metadata_writes = Arc::clone(&metadata_writes);
             move |update| {
                 // The metadata row can only be written after CREATE TABLE.
                 if update.table == "_sqlx_migrations" {
-                    written.store(true, Ordering::Relaxed);
+                    metadata_writes.fetch_add(1, Ordering::Relaxed);
                 }
             }
         });
         handle.set_progress_handler(1, {
             let paused = Arc::clone(&paused);
+            let metadata_writes = Arc::clone(&metadata_writes);
+            let mut blocked_write = Some(blocked_write);
             move || {
-                if written.swap(false, Ordering::Relaxed) {
+                // A subsequent metadata update cannot wait for another release.
+                if metadata_writes.load(Ordering::Relaxed) != 0
+                    && let Some(blocked_write) = blocked_write.take()
+                {
+                    write_pauses.fetch_add(1, Ordering::Relaxed);
                     paused.notify_one();
                     let _ = blocked_write.recv();
                 }
@@ -574,9 +642,12 @@ async fn fresh_sqlite_expiry_rolls_back(expire_before_write: bool) {
     }
     drop(connection);
 
+    stage.set("waiting for the schema write or rollback hook");
     let deadline = Instant::now() + Duration::from_secs(2);
-    let migration =
-        EXPIRE_BEFORE_SCHEMA_WRITE.scope(expire_before_write, migrate(&pool, Some(deadline)));
+    let migration = EXPIRE_BEFORE_SCHEMA_WRITE.scope(
+        expire_before_write,
+        migrate_with(&pool, migrations, Some(deadline)),
+    );
     tokio::pin!(migration);
     let wrote_before_rollback = tokio::select! {
         result = &mut migration => panic!("migration returned before rollback: {result:?}"),
@@ -584,16 +655,19 @@ async fn fresh_sqlite_expiry_rolls_back(expire_before_write: bool) {
         () = rolled_back.notified() => false,
     };
     if wrote_before_rollback {
+        stage.set("waiting for the migration deadline");
         tokio::select! {
             result = &mut migration => panic!("migration returned while the write was paused: {result:?}"),
             () = sleep_until(deadline) => {}
         }
         release_write.send(()).unwrap();
+        stage.set("waiting for rollback after releasing the schema write");
         tokio::select! {
             result = &mut migration => panic!("migration returned before rollback: {result:?}"),
             () = rolled_back.notified() => {}
         }
     }
+    stage.set("checking the pending rollback");
     let early_result = poll_fn(|cx| Poll::Ready(migration.as_mut().poll(cx))).await;
     release_rollback.send(()).unwrap();
     assert_eq!(
@@ -602,7 +676,12 @@ async fn fresh_sqlite_expiry_rolls_back(expire_before_write: bool) {
         "migration returned before SQLite finished rollback"
     );
     assert_eq!(wrote_before_rollback, !expire_before_write);
+    stage.set("waiting for migration to report rollback");
     assert_eq!(migration.await, Err(MigrationFailure::StartupTimeout));
+    if !expire_before_write {
+        assert!(metadata_writes.load(Ordering::Relaxed) >= 2);
+    }
+    stage.set("checking the rolled-back schema");
     let objects: Vec<String> =
         sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
             .fetch_all(&mut observer)

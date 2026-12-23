@@ -23,11 +23,10 @@ Ship the manual workflow first for Windows 11 x64, a standard local user,
 native Herdr, one provider (Codex), and a foreground Worker. Use the
 owned foreground Codex client in
 [ADR 0017](0017-own-member-sessions.md). Reuse approved-code enrollment
-and the existing Member preparation and execution flow. Keep
-automatic input and Delivery Receipts unavailable on this path. The Worker
-advertises connection generation and observations. The Server defers automatic
-delivery before reserving an offer. The coordinator
-can close a Task after reading the Result written by the authorized Member.
+and the existing Member preparation and execution flow. The Worker advertises
+its connection generation and observations. The Server defers automatic Task
+input before reserving an offer. The coordinator can close a Task after reading
+the Result written by the authorized Member.
 
 Keep the Worker bearer in Windows Credential Manager and use an owner-protected
 LocalAppData directory for restartable local state. Scope the bearer to the
@@ -39,10 +38,13 @@ the OS-user trust boundary from
 [ADR 0003](0003-protocol-transport-and-auth.md). Processes run by one account
 remain within that account's trust boundary.
 
-Automatic input is follow-up work on the owned conversation. It requires
-a live launch at input admission and the existing Delivery permit,
-recovery and Receipt guarantees. An independently launched Windows Codex TUI
-cannot supply Member authority or receive automatic Delivery through this path.
+A verified owned conversation can receive ordinary Messages through its
+same-logon connection. The Message capability is negotiated independently and
+uses the current placement, the live owner, and confirmation from its Codex turn.
+Automatic Task input is follow-up work. It requires a live launch at input
+admission and the existing Delivery permit, recovery and Receipt guarantees.
+An independently launched Windows Codex TUI cannot supply Member authority or
+receive automatic Delivery through this path.
 
 Before publishing a Windows x64 ZIP, qualify it as a standard user against
 the exact source revision for the macOS and Linux archives. The planned
