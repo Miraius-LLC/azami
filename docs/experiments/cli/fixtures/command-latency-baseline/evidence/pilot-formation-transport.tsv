@@ -1,0 +1,7 @@
+case	index	exit	connections	rpcs	prepare	execute
+team-show	0	0	1	2	1	1
+team-list	0	2	0	0	0	0
+member-list	0	0	1	2	1	1
+pane-list	0	0	1	2	1	1
+task-list	0	0	1	2	1	1
+message-list	0	0	1	2	1	1
