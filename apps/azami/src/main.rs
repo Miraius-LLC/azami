@@ -3237,6 +3237,20 @@ async fn run_worker(
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match &action {
+            #[cfg(windows)]
+            WorkerCommand::Install { .. } | WorkerCommand::Start
+                if managed.is_some() || matches!(&action, WorkerCommand::Install { .. }) =>
+            {
+                // The interactive CLI and Task Scheduler can have different
+                // environments. Both must use the saved enrollment.
+                Some(load_worker_origin(saved_origin_path()?).map_err(|error| {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        Failure::WorkerEnrollmentMissing
+                    } else {
+                        worker_config_failure(error)
+                    }
+                })?)
+            }
             WorkerCommand::Join { server, .. }
             | WorkerCommand::Recover { server }
             | WorkerCommand::Revoke { server, .. } => {
@@ -3289,7 +3303,6 @@ async fn run_worker(
     #[cfg(windows)]
     if let action @ WorkerCommand::Install { .. } = &action {
         timing()?;
-        apply_saved_worker_origin(&mut settings, Some(saved_origin_path()?))?;
         let origin = settings
             .server_url
             .as_ref()
