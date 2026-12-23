@@ -113,10 +113,7 @@ fn installed_without_writes(
 pub(super) fn registered(home: Option<&Path>, config: Option<&Path>) -> bool {
     installed_without_writes(home, config)
         .flatten()
-        .is_some_and(|plugin| {
-            plugin.enabled
-                && bundled_manifest().is_some_and(|manifest| plugin.belongs_to(&manifest))
-        })
+        .is_some_and(|plugin| plugin.enabled)
 }
 
 impl HerdrPlugin {
@@ -168,22 +165,22 @@ impl Registration for HerdrRegistration {
             })?;
             let installed = list.result.plugins.first();
             if let Some(plugin) = installed {
-                let local = plugin
-                    .source
-                    .as_ref()
-                    .is_none_or(|source| source.kind == "local");
-                if !plugin.belongs_to(&self.manifest) {
-                    return Ok(Applied::Preserved {
-                        enabled: plugin.enabled,
-                        next: if action.enables() && local {
-                            link_command(&plugin.manifest_path, "--enabled")
-                        } else {
-                            HERDR_STATUS_COMMAND.into()
-                        },
-                    });
-                }
                 if action.enables() && !plugin.enabled && !explicit {
                     return Ok(Applied::Disabled);
+                }
+                if !plugin.belongs_to(&self.manifest) {
+                    if action.enables() && !plugin.enabled {
+                        herdr_action(
+                            herdr_process(&self.executable).args(["plugin", "enable", "azami"]),
+                            &self.executable,
+                            "herdr plugin enable azami",
+                        )
+                        .await?;
+                    }
+                    return Ok(Applied::Preserved {
+                        enabled: plugin.enabled || action.enables(),
+                        next: HERDR_STATUS_COMMAND.into(),
+                    });
                 }
             }
             let command = match action {

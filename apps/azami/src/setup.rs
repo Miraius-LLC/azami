@@ -561,10 +561,6 @@ async fn apply_plugin(
             step.registration = Some(Outcome::Preserved);
             step.preserved_registration_enabled = Some(enabled);
             step.next_command = Some(next);
-            if action.enables() {
-                step.outcome = Outcome::Preserved;
-                return Ok(());
-            }
         }
         Applied::Disabled => {
             step.outcome = Outcome::Disabled;

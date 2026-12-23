@@ -29,4 +29,4 @@ command = ["sh", "open-claude.sh"]
 id = "claude"
 title = "Claude Code"
 placement = "split"
-command = ["azami", "agent", "run", "claude"]
+command = ["azami", "agent", "create", "claude"]
