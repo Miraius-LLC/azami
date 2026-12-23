@@ -7112,14 +7112,7 @@ mod worker_connection {
                 "xdg/azami/config.toml",
                 "version = 1\n[client]\nunary_deadline_ms = 1200\n",
             );
-            let close_args = [
-                "team",
-                "close",
-                "--team",
-                &team,
-                "--command-id",
-                "member-close",
-            ];
+            let close_args = ["team", "close", &team, "--command-id", "member-close"];
             let status = operator
                 .read_run_status(azami_client::ReadRunStatusRequest {
                     run_id: team.clone(),
@@ -7131,22 +7124,22 @@ mod worker_connection {
             let dropped =
                 proxy.drop_next("POST /azami.v1.WorkerService/ExecuteFormationEntry ".into());
             let close = invoke_seated("lead-pane", &close_args).await.unwrap();
+            assert_eq!(close.status.code(), Some(9), "{close:?}");
             let response = timeout(Duration::from_secs(2), dropped)
                 .await
                 .unwrap()
                 .unwrap();
             assert!(response.contains("200"), "{response}");
-            assert_eq!(close.status.code(), Some(9), "{close:?}");
             let error: serde_json::Value = serde_json::from_slice(&close.stderr).unwrap();
             assert_eq!(error["code"], "client_outcome_unknown");
             assert_eq!(error["retry_safe"], false);
             assert_eq!(
                 error["next_commands"][0],
-                format!("azami team show --team='{team}'")
+                format!("azami team show '{team}'")
             );
             assert_eq!(
                 error["retry_same_command"],
-                format!("azami team close --team='{team}' --command-id='member-close'")
+                format!("azami team close '{team}' --command-id='member-close'")
             );
             let storage = azami_storage::Storage::connect(&fixture.database_url)
                 .await
