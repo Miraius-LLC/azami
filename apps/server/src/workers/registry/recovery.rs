@@ -236,15 +236,19 @@ impl DeliveryRecovery {
                 None => None,
             }
         };
-        if let Some(check) = completed.filter(|check| check.generation == self.generation) {
-            let Some(Some(offer)) = check.result else {
-                self.connections.release_capacity_offer(
-                    &self.node,
-                    &self.generation,
-                    &check.candidate.delivery,
-                );
-                return Ok(None);
-            };
+        let completed = completed.filter(|check| check.generation == self.generation);
+        if let Some(check) = &completed
+            && !matches!(check.result, Some(Some(_)))
+        {
+            self.connections.release_capacity_offer(
+                &self.node,
+                &self.generation,
+                &check.candidate.delivery,
+            );
+        }
+        if let Some(check) = completed
+            && let Some(Some(offer)) = check.result
+        {
             // The successor is committed. A replaced route must recover it
             // through the Ledger instead of publishing it on this stream.
             if self
