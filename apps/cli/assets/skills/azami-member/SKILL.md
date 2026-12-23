@@ -23,7 +23,7 @@ Use `azami member show` without a target to see your own seats. Match the delive
 
 Use `--kind progress` for updates. Keep working in this turn while you can. If you need a reply before continuing, report what you tried and need, then end the turn. If reporting fails, explain here.
 
-Check `azami message read` for new instructions. Write one Result after meeting every acceptance criterion.
+Read `azami message read --team '[TEAM ID]'` for updates. Write one Result when all criteria are met.
 
 Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 

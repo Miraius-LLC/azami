@@ -1712,7 +1712,7 @@ pub fn write_task_report_result(
     } else {
         let (stage, label) = match result.notification_waiting {
             Some(true) => ("waiting", "cli-report-notification-waiting"),
-            Some(false) => ("deferred", "cli-report-notification-deferred"),
+            Some(false) => ("not_registered", "cli-report-notification-not-registered"),
             None => ("not_confirmed", "cli-report-notification-not-confirmed"),
         };
         let inspect = result.notification_waiting.is_none();
@@ -4353,6 +4353,31 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn result_without_notification_registration_reports_not_registered() {
+        use super::{Language, ReportKind, SubmitReportResponse, write_task_report_result};
+
+        let mut output = Vec::new();
+        write_task_report_result(
+            &mut output,
+            SubmitReportResponse {
+                report_id: "report:fixture".into(),
+                notification_waiting: Some(false),
+                ..Default::default()
+            },
+            ReportKind::Result,
+            "fixture".into(),
+            "run:fixture",
+            "task:fixture",
+            (true, Language::English),
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["result"]["report_id"], "report:fixture");
+        assert_eq!(json["result"]["delivery_stage"], "not_registered");
+        assert!(json["result"].get("next_commands").is_none());
+    }
+
     #[test]
     fn task_list_shows_recorded_report_before_unconfirmed_input() {
         use super::{InboxArgs, Language};
