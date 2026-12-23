@@ -272,3 +272,97 @@ See the [paired trace](fixtures/command-latency-baseline/evidence/wait-phase.raw
 and [rerun instructions](fixtures/command-latency-baseline/README.md#repeat-the-existing-result-wait-trace).
 The diagnosis touches no application or Server behavior on the
 published experiment branch.
+
+## What runs inside Member seat verification
+
+The diagnostic CLI uses the installed revision above. The three reads
+use the everyday Server from one Herdr pane. Member Message write uses the
+SQLite loopback fixture with simulated Herdr and an enrolled Worker.
+The Message timings only characterize that fixture. It executes the same
+successful CLI Prepare and Submit path without writing to the everyday
+Ledger. Each form completed 21 invocations. The table excludes the first
+invocation from timings. Counts held for all 21 invocations, including
+the first.
+
+| Command | CLI member binding checks | Configuration captures and owned relay probes | Herdr `events.subscribe` plus `session.snapshot` | Binding checks total, warm p50 / p95 |
+| --- | ---: | ---: | --- | ---: |
+| Task wait, existing Result | 4 | 2 | 4 + 4 | 224.227 / 439.304 ms |
+| Team show, one Team | 2 | 1 | 2 + 2 | 109.717 / 212.434 ms |
+| Task list, one Team | 2 | 1 | 2 + 2 | 56.795 / 223.416 ms |
+| Message write to one Member, isolated | 2 | 1 | 2 + 2 | 0.338 / 0.398 ms |
+
+All four commands enter `prepare_entry` in
+[Formation entry](../../../apps/azami/src/formation_entry.rs).
+Its first check supplies the live pane and session to Prepare. The
+second compares the current binding against the one Prepare used,
+before issuing Execute or Submit. On an existing-Result Task wait,
+the two later checks occur before the batch Execute that finds the
+Result and before the Execute that fetches the report body. Those
+checks compare against the reader's original binding in
+[`run_task_wait`](../../../apps/azami/src/main.rs). The measured
+warm p50 / p95 by position was 53.568 / 221.292 ms, 53.506 /
+127.237 ms, 1.598 / 227.242 ms and 2.060 / 111.621 ms. Per-position
+percentiles cannot be added to reproduce the invocation percentile.
+Recovery or repeated wait batches can add checks.
+
+On the observed route, the local CLI enters the in-process
+[qualified host](../../../apps/worker/src/claude/qualified/mod.rs),
+which calls [Herdr's pane lookup](../../../plugins/herdr/src/worker.rs).
+Each lookup opens a lifecycle subscription, waits for its
+acknowledgment, opens a separate connection for `session.snapshot`,
+reads and decodes the full snapshot under continuity checking, then
+selects the caller's pane. `snapshot` includes connection, response and
+decoding time. The qualified Claude branch returned before process or
+native socket qualification on every sample. The probe saw zero
+`pane.process_info` requests and zero local native-Codex caller lookups.
+The two measured Herdr spans together accounted for 99.7% of the total
+Task wait verification time across invocations. Their warm per-invocation
+p50 / p95 was 112.023 / 220.761 ms for lifecycle subscription and
+114.117 / 237.434 ms for reading the stable snapshot. The earlier
+phase profile above had a different latency distribution. The
+absolute durations describe this series and do not isolate scheduling
+inside the Herdr process.
+
+Configuration capture also tests the local owned relay with
+`Hello::Caller`. None of these commands selected that route in this
+series. Task wait captures configuration once for Prepare and again
+before using the prepared reader. The two relay probes combined took
+0.318 ms at p50 and 65.848 ms at p95. The span is client-side and
+does not identify how much time the Worker itself spent walking peer
+ancestry. The source for an owned match checks kernel peer identity,
+provider ancestry, foreground and the current launch before issuing
+the binding. That path and its costs are outside this series. Server
+Prepare and Execute are separate network calls outside the local
+binding spans.
+
+Immutable configuration and the pinned binding can be shared within
+the invocation. Passing the first configuration into the prepared
+Task wait reader is a way to remove the second discovery attempt
+while keeping every live verification. Reusing one lifecycle
+subscription for the command is a candidate for removing repeated
+Herdr subscription handshakes. Each verification boundary would
+still require a fresh stable snapshot and the same qualification
+against origin, pane, session and owned generation. A gap, invalidated
+snapshot or changed authority needs the existing failure and
+reacquisition handling. A single observation cached through all
+RPCs cannot establish that the window still has the same conversation
+after an intervening RPC or wait. Herdr's snapshot and event stream
+currently have no common sequence. Reusing one snapshot for several
+boundaries would require stronger provider evidence of continuity,
+including conversation replacement within a pane. No product change
+was made in this trial.
+
+The first live series stopped at Task wait invocation 6 with exit 7
+(`task_wait_timeout`). It used the same one-second timeout during a
+build. This overlap does not establish causality. The remaining live
+series recorded every exit status and completed 63 of 63 calls
+without changing the timeout. The first isolated fixture attempt
+failed its instrumentation assertion because the test launcher clears
+the environment. The fixture now explicitly passes the probe switch
+to the CLI. The isolated SQLite test completed 21 successful Messages.
+
+See the [live trace](fixtures/command-latency-baseline/evidence/seat-live.tsv),
+[exit statuses](fixtures/command-latency-baseline/evidence/seat-live-status.tsv),
+[isolated Message trace](fixtures/command-latency-baseline/evidence/seat-message.tsv),
+[stopped live trace](fixtures/command-latency-baseline/evidence/pilot-seat-live.tsv),
+and [reproduction steps](fixtures/command-latency-baseline/README.md#member-binding-profile).

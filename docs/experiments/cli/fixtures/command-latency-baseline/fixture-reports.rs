@@ -76,6 +76,25 @@
                 assert!(server.await.unwrap_err().is_cancelled());
                 return;
             }
+            if std::env::var_os("AZAMI_LATENCY_SEAT_PROFILE").is_some() {
+                for round in 0..=rounds {
+                    let output = invoke("lead-pane", &[
+                        "message", "write", "member", "--member", "reviewer", "--team", run,
+                    ], Some("Fixture message")).await.unwrap();
+                    assert!(output.status.success(), "fixture Message was rejected");
+                    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+                    let mut phases = stderr.lines().filter_map(|line| line.strip_prefix("SEAT_PHASE\t")).peekable();
+                    assert!(phases.peek().is_some(), "seat probe did not emit timings");
+                    for phase in phases {
+                        println!("message-write\t{round}\t{phase}");
+                    }
+                }
+                heartbeat.finish().await;
+                herdr.abort();
+                server.abort();
+                assert!(server.await.unwrap_err().is_cancelled());
+                return;
+            }
             let supplementary = std::env::var_os("AZAMI_LATENCY_SUPPLEMENT").is_some();
             for round in 0..=rounds {
                 let create_id = format!("latency-create-{round}");

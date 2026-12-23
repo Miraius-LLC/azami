@@ -80,3 +80,38 @@ rustc --edition=2024 "$fixture/summarize-wait-profile.rs" -o "$RESULTS/summarize
 run-heavy-check -- "$RESULTS/run-wait-profile" "$cli" "$probe" "$TEAM" "$REPORTED_TASK" > "$RESULTS/wait-phase.raw"
 "$RESULTS/summarize-wait-profile" < "$RESULTS/wait-phase.raw" > "$RESULTS/wait-phase.tsv"
 ```
+
+### Member binding profile
+
+Apply `instrument-seat.sh` to a disposable checkout of the same product
+revision. It adds only diagnostic spans, gated by `AZAMI_SEAT_PHASE_PROBE`.
+Compile the release CLI as above and preserve a copy at `$seat_cli` before
+building the isolated fixture. The spans report fixed phase names and
+nanoseconds. Herdr request rows are counts and have zero duration. Parent
+and child spans overlap.
+
+```sh
+run-heavy-check -- sh "$fixture/run-seat-profile.sh" "$seat_cli" "$TEAM" "$REPORTED_TASK" "$RESULTS/seat-live"
+```
+
+Build the isolated `cli_smoke` executable using `instrument-fixture.sh`
+as above. Use its SQLite formation fixture with the synthetic sender
+and recipient. The fixture starts an isolated Server and simulated
+Herdr and Worker peers. The real diagnostic CLI sends the Messages.
+
+```sh
+AZAMI_LATENCY_CLI="$seat_cli" AZAMI_LATENCY_ROUNDS=20 AZAMI_LATENCY_SEAT_PROFILE=1 \
+    AZAMI_SEAT_PHASE_PROBE=1 "$probe" \
+    worker_connection::coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes \
+    --exact --nocapture > "$RESULTS/seat-message.private"
+{
+    printf 'case\tindex\tphase\tns\n'
+    awk -F '\t' 'NF == 4 && $1 == "message-write" && $2 ~ /^[0-9]+$/ && \
+        $3 ~ /^[a-z_]+([.][a-z_]+)?$/ && $4 ~ /^[0-9]+$/' "$RESULTS/seat-message.private"
+} > "$RESULTS/seat-message.tsv"
+```
+
+For each case, check every sample for successful exit and count each
+phase separately within an invocation. Count the first sample separately
+when reporting warm timings. Sum durations within the same phase and
+invocation before taking percentiles across invocations.
