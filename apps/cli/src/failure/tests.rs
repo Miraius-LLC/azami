@@ -854,6 +854,12 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         assert!(crate::Cli::try_parse_from(words).is_ok());
         if error == azami_client::ClientError::Unavailable {
             assert!(command.contains("--command-id=close:fixture"));
+        } else {
+            assert!(!report.retry_safe);
+            assert_eq!(
+                report.retry_same_command,
+                Some("azami team close --team=run:fixture --command-id=close:fixture --operator")
+            );
         }
     }
 }

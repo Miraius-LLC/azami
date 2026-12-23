@@ -460,6 +460,7 @@ pub struct ClosureRecipient {
     pub member: MemberId,
     pub role: String,
     placement: String,
+    pub node_id: String,
 }
 
 /// Event sequences and Run state at the end of a committed command.
@@ -3820,6 +3821,7 @@ async fn closure_recipients(
                 member,
                 role,
                 placement: seat.placement_event_id,
+                node_id: seat.node_id,
             })
         })
         .collect()

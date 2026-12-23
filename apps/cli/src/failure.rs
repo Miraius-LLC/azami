@@ -804,7 +804,14 @@ impl Failure {
                 _ => None,
             },
             retry_safe,
-            retry_same_command: None,
+            retry_same_command: match self {
+                Self::RunEnd {
+                    error,
+                    retry_command,
+                    ..
+                } if **error == ClientError::OutcomeUnknown => Some(retry_command),
+                _ => None,
+            },
             next_commands: match self {
                 Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
                 Self::SetupIncomplete { next_commands, .. } => {

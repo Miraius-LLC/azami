@@ -1,0 +1,193 @@
+diff --git a/apps/azami/tests/cli_smoke.rs b/apps/azami/tests/cli_smoke.rs
+index e264d6524..4aae8e0a4 100644
+--- a/apps/azami/tests/cli_smoke.rs
++++ b/apps/azami/tests/cli_smoke.rs
+@@ -6120,6 +6120,17 @@ mod worker_connection {
+         .await;
+     }
+
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn sqlite_team_close_notice_wait_trial() {
++        member_report_contract(
++            ServerFixture::new("team-close-notice-trial"),
++            Addition::CloseNoticeTrial,
++            None,
++        )
++        .await;
++    }
++
+     #[cfg(unix)]
+     #[tokio::test]
+     async fn unscoped_create_reconciliation_requires_the_original_delivery() {
+@@ -6513,6 +6524,7 @@ mod worker_connection {
+     #[derive(Clone, Copy, PartialEq, Eq)]
+     enum Addition {
+         Messages,
++        CloseNoticeTrial,
+         Vacant,
+         Legacy,
+         New,
+@@ -7018,6 +7030,162 @@ mod worker_connection {
+         )
+         .await;
+         let run = "run:member-cli";
++        if addition == Addition::CloseNoticeTrial {
++            use azami_formation::{MemberId, RunId, RunTransition};
++            let storage = azami_storage::Storage::connect(&fixture.database_url)
++                .await
++                .unwrap();
++            let proxy =
++                response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
++                    .await;
++            for (sample, mode) in [
++                "notice", "control", "control", "notice", "notice", "control", "lost",
++            ]
++            .into_iter()
++            .enumerate()
++            {
++                let start = format!("r27-team-{sample}");
++                let command_id = format!("r27-close-{sample}");
++                let team = seed(
++                    &start,
++                    [("lead", "leader", "lead"), ("review", "reviewer", "review")],
++                )
++                .await
++                .run_id;
++                let args = [
++                    "team",
++                    "close",
++                    "--operator",
++                    "--team",
++                    &team,
++                    "--command-id",
++                    &command_id,
++                ];
++                let started = std::time::Instant::now();
++                let (exit, elapsed) = if mode == "control" {
++                    operator
++                        .end_run(azami_client::EndRunRequest {
++                            run_id: team.clone(),
++                            command_id: command_id.clone(),
++                            ..Default::default()
++                        })
++                        .await
++                        .unwrap();
++                    (0, started.elapsed())
++                } else {
++                    let output = if mode == "lost" {
++                        let dropped =
++                            proxy.drop_next("POST /azami.v1.FormationService/EndRun ".into());
++                        let mut cli = fixture.directory.azami();
++                        cli.env(azami_config::CLIENT_TOKEN_ENV, OPERATOR)
++                            .env("AZAMI_SERVER_URL", &proxy.origin)
++                            .arg("--json")
++                            .args(args);
++                        let output = tokio::task::spawn_blocking(move || cli.output().unwrap())
++                            .await
++                            .unwrap();
++                        let response = timeout(Duration::from_secs(2), dropped)
++                            .await
++                            .unwrap()
++                            .unwrap();
++                        assert!(response.contains("200"));
++                        assert_eq!(output.status.code(), Some(9), "{output:?}");
++                        output
++                    } else {
++                        invoke("lead-pane", &args, None).await.unwrap()
++                    };
++                    let elapsed = started.elapsed();
++                    let exit = output.status.code().unwrap();
++                    if exit == 0 {
++                        let output: serde_json::Value =
++                            serde_json::from_slice(&output.stdout).unwrap();
++                        let roles = output["result"]["unconfirmed_notice_roles"]
++                            .as_array()
++                            .unwrap();
++                        assert_eq!(roles.len(), 2);
++                        assert!(roles.iter().any(|role| role == "lead"));
++                        assert!(roles.iter().any(|role| role == "review"));
++                    } else {
++                        let error: serde_json::Value =
++                            serde_json::from_slice(&output.stderr).unwrap();
++                        assert_eq!(exit, 9);
++                        assert_eq!(error["code"], "client_outcome_unknown");
++                        let inspect = error["next_commands"][0].as_str().unwrap();
++                        assert!(
++                            inspect.starts_with("azami team show ")
++                                && inspect.contains(&team)
++                                && inspect.contains("--operator"),
++                            "{inspect}"
++                        );
++                        let output = invoke(
++                            "lead-pane",
++                            &["team", "show", "--operator", "--team", &team],
++                            None,
++                        )
++                        .await
++                        .unwrap();
++                        assert!(output.status.success(), "{output:?}");
++                        let status: serde_json::Value =
++                            serde_json::from_slice(&output.stdout).unwrap();
++                        assert_eq!(status["result"]["ended"], true);
++                        let replay = invoke("lead-pane", &args, None).await.unwrap();
++                        assert!(replay.status.success(), "{replay:?}");
++                        let replay: serde_json::Value =
++                            serde_json::from_slice(&replay.stdout).unwrap();
++                        assert_eq!(replay["result"]["closure_notice_status"], "replayed");
++                    }
++                    (exit, elapsed)
++                };
++                let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
++                let history = storage.read_run_events(&RunId(team)).await.unwrap();
++                let ends: Vec<_> = history
++                    .iter()
++                    .filter(|row| row.entry.event.transition == RunTransition::End)
++                    .collect();
++                assert_eq!(ends.len(), 1);
++                assert_eq!(
++                    ends[0].entry.command_id.as_deref(),
++                    Some(command_id.as_str())
++                );
++                let notices: Vec<_> = history
++                    .iter()
++                    .filter(|row| {
++                        matches!(
++                            row.entry.event.transition,
++                            RunTransition::RecordOperatorMessage { .. }
++                        )
++                    })
++                    .collect();
++                let gap = if mode == "control" {
++                    assert!(notices.is_empty());
++                    "-".to_owned()
++                } else {
++                    assert_eq!(notices.len(), 2);
++                    for member in ["leader", "reviewer"] {
++                        assert_eq!(
++                            storage
++                                .formation_notice_status(
++                                    &format!("team-close:advance:{command_id}"),
++                                    &MemberId(member.into())
++                                )
++                                .await,
++                            "suppressed"
++                        );
++                    }
++                    (ends[0].entry.occurred_at - notices.last().unwrap().entry.occurred_at)
++                        .to_string()
++                };
++                eprintln!(
++                    "R27\t{sample}\t{mode}\t{elapsed_ms:.2}\t{gap}\t{exit}\t{}\t{}",
++                    notices.len(),
++                    ends.len()
++                );
++            }
++            heartbeat.finish().await;
++            server.abort();
++            assert!(server.await.unwrap_err().is_cancelled());
++            return;
++        }
+         if addition == Addition::Messages {
+             let args = ["member", "list", "--team", run];
+             let output = invoke("review-pane", &args, None).await.unwrap();
