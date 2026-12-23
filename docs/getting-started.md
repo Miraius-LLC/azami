@@ -92,7 +92,8 @@ An Operator approves the enrollment request as described above. If a
 foreground `azami worker start` is running, stop it with Ctrl+C before
 installing the login task. Install uses the current account and starts the
 Worker at each interactive sign-in. Keep the installed executable at its
-recorded path. For a separate Worker deployment file, pass its path with
+recorded path. The default working directory is your Windows user profile.
+For a separate Worker deployment file, pass its path with
 `azami worker --config <file> install`.
 
 Status shows whether the login task is registered and active. The Worker PID

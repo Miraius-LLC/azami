@@ -1,6 +1,6 @@
 ## 1. Windows service integration
 
-- [ ] 1.1 Expose install, status, restart and uninstall on Windows and route
+- [x] 1.1 Expose install, status, restart and uninstall on Windows and route
   them to the Windows Worker service adapter.
 - [ ] 1.2 Register and inspect the limited interactive login task. Persist
   protected ownership and launch metadata. Test idempotent installation and
@@ -10,7 +10,7 @@
   restart, and a shutdown failure that leaves no replacement instance.
 - [ ] 1.4 Verify that uninstall removes only the owned task after the Worker
   exits, preserving existing enrollment, trust, configuration and logs.
-- [ ] 1.5 Document the Windows lifecycle in getting-started and update platform
+- [x] 1.5 Document the Windows lifecycle in getting-started and update platform
   descriptions that refer to manual Worker startup.
 
 ## 2. Verification

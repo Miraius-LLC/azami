@@ -46,10 +46,12 @@ impl Registration {
                 path: executable.display().to_string(),
             });
         }
-        let working_directory =
-            working_directory.map_or_else(std::env::current_dir, std::path::absolute);
-        let working_directory =
-            working_directory.map_err(|_| ServiceFailure::ConfigurationInvalid)?;
+        let working_directory = match working_directory {
+            Some(path) => std::path::absolute(path).ok(),
+            None => std::env::var_os("USERPROFILE").map(PathBuf::from),
+        }
+        .filter(|path| path.is_absolute())
+        .ok_or(ServiceFailure::ConfigurationInvalid)?;
         if !working_directory.is_dir() {
             return Err(ServiceFailure::ConfigurationInvalid);
         }
@@ -344,4 +346,17 @@ fn managed_start() -> u8 {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_uses_the_windows_profile_as_its_default_directory() {
+        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let default = Registration::new(None, None, None).unwrap();
+        let explicit = Registration::new(None, Some(&profile), None).unwrap();
+        assert_eq!(default, explicit);
+    }
 }
