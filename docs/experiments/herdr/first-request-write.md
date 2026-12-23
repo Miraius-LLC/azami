@@ -40,8 +40,8 @@ If the unperturbed crossover misses the failure mode, run a separate
 100-pair snapshot crossover. Apply the same 50 µs pause immediately
 after the connect step returns to the async caller. The old path has
 yet to write at this point. The candidate has already attempted its
-first write. This control isolates a caller stall; it does not estimate
-the frequency of such stalls in real CLI invocations.
+first write. This control measures the effect of a caller stall of fixed
+duration.
 
 ## Conditions
 
@@ -54,10 +54,10 @@ the frequency of such stalls in real CLI invocations.
 - The same running session served both arms serially. The harness chose
   the first visible pane from a snapshot and checked the response kind,
   request ID, and pane ID where present. It recorded timings only.
-  No pane input or state-changing API request was made.
+  All fixture requests were read-only.
 - One-minute load before and after each cohort was 2.40 and 2.40 for the
   initial run, 1.63 and 1.82 for the stamped run, and 3.39 and 4.17 for
-  the matched pause. Other application activity was not controlled.
+  the matched pause. The host also ran ordinary background activity.
 
 To run the probe, temporarily include `fixtures/first-write/probe.rs`
 as a test submodule of `plugins/herdr/src/connection.rs`. Build the plugin
