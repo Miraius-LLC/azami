@@ -33,8 +33,9 @@ If Reports arrive automatically, end your turn while waiting.
 Elsewhere or in scripts, use `azami --json task wait -p`.
 Use `azami task read TASK` to reread or check uncertain delivery.
 
-Before retrying, verify the original Receipt in `azami team show`. Ask the
-owning Operator if uncertain. A Report cannot substitute for a Receipt.
+Use `azami message list` to check sent Messages and `azami team show` to
+inspect Task Delivery and Receipt evidence. If input may have arrived,
+inspect the original record before sending again.
 
 Inspect uncertain Message writes with original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination.
 

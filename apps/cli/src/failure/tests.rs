@@ -721,7 +721,7 @@ fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
             assert_eq!(report.code, code);
             assert_eq!(report.exit_code, exit);
             assert!(report.retry_safe);
-            assert_eq!(report.next_commands, ["azami setup --help"]);
+            assert_eq!(report.next_commands, ["azami node add --help"]);
             assert!(!report.message.is_empty());
         }
     }

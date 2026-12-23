@@ -273,6 +273,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             Some("ROLE@LABEL") if id == "entries" => "add",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
+            _ if parent == Some("member") && name == "move" && id == "command_id" => {
+                "member-move-command-id"
+            }
+            _ if parent == Some("member") && name == "move" && id == "operator" => {
+                "member-move-operator"
+            }
             _ if id == "command_id" && parent == Some("task") && name == "create" => {
                 "task-create-command-id"
             }

@@ -402,7 +402,7 @@ that will request or approve enrollment or connect to the Server.
    [Worker logs](#read-worker-logs) if the expected pane does not appear.
 
 For TLS failures, check the DNS name, certificate validity, certificate
-chain, and private CA import for the exact origin.
+chain, and operating-system trust in the private CA for the exact origin.
 
 After enrollment, you can [set a Worker display name](../configuration.md#set-a-worker-display-name)
 so coordinators can identify the machine from an authorized Member seat.
