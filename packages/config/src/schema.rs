@@ -284,9 +284,9 @@ pub(crate) fn is_public_origin(origin: &Url) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentAdminConfig {
-    pub runtime_directory: PathBuf,
-    pub https_origin: String,
-    pub bootstrap_sha256: String,
+    pub runtime_directory: Option<PathBuf>,
+    pub https_origin: Option<String>,
+    pub bootstrap_sha256: Option<String>,
 }
 
 /// Unversioned settings shared by legacy server files and explicit deployments.

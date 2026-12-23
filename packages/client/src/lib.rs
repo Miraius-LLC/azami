@@ -3034,7 +3034,17 @@ impl Client {
                     .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY)
                     .or_else(|| role_add_capability(request.seating_intent.as_deref()))
                     .or(Some(PICKER_VIEW_CAPABILITY)),
-                |error| self.classify_run_rpc_error(error),
+                |error| {
+                    if request.worker_create.is_set()
+                        && error.code == ErrorCode::Unavailable
+                        && error.message.as_deref()
+                            == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+                    {
+                        member_verification_rpc_error(error)
+                    } else {
+                        self.classify_run_rpc_error(error)
+                    }
+                },
                 async |client, options| {
                     client
                         .read_picker_view_with_options(request.clone(), options)

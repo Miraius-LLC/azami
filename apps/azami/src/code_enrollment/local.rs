@@ -14,7 +14,7 @@ use azami_config::{
 };
 use secrecy::ExposeSecret as _;
 
-use super::{LocalError, Pending, Result, Scopes, local_scope};
+use super::{Error, LocalError, Pending, Result, Scopes, local_scope};
 
 pub(super) struct Paths {
     pub(super) config: PathBuf,
@@ -159,7 +159,15 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             self.paths.budget,
             Credential::Worker(previous.secret),
         )?;
-        Ok(Some(worker.inspect_worker_enrollment().await?.node_id))
+        match worker.inspect_worker_enrollment().await {
+            Ok(enrollment) => Ok(Some(enrollment.node_id)),
+            Err(ClientError::RemoteAuthenticationRejected) => {
+                Err(Error::ReplacementCredentialRejected {
+                    origin: self.origin.to_owned(),
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(super) fn prepare(&self, pending: &Pending) -> Result<()> {

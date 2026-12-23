@@ -84,14 +84,15 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
             "azami server trust-export",
             "azami worker trust-import",
             "azami worker join SERVER --code",
+            "azami worker forget SERVER",
             "https://server.example.com:7420",
             "--with-worker",
             export,
             import,
-            legacy_pairing,
         ] {
             assert!(help.contains(expected), "{language}: missing {expected}");
         }
+        assert!(!help.contains(legacy_pairing), "{language}: {help}");
     }
 }
 

@@ -1415,6 +1415,7 @@ pub mod native_input {
                             (
                                 Some(&offer.delivery_id),
                                 offer.purpose.as_known() == Some(DeliveryPurpose::TeamMessage),
+                                false,
                             ),
                             Submission {
                                 target,
@@ -2843,7 +2844,10 @@ pub mod native_input {
                         submit_legacy_codex(
                             executable,
                             &self.identity.id,
-                            &self.offer.delivery_id,
+                            (
+                                &self.offer.delivery_id,
+                                self.offer.purpose.as_known() == Some(DeliveryPurpose::Work),
+                            ),
                             request,
                             input_deadline,
                             async || match legacy_codex_listener(
@@ -3298,7 +3302,7 @@ pub mod native_input {
     async fn submit_legacy_codex<F: Future<Output = Result<(), NonSubmissionReason>>>(
         endpoint: &CodexQueue,
         session: &str,
-        delivery_id: &str,
+        (delivery_id, confirm_pickup): (&str, bool),
         request: Submission<'_>,
         input_deadline: InputDeadline,
         verify_window: impl Fn() -> F,
@@ -3308,7 +3312,7 @@ pub mod native_input {
             endpoint,
             session,
             delivery_id,
-            (None, false),
+            (None, false, confirm_pickup),
             request,
             (
                 (|| input_deadline.expired(), Some(input_deadline)),
@@ -3323,6 +3327,7 @@ pub mod native_input {
             Ok(codex::QueueReply::NotLoaded) if endpoint.window.is_some() => {
                 SubmissionOutcome::DefinitiveNonSubmission(NonSubmissionReason::RejectedBeforeInput)
             }
+            Ok(codex::QueueReply::FoundInHistory) => confirmed_handoff(),
             Ok(_) => SubmissionOutcome::Uncertain,
             Err(reason) => SubmissionOutcome::DefinitiveNonSubmission(reason),
         }
@@ -3339,7 +3344,7 @@ pub mod native_input {
         endpoint: &CodexQueue,
         session: &str,
         delivery_id: &str,
-        (client_message_id, steer_message): (Option<&str>, bool),
+        (client_message_id, steer_message, confirm_pickup): (Option<&str>, bool, bool),
         request: Submission<'_>,
         ((permit_expired, input_deadline), verify_window, reconciliation, (held, foreground)): CodexInputChecks<
             '_,
@@ -3586,15 +3591,36 @@ pub mod native_input {
         if Instant::now() >= request.deadline || permit_expired() {
             return Err(before_input().into());
         }
-        let reply = match connection
+        let written = connection
             .send_input(&queue, request.deadline, input_deadline)
-            .await
-        {
+            .await;
+        let reply = match written {
             InputWriteOutcome::Sent => until(request.deadline, connection.reply(2)).await.flatten(),
             InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),
             InputWriteOutcome::Uncertain => None,
         };
         let reply = codex::record_queue_reply(reply, delivery_id);
+        // A queue acknowledgement is not a Receipt. Check the latest turn
+        // for this exact input without trying another submission or route.
+        if confirm_pickup
+            && written == InputWriteOutcome::Sent
+            && matches!(
+                reply,
+                codex::QueueReply::Accepted | codex::QueueReply::Uncertain
+            )
+            && matches!(connection, CodexConnection::Socket(_))
+            && matches!(
+                until(
+                    request.deadline,
+                    codex::latest_turn_has_input(&mut connection, session, &message_id),
+                )
+                .await,
+                Some(true)
+            )
+            && matches!(until(request.deadline, verify_window()).await, Some(Ok(())))
+        {
+            return Ok(codex::QueueReply::FoundInHistory);
+        }
         if client_message_id.is_some() {
             let reason = match (queue_reason, status) {
                 ("no_in_progress_turn", Some(codex::ThreadStatus::NotLoaded)) => {
@@ -5147,7 +5173,7 @@ done
                     &endpoint,
                     SESSION,
                     "direct-codex",
-                    (Some("direct-codex"), false),
+                    (Some("direct-codex"), false, false),
                     Submission {
                         target: &TargetId("pane".into()),
                         expected_session: &SessionId(SESSION.into()),
@@ -5174,6 +5200,97 @@ done
             run_codex_initialization_fixture(deadline.into(), listener, &replied, client)
                 .await
                 .expect("the client and fake Codex must finish by the submission deadline");
+        }
+
+        #[tokio::test]
+        async fn fenced_codex_task_confirms_only_its_own_pickup() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::tungstenite::Message;
+
+            for matching in [false, true] {
+                let (_directory, endpoint, listener) = codex_initialization_fixture();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let client = async {
+                    let mut stage = DeadlineStage::Connect;
+                    submit_legacy_codex(
+                        &endpoint,
+                        SESSION,
+                        ("delivery:fixture-task", true),
+                        Submission {
+                            target: &TargetId("pane".into()),
+                            expected_session: &SessionId(SESSION.into()),
+                            text: "Task body.",
+                            deadline,
+                        },
+                        InputDeadline {
+                            io: deadline,
+                            suspend: azami_client::suspend_aware_now().unwrap()
+                                + Duration::from_secs(5),
+                        },
+                        || async { Ok(()) },
+                        &mut stage,
+                    )
+                    .await
+                };
+                let peer = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut message_id: Option<String> = None;
+                    let mut checked_pickup = false;
+                    while let Some(Ok(Message::Text(frame))) = socket.next().await {
+                        let request: Value = serde_json::from_str(&frame).unwrap();
+                        let result = match request["method"].as_str().unwrap() {
+                            "initialize" => json!({}),
+                            "initialized" => continue,
+                            "thread/queue/add" => {
+                                assert!(message_id.is_none(), "input must be sent once");
+                                assert_eq!(request["params"]["threadId"], SESSION);
+                                assert_eq!(request["params"]["input"][0]["text"], "Task body.");
+                                message_id = Some(
+                                    request["params"]["clientUserMessageId"]
+                                        .as_str()
+                                        .unwrap()
+                                        .into(),
+                                );
+                                json!({})
+                            }
+                            "thread/turns/list" => {
+                                assert!(!checked_pickup, "pick up evidence at most once");
+                                assert_eq!(request["params"]["threadId"], SESSION);
+                                checked_pickup = true;
+                                let id = if matching {
+                                    message_id.as_deref().unwrap()
+                                } else {
+                                    "another-input"
+                                };
+                                json!({"data":[{"items":[{"type":"userMessage","clientId":id,"content":[]}]}]})
+                            }
+                            unexpected => panic!("unexpected RPC {unexpected}"),
+                        };
+                        socket
+                            .send(Message::Text(
+                                json!({"id": request["id"], "result": result})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    assert!(message_id.is_some(), "expected the original input");
+                    checked_pickup
+                };
+                let (outcome, checked_pickup) =
+                    tokio::time::timeout_at(deadline.into(), async { tokio::join!(client, peer) })
+                        .await
+                        .expect("Codex fixture did not finish by the submission deadline");
+                if matching {
+                    assert_eq!(outcome, confirmed_handoff());
+                    assert!(checked_pickup);
+                } else {
+                    assert_eq!(outcome, SubmissionOutcome::Uncertain);
+                }
+            }
         }
 
         #[tokio::test]
@@ -5286,7 +5403,7 @@ done
                         &endpoint,
                         SESSION,
                         delivery,
-                        (Some(delivery), false),
+                        (Some(delivery), false, false),
                         Submission {
                             target: &target,
                             expected_session: &session,
@@ -5566,7 +5683,7 @@ done
                         &endpoint,
                         SESSION,
                         delivery,
-                        (Some(delivery), true),
+                        (Some(delivery), true, false),
                         Submission {
                             target: &target,
                             expected_session: &session,
@@ -7364,7 +7481,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     &endpoint,
                     SESSION,
                     "delivery",
-                    (None, false),
+                    (None, false, false),
                     request,
                     (
                         (
