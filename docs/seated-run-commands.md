@@ -1,8 +1,8 @@
 # Manage a Team from a coordinator seat
 
 By default, commands use your Member seat. The local Worker checks which
-agent session is running the command. Use `--team` to select your Team and
-`--member` to select the person the command targets. Only the current
+agent session is running the command. Use `--team` to select your Team
+and pass the target Member as the command's positional argument. Only the current
 coordinator can start a follow-on Team from the same Formation or change
 membership. The server verifies that authority when saving the change.
 Other Members can see their own work and the panes they are allowed to inspect.
@@ -38,8 +38,7 @@ azami member add helper-1@work-a helper-2@work-b helper-3@work-c helper-4@work-d
 
 The command fills vacant Roles and returns the generated Member IDs. It does
 not create Roles, replace occupants, start agents or install hooks. Duplicate,
-occupied, stale or ambiguous selections reject the entire batch. Repeated
-`--add ROLE@LABEL` is equivalent; conflicting positional/flag lists fail.
+occupied, stale or ambiguous selections reject the entire batch.
 For Tasks and same-Team Messages, address a recipient by exact Role or
 Member ID. Use the returned IDs when a command requires an explicit
 Member ID.

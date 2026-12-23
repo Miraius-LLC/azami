@@ -7,9 +7,9 @@
    or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
    choose the skills and receipt hooks for your agent. Leave the Herdr
    plugin unselected to run without it.
-3. For a managed Worker, run `azami node show`. If you enrolled as an
-   Operator, run `azami team list --operator` from your Operator terminal to
-   check the Server connection.
+3. For a managed Worker, run `azami node show` and check its connection.
+   From a verified agent window on the Node, run `azami pane list` to
+   check the available panes.
 4. If you are joining an existing Team, ask its coordinator to seat your
    agent. For the first Team in the Herdr walkthrough, follow the seating
    steps below. Once seated, run `azami member show` and `azami task list`
@@ -77,10 +77,11 @@ azami worker restart
 azami node delete
 ```
 
-Restart stops the running Worker and starts it again. Uninstall removes login
-startup and keeps enrollment, trust, configuration and logs. The login task
-uses the Server selected at installation. To change that Server, uninstall
-the login task and install it again after enrollment.
+Restart stops the running Worker and starts it again. `azami worker stop`
+stops it while retaining login startup and enrollment. `azami node delete`
+removes login startup and the saved local Node credential. To change the
+Server, delete the local registration and run `azami node add SERVER` for
+the new origin.
 
 ## Try a local SQLite server
 
@@ -163,10 +164,9 @@ From a second terminal in the same directory, run
 review the effects, and enter the phrase displayed by the requester to
 approve. After registration, run `azami setup` in the requesting terminal.
 
-Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
-Worker service unselected for this trial. At the Server URL prompt, type
-`-` and press Enter to skip registration. In a separate trial terminal,
-start `herdr --session "$HERDR_SESSION"` with the same profile environment
+Select the Codex skills and receipt hooks and the Herdr plugin. Registration
+has already set up login startup. Run `azami worker stop` before starting
+the foreground Worker. In a separate trial terminal, start `herdr --session "$HERDR_SESSION"` with the same profile environment
 and leave it open. Then start the Worker in the requesting terminal
 using that Herdr session's socket.
 
@@ -189,7 +189,9 @@ to seat panes, create a Team and send the first Task.
 - Once you accept the Result, run `azami task close TASK_ID --team first-review`
   in `lead`. See [Seated Team commands](seated-run-commands.md) for ongoing work.
 - To end the local trial, press Ctrl+C in the foreground Worker terminal,
-  then in the local server terminal. The Ledger stays in `azami-preview/`.
+  run `azami node delete` in the trial profile to remove its login service
+  and local enrollment, then stop the local Server. The Ledger stays in
+  `azami-preview/`.
 - For a managed Worker, see how to inspect or remove the service in the
   [macOS](worker-service.md) or [Linux](worker-service-linux.md) guide.
 - To move beyond the local trial, see [Server deployment](operations/server.md).

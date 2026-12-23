@@ -235,8 +235,12 @@ and delivery's `codex queue --help` capability check. JSON exposes
 `unavailable` status means the saved-environment check found no usable
 executable. At delivery time, the Worker checks a window's
 [dedicated App Server](architecture/agent-and-shell-integration.md#start-codex-with-a-dedicated-app-server)
-socket before looking for an executable. Confirm delivery to the intended
-window from the registered Worker before relying on the service.
+socket before looking for an executable. For the shared route, a running
+Worker reuses the queue capability while the selected native executable is
+unchanged. It probes again after an update or when the executable identity
+cannot be established, such as when PATH selects a launcher script. Confirm
+delivery to the intended window from the registered Worker before relying on
+the service.
 
 ## Repository policy
 

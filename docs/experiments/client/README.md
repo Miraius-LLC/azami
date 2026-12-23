@@ -7,6 +7,7 @@ Experiments for the shared client in `packages/client`.
 ## Records
 
 - [Shared Connect client latency](connect-latency.md)
+- [Native root startup on macOS](macos-native-root-startup.md)
 - [Picker observation and seating read](picker-read-contract.md)
 
 ## Raw samples
@@ -14,6 +15,12 @@ Experiments for the shared client in `packages/client`.
 - [connect-latency-samples.csv](connect-latency-samples.csv)
 
 <!-- Generated topic decisions -->
+
+## Adopted
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Measure native root loading in a fresh macOS CLI process | Adopted | Direct macOS verification brings the isolated HTTPS read from 77.068 to 9.192 ms at the median, within 1 ms of bundled roots. Unknown, mismatched, and expired certificates are rejected. Windows and Linux load native roots in about 1 to 3 ms and keep that path. OS-installed private CA acceptance is still to be confirmed on a live deployment. | [Record](../client/macos-native-root-startup.md) |
 
 ## Declined
 
