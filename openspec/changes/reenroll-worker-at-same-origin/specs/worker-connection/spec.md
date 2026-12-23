@@ -16,6 +16,12 @@ by the new delivery child and keep pending evidence scoped to its Node.
 - **AND** the CLI shows the `azami worker join SERVER --code` command for that origin
 - **AND** credentials for another origin or scope remain available
 
+#### Scenario: The Server rejects the old Worker credential during replacement
+
+- **WHEN** an authenticated inspection for `worker join --code --replace` is refused because the Server rejects the saved Worker credential
+- **THEN** the CLI reports the authentication failure before displaying an approval code and gives `azami worker forget SERVER` as its next command
+- **AND** the local credential is only removed when the caller explicitly runs that command
+
 #### Scenario: A new Node attaches after the previous child detaches
 
 - **WHEN** a verified delivery child attaches at the same origin with a different Node after the previous child has detached
