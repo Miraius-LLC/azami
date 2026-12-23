@@ -1153,7 +1153,7 @@ mod tests {
         for action in ["install", "status", "restart", "uninstall"] {
             assert_eq!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
-                cfg!(any(target_os = "macos", target_os = "linux"))
+                cfg!(any(target_os = "macos", target_os = "linux", windows))
             );
         }
         assert!(

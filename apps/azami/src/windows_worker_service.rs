@@ -308,7 +308,8 @@ fn managed_start() -> u8 {
         let managed = match Managed::start() {
             Ok(managed) => managed,
             Err(error) => {
-                let report = Failure::Service(error).terminal_report(Language::English);
+                let failure = Failure::Service(error);
+                let report = failure.terminal_report(Language::English);
                 let _ = writeln!(log, "{report}");
                 return report.exit_code;
             }
