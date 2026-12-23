@@ -69,7 +69,8 @@ spellings.
 
 ### Naming review for service, enrollment, and seat operations
 
-The following tables propose spellings for review. The
+The following tables propose spellings for review. Rows marked approved
+record a confirmed decision. The
 [shared operational verbs](../../../docs/adr/0009-object-first-cli.md#shared-operational-verbs)
 also apply to Server and Server-local administration. Select the verb
 by what changes. A read-only inspection uses `show` or `list`; a recorded
@@ -82,7 +83,7 @@ to disambiguate intents. Their final spelling also needs review.
 
 | Current | Proposed | Reason |
 | --- | --- | --- |
-| `server start` | `server start` (exception below) | Runs a foreground process using the selected deployment. The deployment is already defined. |
+| `server start` | `server start` (approved exception) | Runs a foreground process using the selected deployment. The deployment is already defined. |
 | `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
 | `server check-ready` | `server show` | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
 | `server trust-export ORIGIN` | `server show trust ORIGIN` | Inspect a public CA and its exact HTTPS origin. Preserve the same machine-readable trust artifact and the explicit origin. |
@@ -105,7 +106,7 @@ ordinary Member moves do not share an authorization entry point.
 
 | Current | Proposed | Reason |
 | --- | --- | --- |
-| `worker start` | `worker start` (exception below) | Run the enrolled Worker in the foreground using its existing credential. |
+| `worker start` | `worker start` (approved exception) | Run the enrolled Worker in the foreground using its existing credential. |
 | `worker install` | `worker add service` | Register or refresh the login service. Keep executable and working-directory selections and platform availability. |
 | `worker status` | `worker show` | Inspect the local service or process and its reported readiness. The presence of a process alone does not confirm connectivity. |
 | `worker restart` | `worker restart` (exception below) | Gracefully cycle the existing managed process, retaining the service and Node. |
@@ -139,11 +140,15 @@ ordinary Member moves do not share an authorization entry point.
 | `skills install`, `skills uninstall` | `skills add`, `skills delete` | Add or remove owned skill registrations, preserving user edits. |
 | `skills status` | `skills show --installed` | Inspect installation metadata. The existing `skills show ROLE` remains the offline bundled-content view. |
 
+#### Approved exceptions
+
+- `server start` and `worker start` launch foreground processes for an
+  existing deployment or enrollment. Their purpose is process execution.
+
 #### Proposed exceptions
 
-- `start` launches a process in the foreground. `create` would imply a
-  new deployment, Node, or conversation in every case. Help groups these
-  process entry points separately from the twelve operational verbs.
+- `agent start` would use the same foreground process verb for agent
+  launches. The agent spelling still needs review.
 - `worker restart` stops and starts the same managed process in one
   operation. `worker delete service` followed by `worker add service`
   changes the persistent service definition and can leave it removed.
