@@ -3990,29 +3990,90 @@ mod tests {
     }
 
     #[cfg(windows)]
+    const APPROVAL_FIXTURE_MODE: &str = "AZAMI_TEST_WINDOWS_APPROVAL_FIXTURE";
+
+    #[cfg(windows)]
+    fn approval_fixture_command(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "owned_codex::tests::worker_pipe_disconnect_cancels_approval_and_reaps_provider_job",
+            ])
+            .env(APPROVAL_FIXTURE_MODE, mode)
+            .stdout(Stdio::null())
+            .kill_on_drop(true);
+        command
+    }
+
+    #[cfg(windows)]
+    async fn run_approval_fixture_provider() {
+        use std::io::BufRead as _;
+
+        let mut descendant = approval_fixture_command("descendant")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::write(
+            std::env::var_os("AZAMI_FIXTURE_DESCENDANT").unwrap(),
+            descendant.id().unwrap().to_string(),
+        )
+        .unwrap();
+
+        let mut lines = io::stdin().lock().lines();
+        let turn: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        {
+            // The Rust test harness writes its own output on stdout.
+            let mut protocol = io::stderr().lock();
+            writeln!(
+                protocol,
+                "{}",
+                json!({"id": turn["id"], "result": {"turn": {"id": "fixture-turn"}}})
+            )
+            .unwrap();
+            writeln!(
+                protocol,
+                "{}",
+                json!({
+                    "id": 23,
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {
+                        "threadId": "fixture-thread",
+                        "turnId": "fixture-turn",
+                        "command": "fixture command",
+                        "cwd": "fixture directory"
+                    }
+                })
+            )
+            .unwrap();
+            protocol.flush().unwrap();
+        }
+        let frames = lines.take(2).collect::<io::Result<Vec<_>>>().unwrap();
+        std::fs::write(
+            std::env::var_os("AZAMI_FIXTURE_FRAMES").unwrap(),
+            frames.join("\n"),
+        )
+        .unwrap();
+        descendant.wait().await.unwrap();
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     async fn worker_pipe_disconnect_cancels_approval_and_reaps_provider_job() {
         use crate::owned_worker::windows::{Process, connect, image, listen, rendezvous};
         use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
         use tokio::sync::oneshot;
 
+        match std::env::var(APPROVAL_FIXTURE_MODE).as_deref() {
+            Ok("provider") => return run_approval_fixture_provider().await,
+            Ok("descendant") => return tokio::time::sleep(Duration::from_secs(60)).await,
+            _ => {}
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let descendant_id = dir.path().join("descendant");
         let frames = dir.path().join("frames");
-        let script = r#"
-$ErrorActionPreference = 'Stop'
-$start = [Diagnostics.ProcessStartInfo]::new('powershell.exe', '-NoProfile -NonInteractive -Command Start-Sleep 60')
-$start.UseShellExecute = $false
-$start.CreateNoWindow = $true
-$child = [Diagnostics.Process]::Start($start)
-[IO.File]::WriteAllText($env:AZAMI_FIXTURE_DESCENDANT, [string]$child.Id)
-$turn = [Console]::ReadLine() | ConvertFrom-Json
-[Console]::WriteLine(('{"id":' + $turn.id + ',"result":{"turn":{"id":"fixture-turn"}}}'))
-[Console]::WriteLine('{"id":23,"method":"item/commandExecution/requestApproval","params":{"threadId":"fixture-thread","turnId":"fixture-turn","command":"fixture command","cwd":"fixture directory"}}')
-[Console]::Out.Flush()
-[IO.File]::WriteAllLines($env:AZAMI_FIXTURE_FRAMES, @([Console]::ReadLine(), [Console]::ReadLine()))
-Start-Sleep 60
-"#;
 
         let mut pipe = rendezvous().unwrap().into_os_string();
         pipe.push(format!("-approval-fixture-{}", std::process::id()));
@@ -4028,15 +4089,12 @@ Start-Sleep 60
         .await
         .unwrap();
 
-        let mut command = Command::new("powershell.exe");
+        let mut command = approval_fixture_command("provider");
         command
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("AZAMI_FIXTURE_DESCENDANT", &descendant_id)
             .env("AZAMI_FIXTURE_FRAMES", &frames)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+            .stderr(Stdio::piped());
         let mut child = CommandWrap::from(command)
             .wrap(KillOnDrop)
             .wrap(JobObject)
@@ -4045,7 +4103,7 @@ Start-Sleep 60
         let provider = Process::open(child.id().unwrap()).unwrap();
         let mut connection = Connection {
             input: child.stdin().take().unwrap(),
-            output: BufReader::new(child.stdout().take().unwrap()),
+            output: BufReader::new(child.stderr().take().unwrap()),
             frame: Vec::new(),
             next_id: 0,
         };
@@ -4072,6 +4130,10 @@ Start-Sleep 60
                         .parse()
                         .unwrap();
                     let descendant = Process::open(pid).unwrap();
+                    assert!(
+                        descendant.running(),
+                        "the provider's descendant exited early"
+                    );
                     drop(worker.unwrap());
                     descendant
                 },
