@@ -46,6 +46,7 @@ const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
 const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
+const REBOUND_MESSAGE: &str = "Fixture Message for the rebound Codex window.";
 const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";
 const IDLE: &str = "Ctrl+D";
@@ -75,7 +76,10 @@ async fn response(
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
-    if user_text.iter().any(|text| text.contains(IDLE_MESSAGE)) {
+    if user_text
+        .iter()
+        .any(|text| text.contains(IDLE_MESSAGE) || text.contains(REBOUND_MESSAGE))
+    {
         busy.idle_received.notify_one();
     } else if user_text.iter().any(|text| text.contains(BUSY_MESSAGE)) {
         busy.received.notify_one();
@@ -488,24 +492,20 @@ impl HerdrFixture {
         pane.to_owned()
     }
 
-    async fn run_codex(&self, fixture: &Fixture, pane: &str) {
-        check(
-            self.command(
-                fixture,
-                &[
-                    "pane",
-                    "run",
-                    pane,
-                    fixture.azami.to_str().unwrap(),
-                    "--lang",
-                    "en",
-                    "agent",
-                    "run",
-                    "codex",
-                ],
-            )
-            .await,
-        );
+    async fn run_codex(&self, fixture: &Fixture, pane: &str, args: &[&str]) {
+        let mut command = vec![
+            "pane",
+            "run",
+            pane,
+            fixture.azami.to_str().unwrap(),
+            "--lang",
+            "en",
+            "agent",
+            "run",
+            "codex",
+        ];
+        command.extend_from_slice(args);
+        check(self.command(fixture, &command).await);
     }
 }
 
@@ -922,7 +922,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             task["result"]["delivery"]["reason_code"], "awaiting_first_turn",
             "{task}"
         );
-        herdr.run_codex(&fixture, &reviewer_target).await;
+        herdr.run_codex(&fixture, &reviewer_target, &[]).await;
     }
     let inbox: Value = until("Task body without recipient input", async || {
         serde_json::from_slice(&fs::read(&inbox).ok()?).ok()
@@ -1035,6 +1035,99 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         .await;
         assert_eq!(
             user_input_turns(&fixture.profile.join("sessions"), IDLE_MESSAGE).len(),
+            1
+        );
+    }
+    #[cfg(feature = "bundled-herdr")]
+    if let Some(herdr) = &herdr {
+        let replacement = herdr.empty_pane(&fixture).await;
+        herdr
+            .run_codex(
+                &fixture,
+                &replacement,
+                &["--team", &team_id.0, "--member", "reviewer"],
+            )
+            .await;
+        until("owned successor is ready", async || {
+            let output = herdr
+                .command(&fixture, &["pane", "read", &replacement])
+                .await;
+            String::from_utf8_lossy(&output.stdout)
+                .contains(READY)
+                .then_some(())
+        })
+        .await;
+        check(
+            herdr
+                .command(&fixture, &["pane", "close", &reviewer_target])
+                .await,
+        );
+        until("Worker observed the closed original pane", async || {
+            let mut operator = fixture.command(&fixture.azami);
+            operator.env("AZAMI_SERVER_URL", &origin);
+            let output = fixture
+                .cli_from(operator, &["pane", "list", "--operator"], None)
+                .await;
+            let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
+            let panes = rows["result"]["panes"].as_array()?;
+            (!panes.iter().any(|pane| pane["pane_id"] == reviewer_target)
+                && panes.iter().any(|pane| {
+                    pane["pane_id"] == replacement && pane["binding_revision"].is_string()
+                }))
+            .then_some(())
+        })
+        .await;
+
+        let preview = fixture
+            .step(
+                &mut lead,
+                "REBIND-PREVIEW",
+                &["member", "rebind", "reviewer", "--team", TEAM],
+                None,
+            )
+            .await;
+        let target = preview["result"]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|candidate| candidate["target_id"] == replacement)
+            .expect("the owned successor is available for rebind")["target"]
+            .as_str()
+            .unwrap();
+        fixture
+            .step(
+                &mut lead,
+                "REBIND",
+                &["member", "rebind", "reviewer", target, "--team", TEAM],
+                None,
+            )
+            .await;
+        let sent = fixture
+            .step(
+                &mut lead,
+                "REBOUND-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(REBOUND_MESSAGE),
+            )
+            .await;
+        timeout(TIMEOUT, busy.idle_received.notified())
+            .await
+            .expect("the rebound owned Herdr conversation receives the Message");
+        let delivery = format!(
+            "delivery:{}",
+            sent["result"]["message_id"].as_str().unwrap()
+        );
+        until("one durable Receipt after rebind", async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                &storage, &delivery,
+            )
+            .await
+            .unwrap();
+            (count == 1).then_some(())
+        })
+        .await;
+        assert_eq!(
+            user_input_turns(&fixture.profile.join("sessions"), REBOUND_MESSAGE).len(),
             1
         );
     }
