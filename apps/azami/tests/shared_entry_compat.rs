@@ -875,7 +875,6 @@ struct RpcTrace {
     requests: Arc<Mutex<Vec<(usize, &'static str)>>>,
     observation_replied: tokio::sync::watch::Sender<()>,
     request_pause: Arc<Mutex<Option<RequestPause>>>,
-    #[cfg(feature = "bundled-herdr")]
     deferral_pause: Arc<Mutex<Option<DeferralPause>>>,
     refused_command: Arc<Mutex<Option<String>>>,
     refusal: Arc<Mutex<VecDeque<RefusalInjection>>>,
@@ -967,7 +966,10 @@ impl RpcTrace {
                                         if let Some(paused) = paused {
                                             let _ = paused.arrived.send(());
                                             let _ = paused.resume.await;
-                                            let _ = capture.take().unwrap().send(paused.response);
+                                            if !paused.response.is_closed() {
+                                                let _ =
+                                                    capture.take().unwrap().send(paused.response);
+                                            }
                                         }
                                         continue;
                                     }
@@ -1131,7 +1133,6 @@ impl RpcTrace {
             requests,
             observation_replied,
             request_pause,
-            #[cfg(feature = "bundled-herdr")]
             deferral_pause,
             refused_command,
             refusal,
@@ -1139,7 +1140,6 @@ impl RpcTrace {
         }
     }
 
-    #[cfg(feature = "bundled-herdr")]
     fn pause_deferral(
         &self,
     ) -> (
@@ -3299,7 +3299,7 @@ async fn member_add_settles_a_lost_response_and_records_once() {
             .count(),
         2,
     );
-    let events = history(&storage).await;
+    let events = history_after_formation_notice(&storage).await;
     assert_eq!(
         events
             .iter()
@@ -3363,7 +3363,7 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let before = history(&storage).await;
+    let before = history_after_formation_notice(&storage).await;
     assert_eq!(
         before
             .iter()
@@ -4261,6 +4261,24 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
     }
     let trace = fixture.trace.as_ref().unwrap();
     let args = ["message", "write", "announcement-peer", "--team", TEAM];
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    history_after(&storage, "Task delivery recovery recorded", |events| {
+        events.iter().any(|row| {
+            matches!(
+                &row.entry.event.transition,
+                azami_formation::RunTransition::RecordDeliveryRecovery { delivery, .. }
+                    if delivery.0 == "delivery:matrix-task"
+            )
+        })
+    })
+    .await;
+    // Keep the initial Message's acknowledgement in flight while checking that
+    // rejected commands do not append Events to either Team.
+    let (reserved, resume, response) = trace.pause_deferral();
+    drop(response);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     {
         trace.take();
         trace.take_requests();
@@ -4291,8 +4309,9 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
         .await;
         assert_eq!(value["result"]["messages"][0]["body"], TEXT);
     }
-    let storage = azami_storage::Storage::connect(&fixture.database_url)
+    tokio::time::timeout_at(deadline, reserved)
         .await
+        .expect("the Message's deferral reached the proxy")
         .unwrap();
     let before = history(&storage).await;
     let destination_id = azami_formation::RunId(DESTINATION.into());
@@ -4342,6 +4361,7 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
         storage.read_run_events(&destination_id).await.unwrap(),
         before_destination
     );
+    resume.send(()).unwrap();
     for (fault, calls) in [
         (RpcFault::Interrupted, 6),
         (RpcFault::LostCommittedReply, 4),
@@ -6774,6 +6794,48 @@ async fn history(storage: &azami_storage::Storage) -> Vec<azami_storage::LedgerE
         .unwrap()
 }
 
+async fn history_after(
+    storage: &azami_storage::Storage,
+    milestone: &str,
+    reached: impl Fn(&[azami_storage::LedgerEvent]) -> bool,
+) -> Vec<azami_storage::LedgerEvent> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    tokio::time::timeout_at(deadline, async {
+        loop {
+            let events = history(storage).await;
+            if reached(&events) {
+                return events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {milestone} before comparing Ledger Events"))
+}
+
+#[cfg(feature = "bundled-herdr")]
+async fn history_after_formation_notice(
+    storage: &azami_storage::Storage,
+) -> Vec<azami_storage::LedgerEvent> {
+    history_after(storage, "formation notice deferred", |events| {
+        let notice = events.iter().find(|row| {
+            row.entry
+                .event_id
+                .starts_with("delivery:message:formation-notice:")
+        });
+        notice.is_some_and(|notice| {
+            events.iter().any(|row| {
+                matches!(
+                    &row.entry.event.transition,
+                    azami_formation::RunTransition::DeferDelivery { delivery, .. }
+                        if delivery.0 == notice.entry.event_id
+                )
+            })
+        })
+    })
+    .await
+}
+
 async fn exercise_matrix_case(
     bins: [&Path; 2],
     [cli, server, worker]: [usize; 3],
@@ -7875,6 +7937,19 @@ async fn check_member_rebind(database: Option<&str>) {
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     successful_member(&fixture, binary, PANE, CREATE, None).await;
+    history_after(&storage, "Task delivery recovery recorded", |events| {
+        events.iter().any(|row| {
+            matches!(
+                &row.entry.event.transition,
+                RunTransition::RecordDeliveryRecovery { delivery, .. }
+                    if delivery.0 == "delivery:matrix-task"
+            )
+        })
+    })
+    .await;
+    let (reserved, resume, response) = fixture.trace.as_ref().unwrap().pause_deferral();
+    drop(response);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let (message, _) = seed_message(&fixture, binary).await;
     let read = ["message", "read", &message, "--team", TEAM];
     assert!(
@@ -7884,6 +7959,10 @@ async fn check_member_rebind(database: Option<&str>) {
             .contains(MESSAGE_BODY)
     );
     let command = ["member", "move", "review", SUCCESSOR_PANE, "--team", TEAM];
+    tokio::time::timeout_at(deadline, reserved)
+        .await
+        .expect("the Message's deferral reached the proxy")
+        .unwrap();
     let before = history(&storage).await;
     let (status, live) = fixture
         .invoke_from(binary, PANE, &command, None, false)
@@ -7891,6 +7970,7 @@ async fn check_member_rebind(database: Option<&str>) {
     assert!(!status.success(), "{live}");
     assert_eq!(live["code"], "target_session_ineligible");
     assert_eq!(history(&storage).await, before);
+    resume.send(()).unwrap();
     let (_, missing) = fixture
         .invoke_from(
             binary,
@@ -8173,7 +8253,23 @@ async fn check_member_rebind(database: Option<&str>) {
             .unwrap()
             .starts_with("azami task list --team ")
     );
-    let recorded = history(&storage).await;
+    let delivery = restored["result"]["registered_deliveries"][1]["delivery_id"]
+        .as_str()
+        .unwrap();
+    let recorded = history_after(
+        &storage,
+        "rebound Task delivery recovery recorded",
+        |events| {
+            events.iter().any(|row| {
+                matches!(
+                    &row.entry.event.transition,
+                    RunTransition::RecordDeliveryRecovery { delivery: recovered, .. }
+                        if recovered.0 == delivery
+                )
+            })
+        },
+    )
+    .await;
     assert_eq!(
         successful_member(&fixture, binary, PANE, &inspect, None).await,
         restored

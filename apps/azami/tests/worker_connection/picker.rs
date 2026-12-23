@@ -534,12 +534,16 @@ pub(super) async fn exercise(
     assert!(offer.message.coordinator_guide_team_name.is_none());
     if guide != Guide::Supported {
         let mut command = fixture.directory.azami();
-        command.env("AZAMI_SERVER_URL", &fixture.origin).args([
-            "message",
-            "write",
-            "--all",
-            "--operator",
-        ]);
+        command
+            .env("HERDR_PANE_ID", pane)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+            .args([
+                "message",
+                "write",
+                "coordinator",
+                "--team",
+                &listed[0].team_id,
+            ]);
         let output = tokio::process::Command::from(command)
             .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
             .output()
@@ -721,6 +725,10 @@ pub(super) async fn exercise(
             "{unconfirmed}"
         );
         drop(lost.return_response);
+        // Delivery offers are emitted only after the reservation Events commit.
+        // Capture them before taking the Ledger sequence used to check replay.
+        let mut added_seats =
+            collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
         let committed = operator
             .read_run_status(ReadRunStatusRequest {
                 run_id: listed[0].team_id.clone(),
@@ -756,8 +764,6 @@ pub(super) async fn exercise(
         assert_eq!(reconciled.seated_roles, committed.seated_roles);
         assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
         change_addition_window(false);
-        let mut added_seats =
-            collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
         let delta = added_seats.remove("lead-pane").unwrap();
         for (pane, role) in [("docs-pane", "docs"), ("test-pane", "test")] {
             assert_welcome(

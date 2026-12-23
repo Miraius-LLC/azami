@@ -120,6 +120,14 @@ fn azami_command(home: &Path) -> std::process::Command {
     if ca.is_file() {
         command.env("SSL_CERT_FILE", ca);
     }
+    crate::isolated_service::isolate_service(&mut command, home);
+    let runtime = home.join("run");
+    if !runtime.exists() {
+        use std::os::unix::fs::DirBuilderExt as _;
+        fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    }
+    command.env("XDG_RUNTIME_DIR", runtime);
+    command.env("PATH", "/usr/bin:/bin");
     command
 }
 

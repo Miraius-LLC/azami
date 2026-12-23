@@ -203,6 +203,7 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
             .env("LOCALAPPDATA", root)
+            .env("AZAMI_TEST_SERVICE_HOME", root)
             .env("SSL_CERT_FILE", root.join("trusted.pem"))
             // A matching explicit origin must not mask a missing saved origin on resume.
             .env("AZAMI_SERVER_URL", &self.peer.origin)
@@ -211,6 +212,8 @@ impl Fixture {
             .current_dir(root)
             .args(["--lang", "en"])
             .kill_on_drop(true);
+        const { assert!(azami_config::TEST_FIXTURES_ENABLED) };
+        fs::write(root.join(".azami-service-fixture"), "").unwrap();
         command
     }
 
@@ -523,6 +526,10 @@ async fn windows_cli_resumes_the_same_node_across_both_commit_boundaries() {
         let (exit, diagnostic) = fixture.join().await;
         assert!(exit.success(), "{diagnostic}");
         assert!(diagnostic.contains(NODE), "{diagnostic}");
+        assert_eq!(
+            fs::read_to_string(fixture.profile.path().join("scheduler-fixture-task")).unwrap(),
+            "azami-worker-fixture",
+        );
         assert_eq!(fixture.peer.completed.load(Ordering::SeqCst), 1);
         assert_eq!(
             OsKeyring.read(&target).unwrap().unwrap().expose_secret(),

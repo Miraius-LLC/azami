@@ -70,6 +70,7 @@ process-wrap = { version = "11.1.0", default-features = false, features = ["toki
 [dev-dependencies]
 axum.workspace = true
 axum-server.workspace = true
+azami-config = { path = "../../packages/config", features = ["test-fixtures"] }
 azami-protocol = { path = "../../packages/protocol" }
 clap.workspace = true
 rcgen = "0.14"
