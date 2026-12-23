@@ -181,8 +181,9 @@ does not pass through this recovery guard.
 The exact milliseconds depend on scheduling and backing-store cost. The
 seconds-scale timer settings are independent of those factors. The
 sequential SQLite workload does not estimate production frequency or
-tail latency. R27's Team-close notice budget was measured separately on
-the installable candidate and is outside this develop revision.
+tail latency. The [R27 Team close study](team-close-notice-wait.md)
+measures the advance notice wait separately, including the interval
+between Worker handshake and resubscription.
 
 ## Revisit conditions
 

@@ -1,0 +1,7 @@
+case	index	exit	ns
+server-migrate-fresh-postgres	0	0	34334042
+team-list-operator-tls	0	0	13277542
+operator-revoke-self	0	0	14717166
+admin-client-status	0	0	7516084
+admin-revoke-client	0	0	8830167
+admin-revoke-worker	0	0	10427709

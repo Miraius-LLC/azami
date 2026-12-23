@@ -14,6 +14,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - [Server replacement drain](server-replacement-drain.md)
 - [SQLite server startup baseline](sqlite-startup-baseline.md)
 - [SQLite startup deadline under contention](sqlite-startup-deadline-under-contention.md)
+- [Team close notice waiting and Worker reconnects](team-close-notice-wait.md)
 - [Server projection of Worker observations](worker-observation-projection.md)
 
 <!-- Generated topic decisions -->

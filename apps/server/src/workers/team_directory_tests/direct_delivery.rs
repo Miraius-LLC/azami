@@ -477,6 +477,7 @@ async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
             binding: &binding,
             credential: (&fixture.origin, &credential),
             confirm_live: &|_| Ok(()),
+            commit_gate: None,
         };
         let body = b"A waiting Message";
         let prepared = storage
@@ -4344,6 +4345,7 @@ async fn expiry_notifies_connected_sender(url: &str) {
         binding: &author,
         credential: (&fixture.origin, &digest("directory-worker")),
         confirm_live: &|_| Ok(()),
+        commit_gate: None,
     };
     let body = b"Message body to erase";
     let prepared = storage
@@ -4555,6 +4557,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
             binding: &binding,
             credential: (&fixture.origin, &credential),
             confirm_live: &|_| Ok(()),
+            commit_gate: None,
         };
         let body = b"A waiting Message";
         let prepared = storage
