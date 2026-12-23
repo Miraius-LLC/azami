@@ -3717,9 +3717,12 @@ mod worker_connection {
 
         #[cfg(unix)]
         fn worker_client(&self) -> Client {
-            let origin =
-                azami_config::load_worker_origin(&self.directory.0.join("xdg/azami/worker-origin"))
-                    .unwrap();
+            self.worker_client_from(&self.directory.0.join("xdg/azami/worker-origin"))
+        }
+
+        #[cfg(unix)]
+        fn worker_client_from(&self, origin_path: &std::path::Path) -> Client {
+            let origin = azami_config::load_worker_origin(origin_path).unwrap();
             assert_eq!(origin, self.origin);
             let store = azami_config::CredentialStore::new(
                 Some(self.directory.0.join("data/azami/credentials")),
@@ -12579,7 +12582,7 @@ mod worker_connection {
         assert!(!journal.contains("gui/"));
         assert_eq!(
             fixture
-                .worker_client()
+                .worker_client_from(&origin_path)
                 .connect_worker(report())
                 .await
                 .unwrap()
