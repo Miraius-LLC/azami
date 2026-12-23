@@ -140,6 +140,13 @@ told once with the reason.
 - **AND** an unresolved Message attempt SHALL stay with its original conversation for reconciliation
 - **AND** the coordinator SHALL receive one continuation notice when the moving Member has an open Task or a waiting Message
 
+#### Scenario: An owned Codex launch is reopened in its verified window
+
+- **WHEN** the Worker verifies a fresh owned Codex launch at the same Node, pane and recorded window and confirms the previous launch has ended
+- **THEN** the same observation-triggered rebind SHALL move the eligible Member and apply the owned route's existing recovery rules
+- **AND** a Message proven unsent SHALL be eligible at the new placement, while an uncertain previous attempt remains in reconciliation
+- **AND** the same Node and pane with a different window identity, or a previous launch that is still live or whose end is unconfirmed, SHALL NOT move the Member
+
 #### Scenario: The observed conversation cannot take the previous seat
 
 - **WHEN** the window identity is missing or different, the Team has ended, or the destination is occupied

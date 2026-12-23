@@ -166,6 +166,17 @@ attempt cannot cross into the new conversation. The coordinator receives the
 existing continuation notice when the moving Member has an open Task or a
 waiting Message.
 
+For owned Codex, use the authenticated current launch observation rather
+than a native session field. Resolve its current generation, revision and
+unique window on the same Node and pane. Require positive evidence that the
+previous launch has ended and the provider matches. Explicit Team and Member
+selectors constrain the existing placement and confer no seating authority.
+Absence during Worker replacement, a stale snapshot and a reused pane
+address are insufficient.
+Reuse the same Ledger writer, owned rebind recovery mode and final observation
+check as applicable. Hold the existing Node authorization gate for owned
+authority changes. Reuse the existing withdrawal and delivery wake after commit.
+
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
   started. A queued or steered Codex Message needs pickup evidence

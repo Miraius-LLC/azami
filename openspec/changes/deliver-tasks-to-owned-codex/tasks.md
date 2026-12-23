@@ -88,14 +88,24 @@ and Windows stays manual.
   delivered without a prompt or nudge. Require proven non-submission
   and a current notice and placement. Exercise a stale destination and
   an unknown prior submission, with no new input in either case.
-- [ ] 3.3 Restart the machine and Codex separately. Reseat the new
-  launch using existing authorization. Recover the same open Task and
+- [ ] 3.3 Restart the machine and Codex separately. Rebind a verified
+  same-window successor automatically. Use existing authorized seating
+  when same-window continuity cannot be proved. Recover the same open Task and
   its Messages. Continue only work proven unsent, with no replay of an
   unknown outcome. Check old-Ledger reconciliation in the cutover
   rehearsal. Include an in-flight owned Delivery in the common planned
   Worker and Server replacement checks defined by
   [owned Member stage 3](../own-member-sessions/tasks.md#3-retire-the-stock-codex-path-and-qualify-the-release)
   and the [roadmap](../../../docs/roadmap/v0-0-3.md#completion-criteria).
+- [ ] 3.3a Implement Herdr owned Member Message reply, same-window
+  observation rebind and surviving-owner reattachment in that order.
+  In one isolated real Codex run, replace the Worker with a different
+  build during a turn and verify the same provider and thread continue.
+  Exit Codex and reopen it in the same window. Verify one automatic seat
+  change, one Message body, one Receipt, and a reply with the existing
+  Member CLI. Use focused regressions for another window, a live previous
+  owner, stale caller authority and uncertain input across replacement.
+  Run the workspace check against the resulting candidate.
 - [ ] 3.4 Obtain the coordinator migration decision and qualify the
   approved workflow from Team creation and seating to Task, Messages,
   cancellation, read and close. Document the installed console mode and
