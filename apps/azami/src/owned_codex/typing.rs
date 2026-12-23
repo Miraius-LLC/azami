@@ -329,6 +329,22 @@ impl Console {
         let control = key
             .filter(|key| key.modifiers.contains(KeyModifiers::CONTROL))
             .map(|key| key.code);
+        let ctrl_d = matches!(control, Some(KeyCode::Char('d' | 'D')));
+        // Some terminals send forward Delete for Ctrl+D.
+        let delete = key.is_some_and(|key| {
+            matches!(
+                (key.code, key.modifiers),
+                (KeyCode::Delete, KeyModifiers::NONE | KeyModifiers::CONTROL)
+            )
+        });
+        if !self.busy() && (ctrl_d || delete) {
+            return Ok(ConsoleAction::Closed);
+        }
+        if ctrl_d {
+            self.localized_notice(display, "cli-owned-console-draft-kept")
+                .await?;
+            return Ok(ConsoleAction::Continue);
+        }
         match control {
             Some(KeyCode::Char('c')) if self.busy() => {
                 if self.typing {
@@ -343,12 +359,6 @@ impl Console {
                 return Ok(ConsoleAction::Continue);
             }
             Some(KeyCode::Char('c')) => return Ok(ConsoleAction::Interrupt),
-            Some(KeyCode::Char('d')) if self.busy() => {
-                self.localized_notice(display, "cli-owned-console-draft-kept")
-                    .await?;
-                return Ok(ConsoleAction::Continue);
-            }
-            Some(KeyCode::Char('d')) => return Ok(ConsoleAction::Closed),
             _ => {}
         }
         let enter = key.is_some_and(|key| key.code == KeyCode::Enter);
@@ -360,7 +370,6 @@ impl Console {
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             });
             if !enter && !text && !matches!(event, Event::Paste(_)) {
-                self.status(display)?;
                 return Ok(ConsoleAction::Continue);
             }
             self.typing = true;
@@ -420,6 +429,105 @@ fn drain_echo(
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_delete_exits_only_without_a_draft_or_pending_prompt() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    const CHILD: &str = "AZAMI_TEST_OWNED_CONSOLE_PTY_CHILD";
+    const DELETE: &[u8] = b"\x1b[3~";
+    if std::env::var_os(CHILD).is_some() {
+        let mut console = Console::open(Language::English).unwrap();
+        writeln!(io::stdout(), "PTY ready").unwrap();
+        io::stdout().flush().unwrap();
+        let mut display = Vec::new();
+
+        assert!(matches!(
+            console_key_from_terminal(&mut console, &mut display).await,
+            ConsoleAction::Closed
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                console_key_from_terminal(&mut console, &mut display).await,
+                ConsoleAction::Continue
+            ));
+        }
+        console.keep_prompt("pending prompt".into());
+        assert!(matches!(
+            console_key_from_terminal(&mut console, &mut display).await,
+            ConsoleAction::Continue
+        ));
+        assert_eq!(console.take_prompt().as_deref(), Some("pending prompt"));
+        assert!(display.is_empty());
+
+        console
+            .key(Event::Paste("keep this draft".into()), &mut display)
+            .await
+            .unwrap();
+        assert!(matches!(
+            console_key_from_terminal(&mut console, &mut display).await,
+            ConsoleAction::Continue
+        ));
+        assert!(matches!(
+            console.finish(&mut display).await.unwrap(),
+            ConsoleAction::Line(line) if line == "keep this draft"
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                console_key_from_terminal(&mut console, &mut display).await,
+                ConsoleAction::Closed
+            ));
+        }
+        return;
+    }
+
+    let (terminal, _events) = Console::fixture(Language::English);
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "owned_codex::typing::terminal_delete_exits_only_without_a_draft_or_pending_prompt",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdin(Stdio::from(rustix::io::dup(&terminal.slave).unwrap()))
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let line = lines
+                .next_line()
+                .await
+                .unwrap()
+                .expect("PTY child readiness");
+            if line.ends_with("PTY ready") {
+                break;
+            }
+        }
+        for keys in [
+            DELETE,
+            b"\x1b[D\x1b[C",
+            DELETE,
+            DELETE,
+            b"\x1b[3;5~\x1b[68;5u",
+        ] {
+            terminal.write(keys).await.unwrap();
+        }
+        assert!(child.wait().await.unwrap().success());
+    })
+    .await
+    .expect("PTY child to process the terminal keys");
+}
+
+#[cfg(test)]
+async fn console_key_from_terminal(console: &mut Console, display: &mut Vec<u8>) -> ConsoleAction {
+    let event = console.events.recv().await.unwrap().unwrap();
+    console.key(event, display).await.unwrap()
 }
 
 #[cfg(test)]

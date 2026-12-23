@@ -61,10 +61,11 @@ automatic Delivery before handing the terminal to the OS line editor.
 Preserve the draft during editing, paste, and provider output. Submitting
 the line hands the human prompt to the owner before automatic work can
 resume. Explicit cancellation discards the line and returns to automatic
-mode. Keys typed outside typing mode must receive visible handling. Show
-how to enter typing mode when a key has no action, and account for keys
-already received during the handoff so they are neither lost nor hidden
-in an untracked draft.
+mode. Leave the current guidance visible when a key has no action. Treat
+forward Delete as an exit only while the console has no active editor or
+pending prompt. Some terminal input paths send forward Delete for Control-D.
+Account for keys already received during the handoff so they are neither
+lost nor hidden in an untracked draft.
 
 Order terminal mode changes and automatic input in the existing owner
 loop. Handle a ready mode-entry event before the first provider write,
