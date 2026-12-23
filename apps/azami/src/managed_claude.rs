@@ -891,7 +891,7 @@ pub(super) async fn request_restart(
     )
     .await?;
     let inspect = format!(
-        "azami member restart {} --command-id={} --team={}",
+        "azami member move {} --fresh --command-id={} --team={}",
         quote_shell_word(&args.member),
         quote_shell_word(&command),
         quote_shell_word(&actor.run),

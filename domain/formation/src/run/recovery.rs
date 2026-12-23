@@ -776,6 +776,7 @@ mod tests {
                     coordinator_placement: "coordinator".into(),
                     destination,
                     binding_revision: "verified".into(),
+                    administrator_recovery: false,
                 },
             )
             .unwrap();
@@ -821,6 +822,7 @@ mod tests {
                 coordinator_placement: "coordinator".into(),
                 destination: destination.clone(),
                 binding_revision: "verified".into(),
+                administrator_recovery: false,
             },
         )
         .unwrap();
@@ -907,6 +909,7 @@ mod tests {
                     coordinator_placement: "coordinator".into(),
                     destination: destination.clone(),
                     binding_revision: "checked".into(),
+                    administrator_recovery: false,
                 },
             )
             .unwrap();

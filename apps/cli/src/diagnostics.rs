@@ -245,6 +245,12 @@ pub(crate) fn parse(
             strings(error, ContextKind::InvalidArg)
                 .into_iter()
                 .find_map(|value| {
+                    match value {
+                        "<TASK>" => return Some("TASK"),
+                        "<MEMBER>" => return Some("MEMBER"),
+                        "<ROLE@LABEL>" => return Some("ROLE@LABEL"),
+                        _ => {}
+                    }
                     if !value.starts_with('<') || !value.contains('|') {
                         return None;
                     }

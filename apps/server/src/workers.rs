@@ -2,6 +2,8 @@
 
 mod continuation;
 mod direct_delivery;
+mod input_expiry;
+pub(crate) use input_expiry::InputExpirySweep;
 mod formation_entry;
 mod managed_restart;
 mod rebind;
@@ -160,7 +162,6 @@ pub(crate) struct WorkerTransport {
     lifetimes: ServerCredentialLifetimes,
     delivery_input_timing: DeliveryInputTiming,
     hashes: crate::config::TokenHashes,
-    rebind_epoch: Option<String>,
     code_enrollment_key: Option<crate::config::TokenHash>,
     pub(crate) local_enrollment_authority: Option<crate::config::TokenHash>,
     enrollment_origin: Option<String>,
@@ -210,7 +211,6 @@ impl WorkerTransport {
             lifetimes,
             delivery_input_timing: DeliveryInputTiming::default(),
             hashes,
-            rebind_epoch: random_identifier().ok(),
             code_enrollment_key: None,
             local_enrollment_authority: None,
             enrollment_origin: None,
@@ -339,10 +339,6 @@ impl WorkerTransport {
         self
     }
 
-    fn enrolled_client_bearer(&self, headers: &HeaderMap) -> Option<[u8; 32]> {
-        crate::bearer_token(headers).map(digest)
-    }
-
     pub(crate) async fn enrolled_operator(
         &self,
         headers: &HeaderMap,
@@ -362,20 +358,6 @@ impl WorkerTransport {
             Ok(RunPrincipal::deployment_operator())
         } else {
             Err(MemberAuthFailure::Rejected)
-        }
-    }
-
-    async fn operator_for_context(
-        &self,
-        ctx: &RequestContext,
-    ) -> Result<RunPrincipal, MemberAuthFailure> {
-        match crate::bearer_principal(self.hashes, ctx.headers()) {
-            Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
-            Ok(_) => Err(MemberAuthFailure::Rejected),
-            Err(_) => {
-                self.enrolled_operator(ctx.headers(), ctx.extensions())
-                    .await
-            }
         }
     }
 
@@ -413,15 +395,6 @@ impl WorkerTransport {
             service
         }
         .into_axum_service();
-        let manager = crate::authenticated_api(
-            Router::new()
-                .route(
-                    "/worker/registrations/{node}",
-                    axum::routing::delete(revoke_worker),
-                )
-                .with_state(Arc::clone(&self)),
-            self.hashes,
-        );
         let router =
             Router::new().route_service("/azami.v1.HandshakeService/Handshake", service.clone());
         let router = if enable_codes {
@@ -429,42 +402,16 @@ impl WorkerTransport {
         } else {
             router
         };
-        let router = if tls {
-            router.merge(Arc::clone(&self).enrollment_management())
-        } else {
-            router
-        };
         with_request_origin(
             router
                 .route_service("/azami.v1.DirectDeliveryService/{method}", service.clone())
                 .route_service("/azami.v1.WorkerService/{method}", service)
-                .merge(manager)
                 .layer(axum::Extension(self)),
             tls,
         )
     }
 
-    async fn revoke_registered_worker(
-        &self,
-        node: &str,
-        origin: &str,
-        credential: &[u8; 32],
-    ) -> Result<bool, azami_storage::LedgerError> {
-        let _admission = self.admission.lock().await;
-        let changed = self
-            .storage
-            .revoke_worker_as_client(node, origin, credential)
-            .await?;
-        if changed {
-            let _observations = self.connections.create_observations.write().await;
-            let gate = self.connections.authorization_gate(node);
-            let _gate = gate.lock().await;
-            self.connections.revoke(node);
-        }
-        Ok(changed)
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(crate) async fn revoke_worker_locally(
         &self,
         origin: &str,
@@ -478,6 +425,8 @@ impl WorkerTransport {
             .await?;
         if changed {
             let _observations = self.connections.create_observations.write().await;
+            let gate = self.connections.authorization_gate(node);
+            let _gate = gate.lock().await;
             self.connections.revoke(node);
         }
         Ok(changed)
@@ -812,7 +761,7 @@ impl HandshakeService for WorkerTransport {
             if heartbeat.is_zero() || heartbeat >= self.connections.lease_timeout {
                 return Ok(rejection(
                     Code::InvalidWorkerHeartbeatInterval,
-                    "azami config explain",
+                    "azami config show",
                 ));
             }
             let mut capabilities = offered.capabilities;
@@ -1453,6 +1402,18 @@ impl WorkerService for WorkerTransport {
     > {
         Response::ok(
             self.reconnect_seat(&ctx, request.to_owned_message())
+                .await?,
+        )
+    }
+
+    async fn move_coordinator<'a>(
+        &'a self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, azami_protocol::azami::v1::MoveCoordinatorRequest>,
+    ) -> ServiceResult<impl Encodable<azami_protocol::azami::v1::MemberRebindResult> + Send + use<'a>>
+    {
+        Response::ok(
+            self.move_enrolled_coordinator(&ctx, request.to_owned_message())
                 .await?,
         )
     }
@@ -2175,34 +2136,6 @@ fn delivery_receipt_error(error: DeliveryReceiptError) -> ConnectError {
             _ => ConnectError::unavailable("Delivery ledger is unavailable"),
         },
     }
-}
-
-async fn revoke_worker(
-    axum::extract::State(transport): axum::extract::State<Arc<WorkerTransport>>,
-    axum::Extension(origin): axum::Extension<RequestOrigin>,
-    headers: HeaderMap,
-    axum::extract::Path(node): axum::extract::Path<String>,
-) -> Result<axum::http::StatusCode, ConnectError> {
-    let denied =
-        || ConnectError::permission_denied("Worker management requires an enrolled Operator");
-    if transport
-        .enrollment_origin
-        .as_deref()
-        .is_some_and(|expected| expected != origin.0)
-    {
-        return Err(denied());
-    }
-    let credential = transport
-        .enrolled_client_bearer(&headers)
-        .ok_or_else(denied)?;
-    transport
-        .revoke_registered_worker(&node, &origin.0, &credential)
-        .await
-        .map_err(|error| match error {
-            azami_storage::LedgerError::RunActorRequired => denied(),
-            _ => registry_unavailable(),
-        })?;
-    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 pub(crate) fn with_request_origin(router: Router, tls: bool) -> Router {

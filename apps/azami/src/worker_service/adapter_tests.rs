@@ -359,7 +359,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
 
         manager.actions.borrow_mut().clear();
         let (applied, ()) = tokio::join!(
-            apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None),
+            apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None),
             reply_status(&socket, Some(&new)),
         );
         let applied = applied.unwrap();
@@ -377,7 +377,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
 
         approve(&paths, &plan, "enabled = false");
         let (stale, ()) = tokio::join!(
-            apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None),
+            apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None),
             reply_status(&socket, Some(&new)),
         );
         let stale = stale.unwrap();
@@ -398,7 +398,7 @@ async fn restart_applies_endpoint_and_removal_only_when_the_current_child_confir
         assert!(paths.adapter_update().exists());
         assert!(manager.actions.borrow().is_empty());
         let (removed, ()) = tokio::join!(
-            apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None),
+            apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None),
             async {
                 reply_status(&socket, None).await;
                 reply_status(&socket, None).await;
@@ -438,7 +438,7 @@ async fn unreachable_replacement_preserves_the_running_pending_update() {
             &plan,
             &format!("enabled = true\nsocket = {endpoint:?}"),
         );
-        let pending = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+        let pending = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
             .await
             .unwrap();
         assert_eq!(pending.adapter_settings, Some(AdapterSettings::Pending));
@@ -455,7 +455,7 @@ async fn unreachable_replacement_preserves_the_running_pending_update() {
             &plan,
             &format!("enabled = true\nsocket = {unavailable:?}"),
         );
-        let error = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+        let error = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
             .await
             .err()
             .expect("the replacement endpoint is unavailable");
@@ -493,7 +493,7 @@ async fn restart_resumes_a_pending_adapter_after_its_endpoint_recovers() {
             &plan,
             &format!("enabled = true\nsocket = {endpoint:?}"),
         );
-        let restart = || apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None);
+        let restart = || apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None);
         let pending = restart().await.unwrap();
         assert_eq!(pending.adapter_settings, Some(AdapterSettings::Pending));
         let next = pending.plan.unwrap();
@@ -606,7 +606,7 @@ async fn restart_recovers_an_interrupted_definition_and_manifest_replacement() {
             Some(AdapterSettings::Pending)
         );
         assert!(manager.actions.borrow().is_empty());
-        let recovered = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+        let recovered = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
             .await
             .unwrap();
         assert_eq!(recovered.plan.unwrap().provider_socket, None);
@@ -769,7 +769,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
         fail_bootstrap: Cell::new(false),
         needs_reload: Cell::new(false),
     };
-    let install = WorkerCommand::Install {
+    let install = WorkerAction::Install {
         executable: Some("/bin/sh".into()),
         working_directory: None,
     };
@@ -853,7 +853,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
         .expect("explicit enable without an endpoint must fail");
         let report = failure.report();
         assert_eq!(report.code, "service_provider_unavailable");
-        assert_eq!(report.next_commands, ["azami worker status"]);
+        assert_eq!(report.next_commands, ["azami node show"]);
         assert!(!paths.plist.exists());
         assert!(!paths.manifest().exists());
         assert!(manager.actions.borrow().is_empty());
@@ -879,7 +879,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
             manager.action(&["stop".into()]).unwrap();
             manager.actions.borrow_mut().clear();
             fs::write(&config, desired.as_bytes()).unwrap();
-            let status = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+            let status = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
                 .await
                 .unwrap();
             assert_eq!(status.state, "running");
@@ -947,7 +947,7 @@ async fn failed_bootstrap_preserves_the_old_definition_and_offers_restart() {
     }
     approve(&paths, &plan, "enabled = false");
     manager.fail_bootstrap.set(true);
-    let failure = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+    let failure = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
         .await
         .err()
         .unwrap();
@@ -959,7 +959,7 @@ async fn failed_bootstrap_preserves_the_old_definition_and_offers_restart() {
         digest(&plist(&paths, &plan).unwrap())
     );
     manager.fail_bootstrap.set(false);
-    let restarted = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+    let restarted = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
         .await
         .unwrap();
     assert_eq!(restarted.plan.unwrap().provider_socket, None);
@@ -1070,7 +1070,7 @@ async fn reenable_resolves_relative_socket_from_its_deployment_file() {
         let _lock = lock(&paths).unwrap();
         prepare_files(&paths, &saved).unwrap();
     }
-    let restarted = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+    let restarted = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -1129,7 +1129,7 @@ async fn writable_approval_target_is_refused_even_behind_a_symlink() {
     for writable in [&actual, &parent, &target_root, xdg] {
         let initial = fs::metadata(writable).unwrap().permissions();
         fs::set_permissions(writable, fs::Permissions::from_mode(initial.mode() | 0o002)).unwrap();
-        let failure = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+        let failure = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
             .await
             .err()
             .expect("writable approval must be refused");
@@ -1138,7 +1138,7 @@ async fn writable_approval_target_is_refused_even_behind_a_symlink() {
         assert_eq!(owned(&paths, &manager).unwrap().0.unwrap().plan, plan);
         fs::set_permissions(writable, initial).unwrap();
     }
-    let applied = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+    let applied = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
         .await
         .unwrap();
     assert_eq!(applied.plan.unwrap().provider_socket, None);
@@ -1181,7 +1181,7 @@ async fn rollback_unloads_the_stopped_new_launchd_job_before_restoring_the_old_d
         )
         .unwrap();
     }
-    let restored = apply_action(&paths, &manager, None, &WorkerCommand::Restart, None, None)
+    let restored = apply_action(&paths, &manager, None, &WorkerAction::Restart, None, None)
         .await
         .unwrap();
     assert_eq!(restored.plan.unwrap(), plan);

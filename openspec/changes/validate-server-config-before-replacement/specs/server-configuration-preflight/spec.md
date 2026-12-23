@@ -33,7 +33,7 @@ correct each problem without exposing configuration values that contain secrets.
 
 ### Requirement: Validate staged Server configuration locally
 
-The CLI SHALL offer `azami server check-config` with the startup deployment file,
+The CLI SHALL offer `azami server show config` with the startup deployment file,
 environment precedence, and listener overrides. It SHALL check startup
 configuration, the TLS certificate and key, and the configured enrollment
 runtime directory's metadata without contacting a health listener, opening a

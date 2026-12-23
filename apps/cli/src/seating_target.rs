@@ -49,7 +49,10 @@ pub(crate) fn target_by_label(
     let mut matches = view.panes.iter().filter(|observation| {
         observation.pane.as_option().is_some_and(|pane| {
             pane.label.as_deref() == Some(label)
-                || (label.starts_with("tty:") && pane.pane_id == label)
+                || (pane.pane_id == label
+                    && (label.starts_with("tty:")
+                        || azami_client::ExternalSession::classify(&pane.session.session_id)
+                            .is_owned_codex()))
         })
     });
     let observation = matches.next().ok_or(TargetSelectionError::Invalid)?;
@@ -86,6 +89,43 @@ mod tests {
     use azami_client::{ObservedPane, ObservedSession};
 
     use super::*;
+
+    #[test]
+    fn unlabeled_owned_launch_can_be_selected_by_its_exact_target() {
+        let mut view = ReadPickerViewResponse {
+            panes: vec![PickerPaneObservation {
+                node_id: "node".into(),
+                pane: ObservedPane {
+                    pane_id: "w1:p2".into(),
+                    session: ObservedSession {
+                        session_id: azami_client::OwnedSessionProvider::Codex
+                            .session_id("11111111111111111111111111111111"),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }
+                .into(),
+                freshness: ObservationFreshness::Current.into(),
+                binding_revision: Some("revision".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(target_by_label(&view, "w1:p2").unwrap().pane_id, "w1:p2");
+        view.panes[0]
+            .pane
+            .as_option_mut()
+            .unwrap()
+            .session
+            .as_option_mut()
+            .unwrap()
+            .session_id = "unverified-ordinary-session".into();
+        assert!(matches!(
+            target_by_label(&view, "w1:p2"),
+            Err(TargetSelectionError::Invalid)
+        ));
+    }
 
     #[test]
     fn exact_labels_preserve_binding_and_rejection_precedence() {

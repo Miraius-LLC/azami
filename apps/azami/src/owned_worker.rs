@@ -509,7 +509,6 @@ type Senders = Mutex<HashMap<Key, Option<oneshot::Sender<Stream>>>>;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Hello {
     Probe,
-    #[cfg(unix)]
     Caller,
     Owner {
         key: Key,
@@ -646,13 +645,15 @@ async fn attach(
     deliveries: Arc<OwnedTaskRelay>,
 ) -> io::Result<()> {
     #[cfg(windows)]
-    host.verify_azami(&stream)?;
+    let peer = host.verify_azami(&stream)?;
     let hello = timeout(FRAME_TIMEOUT, read_hello(&mut stream)).await??;
     match hello {
-        #[cfg(unix)]
         Hello::Caller => {
-            let binding = host
-                .caller(&stream)
+            #[cfg(unix)]
+            let caller = host.caller(&stream);
+            #[cfg(windows)]
+            let caller = host.caller(&peer);
+            let binding = caller
                 .await
                 .filter(|(_, _, epoch)| owned_epoch(&generation).as_deref() == Some(epoch))
                 .ok_or(io::ErrorKind::PermissionDenied)?;

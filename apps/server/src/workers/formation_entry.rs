@@ -28,7 +28,6 @@ pub(super) struct RequestedEntry {
     pub(super) command_id: Option<String>,
     pub(super) payload_digest: [u8; 32],
     pub(super) reconcile_only: bool,
-    pub(super) announcement: bool,
     cli_owned: bool,
 }
 
@@ -83,7 +82,7 @@ impl RequestedEntry {
                     task: &TaskId(task.clone()),
                 })
             }),
-            Route::MemberRebind | Route::MemberRebindPreview => permits(RunIntent::Seat),
+            Route::MemberRebind => permits(RunIntent::Seat),
             Route::TaskList
             | Route::MemberShow
             | Route::TeamShow
@@ -114,13 +113,15 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             .ok()
             .and_then(Route::from_code)
             .ok_or(EntryError::InvalidScope)?;
+        let task_create_id_only = route == Route::TaskCreate
+            && request.reconcile_only
+            && request.target_ids.is_empty()
+            && request.payload_digest == Intent::TaskCreateLookup.payload_digest();
         let valid_target_count = match route {
-            Route::TaskCreate
-            | Route::TaskClose
-            | Route::TaskCancel
-            | Route::MemberRebind
-            | Route::MemberRestart
-            | Route::MemberRebindPreview => request.target_ids.len() == 1,
+            Route::TaskCreate => task_create_id_only || request.target_ids.len() == 1,
+            Route::TaskClose | Route::TaskCancel | Route::MemberRebind | Route::MemberRestart => {
+                request.target_ids.len() == 1
+            }
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
@@ -143,10 +144,10 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || (!writes && !message_write && !request.command_id.is_empty())
             || (message_write
                 && !request.command_id.is_empty()
-                && (!valid_id(&request.command_id)
-                    || (request.team_id.is_empty() && !request.operator_message)))
+                && (!valid_id(&request.command_id) || request.team_id.is_empty()))
             || message_write != request.message_write.as_option().is_some()
-            || (request.reconcile_only && (!reconcilable || request.team_name.is_some()))
+            || (request.reconcile_only
+                && (!reconcilable || (request.team_name.is_some() && !task_create_id_only)))
         {
             return Err(EntryError::InvalidScope);
         }
@@ -161,7 +162,6 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
                 .try_into()
                 .map_err(|_| EntryError::InvalidScope)?,
             reconcile_only: request.reconcile_only,
-            announcement: false,
             cli_owned: false,
         })
     }
@@ -244,39 +244,23 @@ pub(super) struct FormationPreparations {
     capacity: usize,
     write_slots: Arc<tokio::sync::Semaphore>,
     issuer: Option<HeaderValue>,
-    proofs: HashMap<[u8; 32], (PendingEntry<Proof>, Weak<tokio::sync::OwnedSemaphorePermit>)>,
+    proofs: HashMap<[u8; 32], (PendingEntry, Weak<tokio::sync::OwnedSemaphorePermit>)>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
 
-struct PendingEntry<T = PreparedEntry> {
-    scope: T,
+struct PendingEntry {
+    scope: PreparedEntry,
     expires_at: Instant,
 }
 
-enum Proof {
-    Member(PreparedEntry),
-    Operator(OperatorEntry),
-}
-
-impl Proof {
+impl PreparedEntry {
     fn starts_delivery(&self) -> bool {
-        let scope = match self {
-            Self::Member(prepared) => &prepared.request,
-            Self::Operator(prepared) => &prepared.request,
-        };
-        !scope.reconcile_only
+        !self.request.reconcile_only
             && matches!(
-                scope.route,
+                self.request.route,
                 Route::TaskCreate | Route::TaskWrite | Route::MessageWrite
             )
     }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct OperatorEntry {
-    pub(super) request: RequestedEntry,
-    pub(super) operator: String,
-    pub(super) origin: String,
 }
 
 impl Default for FormationPreparations {
@@ -303,15 +287,6 @@ impl FormationPreparations {
     pub(super) fn issue(
         &mut self,
         scope: PreparedEntry,
-        now: Instant,
-        credential_lifetime: Duration,
-    ) -> Result<SecretString, EntryError> {
-        self.issue_proof(Proof::Member(scope), now, credential_lifetime)
-    }
-
-    fn issue_proof(
-        &mut self,
-        scope: Proof,
         now: Instant,
         credential_lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
@@ -393,10 +368,7 @@ impl FormationPreparations {
 
     pub(super) fn inspect(&self, token: &str, now: Instant) -> Option<PreparedEntry> {
         let (pending, _) = self.proofs.get(&token_digest(token))?;
-        let Proof::Member(scope) = &pending.scope else {
-            return None;
-        };
-        (now < pending.expires_at).then(|| scope.clone())
+        (now < pending.expires_at).then(|| pending.scope.clone())
     }
 
     pub(super) fn consume(
@@ -405,24 +377,11 @@ impl FormationPreparations {
         current: &PreparedEntry,
         now: Instant,
     ) -> Result<(), EntryError> {
-        self.consume_matching(
-            token,
-            now,
-            |scope| matches!(scope, Proof::Member(scope) if scope.same_scope(current)),
-        )
-    }
-
-    fn consume_matching(
-        &mut self,
-        token: &str,
-        now: Instant,
-        matches: impl FnOnce(&Proof) -> bool,
-    ) -> Result<(), EntryError> {
         let Entry::Occupied(entry) = self.proofs.entry(token_digest(token)) else {
             return Err(EntryError::Rejected);
         };
         let (prepared, _) = entry.get();
-        if now >= prepared.expires_at || !matches(&prepared.scope) {
+        if now >= prepared.expires_at || !prepared.scope.same_scope(current) {
             return Err(EntryError::Rejected);
         }
         entry.remove();
@@ -457,7 +416,6 @@ fn placement_access(route: Route) -> MemberEntryAccess {
         | Route::MessageRead
         | Route::MessageSent
         | Route::PaneList
-        | Route::MemberRebindPreview
         | Route::TaskCreate
         | Route::TaskWrite
         | Route::TaskWait
@@ -669,12 +627,6 @@ fn operation_authorized(
         Route::TaskWaitOpen | Route::TaskClose => permits(RunIntent::CloseTask),
         Route::TaskCancel => permits(RunIntent::CancelTask),
         Route::MemberRebind => permits(RunIntent::Seat),
-        Route::MemberRebindPreview => {
-            permits(RunIntent::Seat)
-                && targets
-                    .first()
-                    .is_some_and(|target| target != &seat.member.0)
-        }
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
@@ -691,13 +643,6 @@ fn operation_authorized(
         | Route::TeamClose
         | Route::MemberRestart => true,
     }
-}
-
-fn rebind_target_unseated(scope: &RequestedEntry, run: &azami_formation::Run) -> bool {
-    scope.route == Route::MemberRebindPreview
-        && run
-            .seat_binding(&azami_formation::MemberId(scope.targets[0].clone()))
-            .is_none()
 }
 
 use azami_application::RunPrincipal;
@@ -733,95 +678,6 @@ impl WorkerTransport {
                 .insert(FORMATION_ISSUER_HEADER, issuer.clone());
         }
         rejection
-    }
-
-    async fn execute_operator_rebind(
-        &self,
-        command: WireCommand,
-        pending: &OperatorEntry,
-        token: &str,
-    ) -> Result<WireResult, ConnectError> {
-        use super::rebind::{rebind_error, rebind_result};
-        use azami_formation::{MemberId, RunId};
-        use azami_storage::RebindAuthority;
-
-        let scope = &pending.request;
-        let (team, member, id, intent) = match &command {
-            WireCommand::PreviewMemberRebind(request) => (
-                &request.team_id,
-                &request.member_id,
-                None,
-                Intent::MemberRebindPreview {
-                    member: &request.member_id,
-                },
-            ),
-            WireCommand::RebindMember(request)
-                if request.target.is_empty() == scope.reconcile_only =>
-            {
-                (
-                    &request.team_id,
-                    &request.member_id,
-                    Some(request.command_id.as_str()),
-                    Intent::MemberRebind {
-                        member: &request.member_id,
-                        target: &request.target,
-                    },
-                )
-            }
-            _ => return Err(EntryError::Rejected.rpc_error()),
-        };
-        if scope.route != intent.route()
-            || scope.team.as_ref() != Some(team)
-            || scope.targets.as_slice() != [member.as_str()]
-            || scope.command_id.as_deref() != id
-            || scope.payload_digest != intent.payload_digest()
-        {
-            return Err(EntryError::Rejected.rpc_error());
-        }
-        self.consume_operator_entry_proof(pending, token)
-            .map_err(rebind_error)?;
-        let authority = RebindAuthority::Owner(&pending.operator);
-        Ok(match command {
-            WireCommand::PreviewMemberRebind(request) => WireResult::MemberRebindPreview(Box::new(
-                self.preview_rebind(&RunId(request.team_id), &authority, request.member_id)
-                    .await
-                    .map_err(rebind_error)?,
-            )),
-            WireCommand::RebindMember(request) if scope.reconcile_only => {
-                let member = MemberId(request.member_id);
-                let result = self
-                    .storage
-                    .recorded_owner_rebind(
-                        &RunId(request.team_id),
-                        &member,
-                        &pending.operator,
-                        &request.command_id,
-                    )
-                    .await
-                    .map_err(rebind_error)?;
-                WireResult::MemberRebound(Box::new(rebind_result(result, &member)?))
-            }
-            WireCommand::RebindMember(request) => {
-                WireResult::MemberRebound(Box::new(self.execute_rebind(*request, authority).await?))
-            }
-            _ => return Err(EntryError::Rejected.rpc_error()),
-        })
-    }
-
-    pub(super) fn consume_operator_entry_proof(
-        &self,
-        scope: &OperatorEntry,
-        token: &str,
-    ) -> Result<(), LedgerError> {
-        self.formation_preparations
-            .lock()
-            .expect("Formation preparation mutex")
-            .consume_matching(
-                token,
-                Instant::now(),
-                |current| matches!(current, Proof::Operator(current) if current == scope),
-            )
-            .map_err(|_| LedgerError::SeatBindingChanged)
     }
 
     pub(super) async fn prepare_formation_entry<'a>(
@@ -918,50 +774,6 @@ impl WorkerTransport {
             .and_then(|value| value.to_str().ok())
             .filter(|token| looks_like_formation_proof(token))
             .ok_or_else(|| EntryError::Rejected.rpc_error())?;
-        let operator_scope = {
-            let preparations = self
-                .formation_preparations
-                .lock()
-                .expect("Formation preparation mutex");
-            preparations
-                .proofs
-                .get(&token_digest(token))
-                .and_then(|(stored, _)| {
-                    let Proof::Operator(scope) = &stored.scope else {
-                        return None;
-                    };
-                    Some((stored.expires_at, scope.clone()))
-                })
-        };
-        if let Some((expires_at, pending)) = operator_scope {
-            let Ok(RunPrincipal::Operator { operator_id }) = self.operator_for_context(&ctx).await
-            else {
-                return Err(self.formation_proof_rejection());
-            };
-            if Instant::now() >= expires_at
-                || pending.operator != operator_id
-                || pending.origin != origin
-            {
-                return Err(self.formation_proof_rejection());
-            }
-            let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
-            let result = if matches!(
-                pending.request.route,
-                Route::MemberRebind | Route::MemberRebindPreview
-            ) {
-                self.execute_operator_rebind(command, &pending, token)
-                    .await?
-            } else {
-                let message = self
-                    .execute_operator_message(command, &pending, token, admission)
-                    .await?;
-                WireResult::Message(Box::new(message))
-            };
-            return Response::ok(ExecuteFormationEntryResponse {
-                result: Some(result),
-                ..Default::default()
-            });
-        }
         let pending = self
             .formation_preparations
             .lock()
@@ -1159,20 +971,26 @@ fn validate_recorded_intent(
             )));
         }
         RecordedMemberCommand::Create { task, role_alias } if scope.route == Route::TaskCreate => {
-            let [recipient] = scope.targets.as_slice() else {
-                return Err(ConnectError::failed_precondition("ledger_command_conflict"));
+            let valid = match scope.targets.as_slice() {
+                [] => {
+                    scope.reconcile_only
+                        && scope.payload_digest == Intent::TaskCreateLookup.payload_digest()
+                }
+                [recipient] => {
+                    let digest = Intent::TaskCreate {
+                        recipient,
+                        summary: &task.summary,
+                        editable_paths: &task.touching,
+                        acceptance: &task.acceptance,
+                    }
+                    .payload_digest();
+                    scope.payload_digest == digest
+                        && (recipient == &task.member.0
+                            || role_alias.as_ref().is_some_and(|role| &role.0 == recipient))
+                }
+                _ => false,
             };
-            let digest = Intent::TaskCreate {
-                recipient,
-                summary: &task.summary,
-                editable_paths: &task.touching,
-                acceptance: &task.acceptance,
-            }
-            .payload_digest();
-            if scope.payload_digest == digest
-                && (recipient == &task.member.0
-                    || role_alias.as_ref().is_some_and(|role| &role.0 == recipient))
-            {
+            if valid {
                 return Ok(WireResult::CreatedTask(Box::new(
                     azami_protocol::azami::v1::CreateAssignmentResponse {
                         assignment_id: task.id.0.clone(),
@@ -1207,22 +1025,11 @@ fn validate_recorded_intent(
         }
         RecordedMemberCommand::Rebind {
             member,
-            previous_placement,
             destination,
-            binding_revision,
-            short_reference,
             outcome,
+            ..
         } if scope.route == Route::MemberRebind && matches_target(&member.0) => {
-            let target = match short_reference {
-                Some(reference) => reference,
-                None => super::rebind::recorded_rebind_reference(
-                    team,
-                    &member,
-                    &previous_placement,
-                    &destination,
-                    &binding_revision,
-                )?,
-            };
+            let target = destination.pane_id;
             let intent = Intent::MemberRebind {
                 member: &member.0,
                 target: &target,
@@ -2532,7 +2339,6 @@ mod tests {
                         .then(|| "completion-command".into()),
                     payload_digest: intent.payload_digest(),
                     reconcile_only: false,
-                    announcement: false,
                     cli_owned: false,
                 },
                 origin: NAMED_ORIGIN.into(),
@@ -2829,18 +2635,14 @@ mod tests {
                 worker: None,
             },
         );
-        let operator = [119; 32];
-        azami_storage::test_fixtures::seed_enrolled_client(
-            &storage,
-            "revoking-client",
-            NAMED_ORIGIN,
-            &operator,
-        )
-        .await
-        .unwrap();
+        let authority = [119; 32];
+        storage
+            .configure_enrollment_registry(Some(&authority), None, false)
+            .await
+            .unwrap();
         assert!(
             other
-                .revoke_registered_worker(&binding.node_id, NAMED_ORIGIN, &operator)
+                .revoke_worker_locally(NAMED_ORIGIN, &binding.node_id, &authority)
                 .await
                 .unwrap()
         );
@@ -2880,7 +2682,6 @@ mod tests {
                 command_id: Some("command".into()),
                 payload_digest: [0; 32],
                 reconcile_only: false,
-                announcement: false,
                 cli_owned: false,
             },
             origin: "https://fixture.invalid".into(),

@@ -9,7 +9,7 @@ Seated agents need concise, role-specific Azami instructions that can be install
 - Bundle two skills: `azami-coordinator` and `azami-member`, with clear role descriptions and explicit-only invocation controls.
 - Add `azami skills install/status/uninstall/show` under Advanced, matching hooks install. Install both skills for detected supported local providers by default; allow explicit provider selection. Support only separate standard personal roots; reject special layouts before changes.
 - Track ownership, content revision and hashes; reuse install for safe updates and preserve user edits and foreign files. Retain edits and interrupted updates. After successful installation, discard only completed backups verified against bundled skill history.
-- Use one canonical English body per role for display and installation. Replace the unimplemented guide-seated-agents stage-3 `--skill` proposal with `skills show`; no alias is needed for an unreleased command.
+- Use one canonical English body per role for display and installation. Replace the unimplemented guide-seated-agents stage-3 `--skill` proposal with `skills read`; no alias is needed for an unreleased command.
 - Reuse the lightweight fresh-agent trials with role selection, coordinator handoff and outside-Run negative cases, distinct delivery/display/installed conditions, and second-Task/post-compaction recovery.
 
 ## Capabilities
@@ -20,7 +20,7 @@ Seated agents need concise, role-specific Azami instructions that can be install
 
 ### Modified Capabilities
 
-The pending guide-seated-agents artifacts in this candidate are reconciled to skills show and these canonical bodies; they retain ownership of delivery and help integration. Do not maintain two guide bodies.
+The pending guide-seated-agents artifacts in this candidate are reconciled to skills read and these canonical bodies; they retain ownership of delivery and help integration. Do not maintain two guide bodies.
 
 ## Impact
 

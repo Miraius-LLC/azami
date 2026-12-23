@@ -47,7 +47,9 @@ pub(super) mod rebind;
 pub mod reconnect;
 use enrolled_seats::occupied_panes;
 pub use message_notices::MessageNoticeOffer;
+mod input_expiry;
 mod recovery;
+pub use input_expiry::{DeliveryInputExpiry, InputExpiryOutcome};
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
 pub(crate) mod seating;
@@ -59,9 +61,10 @@ use writer_history::HistoryEvents;
 
 use command_delivery::task_delivery;
 use event_encoding::{
-    CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION, CROSS_PANE_NOTICE_VERSION,
-    DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION, FENCED_OFFER_VERSION, NATIVE_BIND_VERSION,
-    OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION, PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION,
+    ADMIN_RECOVERY_REBIND_VERSION, CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION,
+    CROSS_PANE_NOTICE_VERSION, DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION,
+    FENCED_OFFER_VERSION, NATIVE_BIND_VERSION, OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION,
+    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, SERVER_INPUT_ABANDONMENT_VERSION,
     UNADMITTED_REBIND_VERSION, event_envelope_version, transition_fields,
     transition_schema_version,
 };
@@ -146,6 +149,10 @@ impl LedgerTransaction {
 pub(crate) struct LedgerReadTx(LedgerTransaction);
 
 impl LedgerReadTx {
+    pub(crate) async fn database_time_ms(&mut self) -> Result<i64, LedgerError> {
+        transaction_time_ms(&mut self.0).await
+    }
+
     pub(crate) fn connection(&mut self) -> LedgerConnection<'_> {
         self.0.connection()
     }
@@ -1512,6 +1519,9 @@ impl Storage {
                     else {
                         return Err(LedgerError::InvalidCommand);
                     };
+                    if binding.node_id != source.node_id {
+                        return Err(LedgerError::RunActorRequired);
+                    }
                     if !targets.insert((binding.node_id.clone(), binding.pane_id.clone()))
                         || !crate::workers::active_enrolled_node(
                             transaction.connection(),
@@ -1842,6 +1852,62 @@ impl Storage {
     pub async fn read_team_directory_snapshot(&self) -> Result<Vec<Run>, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = Self::read_directory_teams(&mut transaction.0).await;
+        transaction.finish(result).await
+    }
+
+    /// Read active Teams created by the authenticated Node in one snapshot.
+    ///
+    /// # Errors
+    /// Returns a credential, observation or replay failure.
+    pub async fn read_enrolled_team_directory(
+        &self,
+        node: &str,
+        credential: (&str, &[u8; 32]),
+        confirm: impl FnOnce() -> Result<(), LedgerError> + Send,
+    ) -> Result<Vec<Run>, LedgerError> {
+        let mut transaction = self.begin_ledger_read().await?;
+        let result = async {
+            crate::workers::require_worker_on_connection(
+                transaction.connection(),
+                node,
+                credential.0,
+                credential.1,
+            )
+            .await?;
+            let mut rows = match transaction.connection() {
+                LedgerConnection::Sqlite(conn) => {
+                    sqlx::query_as::<_, EventRow>(READ_ENROLLED_DIRECTORY_HISTORIES)
+                        .bind(node)
+                        .fetch(conn)
+                }
+                LedgerConnection::Postgres(conn) => {
+                    sqlx::query_as::<_, EventRow>(READ_ENROLLED_DIRECTORY_HISTORIES)
+                        .bind(node)
+                        .fetch(conn)
+                }
+            };
+            let mut teams = Vec::new();
+            visit_team_histories(
+                |cx| rows.as_mut().poll_next(cx),
+                |rows| {
+                    let history: Vec<_> = rows.drain(..).map(|event| event.entry.event).collect();
+                    let team = Run::replay(&history).map_err(|_| LedgerError::InvalidEvent)?;
+                    if team
+                        .start_facts()
+                        .enrolled_create
+                        .as_ref()
+                        .is_some_and(|source| source.node_id == node)
+                    {
+                        teams.push(team);
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+            confirm()?;
+            Ok(teams)
+        }
+        .await;
         transaction.finish(result).await
     }
 
@@ -3183,7 +3249,20 @@ async fn append(
     seating_intent: Option<&[u8; 32]>,
 ) -> Result<i64, LedgerError> {
     let transition = &entry.event.transition;
-    if requires_lifecycle_actor(transition) != actor.is_some() {
+    let server_input_expiry =
+        actor.is_none() && matches!(transition, RunTransition::AbandonDeliveryInput { .. });
+    if server_input_expiry {
+        input_expiry::validate_envelope(entry)?;
+    } else if requires_lifecycle_actor(transition) != actor.is_some() {
+        return Err(LedgerError::InvalidEvent);
+    }
+    if let RunTransition::MemberRebound {
+        destination,
+        administrator_recovery: true,
+        ..
+    } = transition
+        && !matches!(actor, Some(SeatingActor::EnrolledWorker { node_id }) if node_id == &destination.node_id)
+    {
         return Err(LedgerError::InvalidEvent);
     }
     if let RunTransition::RecordOperatorMessage { operator_id } = transition
@@ -5239,6 +5318,16 @@ impl EventRow {
         if event_envelope_version(&transition, self.actor_kind.as_deref()) != self.schema_version {
             return Err(LedgerError::InvalidEvent);
         }
+        if let RunTransition::MemberRebound {
+            destination,
+            administrator_recovery: true,
+            ..
+        } = &transition
+            && (self.actor_kind.as_deref() != Some("enrolled_worker_continuation")
+                || self.node_id.as_deref() != Some(destination.node_id.as_str()))
+        {
+            return Err(LedgerError::InvalidEvent);
+        }
         Ok(transition)
     }
 
@@ -5260,13 +5349,18 @@ impl EventRow {
             {
                 (self.decode_event_facts()?, None, None)
             }
-            CONTINUATION_REBIND_VERSION
+            CONTINUATION_REBIND_VERSION | ADMIN_RECOVERY_REBIND_VERSION
                 if self.event_type == GatedEventKind::MemberRebound.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }
             FENCED_OFFER_VERSION
                 if self.event_type == GatedEventKind::DeliveryFencedOfferReserved.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
+            SERVER_INPUT_ABANDONMENT_VERSION
+                if self.event_type == GatedEventKind::DeliveryInputAbandoned.name() =>
             {
                 (self.decode_event_facts()?, None, None)
             }
@@ -5396,6 +5490,15 @@ impl EventRow {
                 })
             }
             (None, None, _, _, _) if !requires_lifecycle_actor(&transition) => None,
+            (None, None, None, None, None)
+                if self.schema_version == SERVER_INPUT_ABANDONMENT_VERSION
+                    && matches!(&transition, RunTransition::AbandonDeliveryInput { delivery, reason, .. }
+                        if input_expiry::valid_facts(delivery, reason, &self.event_id, self.causation_id.as_deref())
+                            && self.command_id.is_none() && self.node_id.is_none()
+                            && self.source_at.is_none()) =>
+            {
+                None
+            }
             (Some("operator"), Some(operator_id), None, None, None)
                 if requires_lifecycle_actor(&transition) && !operator_id.is_empty() =>
             {
@@ -5522,6 +5625,12 @@ const READ_MESSAGE_TEAM_START: &str = concat!(
 // directory scan instead of probing a Team's history for every Event row.
 const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
     "run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
+);
+
+const READ_ENROLLED_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
+    "run_id IN (SELECT run_id FROM azami_ledger_events
+        WHERE node_id = $1 AND event_type = 'run_started_with_name')
+     AND run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
 );
 
 async fn visit_active_directory_histories(
@@ -7858,6 +7967,13 @@ pub fn seating_entries(
             actor: LedgerActor::default(),
             node_id: match command.actor {
                 SeatingActor::EnrolledWorker { node_id } => Some(node_id.clone()),
+                SeatingActor::Member { .. } => match &transition {
+                    RunTransition::StartWithSeating { start, .. } => start
+                        .enrolled_create
+                        .as_ref()
+                        .map(|source| source.node_id.clone()),
+                    _ => None,
+                },
                 _ => None,
             },
             command_id: Some(command.command_id.to_owned()),

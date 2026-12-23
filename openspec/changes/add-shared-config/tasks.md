@@ -37,7 +37,7 @@
 - [x] 3.1.1 Expose a serializable explanation of public resolved values
   with stable keys and source identifiers. Keep lock declarations and
   winning values separate, and test credential omission.
-- [x] 3.1.2 Implement `azami config explain` and JSON output with actionable
+- [x] 3.1.2 Implement `azami config show` and JSON output with actionable
   failure reporting. Extend the shared CLI failure table with
   `invalid_configuration` and verify the code, exit status, output
   streams, and next command.

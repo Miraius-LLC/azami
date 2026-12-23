@@ -85,6 +85,10 @@ In v0.0.2, an Operator issues one-time Worker pairing input with
 `azami worker pairing`. A Worker enrolls with `azami worker join`, and the
 Operator can revoke a Worker registration with `azami worker revoke`.
 For v0.0.3, follow [approval-code registration](../getting-started.md#register-with-a-live-approval-code).
+The registration command is `azami setup --server SERVER`. It requests one Node
+credential over HTTPS. Preview, approval, administrative cancellation and
+revocation use the protected Server-local administration socket. The
+public enrollment service carries only requester operations.
 If enrollment saved the Worker credential but could not save the origin,
 follow the [Worker recovery instructions](../conventions/cli.md#setup-and-remote-access).
 

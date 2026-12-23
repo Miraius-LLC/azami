@@ -300,7 +300,7 @@ exports its credential-bearing values.
 
 ### Explain the winning value
 
-`azami config explain` resolves the shared settings for the current
+`azami config show` resolves the shared settings for the current
 invocation. It emits each public effective value and its winning source.
 Repository policy appears only when the invocation has a repository
 context, together with the winning system, user, repository, Formation,

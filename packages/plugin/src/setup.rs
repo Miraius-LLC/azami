@@ -8,19 +8,10 @@ use crate::HostFuture;
 #[derive(Clone, Copy)]
 pub enum Action {
     Enable,
-    Disable,
     Remove,
 }
 
 impl Action {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Enable => "enable",
-            Self::Disable => "disable",
-            Self::Remove => "remove",
-        }
-    }
-
     pub fn enables(self) -> bool {
         matches!(self, Self::Enable)
     }

@@ -1287,7 +1287,7 @@ impl WorkerConnections {
         }
     }
 
-    pub(super) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+    pub(crate) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
         self.with_active_projection(&binding.node_id, |generation, projection| {
             let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
                 return None;
@@ -1385,8 +1385,27 @@ impl WorkerConnections {
         self.picker_observations_for_node(None)
     }
 
-    pub(super) fn rebind_observations(&self, node: &str) -> Vec<PickerPaneObservation> {
-        self.picker_observations_for_node(Some(node))
+    pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
+        self.with_active_projection(node, |_, projection| {
+            let PaneView::Current(current) = projection.pane(pane) else {
+                return None;
+            };
+            let observation = &current.observation;
+            let session = if let Some(owned) = observation.owned_codex() {
+                owned.session()
+            } else {
+                observation.session.as_ref()?.session_id.clone()
+            };
+            let binding = SeatBinding {
+                node_id: node.into(),
+                pane_id: pane.into(),
+                session_id: session,
+                window_id: None,
+            };
+            let revision = projection.current_seating_binding_revision(&binding)?;
+            Some((binding.session_id, revision.opaque_token()))
+        })
+        .flatten()
     }
 
     fn picker_observations_for_node(&self, requested: Option<&str>) -> Vec<PickerPaneObservation> {
@@ -1652,6 +1671,56 @@ impl WorkerConnections {
         .flatten()
     }
 
+    pub(crate) fn enrolled_directory_binding(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<(String, String)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let revision = projection.current_seating_binding_revision(binding)?;
+            Some((generation.to_owned(), revision.opaque_token()))
+        })
+        .flatten()
+    }
+
+    pub(super) fn check_recovery_target(
+        &self,
+        old: &SeatBinding,
+        replacement: &SeatBinding,
+        revision: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        let source_ended = self.with_active_projection(&old.node_id, |_, projection| {
+            projection.is_current()
+                && !projection.panes().any(|pane| {
+                    let observed = &pane.observation;
+                    observed
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.session_id == old.session_id)
+                        || observed
+                            .owned_codex()
+                            .is_some_and(|launch| launch.session() == old.session_id)
+                        || ((observed.pane_id == old.pane_id
+                            || old
+                                .window_id
+                                .as_ref()
+                                .is_some_and(|window| observed.window_id.as_ref() == Some(window)))
+                            && observed.owned_codex().is_none()
+                            && !observed.can_seat_or_deliver(self.stock_codex_retired()))
+                })
+        });
+        if old == replacement || source_ended != Some(true) {
+            return Err(LedgerError::TargetSessionIneligible);
+        }
+        self.with_active_projection(&replacement.node_id, |_, projection| {
+            projection
+                .current_seating_binding_revision(replacement)
+                .filter(|current| current.opaque_token() == revision)?;
+            Some(unique_seating_window(projection, &replacement.pane_id))
+        })
+        .flatten()
+        .ok_or(LedgerError::TargetSessionIneligible)
+    }
+
     pub(super) fn check_rebind(
         &self,
         old: &SeatBinding,
@@ -1843,7 +1912,7 @@ impl WorkerConnections {
             connection.generation == generation && connection.is_live(Instant::now())
         }) && matches!(node.projection.pane(&binding.pane_id), PaneView::Current(pane)
                 if pane.observation.window_id == binding.window_id
-                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired())
+                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired()) || pane.observation.owned_codex().is_some()
                     && pane.observation.session.as_ref().is_some_and(|current| current.session_id == session))
             && node
                 .projection
@@ -2031,6 +2100,7 @@ impl WorkerConnections {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(crate) fn revoke(&self, node_id: &str) {
         self.nodes().remove(node_id);
     }

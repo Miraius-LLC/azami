@@ -10,8 +10,8 @@ use std::{
 };
 
 use azami_storage::{
-    LedgerError, Storage,
-    code_enrollment::{self as enrollment, ClientStatus, Digest, Reply},
+    LedgerError, NodeInventoryPage, Storage,
+    code_enrollment::{self as enrollment, Digest, Reply},
 };
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use secrecy::ExposeSecret as _;
@@ -47,11 +47,8 @@ pub enum Request {
     Cancel {
         attempt: String,
     },
-    ClientStatus {
-        credential_id: String,
-    },
-    RevokeClient {
-        credential_id: String,
+    ListNodes {
+        after: String,
     },
     RevokeWorker {
         node_id: String,
@@ -64,7 +61,7 @@ pub enum Request {
 pub enum Response {
     Preview(enrollment::Preview),
     Attempt(enrollment::Attempt),
-    ClientStatus(ClientStatus),
+    Nodes(NodeInventoryPage),
     Changed,
     Refused(enrollment::Refusal),
     OutcomeUnknown,
@@ -460,18 +457,14 @@ async fn execute(
     let authority = config.bootstrap;
     let origin = config.origin.as_str();
     let operation = match &request {
-        Request::ClientStatus { credential_id } => {
-            return match storage.enrolled_client_status(origin, credential_id).await {
-                Ok(status) => Response::ClientStatus(status),
+        Request::ListNodes { after } => {
+            if after.len() > 512 || after.chars().any(char::is_control) {
+                return Response::Refused(Refusal::InvalidRequest);
+            }
+            return match storage.node_inventory(origin, after).await {
+                Ok(page) => Response::Nodes(page),
                 Err(_) => Response::Refused(Refusal::RegistryUnavailable),
             };
-        }
-        Request::RevokeClient { credential_id } => {
-            return change(
-                storage
-                    .revoke_enrolled_client(origin, credential_id, &authority)
-                    .await,
-            );
         }
         Request::RevokeWorker { node_id } => {
             return change(
@@ -625,8 +618,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admin_socket_pins_deployment_and_keeps_status_independent_of_operator_authentication()
-    {
+    async fn admin_socket_pins_deployment_and_lists_node_lifecycle() {
         let temp = tempfile::tempdir_in("/tmp").unwrap();
         let directory = temp.path().canonicalize().unwrap();
         let runtime = directory.join("run");
@@ -691,9 +683,9 @@ mod tests {
             .code_enrollment(
                 registry(),
                 enrollment::Request::Start(enrollment::Start {
-                    id: "client-status-test",
+                    id: "node-inventory-test",
                     requester: proof,
-                    candidates: vec![(enrollment::Scope::Client, candidate)],
+                    candidates: vec![(enrollment::Scope::Worker, candidate)],
                     label: None,
                     replacement: None,
                     current_worker: None,
@@ -702,11 +694,11 @@ mod tests {
             .await
             .unwrap()
         else {
-            panic!("expected a pending Client")
+            panic!("expected a pending Node")
         };
         let serve = endpoint.serve(admin, Some(code_key), &storage, &workers, &admission);
-        let lookup = || Request::ClientStatus {
-            credential_id: "credential:missing".into(),
+        let lookup = || Request::ListNodes {
+            after: String::new(),
         };
         let checks = async {
             let other = configuration(&directory, "other.toml", origin);
@@ -724,7 +716,8 @@ mod tests {
             fs::write(&config_path, &original).unwrap();
             assert!(matches!(
                 request(&config, lookup()).await.unwrap(),
-                Response::ClientStatus(ClientStatus::Unknown),
+                Response::Nodes(page) if page.entries.len() == 1
+                    && page.entries[0].id == started.attempt.id && page.entries[0].state == "pending",
             ));
             let selected = SelectedEndpoint::select(&config).unwrap();
             let Response::Preview(preview) = selected
@@ -734,7 +727,7 @@ mod tests {
                 .await
                 .unwrap()
             else {
-                panic!("expected a Client preview")
+                panic!("expected a Node preview")
             };
             let decide = || Request::Decide {
                 handle: preview.handle.clone(),
@@ -760,38 +753,39 @@ mod tests {
                             lookup: enrollment::Lookup::Attempt(&started.attempt.id),
                             requester: Some(proof),
                         },
-                        vec![(enrollment::Scope::Client, candidate)],
+                        vec![(enrollment::Scope::Worker, candidate)],
                     ),
                 )
                 .await
                 .unwrap()
             else {
-                panic!("expected a completed Client")
+                panic!("expected a completed Node")
             };
-            let id = &attempt.effects[0].credential_id;
-            let status = || Request::ClientStatus {
-                credential_id: id.clone(),
-            };
+            let id = attempt.effects[0].node_id.as_ref().unwrap();
             assert!(matches!(
-                request(&config, status()).await.unwrap(),
-                Response::ClientStatus(ClientStatus::Active)
+                request(&config, lookup()).await.unwrap(),
+                Response::Nodes(page) if page.entries.len() == 1
+                    && &page.entries[0].id == id && page.entries[0].state == "active"
             ));
-            storage.lose_next_prepared_commit_acknowledgement();
             assert!(matches!(
-                storage
-                    .revoke_own_enrolled_client(origin, id, &candidate)
-                    .await,
-                Err(LedgerError::CommitUnknown)
+                selected
+                    .request(Request::RevokeWorker {
+                        node_id: id.clone()
+                    })
+                    .await
+                    .unwrap(),
+                Response::Changed
             ));
             assert!(
-                !storage
-                    .authenticate_enrolled_client(origin, &candidate)
+                storage
+                    .authenticate_worker(origin, &candidate)
                     .await
                     .unwrap()
+                    .is_none()
             );
             assert!(matches!(
-                request(&config, status()).await.unwrap(),
-                Response::ClientStatus(ClientStatus::Revoked)
+                request(&config, lookup()).await.unwrap(),
+                Response::Nodes(page) if page.entries.is_empty()
             ));
             phase.send_replace(ServerPhase::Draining);
             assert!(matches!(

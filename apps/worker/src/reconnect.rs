@@ -8,7 +8,7 @@ use crate::claude::{
 };
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_client::{
-    ClientError, ConnectedWorker, ContinuationBinding, ReconnectMemberSeatRequest,
+    ConnectedWorker, ContinuationBinding, ReconnectMemberSeatRequest,
     reconnect_member_seat_request::{ExitEvidence, Source},
     reconnect_member_seat_response::Outcome,
 };
@@ -33,6 +33,7 @@ pub const REQUEST_BUDGET: Duration = Duration::from_secs(8);
 pub struct Request {
     pub command: String,
     pub team: Option<String>,
+    pub member: String,
     pub lookup: bool,
 }
 
@@ -49,25 +50,21 @@ impl Request {
                     && team.strip_prefix("run:").is_some_and(|id| !id.is_empty())
                     && !team.chars().any(char::is_control)
             })
-            && (!self.lookup || self.team.is_none())
+            && !self.member.trim().is_empty()
+            && self.member.len() <= 512
+            && !self.member.chars().any(char::is_control)
     }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
-    Moved {
-        team: String,
-        member: String,
-    },
-    Ambiguous {
-        teams: Vec<String>,
-    },
+    Moved { team: String, member: String },
+    Ambiguous { teams: Vec<String> },
     NoPlacement,
     MissingHistory,
     SourceAlive,
     SourceUnknown,
-    #[serde(rename = "different_herdr")]
     DifferentTerminal,
     DestinationPending,
     CannotConfirm,
@@ -127,12 +124,12 @@ pub struct VerifiedReconnect {
     pub command: String,
     pub generation: String,
     team: Option<String>,
+    member: String,
     lookup: bool,
     pane: String,
     binding: String,
     native_session: String,
     claude: (u32, NonZeroU64),
-    #[serde(rename = "herdr")]
     terminal: (u32, u32, NonZeroU64),
     sources: Vec<(String, i32)>,
 }
@@ -164,6 +161,7 @@ impl VerifiedReconnect {
             command: request.command,
             generation,
             team: request.team,
+            member: request.member,
             lookup: request.lookup,
             pane: destination.identity.target.0,
             binding: destination.identity.binding.0,
@@ -181,7 +179,7 @@ impl VerifiedReconnect {
                         ReconnectSource::Ended => ExitEvidence::Ended,
                         ReconnectSource::Alive => ExitEvidence::Alive,
                         ReconnectSource::Unknown => ExitEvidence::Unknown,
-                        ReconnectSource::DifferentTerminal => ExitEvidence::DifferentHerdr,
+                        ReconnectSource::DifferentTerminal => ExitEvidence::DifferentTerminal,
                     };
                     (binding.0, state as i32)
                 })
@@ -224,6 +222,7 @@ impl VerifiedReconnect {
             .reconnect_member_seat(ReconnectMemberSeatRequest {
                 command_id: self.command,
                 team_id: self.team.unwrap_or_default(),
+                member_id: self.member,
                 lookup: self.lookup,
                 foreground_launch,
                 destination: ContinuationBinding {
@@ -246,7 +245,6 @@ impl VerifiedReconnect {
             .await;
         let response = match result {
             Ok(response) => response,
-            Err(ClientError::ProtocolIncompatible) => return Reply::Unsupported,
             Err(_) => return Reply::CannotConfirm,
         };
         match response.outcome.as_known() {
@@ -261,7 +259,7 @@ impl VerifiedReconnect {
             Some(Outcome::MissingHistory) => Reply::MissingHistory,
             Some(Outcome::SourceAlive) => Reply::SourceAlive,
             Some(Outcome::SourceUnknown) => Reply::SourceUnknown,
-            Some(Outcome::DifferentHerdr) => Reply::DifferentTerminal,
+            Some(Outcome::DifferentTerminal) => Reply::DifferentTerminal,
             Some(Outcome::DestinationPending) => Reply::DestinationPending,
             _ => Reply::CannotConfirm,
         }
@@ -275,23 +273,30 @@ mod tests {
 
     #[test]
     fn different_terminal_reply_preserves_its_ipc_status() {
-        let original = r#"{"status":"different_herdr"}"#;
+        let original = r#"{"status":"different_terminal"}"#;
         let reply = serde_json::from_str::<Reply>(original).unwrap();
         assert!(matches!(reply, Reply::DifferentTerminal));
         assert_eq!(serde_json::to_string(&reply).unwrap(), original);
+        assert!(serde_json::from_str::<Reply>(r#"{"status":"different_herdr"}"#).is_err());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn reconnect_evidence_preserves_the_legacy_terminal_tuple() {
+    fn reconnect_evidence_uses_the_current_terminal_tuple() {
         let original = serde_json::json!({
-            "command": "resume", "generation": "worker", "team": null, "lookup": false,
+            "command": "resume", "generation": "worker", "team": null, "member": "lead", "lookup": false,
             "pane": "pane", "binding": "binding", "native_session": "session",
-            "claude": [1, 2], "herdr": [3, 4, 5], "sources": [],
+            "claude": [1, 2], "terminal": [3, 4, 5], "sources": [],
         });
         let proof = serde_json::from_value::<VerifiedReconnect>(original.clone()).unwrap();
         assert_eq!(proof.terminal, (3, 4, NonZeroU64::new(5).unwrap()));
         assert_eq!(serde_json::to_value(&proof).unwrap(), original);
+
+        let mut retired = original;
+        let fields = retired.as_object_mut().unwrap();
+        let terminal = fields.remove("terminal").unwrap();
+        fields.insert("herdr".into(), terminal);
+        assert!(serde_json::from_value::<VerifiedReconnect>(retired).is_err());
     }
 
     #[tokio::test]
@@ -302,6 +307,7 @@ mod tests {
         let request = Request {
             command: "reconnect-original".into(),
             team: Some("run:sample".into()),
+            member: "lead".into(),
             lookup: false,
         };
         let server = async {
@@ -335,6 +341,7 @@ mod tests {
             let lookup = Request {
                 command: request.command.clone(),
                 team: None,
+                member: request.member.clone(),
                 lookup: true,
             };
             assert!(matches!(

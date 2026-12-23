@@ -19,7 +19,7 @@ without making help depend on operational configuration.
   personal presentation language separate. [ADR 0014](../../../docs/adr/0014-keep-checks-and-shipping-outside-core.md)
   leaves check and shipping decisions to repository tools.
 - Define diagnostics with file positions and an origin-aware
-  `azami config explain` command.
+  `azami config show` command.
 - Resolve credentials through designated inputs and protected storage
   outside user TOML.
 - Resolve Herdr settings in the host and pass only the settings the provider

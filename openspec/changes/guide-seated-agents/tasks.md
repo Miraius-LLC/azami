@@ -18,16 +18,16 @@
 
 ## 4. Stage 3: Display-only guide
 
-- [x] 4.1 Use the installed CLI's offline `skills show` action and the canonical English bodies from install-agent-skills. Check the localized introduction and both bodies with no seat or installation.
+- [x] 4.1 Use the installed CLI's offline `skills read` action and the canonical English bodies from install-agent-skills. Check the localized introduction and both bodies with no seat or installation.
 - [x] 4.2 Check role budgets and required example syntax through the existing parser and asset tests. Document requested-language responses and separate display from installation and MCP setup.
 - [x] 4.3 Verify the Stage 1 CLI exposes the footer and the display action together. Direct display requires only the role argument when a single role is wanted.
-- [ ] 4.4 Run a fresh display-only set without installed Azami skills. Explicitly read `skills show` and record success, blocker, and unavailable-report behavior with actual report content.
+- [ ] 4.4 Run a fresh display-only set without installed Azami skills. Explicitly read `skills read` and record success, blocker, and unavailable-report behavior with actual report content.
 
 ## 5. Integration verification
 
 - [ ] 5.0 Before release, run the shipping configuration with one new Codex set and one new Claude Code set, assigning Japanese to one and English to the other. In each set verify success with actual findings, blocker progress, unavailable-report escalation, and ordinary Receipt evidence. Record how each provider uses the shipped `azami --help` to find scope discovery, reporting, and the local role guides. Run the help check outside the delivery-only condition and record its result separately.
 
-- [ ] 5.01 Keep delivery-only, display-only and installed-mode records separate. Verify second-Task scope/identity refresh and post-compaction behavior, with new delivery alone or explicit skills show rereading as appropriate. Record unavailable compaction as unexecuted; installed-mode success is not delivery-only evidence.
+- [ ] 5.01 Keep delivery-only, display-only and installed-mode records separate. Verify second-Task scope/identity refresh and post-compaction behavior, with new delivery alone or explicit skills read rereading as appropriate. Record unavailable compaction as unexecuted; installed-mode success is not delivery-only evidence.
 
 - [x] 5.1 Review the delivery and help contracts and run the focused and workspace checks. Record results in the [closeout review](../../../docs/reviews/guide-seated-agents.md#verification).
 - [ ] 5.2 Run `mise exec -- .config/openspec-ci validate --all --strict` and `git diff --check`; verify the acceptance record distinguishes executed fresh-agent trials from planned or blocked trials before declaring this change complete.

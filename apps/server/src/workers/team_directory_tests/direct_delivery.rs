@@ -388,7 +388,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .unwrap();
         storage
-            .rebind_member_with_reference(
+            .rebind_member_with_delivery(
                 azami_storage::MemberRebind {
                     run: &team,
                     member: &member,
@@ -404,7 +404,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     occurred_at: 2,
                 },
                 authority,
-                None,
                 azami_storage::RebindDelivery::Native,
                 async |_| Ok(((), Ok(Some(window.into())))),
             )
@@ -1639,7 +1638,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             format!("non-delivery:{}", held.delivery_id)
         );
         assert!(notice.message.body.contains(held_reason));
-        assert!(notice.message.body.contains("azami message list --sent"));
+        assert!(notice.message.body.contains("azami message list"));
     }
     assert!(
         tokio::time::timeout(Duration::from_millis(50), old.next())
@@ -1770,7 +1769,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         format!("non-delivery:{}", retry.delivery_id)
     );
     assert!(failure.message.body.contains("could not be confirmed"));
-    assert!(failure.message.body.contains("azami message list --sent"));
+    assert!(failure.message.body.contains("azami message list"));
     assert!(failure.message.body.contains(held_reason));
     assert!(failure.message.body.contains(&retry.delivery_id));
 
@@ -2500,7 +2499,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .unwrap();
         storage
-            .rebind_member_with_reference(
+            .rebind_member_with_delivery(
                 azami_storage::MemberRebind {
                     run: &team,
                     member: &member,
@@ -2516,7 +2515,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                     occurred_at: 2,
                 },
                 authority,
-                None,
                 azami_storage::RebindDelivery::Native,
                 async |_| Ok(((), Ok(Some(window.into())))),
             )
@@ -3424,7 +3422,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
             .unwrap();
         transport
             .storage
-            .rebind_member_with_reference(
+            .rebind_member_with_delivery(
                 azami_storage::MemberRebind {
                     run: &team,
                     member: &member,
@@ -3438,7 +3436,6 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
                     occurred_at: 4,
                 },
                 authority,
-                None,
                 azami_storage::RebindDelivery::Native,
                 async |_| Ok(((), Ok(Some(window.into())))),
             )
@@ -3650,7 +3647,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     let next_session = "successor-new-session";
     transport
         .storage
-        .rebind_member_with_reference(
+        .rebind_member_with_delivery(
             azami_storage::MemberRebind {
                 run: &team,
                 member: &member,
@@ -3664,7 +3661,6 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
                 occurred_at: 4,
             },
             authority,
-            None,
             azami_storage::RebindDelivery::Native,
             async |_| Ok(((), Ok(Some("window-successor".into())))),
         )

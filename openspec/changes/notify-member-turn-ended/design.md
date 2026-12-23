@@ -94,8 +94,8 @@ rewriting that original reason. Use the existing legacy Message
 admission and Receipt evidence even after notice body expiry.
 
 Read the authoritative Delivery or the supplemental fact through
-`azami team show --team <TEAM>` as the current coordinator and through
-`azami team show --operator --team <TEAM>` as the authorized Team
+`azami team show <TEAM>` as the current coordinator and through
+`azami team show --operator <TEAM>` as the authorized Team
 Operator, including after Team end where applicable. Read authorization,
 Team state, and notice evidence from the same Ledger snapshot. Keep the views
 limited to notice facts. Authors still use the existing result and

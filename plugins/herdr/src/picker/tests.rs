@@ -365,7 +365,7 @@ fn settings_and_specific_pane_failures_keep_their_guidance() {
     popup.panes.clear();
     assert!(draw(&popup, "en", 76, 26).contains("No pane observations to display"));
     for (key, expected) in [
-        ("herdr-picker-create-connection", "azami worker status"),
+        ("herdr-picker-create-connection", "azami node show"),
         (
             "herdr-picker-source-occupied",
             "The launching window already has a seat.",
@@ -390,7 +390,7 @@ fn settings_and_specific_pane_failures_keep_their_guidance() {
         (PickerError::MissingServerOrigin, "server_url"),
         (PickerError::MissingOperatorCredential, "azami login SERVER"),
         (PickerError::UnreadableOperatorCredential, "keyring"),
-        (PickerError::InvalidSettings, "azami config explain"),
+        (PickerError::InvalidSettings, "azami config show"),
     ] {
         popup.teams_error = Some(error_message(message));
         let rendered = draw(&popup, "en", 34, 11);
