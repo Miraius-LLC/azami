@@ -103,7 +103,10 @@ cli-task-create-deferral-unconfirmed = 配送は未確認です。{ cli-delivery
 cli-task-create-reoffer-unconfirmed = 配送は未確認です。Server は記録済み Task の再提示予約を確認できませんでした。
 cli-task-create-not-confirmed = この応答では配送を確認できません。Team の状態で最新の記録を確認してください。
 cli-task-create-retry-guidance = 再試行の前に、既存の Task を確認してください。同じ Command ID と入力はこの Task を指し、条件を満たす配送は再提示されることがあります。
-cli-reported = Report { $id } を記録しました（command { $command }）。 宛先への配送は待機中の場合があります。
+cli-reported = Report { $id } を記録しました（command { $command }）。
+cli-report-notification-waiting = 記録時点で通知は待機中です。
+cli-report-notification-not-registered = 記録時点でコーディネーターが着席していないため、通知を登録できませんでした。
+cli-report-notification-not-confirmed = この応答で通知は確認できません。記録済みの Report は Task の履歴で確認できます。
 cli-inbox-more = 続きは { $command } で読めます。
 cli-task-list-open = 未完了
 cli-task-list-result = 結果提出済み
@@ -661,9 +664,8 @@ cli-command-task-write = 標準入力から --kind progress|result を記録し�
 cli-command-task-read = Task の最新の報告を読みます。自分の未完了 Task が1つなら、ID を省略できます。すべての報告を順に読むには --history を使います。
 
 cli-command-task-list =
-    未完了の Task を表示します。作業可能なパスと受け入れ条件は --json で確認できます。
-    「結果提出済み」は、Result が届いていて Task がまだ閉じていないことを示します。
-    終了済み・取り消し済みの Task と、取り消しや配送の履歴は --all で確認できます。
+    未完了の Task を表示します。範囲と受け入れ条件は --json で確認できます。
+    --all は終了・取り消しと配送の履歴を含みます。同じ Task が複数行に出るため、件数は task_id の重複を除いて数えます。
 
 cli-command-task-close = 結果を受理し、明示した Task を閉じます。
 
@@ -835,9 +837,9 @@ cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見�
 
 cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
-cli-command-message-list = 自分が送った Message と、記録されている最新の配送状況を表示します。
+cli-command-message-list = 送信と配送状況を表示します。JSON は messages。
 cli-option-message-list-undelivered = 配送待ちか、配送の成否が不明な Message だけを表示します。
-cli-command-message-read = 受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
+cli-command-message-read = 最新の Message、完全な ID、または --history で履歴を読みます。JSON は result.messages。保存した出力は Server が本文を削除しても残ります。
 cli-example-message-write =
     コーディネーターは、別 Team のコーディネーターへの宛先を azami team list の team_name または team_id 列から選べます。
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。

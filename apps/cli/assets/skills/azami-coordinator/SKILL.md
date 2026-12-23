@@ -33,15 +33,12 @@ If Reports arrive automatically, end your turn while waiting.
 Elsewhere or in scripts, use `azami --json task wait -p`.
 Use `azami task read TASK` to reread or check uncertain delivery.
 
-Use `azami message list` to check sent Messages and `azami team show` to
-inspect Task Delivery and Receipt evidence. If input may have arrived,
-inspect the original record before sending again.
+Use `azami message list --json` (`messages`, `delivery_stage`) for sent Messages
+and `azami team show` for Task Delivery. Inspect before sending again.
 
 Inspect uncertain Message writes with original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination.
 
-- `azami message read` shows the latest received Message. Rereading a `--history` page repeats it.
-  Full IDs: add `--json` to the notice command or use `azami message read --history --team '[TEAM ID]' --json`.
-  Record work in Task Results.
+- `azami message read --json` returns `result.messages` with `body`, `message_id` and sender IDs. Follow `next_commands` if a short ID fails.
 - Same-Team reply: `azami message write member id='[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Reply to another coordinator under your Operator: `azami message write '[SOURCE TEAM ID]' --team '[YOUR TEAM ID]'` (JSON `source_team_id`).
 
@@ -68,4 +65,4 @@ azami task close '[TASK ID]' --team '[TEAM ID]'
 
 Specify the Task. Cancel requires `--reason`.
 
-Use installed help for authorized member add/delete/move. Use exact IDs, `--team`, and requested language. For missing work, check Tasks, seats, and Team status. Find cancellations with `task list --all`. Change services only with authorization. Reload using `azami skills read coordinator`.
+Use help for authorized seat changes. Use exact IDs, `--team`, and requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.

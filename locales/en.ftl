@@ -103,7 +103,10 @@ cli-task-create-deferral-unconfirmed = Delivery not confirmed: { cli-delivery-re
 cli-task-create-reoffer-unconfirmed = Delivery not confirmed: the Server could not confirm a new reservation for this recorded Task.
 cli-task-create-not-confirmed = This reply does not confirm Delivery. Check Team status for current evidence.
 cli-task-create-retry-guidance = Inspect the existing Task before retrying. The same Command ID and inputs refer to this Task and may reoffer eligible Delivery.
-cli-reported = Recorded Report { $id } (command { $command }). Delivery may still be waiting.
+cli-reported = Recorded Report { $id } (command { $command }).
+cli-report-notification-waiting = Notification waiting at recording.
+cli-report-notification-not-registered = No notification was registered because no Coordinator was seated.
+cli-report-notification-not-confirmed = Notification not confirmed by this response. Use Task history to verify the recorded Report.
 cli-inbox-more = Continue with { $command }.
 cli-task-list-open = Open
 cli-task-list-result = Result submitted
@@ -661,9 +664,8 @@ cli-command-task-write = Write --kind progress|result from standard input. With 
 cli-command-task-read = Read the latest Report for a Task. With one open Task assigned to you, omit its ID. Use --history to page through all Reports.
 
 cli-command-task-list =
-    List open Tasks. Use --json for allowed paths and acceptance criteria.
-    Result submitted means a Result has arrived and the Task is still open.
-    Use --all for closed and canceled Tasks, cancellation notices, and Delivery history.
+    List open Tasks. Use --json for scope and acceptance.
+    --all includes closed and canceled Tasks and Delivery history. Count distinct task_id values, since a Task can span rows.
 
 cli-command-task-close = Accept the result and close an explicit Task.
 
@@ -835,9 +837,9 @@ cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
 cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
-cli-command-message-list = List Messages you sent and their latest recorded delivery status.
+cli-command-message-list = List sent Messages and delivery status. JSON: messages.
 cli-option-message-list-undelivered = Show only Messages still waiting or with an unknown delivery outcome.
-cli-command-message-read = Read the latest received Message. Use --history to browse received Messages or give a Message ID for an exact read. Output may remain in transcripts and saved files after the server deletes the body.
+cli-command-message-read = Read the latest Message, a full ID, or --history. JSON: result.messages. Saved output can outlast the body on the Server.
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
