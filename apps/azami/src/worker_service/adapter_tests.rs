@@ -281,6 +281,14 @@ async fn status_checks_only_an_enabled_endpoint_without_observing_windows() {
     }
 
     approve(&paths, &plan, "enabled = true");
+    let result = describe_registration(&paths, &manager, RegistrationView::Action)
+        .await
+        .unwrap();
+    assert_eq!(result.provider_availability, Some("unknown"));
+    assert_eq!(
+        socket.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     let socket = UnixListener::from_std(socket).unwrap();
     let answer = async {
         let (stream, _) = socket.accept().await.unwrap();

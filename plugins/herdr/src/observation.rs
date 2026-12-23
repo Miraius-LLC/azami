@@ -1297,12 +1297,15 @@ pub(crate) async fn read_snapshot<T: serde::de::DeserializeOwned>(
 }
 
 pub(crate) async fn endpoint_responds(socket: &Path) -> bool {
-    tokio::time::timeout_at(
-        snapshot_deadline(),
-        read_snapshot::<SessionSnapshot>(socket),
-    )
+    tokio::time::timeout_at(snapshot_deadline(), async {
+        let mut wire = Wire::connect(socket).await?;
+        wire.request(SNAPSHOT_ID, "session.snapshot", json!({}))
+            .await?;
+        let reply: SnapshotProbeReply = wire.decode_frame().await?;
+        Ok::<_, ContinuityLost>(reply.id == SNAPSHOT_ID && reply.result.kind == "session_snapshot")
+    })
     .await
-    .is_ok_and(|result| result.is_ok())
+    .is_ok_and(|result| matches!(result, Ok(true)))
 }
 
 async fn read_snapshot_from<T: serde::de::DeserializeOwned>(
@@ -1594,6 +1597,47 @@ async fn query_foreground(
 #[derive(Deserialize)]
 struct SnapshotResponse<T> {
     snapshot: T,
+}
+
+#[derive(Deserialize)]
+struct SnapshotProbeReply {
+    id: String,
+    result: SnapshotProbeResult,
+}
+
+#[derive(Deserialize)]
+struct SnapshotProbeResult {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(rename = "snapshot")]
+    _snapshot: SnapshotShape,
+}
+
+#[derive(Deserialize)]
+struct SnapshotShape {
+    #[serde(rename = "panes", deserialize_with = "skip_panes")]
+    _panes: (),
+}
+
+fn skip_panes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    use serde::de::{IgnoredAny, SeqAccess, Visitor};
+
+    struct Panes;
+
+    impl<'de> Visitor<'de> for Panes {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a pane array")
+        }
+
+        fn visit_seq<S: SeqAccess<'de>>(self, mut panes: S) -> Result<(), S::Error> {
+            while panes.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(())
+        }
+    }
+
+    deserializer.deserialize_seq(Panes)
 }
 
 #[derive(Deserialize)]
@@ -1925,6 +1969,10 @@ impl Wire {
     }
 
     async fn frame(&mut self) -> Result<Value, ContinuityLost> {
+        self.decode_frame().await
+    }
+
+    async fn decode_frame<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, ContinuityLost> {
         let remaining = MAX_FRAME_BYTES.saturating_sub(self.frame.len()) as u64;
         // read_until preserves partial bytes when it loses a select race.
         (&mut self.socket)
@@ -2402,6 +2450,42 @@ mod tests {
             }),
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn endpoint_probe_checks_the_envelope_without_decoding_panes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("herdr.sock");
+        let socket = UnixListener::bind(&path).unwrap();
+        for (id, kind, snapshot, expected) in [
+            (
+                SNAPSHOT_ID,
+                "session_snapshot",
+                json!({"panes": [null, {"pane_id": 42}]}),
+                true,
+            ),
+            ("unrelated", "session_snapshot", json!({"panes": []}), false),
+            (SNAPSHOT_ID, "other", json!({"panes": []}), false),
+            (
+                SNAPSHOT_ID,
+                "session_snapshot",
+                json!({"panes": null}),
+                false,
+            ),
+            (SNAPSHOT_ID, "session_snapshot", json!({}), false),
+        ] {
+            let respond = async {
+                let (mut wire, request) = accept_snapshot(&socket).await;
+                assert_eq!(request["id"], SNAPSHOT_ID);
+                send(
+                    &mut wire,
+                    json!({"id": id, "result": {"type": kind, "snapshot": snapshot}}),
+                )
+                .await;
+            };
+            let (available, ()) = tokio::join!(endpoint_responds(&path), respond);
+            assert_eq!(available, expected);
+        }
     }
 
     async fn accept_subscription(listener: &UnixListener) -> Wire {

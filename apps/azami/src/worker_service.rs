@@ -1967,11 +1967,7 @@ async fn describe_registration(
             }
             None
         }
-        RegistrationView::Action if plan.is_some() => Some(match endpoint {
-            Some(endpoint) if provider_available(endpoint).await => "available",
-            Some(_) => "unavailable",
-            None => "absent",
-        }),
+        RegistrationView::Action if plan.is_some() && endpoint.is_none() => Some("absent"),
         RegistrationView::Action | RegistrationView::Inspect => Some("unknown"),
     };
     let delivery_version = match view {
