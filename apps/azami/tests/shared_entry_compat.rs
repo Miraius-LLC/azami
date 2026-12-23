@@ -11785,7 +11785,6 @@ async fn measure_codex_queue_capability() {
         let inbox = tokio::net::UnixDatagram::bind(root.join("home/input.sock")).unwrap();
         let herdr = start_fake_herdr_with_reviewer_and_process(
             &fixture.socket,
-            None,
             "fixture",
             REVIEW_SESSION,
             None,
