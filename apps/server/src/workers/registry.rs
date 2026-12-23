@@ -1287,7 +1287,7 @@ impl WorkerConnections {
         }
     }
 
-    pub(super) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+    pub(crate) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
         self.with_active_projection(&binding.node_id, |generation, projection| {
             let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
                 return None;

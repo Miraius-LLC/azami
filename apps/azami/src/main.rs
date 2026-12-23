@@ -921,6 +921,17 @@ async fn run_with_context(
         Command::Run { action } => {
             action.validate_proposed_name()?;
             let member_seats: Option<Vec<azami_client::DiscoveredMemberSeat>> = None;
+            #[cfg(windows)]
+            if matches!(
+                action,
+                azami_cli::RunSubcommand::Start {
+                    operator: false,
+                    run: None,
+                    ..
+                }
+            ) {
+                return create_from_windows_launch(action, json, language).await;
+            }
             #[cfg(unix)]
             let member_seats = if matches!(
                 action,
@@ -2220,10 +2231,10 @@ async fn write_target_contexts(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if !operator && let Some(caller) = owned_mcp::native_caller().await {
         let (target, session, _) = &caller;
-        let configuration = MemberConfiguration::for_pane(TargetId(target.clone()))?;
+        let configuration = LocalWorkerConfiguration::load()?;
         let settings = configuration.resolve()?;
         let origin = settings
             .server_url
@@ -2247,7 +2258,10 @@ async fn write_target_contexts(
                 && pane.binding_revision.as_deref().is_some_and(|revision| !revision.is_empty())
                 && pane.seating_issue.as_option().is_none()
                 && machine.is_none_or(|machine| pane.node_id == machine)
-                && pane.pane.pane_id.starts_with("tty:")
+                && (pane.pane.pane_id.starts_with("tty:")
+                    || (cfg!(windows) && azami_client::ExternalSession::classify(
+                        &pane.pane.session.session_id,
+                    ).is_owned_codex()))
         }).map(|pane| {
             let is_self = &pane.pane.pane_id == target
                 && &pane.pane.session.session_id == session;
@@ -2752,6 +2766,51 @@ async fn create_from_enrolled_pane(
     Ok(None)
 }
 
+#[cfg(windows)]
+async fn create_from_windows_launch(
+    action: &azami_cli::RunSubcommand,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let caller = owned_mcp::native_caller()
+        .await
+        .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::NoPaneContext,
+        )))?;
+    let configuration = LocalWorkerConfiguration::load()?;
+    let settings = configuration.resolve()?;
+    let origin = settings
+        .server_url
+        .as_ref()
+        .ok_or(Failure::WorkerEnrollmentMissing)?;
+    let client = enrolled_worker_client(
+        origin.value.as_str(),
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    let source = (caller.0.as_str(), caller.1.as_str());
+    let mut output = Vec::new();
+    let recorded = if let Some(recorded) = action
+        .execute_enrolled_create(&client, source, true, &mut output, json, language)
+        .await?
+    {
+        recorded
+    } else {
+        if owned_mcp::native_caller().await.as_ref() != Some(&caller) {
+            return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::BindingChanged,
+            )));
+        }
+        action
+            .execute_enrolled_create(&client, source, false, &mut output, json, language)
+            .await?
+            .ok_or(Failure::InvalidArguments)?
+    };
+    io::stdout()
+        .lock()
+        .write_all(&output)
+        .map_err(|error| recorded.output_failure(Failure::OutputFailed(error)))
+}
+
 #[cfg(not(unix))]
 struct MemberConnectionBinding;
 
@@ -2772,7 +2831,7 @@ struct MemberConfiguration {
     worker: LocalWorkerConfiguration,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct LocalWorkerConfiguration {
     local: LocalConfig,
     origin_path: Option<PathBuf>,
@@ -2831,7 +2890,7 @@ impl MemberConfiguration {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl LocalWorkerConfiguration {
     fn load() -> Result<Self, Failure> {
         let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {

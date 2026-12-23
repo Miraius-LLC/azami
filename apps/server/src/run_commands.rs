@@ -342,8 +342,7 @@ async fn start_run(
         }),
     };
     check_owned_coordinator(&definition.coordinator, &plan.changes, |binding| {
-        binding.pane_id.starts_with("tty:")
-            && ExternalSession::classify(&binding.session_id).is_owned_codex()
+        ExternalSession::classify(&binding.session_id).is_owned_codex()
             && worker_create
                 .as_ref()
                 .is_some_and(|(source, _, _, identity)| {
@@ -351,12 +350,31 @@ async fn start_run(
                         && binding.pane_id == identity.pane_id
                         && binding.session_id == source.session_id
                 })
+            && (binding.pane_id.starts_with("tty:") || workers.owned_revision(binding).is_some())
     })?;
+    let enrolled_create = if let Some(recorded) = &recorded {
+        recorded.start_facts().enrolled_create.clone()
+    } else if let Some((_, _, _, identity)) = &worker_create {
+        Some(identity.clone())
+    } else if let Some(RunPrincipal::Member { binding, .. }) = &principal {
+        let intent = serde_json::to_vec(&(
+            source_id.as_ref().map(|id| id.0.as_str()),
+            name.as_str(),
+            &request.formation_toml,
+            &request.command_id,
+        ))
+        .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+        Some(EnrolledCreate {
+            node_id: binding.node_id.clone(),
+            pane_id: binding.pane_id.clone(),
+            intent_digest: Sha256::digest(intent).into(),
+        })
+    } else {
+        None
+    };
     let start = RunStart {
         definition,
-        enrolled_create: worker_create
-            .as_ref()
-            .map(|(_, _, _, identity)| identity.clone()),
+        enrolled_create,
         definition_digest: hex::encode(Sha256::digest(request.formation_toml.as_bytes())),
         azami_version: recorded.as_ref().map_or_else(
             || env!("CARGO_PKG_VERSION").into(),

@@ -5126,7 +5126,7 @@ mod worker_connection {
         .unwrap();
         let remote_directory = remote_client
             .read_picker_view(azami_client::ReadPickerViewRequest {
-                worker_create: Some(remote_source).into(),
+                worker_create: Some(remote_source.clone()).into(),
                 enrolled_team_directory: Some(azami_client::ListActiveTeamsRequest::default())
                     .into(),
                 ..Default::default()
@@ -5173,6 +5173,47 @@ mod worker_connection {
         let follow_on: serde_json::Value = serde_json::from_slice(&follow_on.stdout).unwrap();
         assert_eq!(follow_on["actor"]["mode"], "member");
         assert_eq!(follow_on["actor"]["member_id"], "lead-member");
+        let own_source = azami_cli::enrolled_create_source(
+            ("verify-pane", r#"["fixture","codex","verify-session"]"#),
+            &(),
+        )
+        .unwrap();
+        let list = |source, token| azami_client::ReadPickerViewRequest {
+            worker_create: Some(source).into(),
+            enrolled_team_directory: Some(azami_client::ListActiveTeamsRequest {
+                page_size: 1,
+                page_token: token,
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        };
+        let first = worker_client
+            .read_picker_view(list(own_source.clone(), String::new()))
+            .await
+            .unwrap()
+            .enrolled_team_directory
+            .into_option()
+            .unwrap();
+        assert_eq!(
+            first.teams[0].team_name.as_deref(),
+            Some("enrolled-follow-on")
+        );
+        assert!(!first.next_page_token.is_empty());
+        let foreign = remote_client
+            .read_picker_view(list(remote_source, first.next_page_token.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(foreign.code(), "invalid_team_directory_cursor");
+        let second = worker_client
+            .read_picker_view(list(own_source, first.next_page_token))
+            .await
+            .unwrap()
+            .enrolled_team_directory
+            .into_option()
+            .unwrap();
+        assert_eq!(second.teams[0].team_name.as_deref(), Some("enrolled-team"));
+        assert!(second.next_page_token.is_empty());
         herdr.abort();
         server.abort();
     }

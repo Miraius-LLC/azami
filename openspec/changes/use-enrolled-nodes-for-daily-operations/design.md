@@ -67,13 +67,11 @@ Reports, or using the Node as an acting Member.
 
 Use `EnrolledCreate.node_id` as the persisted source of Node-scoped
 Team ownership. Never infer creation from the current coordinator, a
-Team name, or the first seat. For a new follow-on Team, establish the
-creator from the authenticated coordinator binding at commit and record
-it with the same immutable provenance semantics. Verify how the existing
-start event can carry that provenance while preserving its shape and the
-recorded Member actor. If it requires a new event version or migration,
-review that separately before implementation. Until that provenance
-exists, a follow-on Team is available through its verified seats. Previously
+Team name, or the first seat. For a new follow-on Team, write the creator
+into the existing versioned start payload and the header's Node field,
+retaining the Member actor. Validate the creator Node and pane against
+the coordinator's binding inside the existing seating writer.
+Reconcile previous starts with their original metadata. Previously
 recorded Teams without demonstrable origin keep their seated routes and
 are excluded from the unseated Node view. No historical attribution or
 implicit claim is part of this change.

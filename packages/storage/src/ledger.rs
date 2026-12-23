@@ -5582,7 +5582,7 @@ const READ_ACTIVE_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
 
 const READ_ENROLLED_DIRECTORY_HISTORIES: &str = select_discovery_histories!(
     "run_id IN (SELECT run_id FROM azami_ledger_events
-        WHERE node_id = $1 AND actor_kind = 'enrolled_worker_create')
+        WHERE node_id = $1 AND event_type = 'run_started_with_name')
      AND run_id NOT IN (SELECT run_id FROM azami_ledger_events WHERE event_type = 'run_ended')"
 );
 
@@ -7920,6 +7920,13 @@ pub fn seating_entries(
             actor: LedgerActor::default(),
             node_id: match command.actor {
                 SeatingActor::EnrolledWorker { node_id } => Some(node_id.clone()),
+                SeatingActor::Member { .. } => match &transition {
+                    RunTransition::StartWithSeating { start, .. } => start
+                        .enrolled_create
+                        .as_ref()
+                        .map(|source| source.node_id.clone()),
+                    _ => None,
+                },
                 _ => None,
             },
             command_id: Some(command.command_id.to_owned()),
