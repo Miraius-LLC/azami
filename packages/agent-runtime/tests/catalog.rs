@@ -6,16 +6,12 @@ const CLAUDE: &str = r#"
 version = 1
 id = "claude-code"
 display_name = "Claude Code"
-[host_aliases]
-herdr = ["claude"]
 "#;
 
 const CODEX: &str = r#"
 version = 1
 id = "codex"
 display_name = "Codex"
-[host_aliases]
-herdr = ["codex"]
 "#;
 
 #[test]
@@ -54,46 +50,24 @@ native_routes = ["session-queue", "session-socket", "session-queue"]
 }
 
 #[test]
-fn resolves_bundled_herdr_aliases_by_exact_name() {
+fn resolves_bundled_runtimes_by_exact_id() {
     let catalog = AgentCatalog::bundled().unwrap();
 
     assert_eq!(
-        catalog.resolve_herdr_alias("claude").unwrap().id.as_str(),
+        catalog.resolve("claude-code").unwrap().id.as_str(),
         "claude-code"
     );
-    assert_eq!(
-        catalog.resolve_herdr_alias("codex").unwrap().id.as_str(),
-        "codex"
-    );
+    assert_eq!(catalog.resolve("codex").unwrap().id.as_str(), "codex");
 
-    for alias in ["unknown", "claude-code", "Claude", " claude "] {
-        assert!(catalog.resolve_herdr_alias(alias).is_none(), "{alias}");
+    for id in ["unknown", "claude", "Claude", " claude-code "] {
+        assert!(catalog.resolve(id).is_none(), "{id}");
     }
 }
 
 #[test]
-fn rejects_duplicate_runtime_ids_even_with_different_aliases() {
+fn rejects_duplicate_runtime_ids() {
     let duplicate = CODEX.replace("id = \"codex\"", "id = \"claude-code\"");
 
     let error = AgentCatalog::parse([CLAUDE, duplicate.as_str()]).unwrap_err();
     assert!(matches!(error, AgentCatalogError::DuplicateId { id } if id == "claude-code"));
-}
-
-#[test]
-fn rejects_a_herdr_alias_claimed_by_multiple_runtimes() {
-    let duplicate = CODEX.replace("herdr = [\"codex\"]", "herdr = [\"claude\"]");
-
-    let error = AgentCatalog::parse([CLAUDE, duplicate.as_str()]).unwrap_err();
-    assert!(matches!(error, AgentCatalogError::DuplicateHerdrAlias { alias } if alias == "claude"));
-}
-
-#[test]
-fn rejects_repeated_and_blank_herdr_aliases_within_one_definition() {
-    let duplicate = CLAUDE.replace("[\"claude\"]", "[\"claude\", \"claude\"]");
-    let error = AgentCatalog::parse([duplicate.as_str()]).unwrap_err();
-    assert!(matches!(error, AgentCatalogError::DuplicateHerdrAlias { alias } if alias == "claude"));
-
-    let blank = CLAUDE.replace("[\"claude\"]", "[\"  \"]");
-    let error = AgentCatalog::parse([blank.as_str()]).unwrap_err();
-    assert!(matches!(error, AgentCatalogError::BlankHerdrAlias { id } if id == "claude-code"));
 }

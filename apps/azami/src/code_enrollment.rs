@@ -262,6 +262,11 @@ pub(crate) async fn register_node(
     run.await.map_err(|error: Error| {
         let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {
             "azami --version".to_owned()
+        } else if matches!(
+            error,
+            Error::Registry(CodeEnrollmentError::Connection(ClientError::TlsFailed))
+        ) {
+            "azami node add --help".to_owned()
         } else if matches!(error, Error::Local(LocalError::WorkerOrigin)) {
             if cfg!(windows) {
                 "azami worker start".to_owned()

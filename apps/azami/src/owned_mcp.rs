@@ -974,6 +974,46 @@ async fn retry_reconnect<T>(
     .map_err(|_| ErrorKind::NotConnected.into())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) struct OwnedMemberCaller(pub String);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl azami_plugin::WorkerHost for OwnedMemberCaller {
+    fn observe(
+        &self,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<azami_plugin::ObservationSubscription, azami_plugin::HostUnavailable>,
+    > {
+        Box::pin(std::future::ready(Err(azami_plugin::HostUnavailable)))
+    }
+
+    fn member_binding_at<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        _: Option<&'a azami_plugin::SessionId>,
+    ) -> azami_plugin::HostFuture<
+        'a,
+        Result<Option<azami_plugin::SessionId>, azami_plugin::HostUnavailable>,
+    > {
+        Box::pin(async move {
+            Ok(native_caller()
+                .await
+                .filter(|(pane, _, generation)| pane == &target.0 && generation == &self.0)
+                .map(|(_, session, _)| azami_plugin::SessionId(session)))
+        })
+    }
+
+    fn submit<'a>(
+        &'a self,
+        _: azami_plugin::Submission<'a>,
+    ) -> azami_plugin::HostFuture<'a, azami_plugin::SubmissionOutcome> {
+        Box::pin(std::future::ready(
+            azami_plugin::SubmissionOutcome::Unavailable,
+        ))
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) async fn native_caller() -> Option<(String, String, String)> {
     use tokio::io::AsyncReadExt as _;

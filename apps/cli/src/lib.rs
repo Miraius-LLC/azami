@@ -158,13 +158,8 @@ pub enum Command {
         #[command(subcommand)]
         action: AgentCommand,
     },
-    /// Inspect observed panes.
-    Pane {
-        #[command(subcommand)]
-        action: PaneCommand,
-    },
     /// Inspect verified seating targets.
-    Target {
+    Pane {
         #[command(subcommand)]
         action: PaneCommand,
     },
@@ -207,9 +202,6 @@ pub enum Command {
     },
     #[command(name = HOOK_RECEIPT_COMMAND, hide = true)]
     HookReceipt,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[command(hide = true)]
-    HerdrPickerPopup,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -279,7 +271,7 @@ pub enum HooksCommand {
 
 #[derive(Subcommand)]
 pub enum PaneCommand {
-    /// List observed panes before choosing seats.
+    /// List verified targets before choosing seats.
     List {
         /// Limit panes to this immutable Node ID.
         #[arg(long, value_parser = parse_node_id)]
@@ -434,6 +426,32 @@ pub struct ParsedInvocation {
 pub fn parse() -> ParsedInvocation {
     let args: Vec<_> = std::env::args_os().collect();
     parse_invocation(args)
+}
+
+/// Resolve presentation for a private executable entry that accepts no positional arguments.
+pub fn private_invocation(name: &OsStr) -> Option<(Language, bool, Result<(), Failure>)> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (preference, args) = leading_language(&args);
+    let (leading_json, args) = match args {
+        [flag, rest @ ..] if flag == "--json" => (true, rest),
+        _ => (false, args),
+    };
+    let [command, flags @ ..] = args else {
+        return None;
+    };
+    if command != name {
+        return None;
+    }
+    let language = presentation::language(preference.as_ref().ok().copied().flatten());
+    let trailing_json = matches!(flags, [flag] if flag == "--json");
+    let options = preference.and_then(|_| {
+        if flags.is_empty() || (trailing_json && !leading_json) {
+            Ok(())
+        } else {
+            Err(Failure::InvalidArguments)
+        }
+    });
+    Some((language, leading_json || trailing_json, options))
 }
 
 /// The endpoint selected for the private receipt hook.
@@ -888,11 +906,12 @@ mod tests {
             let parsed = Cli::try_parse_from(args).unwrap();
             assert!(matches!(parsed.command, Command::Pane { .. }));
         }
+        assert!(Cli::try_parse_from(["azami", "target", "list"]).is_err());
         let id = format!("node:{}", "a".repeat(32));
         assert!(matches!(
-            Cli::try_parse_from(["azami", "target", "list", "--operator", "--node", &id])
+            Cli::try_parse_from(["azami", "pane", "list", "--operator", "--node", &id])
                 .unwrap().command,
-            Command::Target { action: PaneCommand::List { node: Some(value), operator: true } }
+            Command::Pane { action: PaneCommand::List { node: Some(value), operator: true } }
                 if value == id
         ));
         let parsed = Cli::try_parse_from(["azami", "pane", "list", "--node", &id]).unwrap();

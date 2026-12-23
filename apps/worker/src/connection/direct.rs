@@ -1572,6 +1572,7 @@ mod tests {
                     .iter()
                     .copied()
                     .map(|id| PaneObservation {
+                        kind: azami_plugin::worker::TargetKind::Adapter,
                         target: TargetId(id.into()),
                         workspace_id: None,
                         window_id: Some(
@@ -1585,7 +1586,7 @@ mod tests {
                         label: None,
                         session: Some(SessionObservation {
                             id: SessionId(id.into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                             window_rebind_verified: false,
                         }),

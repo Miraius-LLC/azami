@@ -498,9 +498,7 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         MessageError::ObservationUnavailable => {
             ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
         }
-        MessageError::DestinationUnavailable => {
-            ConnectError::failed_precondition("message_destination_unavailable")
-        }
+        MessageError::DestinationUnavailable => crate::run_commands::recipient_unavailable(),
         MessageError::CrossTeamCoordinatorRequired => {
             ConnectError::failed_precondition("message_cross_team_coordinator_required")
         }

@@ -606,8 +606,10 @@ impl OwnedLaunchVerifier {
     }
 
     async fn window_id(&self) -> Option<String> {
-        if self.pane.0.starts_with("tty:") {
-            return Some(self.pane.0.clone());
+        if let Some((native, _)) = azami_worker::claude::native_foreground(self.peers.owner.pid)
+            && native == self.pane
+        {
+            return Some(native.0);
         }
         timeout(CHECK_BUDGET, self.windows.window_id_at(&self.pane))
             .await

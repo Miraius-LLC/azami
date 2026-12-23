@@ -379,6 +379,12 @@ pub enum Failure {
         expected: std::path::PathBuf,
         next: String,
     },
+    #[error("Could not confirm that the Worker stopped before uninstalling the plugin.")]
+    PluginWorkerStopUnconfirmed {
+        next: String,
+        #[source]
+        source: ServiceFailure,
+    },
     #[error("Some setup components could not be checked or installed.")]
     SetupIncomplete {
         setup: Box<serde_json::Value>,
@@ -829,7 +835,8 @@ impl Failure {
                     vec![detail.help.as_str(), next_command]
                 }
                 Self::MemberConnection(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable(_),
+                    MemberBindingFailure::NoPaneContext
+                    | MemberBindingFailure::ObservationUnavailable(_),
                 )) => vec![next_command],
                 Self::MemberConnection(ClientError::MemberBinding(_))
                 | Self::MemberPreparationTimedOut { .. } => {
@@ -1469,7 +1476,7 @@ fn member_binding_guidance(
         Stage::NoPaneContext => (
             Reason::MemberPaneContextMissing,
             "cli-member-no-pane",
-            "azami help team",
+            "azami member show --help",
         ),
         Stage::ObservationMissing => (
             Reason::MemberObservationUnavailable,

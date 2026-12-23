@@ -16,6 +16,10 @@ impl WorkerServiceAdapter for ServiceAdapter {
         "herdr"
     }
 
+    fn registered(&self, home: Option<&Path>, config: Option<&Path>) -> bool {
+        crate::setup::registered(home, config)
+    }
+
     fn endpoint(
         &self,
         home: Option<&Path>,

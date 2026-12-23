@@ -57,6 +57,36 @@ integration. A hook can wake reconciliation after a turn starts.
 [TUI clear handling](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/app/event_dispatch.rs#L728-L740),
 and [fresh-pane probe](codex-fresh-seat.md).
 
+### Tool shells spanning a conversation change
+
+On macOS, Codex 0.180.0 and Claude Code 2.1.357 ran in disposable
+homes and projects with loopback model stubs. The outer OS sandbox
+blocked non-loopback network access. The probe used no production Ledger,
+regular user configuration, or existing conversation.
+
+| Runtime and operation | ID seen by a newly started shell |
+| --- | --- |
+| Codex App Server, fresh and resume | Current thread on both turns |
+| Codex App Server, fork | New thread |
+| Codex App Server, `thread/compact/start` | Same thread after the completed compaction item |
+| Codex TUI, `/clear` | New thread, independently matched to the new rollout |
+| Claude Code print mode, fresh and resume | Current session on both turns |
+| Claude Code print mode, `--fork-session` | New session |
+| Claude Code print-mode stream, `/compact` and `/clear` | Same session after compaction and new session after clear |
+
+In a second Codex TUI run, a tool shell printed its ID on thread A and
+blocked on a disposable FIFO. The terminal ran `/clear`. A fresh tool
+shell printed B, matching the only new rollout. The fixture then wrote to
+the FIFO. The surviving A shell launched a child that sent its inherited
+`CODEX_THREAD_ID` to the loopback recorder. It still sent A. Each shell
+in the table was sampled once per operation.
+
+A child launched after the switch can inherit a previous thread ID
+from a shell started before the switch. This met the stop condition for
+the proposed environment-ID caller fast path. The probe did not exercise
+Azami authorization or determine whether all of its OS and pane checks
+would accept that child.
+
 ## What a parent-based restart could reuse
 
 The current Claude parent verifies startup and waits for exit before

@@ -51,7 +51,7 @@ impl QualifiedHost {
         if !self.launches.observes(target, session)
             && self
                 .terminal
-                .wait_for_session(target, "claude", session)
+                .wait_for_session(target, "claude-code", session)
                 .await
         {
             self.launches.refresh();
@@ -92,12 +92,12 @@ impl WorkerHost for QualifiedHost {
         Box::pin(async {
             let inventory = self.terminal.inventory(None).await?;
             let mut identities = inventory.sessions;
-            identities.retain(|identity| identity.agent_label != "claude");
+            identities.retain(|identity| identity.agent_label != "claude-code");
             for target in inventory.candidates {
                 if target
                     .agent_label
                     .as_deref()
-                    .is_some_and(|agent| agent != "claude")
+                    .is_some_and(|agent| agent != "claude-code")
                 {
                     continue;
                 }
@@ -121,7 +121,7 @@ impl WorkerHost for QualifiedHost {
             if inventory
                 .sessions
                 .iter()
-                .any(|identity| identity.agent_label != "claude")
+                .any(|identity| identity.agent_label != "claude-code")
             {
                 return Ok(inventory.sessions);
             }
@@ -248,9 +248,9 @@ impl QualifiedHost {
         Box::pin(async move {
             loop {
                 let sessions = self.native_sessions().await?;
-                let mut matches = sessions
-                    .iter()
-                    .filter(|identity| identity.agent_label == "claude" && identity.id == session);
+                let mut matches = sessions.iter().filter(|identity| {
+                    identity.agent_label == "claude-code" && identity.id == session
+                });
                 if let Some(identity) = matches.next() {
                     if matches.next().is_some() {
                         return Ok(());
@@ -286,9 +286,9 @@ impl QualifiedHost {
         Box::pin(async move {
             loop {
                 let sessions = self.native_sessions().await.unwrap_or_default();
-                let mut matches = sessions
-                    .iter()
-                    .filter(|identity| identity.agent_label == "claude" && identity.id == session);
+                let mut matches = sessions.iter().filter(|identity| {
+                    identity.agent_label == "claude-code" && identity.id == session
+                });
                 if let Some(identity) = matches.next() {
                     if matches.next().is_some() {
                         return Ok(None);
@@ -410,7 +410,7 @@ impl QualifiedHost {
             let mut destination = None;
             let mut unsupported = false;
             for identity in self.native_sessions().await.map_err(|_| unverified)? {
-                if identity.agent_label != "claude" {
+                if identity.agent_label != "claude-code" {
                     if let Ok((foreground, Some(_))) = self
                         .terminal
                         .stamped_foreground(&identity.target, uid)
@@ -488,7 +488,7 @@ fn claude_identity(target: &TargetId, session: String) -> NativeSessionIdentity 
     NativeSessionIdentity {
         target: target.clone(),
         binding: crate::claude_binding::encode(&session),
-        agent_label: "claude".into(),
+        agent_label: "claude-code".into(),
         id: session,
     }
 }

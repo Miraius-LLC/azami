@@ -59,11 +59,13 @@ to Azami.
 6. **Skills stay separate.** A host-only skill ships in the plugin
    directory and is installed with the plugin. Core skills do not teach
    host operations.
-7. **Setup offers, the user chooses.** Interactive setup lists a plugin as
-   an optional item. For a new installation, a detected and usable host is
-   preselected. Clearing it skips the plugin in this run. A plugin that the
-   user disabled is offered unselected. The `azami plugin`
-   commands manage it after setup. See [ADR 0006](0006-plugins.md#loading-and-activation).
+7. **Setup offers, the user chooses.** Interactive setup offers an
+   optional plugin for explicit confirmation. General `azami setup --yes`
+   leaves activation unchanged. After setup, use `azami plugin install`
+   (`add`, `update`) and `azami plugin uninstall` (`remove`).
+   Only an active installation registration allows host I/O. When the host has
+   its own plugin registry, the executable checks both its Worker setting and
+   the active installation in that registry before it uses a host endpoint.
 
 When a change needs an exception, amend this ADR first and explain why
 neither owner can provide the behavior through the contract.

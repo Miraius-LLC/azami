@@ -173,7 +173,9 @@ async fn system_roots_authenticate_handshake_and_enrollment() {
     let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(
-        diagnostic.contains("The server TLS connection could not be verified."),
+        diagnostic.contains("The server TLS connection could not be verified.")
+            && diagnostic.contains("SSL_CERT_FILE")
+            && diagnostic.contains("next: azami node add --help"),
         "{diagnostic}"
     );
     assert!(calls.lock().unwrap().is_empty());

@@ -23,7 +23,7 @@ Use `azami member show` without a target to see your own seats. Match the delive
 
 Use `--kind progress` for updates. Keep working in this turn while you can. If you need a reply before continuing, report what you tried and need, then end the turn. If reporting fails, explain here.
 
-Write one Result after meeting every acceptance criterion. First check `azami message read --team '[TEAM ID]'` for new instructions. Repeating a `--history` page shows the same Messages.
+Read `azami message read --team '[TEAM ID]'` for updates. Write one Result when all criteria are met.
 
 Report bodies come from stdin. Replace placeholders and choose a delimiter absent from the body:
 
@@ -33,11 +33,11 @@ azami task write --team '[TEAM ID]' '[TASK ID]' --kind result <<'AZAMI_REPORT'
 AZAMI_REPORT
 ```
 
-Give acceptance evidence and distinguish executed from skipped checks. After the Result, end your turn and wait for the next Task without polling. The coordinator closes this Task.
+Give acceptance evidence, including skipped checks. In JSON, `result.report_id` confirms recording and `result.delivery_stage` describes notification. End your turn after the Result.
 
 With one open Task in your verified seat, omit its ID for `azami task write -k result` or `azami task read`. Read returns the latest Report. Use `--history` for Report history. Use delivered IDs on ambiguity.
 
-- Read the notice's Message with `--json` for its full sender ID. If its short ID fails, page `azami message read --team '[YOUR TEAM ID]' --history --json`.
+- In `azami message read --json`, use `result.messages` with `body`, `message_id` and `source_member_id`. Follow `next_commands` if a short ID fails.
 - Continue your Task unless directed otherwise. Reply by Message when needed. Use Task Results for work outcomes.
 - Reply on the same Team with `azami message write member id='[FULL SENDER ID]' --team '[YOUR TEAM ID]'`. Address a new Message to `azami message write coordinator --team '[YOUR TEAM ID]'`. Find other IDs with `azami member list '[YOUR TEAM ID]'` and use `id=MEMBER_ID`.
 - To contact another Team's coordinator, ask your own coordinator to send the Message.
@@ -46,4 +46,4 @@ When canceled, stop planning the Task and reports; refresh task list. A notice c
 
 Follow the error and `next_commands`. Check recorded state before retrying. Preserve the Report's Command ID, body and Team. For uncertain Messages use the original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
 
-Use the requested language. Pin work with `--team`. For missing work, check task list, member show and team show, then ask your coordinator. Never switch authority or create replacement work. Change services only with authorization. Reload with `azami skills read member`.
+Use the requested language and pin work with `--team`. For missing work, check task list and your seat, then ask the coordinator. Never create replacement work or change services without authorization.

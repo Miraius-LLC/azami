@@ -155,6 +155,7 @@ pub fn herdr_socket_path(
 }
 
 fn select_default_socket(unnamed: &Path) -> PathBuf {
+    use crate::connection::connect_socket;
     use rustix::io::Errno;
 
     if let Some(directory) = unnamed.parent() {
@@ -166,27 +167,12 @@ fn select_default_socket(unnamed: &Path) -> PathBuf {
                 connect_socket(unnamed),
                 Err(Errno::CONNREFUSED | Errno::NOENT | Errno::NOTDIR | Errno::NOTSOCK)
             )
-            && connect_socket(&main).is_ok()
+            && connect_socket(&main).is_ok_and(|(_, connected)| connected)
         {
             return main;
         }
     }
     unnamed.to_owned()
-}
-
-// A nonblocking connect avoids hanging on a full listen queue. Only the
-// existing service probe checks for a Herdr response.
-fn connect_socket(path: &Path) -> rustix::io::Result<()> {
-    use rustix::{
-        io::{FdFlags, fcntl_setfd, ioctl_fionbio},
-        net::{AddressFamily, SocketAddrUnix, SocketType, connect, socket},
-    };
-
-    let address = SocketAddrUnix::new(path)?;
-    let stream = socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
-    fcntl_setfd(&stream, FdFlags::CLOEXEC)?;
-    ioctl_fionbio(&stream, true)?;
-    connect(&stream, &address)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -245,10 +231,9 @@ fn no_input(reason: NonSubmissionReason) -> SubmissionOutcome {
     SubmissionOutcome::DefinitiveNonSubmission(reason)
 }
 
-/// Resolve the inherited Herdr hint only when the plugin can verify the caller's pane.
+/// Verify the caller's inherited pane hint at the active Worker's endpoint.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub async fn current_unix_pane() -> Option<(std::path::PathBuf, TargetId)> {
-    let socket = std::path::PathBuf::from(std::env::var_os("HERDR_SOCKET_PATH")?);
+pub async fn current_unix_pane(socket: PathBuf) -> Option<(PathBuf, TargetId)> {
     let pane = TargetId(
         std::env::var("HERDR_PANE_ID")
             .ok()
@@ -383,9 +368,11 @@ impl WorkerHost for HerdrWorkerHost {
             if sessions.as_slice() != std::slice::from_ref(identity) {
                 return Err(HostUnavailable);
             }
-            Ok(processes
-                .iter()
-                .any(|agent| agent.pid != 0 && agent.name == identity.agent_label))
+            Ok(processes.iter().any(|agent| {
+                agent.pid != 0
+                    && crate::observation::runtime_id(&agent.name)
+                        == Some(identity.agent_label.as_str())
+            }))
         })
     }
 

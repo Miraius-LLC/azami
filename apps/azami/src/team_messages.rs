@@ -185,7 +185,9 @@ async fn read_messages(
     let result = result.map_err(|error| {
         let next = match error {
             MessageCallError::FullIdRequired => {
-                return message_full_id_required(args.team.as_ref().map(|_| actor.run.as_str()));
+                return message_full_id_required(
+                    (!actor.run.is_empty()).then_some(actor.run.as_str()),
+                );
             }
             MessageCallError::Source => "azami member show",
             MessageCallError::NotFound | MessageCallError::Page => &read_command,
@@ -291,9 +293,11 @@ async fn send(
     let sent = formation_entry::send_message(team, draft, body.into_bytes())
         .await
         .map_err(|error| match error {
-            Failure::MemberConnection(ClientError::MemberBinding(
-                azami_client::MemberBindingFailure::ObservationUnavailable(_),
-            )) => error,
+            Failure::MemberConnection(cause)
+                if matches!(cause, ClientError::MemberBinding(_)) || cause.retry_safe() =>
+            {
+                error
+            }
             Failure::MemberConnection(error) => write_failure(
                 MessageCallError::from_shared(error),
                 &inspect,
@@ -323,8 +327,7 @@ async fn send(
                 && args.recipient().is_some_and(|(_, exact)| !exact)
                 && let Some((scope, candidates)) = message_recipient_candidates(team).await
             {
-                failure.next = format!("azami member list {}", quote_shell_word(&scope));
-                failure.candidates = candidates;
+                set_recipient_guidance(&mut failure, &scope, candidates);
             }
             return Err(Failure::Message(failure));
         }
@@ -348,6 +351,38 @@ async fn send(
         }
         _ => Err(message_failure(MessageCallError::Unknown, recovery)),
     }
+}
+
+#[cfg(unix)]
+pub(super) fn task_recipient_failure(
+    team: &str,
+    recipients: Vec<azami_client::formation_entry::MessageRecipient>,
+) -> Failure {
+    let mut failure = azami_cli::team_messages::MessageFailure::new(
+        MessageCallError::DestinationUnavailable,
+        "azami member show",
+    );
+    if !team.is_empty() {
+        set_recipient_guidance(
+            &mut failure,
+            team,
+            recipients
+                .into_iter()
+                .map(|row| (row.member_id, row.role_id))
+                .collect(),
+        );
+    }
+    Failure::Message(Box::new(failure))
+}
+
+#[cfg(unix)]
+fn set_recipient_guidance(
+    failure: &mut azami_cli::team_messages::MessageFailure,
+    team: &str,
+    candidates: Vec<(String, String)>,
+) {
+    failure.next = format!("azami member list {}", quote_shell_word(team));
+    failure.candidates = candidates;
 }
 
 #[cfg(unix)]
@@ -767,7 +802,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn short_message_recovery_never_uses_an_inferred_team() {
+    fn short_message_recovery_uses_the_verified_team() {
         let absent = message_full_id_required(None);
         assert_eq!(absent.report().next_commands, ["azami member show"]);
         let explicit = message_full_id_required(Some("run:original"));

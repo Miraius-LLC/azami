@@ -19,6 +19,7 @@ use rustix::{
 };
 
 use super::{ServerFixture, enrolled_team_create_fixture};
+use crate::herdr_registration;
 
 pub(super) enum Scenario {
     Create(&'static str),
@@ -55,6 +56,7 @@ fn resize(terminal: &File, width: u16, height: u16) {
 struct Popup {
     child: Child,
     terminal: File,
+    _receipt: Option<azami_worker::hook_receipts::Listener>,
 }
 
 impl Popup {
@@ -98,6 +100,24 @@ impl Popup {
         command_path: std::ffi::OsString,
         pane: &str,
     ) -> Self {
+        azami_config::save_worker_adapter(
+            &fixture.directory.0.join("xdg/azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap();
+        herdr_registration::register(&fixture.directory.0.join("xdg"));
+        let runtime = opening.parent().unwrap();
+        let receipt_socket =
+            azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();
+        let receipt = (!azami_worker::hook_receipts::worker_running(&receipt_socket).unwrap())
+            .then(|| {
+                let listener =
+                    azami_worker::hook_receipts::Listener::bind(&receipt_socket).unwrap();
+                listener.publish_provider_socket(socket).unwrap();
+                listener
+            });
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
@@ -138,6 +158,7 @@ impl Popup {
         Self {
             child,
             terminal: master.into(),
+            _receipt: receipt,
         }
     }
 
@@ -338,7 +359,7 @@ async fn verify_notice_capacity(
     let mut command = fixture.directory.azami();
     command
         .env("HERDR_PANE_ID", "lead-pane")
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+        .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
         .args(["--json", "message", "write", "coordinator", "--team", team]);
     let output = tokio::process::Command::from(command)
         .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
@@ -524,7 +545,7 @@ pub(super) async fn exercise(
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env("HERDR_PANE_ID", pane)
-            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+            .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
             .args(args);
         tokio::process::Command::from(command).output()
     };
@@ -920,7 +941,7 @@ async fn assert_welcome(
     let mut command = fixture.directory.azami();
     command
         .env("HERDR_PANE_ID", &notice.pane_id)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+        .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
         .args([
             "--lang",
             "en",
@@ -1106,6 +1127,7 @@ pub(super) async fn exercise_read_guards(
     })
     .await
     .expect("disconnect closes the Picker without a key press");
+    drop(wrong);
 
     let runtime = foreign.parent().unwrap();
     let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(runtime)).unwrap();
@@ -1356,7 +1378,7 @@ pub(super) async fn exercise_disband(
             .env_remove(azami_config::CLIENT_TOKEN_ENV)
             .env("HERDR_PANE_ID", "lead-pane")
             .env("HERDR_SOCKET_PATH", socket)
-            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+            .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
             .args(args);
         tokio::task::spawn_blocking(move || command.output().unwrap())
     };
@@ -1886,7 +1908,7 @@ pub(super) async fn exercise_legacy_language(
     let mut command = fixture.directory.azami();
     command
         .env("HERDR_PANE_ID", "lead-pane")
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+        .env("XDG_RUNTIME_DIR", socket.parent().unwrap())
         .args([
             "--lang",
             "en",

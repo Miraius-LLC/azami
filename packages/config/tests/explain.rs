@@ -112,7 +112,6 @@ fn explains_workflow_sources_and_locks_separately() {
                 checks: None,
             },
             locked_keys: vec!["shipping.automatic".into()],
-            ..ServerDefaults::default()
         },
     };
     let resolved = resolve(

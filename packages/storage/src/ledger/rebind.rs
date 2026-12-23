@@ -15,18 +15,6 @@ fn same_window_agent(old: &str, new: &str) -> bool {
     old.as_ref().is_some_and(|agent| !agent.is_empty()) && old == agent(new)
 }
 
-/// Evidence for a native session change or a specific ended owned launch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObservedRebindSource<'a> {
-    Native {
-        verified: bool,
-    },
-    Owned {
-        ended_session: &'a str,
-        delivery: RebindDelivery,
-    },
-}
-
 pub struct MemberRebind<'a> {
     pub run: &'a RunId,
     pub member: &'a MemberId,
@@ -98,6 +86,16 @@ pub struct RebindOutcome {
 pub struct ObservedWindowRebind {
     pub moved: Vec<RebindOutcome>,
     pub notices: Vec<azami_formation::message::MessageEndpoint>,
+}
+
+pub enum ObservedRebindSource<'a> {
+    Native {
+        verified: bool,
+    },
+    Owned {
+        ended_session: &'a str,
+        delivery: RebindDelivery,
+    },
 }
 
 impl Storage {

@@ -52,6 +52,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Seated reads through the managed Worker | Declined | Writing the first request immediately after connecting brought live p95 below 100 ms with the existing checks. An earlier tool shell could still supply a previous conversation ID after clear. | [Record](../cli/startup/managed-caller-read-latency.md) |
 | Unknown | Wall | Standalone Rustls roots and plain HTTP client construction | Declined | Only the macOS client-construction case cleared the isolated screen. The observation did not establish faster CLI first output or justify changing transport verification for the release. | [Record](../decisions/cli-runtime-startup.md#trial-standalone-client) |
 
 ## On hold
@@ -91,6 +92,7 @@ is outside that count. A dash marks an unmeasured count.
 - **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
 - **Measure previously unmeasured CLI cutover commands** — Repeat with a disposable provider login profile or isolated native trust for first-time Node registration. ([Record](../cli/startup/cli-cutover-coverage.md))
 - **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
+- **Seated reads through the managed Worker** — Reopen when serial Herdr requests are again a material component of measured live command latency. ([Record](../cli/startup/managed-caller-read-latency.md))
 - **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/startup/all-commands-census.md#results))
 - **Start the initial CLI census database** — Repeat the 5,900-Event qualification with a working compatible PostgreSQL client and verify successful seeding. ([Record](../cli/startup/all-commands-census.md#stopped-fixtures))
 - **Qualify the initial CLI census terminal fixture** — Repeat the same 5,900-Event fixture with its own disposable PTY and verify Worker pairing exits successfully without exposing its input or output. ([Record](../cli/startup/all-commands-census.md#stopped-fixtures))

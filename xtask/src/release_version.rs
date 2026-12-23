@@ -102,8 +102,8 @@ pub fn check_plugin_compatibility() -> Result<(), String> {
 
     let baseline =
         if tag == "v0.0.2" && env!("CARGO_PKG_VERSION").split('-').next() == Some("0.0.3") {
-            // This commit contains the accepted v0.0.3 cutover API break.
-            "7956af6e08ca0a80ebe111db6af676967d09811d".to_owned()
+            // This commit contains the accepted v0.0.3 plugin API breaks.
+            "a942401d0378b4e86b246123aff89db2330b85f5".to_owned()
         } else {
             format!("refs/tags/{tag}")
         };

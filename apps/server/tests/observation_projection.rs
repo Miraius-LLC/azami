@@ -5,6 +5,7 @@ use azami_server::observations::{
 
 fn pane(pane_id: &str, session_id: &str) -> PaneObservation {
     PaneObservation {
+        target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
         pane_id: pane_id.into(),
         window_id: None,
         workspace_id: None,

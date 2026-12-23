@@ -157,7 +157,7 @@ pub fn message_failure(error: MessageCallError, next: impl Into<String>) -> Fail
 }
 
 impl MessageFailure {
-    fn new(error: MessageCallError, next: impl Into<String>) -> Self {
+    pub fn new(error: MessageCallError, next: impl Into<String>) -> Self {
         Self {
             command_id: None,
             prepare_timed_out: false,

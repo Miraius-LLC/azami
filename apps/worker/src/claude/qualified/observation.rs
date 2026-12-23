@@ -416,7 +416,7 @@ fn claude_candidate(pane: &PaneObservation) -> bool {
         session
             .agent_label
             .as_deref()
-            .is_none_or(|label| label == "claude")
+            .is_none_or(|label| label == "claude-code")
     })
 }
 
@@ -520,13 +520,14 @@ mod tests {
             continuity_only: false,
         };
         let pane = |session: &str| PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: target.clone(),
             label: None,
             workspace_id: None,
             window_id: None,
             session: Some(SessionObservation {
                 id: claude_identity(&target, session.into()).binding,
-                agent_label: Some("claude".into()),
+                agent_label: Some("claude-code".into()),
                 activity: None,
                 window_rebind_verified: false,
             }),
@@ -609,6 +610,7 @@ mod tests {
             Some((old, ReconnectSource::Alive))
         );
         let pane = PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             window_id: None,
             workspace_id: None,
             target: target.clone(),
@@ -616,7 +618,7 @@ mod tests {
             session: Some(SessionObservation {
                 window_rebind_verified: false,
                 id: identity.binding,
-                agent_label: Some("claude".into()),
+                agent_label: Some("claude-code".into()),
                 activity: None,
             }),
         };
@@ -686,6 +688,7 @@ mod tests {
                 (
                     name.clone(),
                     PaneObservation {
+                        kind: azami_plugin::worker::TargetKind::Adapter,
                         window_id: None,
                         workspace_id: None,
                         target: TargetId(name),
@@ -693,7 +696,7 @@ mod tests {
                         session: Some(SessionObservation {
                             window_rebind_verified: false,
                             id: SessionId("A".into()),
-                            agent_label: Some("claude".into()),
+                            agent_label: Some("claude-code".into()),
                             activity: None,
                         }),
                     },
@@ -840,7 +843,7 @@ mod tests {
                 replacement.map(|id| SessionObservation {
                     window_rebind_verified: false,
                     id,
-                    agent_label: Some("claude".into()),
+                    agent_label: Some("claude-code".into()),
                     activity: None,
                 });
             let mut checked = Vec::new();

@@ -34,7 +34,7 @@ struct HerdrPluginSource {
     kind: String,
 }
 
-pub(super) async fn discover(selection: Selection) -> Option<Offer> {
+pub(super) fn discover(selection: Selection) -> Option<Offer> {
     let executable = env::split_paths(&env::var_os("PATH")?)
         .map(|directory| directory.join("herdr"))
         .find(|path| {
@@ -42,19 +42,13 @@ pub(super) async fn discover(selection: Selection) -> Option<Offer> {
                 .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
         })?;
     let manifest = bundled_manifest()?;
-    let version = herdr_action(
-        herdr_process(&executable).arg("--version"),
-        &executable,
-        "herdr --version",
-    )
-    .await
-    .ok()?;
-    if !compatible_version(&manifest, &version.stdout)? {
-        return None;
-    }
+    let minimum = minimum_version(&manifest)?;
     let selected = match selection {
         Selection::Automatic { enabled } => {
-            let disabled = installed_without_writes()?.is_some_and(|plugin| !plugin.enabled);
+            let home = env::var_os("HOME").map(PathBuf::from);
+            let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+            let disabled = installed_without_writes(home.as_deref(), config.as_deref())?
+                .is_some_and(|plugin| !plugin.enabled);
             enabled != Some(false) && !disabled
         }
         Selection::Explicit => true,
@@ -69,34 +63,39 @@ pub(super) async fn discover(selection: Selection) -> Option<Offer> {
         registration: Box::new(HerdrRegistration {
             executable,
             manifest,
+            minimum,
         }),
     })
 }
 
-fn compatible_version(manifest: &Path, output: &[u8]) -> Option<bool> {
+fn minimum_version(manifest: &Path) -> Option<Option<semver::Version>> {
     #[derive(serde::Deserialize)]
     struct Requirements {
         min_herdr_version: Option<String>,
     }
     let manifest = fs::read_to_string(manifest).ok()?;
     let requirements = toml::from_str::<Requirements>(&manifest).ok()?;
-    let Some(minimum) = requirements.min_herdr_version else {
-        return Some(true);
-    };
-    let minimum = semver::Version::parse(&minimum).ok()?;
-    let actual = std::str::from_utf8(output)
-        .ok()?
-        .split_ascii_whitespace()
-        .nth(1)?;
-    Some(semver::Version::parse(actual).ok()? >= minimum)
+    requirements
+        .min_herdr_version
+        .as_deref()
+        .map(semver::Version::parse)
+        .transpose()
+        .ok()
 }
 
 // The upstream list command can create a registry lock. Consult the existing
 // registry only to establish the default; recheck it through the CLI on apply.
-fn installed_without_writes() -> Option<Option<HerdrPlugin>> {
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+fn installed_without_writes(
+    home: Option<&Path>,
+    config: Option<&Path>,
+) -> Option<Option<HerdrPlugin>> {
+    let config = config
+        .filter(|path| path.is_absolute())
+        .map(Path::to_owned)
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })?;
     let path = config.join("herdr/plugins.json");
     let registry = match fs::metadata(&path) {
         Ok(metadata) if metadata.is_file() => fs::read(path).ok()?,
@@ -111,14 +110,58 @@ fn installed_without_writes() -> Option<Option<HerdrPlugin>> {
     )
 }
 
+pub(super) fn registered(home: Option<&Path>, config: Option<&Path>) -> bool {
+    installed_without_writes(home, config)
+        .flatten()
+        .is_some_and(|plugin| {
+            plugin.enabled
+                && bundled_manifest().is_some_and(|manifest| plugin.belongs_to(&manifest))
+        })
+}
+
+impl HerdrPlugin {
+    fn belongs_to(&self, manifest: &Path) -> bool {
+        self.source
+            .as_ref()
+            .is_none_or(|source| source.kind == "local")
+            && (self.manifest_path == manifest
+                || same_homebrew_package(&self.manifest_path, manifest))
+    }
+}
+
 struct HerdrRegistration {
     executable: PathBuf,
     manifest: PathBuf,
+    minimum: Option<semver::Version>,
 }
 
 impl Registration for HerdrRegistration {
     fn apply(&self, action: Action, explicit: bool) -> HostFuture<'_, Result<Applied, Failure>> {
         Box::pin(async move {
+            if action.enables()
+                && let Some(minimum) = &self.minimum
+            {
+                let version = herdr_action(
+                    herdr_process(&self.executable).arg("--version"),
+                    &self.executable,
+                    "herdr --version",
+                )
+                .await?;
+                let actual = std::str::from_utf8(&version.stdout)
+                    .ok()
+                    .and_then(|value| value.split_ascii_whitespace().nth(1))
+                    .and_then(|value| semver::Version::parse(value).ok());
+                if actual.as_ref().is_none_or(|actual| actual < minimum) {
+                    return Err(Failure {
+                        path: self.executable.clone(),
+                        inspect: true,
+                        next: "herdr --version".into(),
+                        reason: Reason::UnsupportedVersion {
+                            minimum: minimum.to_string(),
+                        },
+                    });
+                }
+            }
             let list = inspect_herdr(&self.executable).await.map_err(|mut error| {
                 error.inspect = true;
                 error
@@ -129,10 +172,7 @@ impl Registration for HerdrRegistration {
                     .source
                     .as_ref()
                     .is_none_or(|source| source.kind == "local");
-                if !local
-                    || (plugin.manifest_path != self.manifest
-                        && !same_homebrew_package(&plugin.manifest_path, &self.manifest))
-                {
+                if !plugin.belongs_to(&self.manifest) {
                     return Ok(Applied::Preserved {
                         enabled: plugin.enabled,
                         next: if action.enables() && local {
@@ -311,6 +351,7 @@ esac
         let registration = HerdrRegistration {
             executable,
             manifest,
+            minimum: None,
         };
         let enabled = root.path().join("enabled");
         registration.apply(Action::Enable, true).await.unwrap();

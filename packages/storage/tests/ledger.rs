@@ -251,7 +251,7 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
         DeliveryDeferralReason as Reason, DeliveryReceiptRecord, DeliveryReceiptSource,
         DeliveryReceiptStage, DeliveryRecoveryOutcome as Outcome,
     };
-    use azami_storage::messages::DirectMessageOutcome;
+    use azami_storage::messages::{DirectMessageOutcome, DirectWindowKind};
 
     let node = &f.lead_binding.node_id;
     let origin = "http://127.0.0.1:7413";
@@ -352,7 +352,12 @@ async fn task_notice_rechecks_current_delivery(f: Fixture, pg_url: Option<&str>)
                 node,
                 window,
                 &f.lead_binding.session_id,
-                (&f.lead, &f.lead_binding.pane_id, false),
+                (
+                    &f.lead,
+                    &f.lead_binding.pane_id,
+                    false,
+                    DirectWindowKind::Adapter,
+                ),
                 "3a303120",
             )
             .await
@@ -671,7 +676,12 @@ async fn task_deferral_notice(fixture: Fixture) {
                 &binding.node_id,
                 window,
                 &binding.session_id,
-                (&fixture.lead, &binding.pane_id, false),
+                (
+                    &fixture.lead,
+                    &binding.pane_id,
+                    false,
+                    azami_storage::messages::DirectWindowKind::Adapter,
+                ),
                 "3a303120",
             )
             .await

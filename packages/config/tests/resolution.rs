@@ -205,7 +205,6 @@ fn deployment_workflow_has_its_own_scope_and_checks_replace_as_a_group() {
                     full_suite: None,
                 }),
             },
-            allow_herdr: Some(true),
             locked_keys: vec!["shipping.automatic".into()],
         },
     };
@@ -224,7 +223,6 @@ fn deployment_workflow_has_its_own_scope_and_checks_replace_as_a_group() {
     )
     .unwrap();
     assert!(resolved.lang.is_none());
-    assert!(resolved.allow_herdr.value);
     assert!(resolved.workflow.automatic.value);
     assert_eq!(
         resolved.workflow.locked_keys.unwrap().origin,
@@ -245,7 +243,6 @@ fn deployment_workflow_has_its_own_scope_and_checks_replace_as_a_group() {
         &Invocation::default(),
     )
     .unwrap();
-    assert!(!resolved.allow_herdr.value);
     assert!(!resolved.workflow.automatic.value);
     assert_eq!(resolved.unary_deadline_ms.value.get(), 30_000);
     assert_eq!(resolved.non_replayable_unary_deadline_ms().get(), 10_000);

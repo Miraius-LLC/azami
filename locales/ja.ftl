@@ -103,7 +103,10 @@ cli-task-create-deferral-unconfirmed = 配送は未確認です。{ cli-delivery
 cli-task-create-reoffer-unconfirmed = 配送は未確認です。Server は記録済み Task の再提示予約を確認できませんでした。
 cli-task-create-not-confirmed = この応答では配送を確認できません。Team の状態で最新の記録を確認してください。
 cli-task-create-retry-guidance = 再試行の前に、既存の Task を確認してください。同じ Command ID と入力はこの Task を指し、条件を満たす配送は再提示されることがあります。
-cli-reported = Report { $id } を記録しました（command { $command }）。 宛先への配送は待機中の場合があります。
+cli-reported = Report { $id } を記録しました（command { $command }）。
+cli-report-notification-waiting = 記録時点で通知は待機中です。
+cli-report-notification-not-registered = 記録時点でコーディネーターが着席していないため、通知を登録できませんでした。
+cli-report-notification-not-confirmed = この応答で通知は確認できません。記録済みの Report は Task の履歴で確認できます。
 cli-inbox-more = 続きは { $command } で読めます。
 cli-task-list-open = 未完了
 cli-task-list-result = 結果提出済み
@@ -293,15 +296,15 @@ cli-error-timeout = 作業がタイムアウトしました。
 cli-error-resource-exhausted = リソース不足のため、作業が中断されました。
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
-cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。
+cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。
 cli-member-no-pane = この端末には Member の席を確認するための窓情報がなく、観察に進む前に確認が止まりました。すでに席がある場合は、着席済みのエージェントの窓に移ってから実行してください。既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
 cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
-cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami node show を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
+cli-member-observation-missing = Worker の観測では、目的の実行先を確認できませんでした。azami node show で稼働中の Worker を確認し、着席済みのエージェントのセッションから再実行してください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
-cli-member-caller-session-mismatch = この Claude Code の会話が、Herdr が窓で観測した会話と異なるため、席を選べません。正しい窓にいる場合は、Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行してください。窓が違う場合は、人に正しい窓から会話を再開してもらってください。
+cli-member-caller-session-mismatch = 現在のセッションが Worker の観測と異なるため、席を選べません。このセッションで合っている場合は、Worker の観測が更新されたら、azami member show を実行してください。異なる場合は、人に着席済みのセッションを開き直してもらってください。
 cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
 cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
 cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
@@ -314,7 +317,7 @@ cli-error-retry-same-command = サーバーが書き込みを記録した可能�
 cli-error-retry-same-command-stdin = サーバーが書き込みを記録した可能性があります。確認用コマンドで Task の履歴を確認できます。再試行用コマンドには標準入力で元の本文を渡し、同じサーバー、実行者、Command ID で実行してください。二重には記録されません。
 cli-error-report-retry-stdin = 現在その席にいる会話から、同じ Command ID と Report 本文で再試行してください。本文は標準入力で渡します。
 cli-error-client-endpoint-rejected = サーバーの接続先が拒否されました。
-cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
+cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。 HTTPS のホスト名が証明書と一致し、このアカウントで発行元 CA が信頼されているか確認してください。使い捨てのローカル試行では、試行用 CA の PEM ファイルの絶対パスを SSL_CERT_FILE に設定します。
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
@@ -639,7 +642,7 @@ cli-command-team-close = 対象を明示し、終了条件を満たした Team �
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
 
-cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
+cli-command-member-show = 着席済みの窓で対象を指定せずに azami member show を実行すると、自分の席を確認できます。既存の Team に入るには司令塔に配席を依頼してください。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-member-list = Member を一覧表示します。Team を位置引数で指定すると、その Team のメッセージ宛先 ID を確認できます。
 cli-member-message-recipients = メッセージの宛先（Member | 役 | 窓）
@@ -661,9 +664,8 @@ cli-command-task-write = 標準入力から --kind progress|result を記録し�
 cli-command-task-read = Task の最新の報告を読みます。自分の未完了 Task が1つなら、ID を省略できます。すべての報告を順に読むには --history を使います。
 
 cli-command-task-list =
-    未完了の Task を表示します。作業可能なパスと受け入れ条件は --json で確認できます。
-    「結果提出済み」は、Result が届いていて Task がまだ閉じていないことを示します。
-    終了済み・取り消し済みの Task と、取り消しや配送の履歴は --all で確認できます。
+    未完了の Task を表示します。範囲と受け入れ条件は --json で確認できます。
+    --all は終了・取り消しと配送の履歴を含みます。同じ Task が複数行に出るため、件数は task_id の重複を除いて数えます。
 
 cli-command-task-close = 結果を受理し、明示した Task を閉じます。
 
@@ -747,6 +749,7 @@ cli-error-conflicting-target = 位置引数と { $flag } の対象が一致し�
 
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 
+cli-option-team-create-name = 所有者の稼働中の Team と重複しない名前です。
 cli-option-team = 稼働中の Team の正確な名前か、不変の Team ID で選びます。
 
 
@@ -758,7 +761,7 @@ cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選
 
 cli-root-shape = azami <物> <動詞>
 cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename と close には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
-cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
+cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
 
@@ -834,9 +837,9 @@ cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見�
 
 cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
-cli-command-message-list = 自分が送った Message と、記録されている最新の配送状況を表示します。
+cli-command-message-list = 送信と配送状況を表示します。JSON は messages。
 cli-option-message-list-undelivered = 配送待ちか、配送の成否が不明な Message だけを表示します。
-cli-command-message-read = 受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
+cli-command-message-read = 最新の Message、完全な ID、または --history で履歴を読みます。JSON は result.messages。保存した出力は Server が本文を削除しても残ります。
 cli-example-message-write =
     コーディネーターは、別 Team のコーディネーターへの宛先を azami team list の team_name または team_id 列から選べます。
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
@@ -1434,6 +1437,8 @@ cli-error-setup-plugin-exit = 連携先が { $detail } で終了しました。
 cli-error-setup-plugin-connection = 連携先のサービスに接続できませんでした（{ $detail }）。
 cli-error-setup-plugin-status = 連携先が返したプラグイン状態の JSON が正しくありません（{ $detail }）。
 cli-error-setup-plugin-io = 連携先が対象にアクセスできませんでした（{ $detail }）。
+cli-error-setup-plugin-version = 連携先にはバージョン { $detail } 以降が必要です。
+cli-error-plugin-worker-stop-unconfirmed = Worker の停止を確認できませんでした。Worker を起動した端末で停止してから、同じ plugin uninstall コマンドをもう一度実行してください。
 cli-error-unknown-plugin = この ID の同梱プラグインはありません。
 cli-error-plugin-unavailable = プラグインの実行ファイルまたは同梱ファイルを利用できません。
 cli-error-plugin-worker-config-mismatch = 管理 Worker とこのコマンドが使う設定ファイルが異なります。先に表示した Worker の設定を使ってください。
@@ -1448,7 +1453,7 @@ cli-message-prepare-timed-out-unsent = Message は未送信です。Command ID �
 
 cli-member-observation-stage =
     { $stage ->
-        [local_herdr] ローカルの Herdr から観測を取得できませんでした。Herdr のセッションを確認してください。
+        [local_observation] ローカルの観測を取得できませんでした。稼働中の Worker とエージェントのセッションを確認してください。
         [server_prepare] Server がコマンドを準備する段階で観測を確認できませんでした。
        *[server_execute] Server が準備済みのコマンドを実行する段階で観測を確認できませんでした。
     }

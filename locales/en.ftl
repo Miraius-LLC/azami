@@ -103,7 +103,10 @@ cli-task-create-deferral-unconfirmed = Delivery not confirmed: { cli-delivery-re
 cli-task-create-reoffer-unconfirmed = Delivery not confirmed: the Server could not confirm a new reservation for this recorded Task.
 cli-task-create-not-confirmed = This reply does not confirm Delivery. Check Team status for current evidence.
 cli-task-create-retry-guidance = Inspect the existing Task before retrying. The same Command ID and inputs refer to this Task and may reoffer eligible Delivery.
-cli-reported = Recorded Report { $id } (command { $command }). Delivery may still be waiting.
+cli-reported = Recorded Report { $id } (command { $command }).
+cli-report-notification-waiting = Notification waiting at recording.
+cli-report-notification-not-registered = No notification was registered because no Coordinator was seated.
+cli-report-notification-not-confirmed = Notification not confirmed by this response. Use Task history to verify the recorded Report.
 cli-inbox-more = Continue with { $command }.
 cli-task-list-open = Open
 cli-task-list-result = Result submitted
@@ -293,15 +296,15 @@ cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
-cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.
+cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the current agent session and Worker connection, then run azami member show.
 cli-member-no-pane = This terminal has no pane context for a Member seat, so verification stopped before observation. If you already have a seat, move to your seated agent pane before trying again. To join an existing Team, ask its coordinator to seat your agent.
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
 cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
 cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami node show. For a manually started Worker, check its output. When observations return, retry the same command.
-cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami node show with the socket of the session containing this pane.
+cli-member-observation-missing = The Worker observation could not verify the intended execution target. Check the active Worker with azami node show, then retry from the seated agent session.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
-cli-member-caller-session-mismatch = Azami could not select your seat because this Claude Code session differs from the one Herdr sees for the pane. If you are in the correct pane, wait for Herdr to update, then run azami member show in the same pane. If you are in the wrong pane, ask a person to resume the session from the correct pane.
+cli-member-caller-session-mismatch = Azami could not select your seat because your current session differs from the session the Worker observed. If this is the intended session, wait for the Worker to observe it again, then run azami member show. Otherwise ask a person to reopen the seated session.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
 cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami node show. For a manually started Worker, check its output. Then run azami member show.
 cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami node show. For a manually started Worker, check its output. Then run azami member show.
@@ -314,7 +317,7 @@ cli-error-retry-same-command = The server may have recorded this write. Review t
 cli-error-retry-same-command-stdin = The server may have recorded this write. Check the Task history with the inspection command. To repeat the write, use the retry command with the original text on standard input. Use the same server, actor, and Command ID. The write will not be recorded twice.
 cli-error-report-retry-stdin = Retry from the currently seated conversation. Use the same Command ID and pass the original Report body on standard input.
 cli-error-client-endpoint-rejected = The server origin was rejected.
-cli-error-client-tls-failed = The server TLS connection could not be verified.
+cli-error-client-tls-failed = The server TLS connection could not be verified. Check that the HTTPS hostname matches the certificate and that this account trusts its issuing CA. For a disposable local trial, set SSL_CERT_FILE to the absolute path of the trial CA PEM file.
 cli-error-local-protected-state-unsupported = This operation requires protected local state. Use a Linux or macOS environment.
 cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-protocol-incompatible = The server and client could not negotiate a compatible protocol. Compare their versions and update through the original installation channel. Upgrade the Homebrew formula, replace the release archive, or rebuild from a compatible source tag.
@@ -639,7 +642,7 @@ cli-command-team-close = Close an explicit Team that satisfies its closure condi
 cli-command-team-list = List active same-owner Teams across machines.
 
 
-cli-command-member-show = Use azami member show without a target to list your verified seats. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
+cli-command-member-show = Use azami member show from a seated agent window to list your verified seats. To join an existing Team, ask its coordinator to seat your agent. Use coordinator to inspect the coordinator seat. Each visible seat shows its Node ID and any configured Worker display name.
 
 cli-command-member-list = List Members. Use the Team argument to choose a Team explicitly and list its Message recipient IDs.
 cli-member-message-recipients = Message recipients (Member | Role | Window)
@@ -661,9 +664,8 @@ cli-command-task-write = Write --kind progress|result from standard input. With 
 cli-command-task-read = Read the latest Report for a Task. With one open Task assigned to you, omit its ID. Use --history to page through all Reports.
 
 cli-command-task-list =
-    List open Tasks. Use --json for allowed paths and acceptance criteria.
-    Result submitted means a Result has arrived and the Task is still open.
-    Use --all for closed and canceled Tasks, cancellation notices, and Delivery history.
+    List open Tasks. Use --json for scope and acceptance.
+    --all includes closed and canceled Tasks and Delivery history. Count distinct task_id values, since a Task can span rows.
 
 cli-command-task-close = Accept the result and close an explicit Task.
 
@@ -747,6 +749,7 @@ cli-error-conflicting-target = The targets specified by position and { $flag } d
 
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
+cli-option-team-create-name = A unique active Team name within its owner’s Teams.
 cli-option-team = Select an active Team by its exact name or select a Team by its immutable ID.
 
 
@@ -758,7 +761,7 @@ cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
 cli-details-team = Targets and authority: --team accepts an active name or an immutable ID. Member commands default to your verified seat. Rename and close require an immutable Team ID. Use --operator only for commands that support it. List spans authorized Teams and can filter by Node ID.
-cli-details-member = Targets and authority: --member selects the person, not the acting seat. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
+cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task =
     Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
 
@@ -834,9 +837,9 @@ cli-hook-settings-absent = { $provider }: No managed receipt hook found.
 
 cli-command-message = Exchange private text between verified Member seats.
 cli-command-message-write = Send up to 16 KiB of UTF-8 text from standard input, or look up an earlier write.
-cli-command-message-list = List Messages you sent and their latest recorded delivery status.
+cli-command-message-list = List sent Messages and delivery status. JSON: messages.
 cli-option-message-list-undelivered = Show only Messages still waiting or with an unknown delivery outcome.
-cli-command-message-read = Read the latest received Message. Use --history to browse received Messages or give a Message ID for an exact read. Output may remain in transcripts and saved files after the server deletes the body.
+cli-command-message-read = Read the latest Message, a full ID, or --history. JSON: result.messages. Saved output can outlast the body on the Server.
 cli-example-message-write =
     Coordinators can find other Team coordinators using the team_name or team_id column of azami team list.
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
@@ -1438,6 +1441,8 @@ cli-error-setup-plugin-exit = The integration returned { $detail }.
 cli-error-setup-plugin-connection = The integration could not connect to its service ({ $detail }).
 cli-error-setup-plugin-status = The integration returned invalid plugin status JSON at { $detail }.
 cli-error-setup-plugin-io = The integration could not access the target: { $detail }.
+cli-error-setup-plugin-version = The integration requires version { $detail } or later.
+cli-error-plugin-worker-stop-unconfirmed = Azami could not confirm that the Worker stopped. Stop the Worker from the terminal where it was started, then run the same plugin uninstall command again.
 cli-error-unknown-plugin = Azami has no bundled plugin with this ID.
 cli-error-plugin-unavailable = The plugin executable or bundled files are unavailable.
 cli-error-plugin-worker-config-mismatch = The managed Worker configuration and this command's configuration differ. Use the Worker's configuration (shown first).
@@ -1452,7 +1457,7 @@ cli-message-prepare-timed-out-unsent = The Message was not sent. No Command ID w
 
 cli-member-observation-stage =
     { $stage ->
-        [local_herdr] The local Herdr observation could not be read. Check the Herdr session.
+        [local_observation] The local observation could not be read. Check the active Worker and agent session.
         [server_prepare] The Server could not verify the observation while preparing the command.
        *[server_execute] The Server could not verify the observation when executing the prepared command.
     }

@@ -50,6 +50,20 @@ pub(super) struct Runtime {
     pub(super) version: String,
     pub(super) commit: String,
     pub(super) connection: Connection,
+    pub(super) adapter: Option<Adapter>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum Adapter {
+    Inactive,
+    Active { endpoint: PathBuf },
+}
+
+#[derive(Clone)]
+struct RuntimeState {
+    connection: Connection,
+    adapter: Option<Adapter>,
 }
 
 fn endpoint() -> io::Result<PathBuf> {
@@ -63,7 +77,7 @@ fn endpoint() -> io::Result<PathBuf> {
 }
 
 pub(crate) struct Managed {
-    connection: watch::Sender<Connection>,
+    status: watch::Sender<RuntimeState>,
     stop: watch::Receiver<bool>,
     task: JoinHandle<()>,
 }
@@ -78,30 +92,38 @@ impl Managed {
         let listener =
             crate::owned_worker::windows::listen(path).map_err(|_| ServiceFailure::StartFailed)?;
         let process = Process::open(std::process::id()).map_err(|_| ServiceFailure::StartFailed)?;
-        let (connection, status) = watch::channel(Connection::Starting);
+        let (status, reported) = watch::channel(RuntimeState {
+            connection: Connection::Starting,
+            adapter: None,
+        });
         let (shutdown, stop) = watch::channel(false);
         let task = tokio::spawn(async move {
             while let Ok(mut pipe) = listener.accept().await {
                 let _ = timeout(
                     Duration::from_secs(1),
-                    respond(&mut pipe, &process, &status, &shutdown),
+                    respond(&mut pipe, &process, &reported, &shutdown),
                 )
                 .await;
             }
         });
-        Ok(Self {
-            connection,
-            stop,
-            task,
-        })
+        Ok(Self { status, stop, task })
     }
 
     pub(crate) fn observe(&self, event: &WorkerLifecycle) {
-        self.connection.send_if_modified(|connection| {
-            let updated = connection.observe(event);
-            let changed = *connection != updated;
-            *connection = updated;
+        self.status.send_if_modified(|status| {
+            let updated = status.connection.observe(event);
+            let changed = status.connection != updated;
+            status.connection = updated;
             changed
+        });
+    }
+
+    pub(crate) fn report_adapter(&self, endpoint: Option<PathBuf>) {
+        self.status.send_modify(|status| {
+            status.adapter = Some(match endpoint {
+                Some(endpoint) => Adapter::Active { endpoint },
+                None => Adapter::Inactive,
+            });
         });
     }
 
@@ -120,7 +142,7 @@ impl Drop for Managed {
 async fn respond(
     pipe: &mut LocalPipe,
     process: &Process,
-    status: &watch::Receiver<Connection>,
+    status: &watch::Receiver<RuntimeState>,
     shutdown: &watch::Sender<bool>,
 ) -> io::Result<()> {
     Process::peer(pipe)?;
@@ -128,10 +150,11 @@ async fn respond(
     if !matches!(request, STATUS | STOP) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    let observed = status.borrow().clone();
     let connection = if request == STOP || *shutdown.borrow() {
         Connection::Stopping
     } else {
-        *status.borrow()
+        observed.connection
     };
     let body = serde_json::to_vec(&Runtime {
         pid: process.pid,
@@ -139,6 +162,7 @@ async fn respond(
         version: VERSION.into(),
         commit: COMMIT.into(),
         connection,
+        adapter: observed.adapter,
     })?;
     pipe.write_u16(u16::try_from(body.len()).map_err(io::Error::other)?)
         .await?;
@@ -228,6 +252,8 @@ mod tests {
         ));
         let expected = image(&std::env::current_exe().unwrap()).unwrap();
         let worker = Managed::listen(&path).unwrap();
+        let endpoint = PathBuf::from(r"\\.\pipe\fixture-terminal");
+        worker.report_adapter(Some(endpoint.clone()));
         for (event, expected_state) in [
             (WorkerLifecycle::Subscribed, Connection::Starting),
             (WorkerLifecycle::Connected, Connection::Connected),
@@ -239,11 +265,17 @@ mod tests {
             let status = exchange(pipe, &process, STATUS, deadline).await.unwrap();
             assert_eq!(status.pid, std::process::id());
             assert_eq!(status.connection, expected_state);
+            assert!(matches!(
+                status.adapter,
+                Some(Adapter::Active { endpoint: reported }) if reported == endpoint
+            ));
             assert!(!*worker.stop.borrow());
         }
+        worker.report_adapter(None);
         let (pipe, process) = connect_peer(&path, expected).unwrap();
         let status = exchange(pipe, &process, STOP, deadline).await.unwrap();
         assert_eq!(status.connection, Connection::Stopping);
+        assert!(matches!(status.adapter, Some(Adapter::Inactive)));
         timeout_at(deadline, worker.shutdown()).await.unwrap();
         assert!(!process.wait_for_exit(0).unwrap());
     }

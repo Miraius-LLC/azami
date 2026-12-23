@@ -291,6 +291,23 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
 }
 
 #[test]
+fn unconfirmed_plugin_worker_stop_guides_the_user_to_repeat_uninstall() {
+    let failure = Failure::PluginWorkerStopUnconfirmed {
+        next: "azami plugin uninstall herdr".into(),
+        source: ServiceFailure::StopTimeout,
+    };
+    for (language, instruction) in [
+        (Language::English, "from the terminal where it was started"),
+        (Language::Japanese, "Worker を起動した端末で停止"),
+    ] {
+        let report = failure.terminal_report(language);
+        assert_eq!(report.code, "plugin_worker_stop_unconfirmed");
+        assert_eq!(report.next_commands, ["azami plugin uninstall herdr"]);
+        assert!(report.message.contains(instruction));
+    }
+}
+
+#[test]
 fn member_verification_has_localized_value_free_guidance_and_parseable_commands() {
     use MemberBindingFailure as Stage;
     use clap::Parser as _;
@@ -302,7 +319,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_pane_context_missing",
             "client_member_credential_rejected",
             15,
-            "azami help team",
+            "azami member show --help",
             "move to your seated agent pane before trying again",
             "着席済みのエージェントの窓に移ってから",
         ),
@@ -312,8 +329,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami node show",
-            "Compare the socket",
-            "socket を比べてください",
+            "Check the active Worker",
+            "稼働中の Worker",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
@@ -341,8 +358,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami member show",
-            "wait for Herdr to update, then run azami member show in the same pane",
-            "Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行",
+            "wait for the Worker to observe it again, then run azami member show",
+            "Worker の観測が更新されたら、azami member show を実行",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationExpired)),
@@ -370,6 +387,15 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "azami node show",
             "could not confirm the Member credential exchange response",
             "交換の応答を期限内に確認できませんでした",
+        ),
+        (
+            Failure::MemberConnection(ClientError::MemberBinding(Stage::VerificationTimedOut)),
+            "member_verification_timed_out",
+            "client_deadline_exceeded",
+            7,
+            "azami member show",
+            "Verifying the Member seat timed out",
+            "Member の席の確認が期限を超えました",
         ),
         (
             Failure::MemberPreparationTimedOut {
@@ -415,7 +441,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             failure,
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
                 None
-            )))
+            ))) | Failure::MemberConnection(ClientError::MemberBinding(
+                Stage::VerificationTimedOut
+            ))
         );
         assert_eq!(localized.retry_safe, retry_safe);
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
@@ -427,6 +455,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
                 parsed.err().unwrap().kind(),
                 clap::error::ErrorKind::InvalidSubcommand
             );
+        } else if next.ends_with(" --help") {
+            assert!(matches!(
+                parsed,
+                Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp
+            ));
         } else {
             parsed.unwrap();
         }
@@ -440,7 +473,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
                 "exit_code": exit,
                 "retry_safe": retry_safe,
                 "message": diagnostic.message,
-                "next_commands": if retry_safe { vec![next] } else { vec![next, "azami worker --help"] },
+                "next_commands": if (retry_safe && next == "azami node show") || reason == "member_pane_context_missing" { vec![next] } else { vec![next, "azami worker --help"] },
                 "diagnostic": { "reason": reason },
             })
         );
@@ -449,11 +482,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
     for (language, message) in [
         (
             Language::English,
-            "Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.",
+            "Verifying the Member seat timed out before the binding could be confirmed. Check the current agent session and Worker connection, then run azami member show.",
         ),
         (
             Language::Japanese,
-            "結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。",
+            "結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。",
         ),
     ] {
         assert_eq!(
@@ -1355,9 +1388,9 @@ fn temporary_member_observation_diagnostic_identifies_its_stage_in_both_language
 
     for (stage, english, japanese) in [
         (
-            MemberObservationStage::LocalHerdr,
-            "local Herdr",
-            "ローカルの Herdr",
+            MemberObservationStage::LocalObservation,
+            "local observation",
+            "ローカルの観測",
         ),
         (
             MemberObservationStage::ServerPrepare,

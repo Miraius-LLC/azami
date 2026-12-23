@@ -21,7 +21,6 @@ of `<role_id>`.
 | `server_url` | Credential-free HTTPS origin or HTTP origin with a loopback IP literal | Unconfigured | System, user, `AZAMI_SERVER_URL`, Worker management command's `SERVER` operand | No | Server client |
 | `client.unary_deadline_ms` | Positive finite duration in milliseconds | 30000 for replayable unary calls, 10000 otherwise | System, user, typed invocation `client.unary_deadline_ms` | No | Server client |
 | `delivery.deadline_ms` | Positive finite duration in milliseconds | 30000 | System, user, typed invocation `delivery.deadline_ms` | No | Message Delivery |
-| `delivery.allow_herdr` | Boolean route eligibility | False | Server deployment policy | No | Message Delivery |
 | `language.communication` | Language tag | Unset | System, user, repository, Formation, typed invocation `language.communication` | No | Formation communication |
 | `language.artifact` | Language tag | Unset | System, user, repository, Formation, typed invocation `language.artifact` | No | Formation artifact policy |
 | `formation.definition` | Repository-relative Formation TOML path | No implicit definition | System, user, repository, typed invocation `formation.definition` | No | Formation setup |
@@ -41,11 +40,8 @@ Herdr owns launch bindings and popup sizing. Version 1 registers no
 additional picker-only keys. Browser preferences apply when the Web UI
 adds localization after v0.0.2.
 
-In v0.0.2, the resolver accepts `delivery.allow_herdr` and configuration
-explain reports its resolved value. This setting does not enable terminal
-input in v0.0.2. See the
-[Message Delivery route conditions](../add-message-delivery/specs/message-delivery/spec.md#requirement-select-a-verified-handoff-route)
-for when the Worker can use Herdr text handoff.
+Remove the unused `delivery.allow_herdr` key from older deployment settings.
+It has no replacement and did not enable terminal input.
 
 `shipping.automatic` governs automatic Candidate acceptance and handoff
 to the Shipper Role after v0.0.2. In v0.0.2 the key resolves normally

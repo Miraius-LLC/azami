@@ -4248,10 +4248,41 @@ async fn coordinator_notice_rebind_preserves_schedule(storage: &Storage) {
             }),
         },
     );
-    storage
-        .append_worker_delivery_evidence_for_offer(&late, Some("old-generation"), || Ok(()))
-        .await
-        .unwrap();
+    let mut wrong = late.clone();
+    let RunTransition::RecordDeliveryReceipt {
+        hook_evidence: Some(wrong_hook),
+        ..
+    } = &mut wrong.event.transition
+    else {
+        unreachable!("fixture requires a native hook Receipt");
+    };
+    wrong_hook.session_id.clone_from(&destination.session_id);
+    assert!(matches!(
+        storage
+            .append_worker_delivery_evidence_checked(
+                &wrong,
+                Some("old-generation"),
+                None,
+                true,
+                || Ok(()),
+            )
+            .await,
+        Err(LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::InvalidReceiptEvidence
+        ))
+    ));
+    for _ in 0..2 {
+        storage
+            .append_worker_delivery_evidence_checked(
+                &late,
+                Some("old-generation"),
+                None,
+                true,
+                || Ok(()),
+            )
+            .await
+            .unwrap();
+    }
     let current = Run::replay(
         &storage
             .read_run_events(&team)
@@ -7327,28 +7358,37 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
         std::cell::RefCell::new(Some((read_ready, wait_commit))),
         read_status(&storage, StatusHistoryTarget::OperatorName("owner", &name)),
     );
-    let (snapshot, cancellation) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(concurrent_read, async {
-            wait_read.await.unwrap();
-            let result = storage
-                .append_task_cancellation(
-                    &event(
-                        "cancel-work-after-window-loss",
-                        RunTransition::CancelTask {
-                            task: TaskId("task:lost-storage-work".into()),
-                            reason: "The work is stopped".into(),
-                        },
-                    ),
-                    &owner,
-                    None,
-                )
-                .await;
-            let _ = resume_read.send(());
-            result.unwrap()
-        })
-    })
-    .await
-    .expect("the cancellation can commit while the status snapshot is open");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let cancellation = async {
+        tokio::time::timeout_at(deadline, wait_read)
+            .await
+            .expect("status snapshot did not reach the notice read")
+            .unwrap();
+        let result = tokio::time::timeout_at(
+            deadline,
+            storage.append_task_cancellation(
+                &event(
+                    "cancel-work-after-window-loss",
+                    RunTransition::CancelTask {
+                        task: TaskId("task:lost-storage-work".into()),
+                        reason: "The work is stopped".into(),
+                    },
+                ),
+                &owner,
+                None,
+            ),
+        )
+        .await
+        .expect("cancellation did not commit while the status snapshot was open")
+        .unwrap();
+        resume_read.send(()).unwrap();
+        result
+    };
+    let (snapshot, cancellation) = tokio::join!(
+        tokio::time::timeout_at(deadline, concurrent_read),
+        cancellation
+    );
+    let snapshot = snapshot.expect("status snapshot did not complete after cancellation");
     assert_eq!(
         snapshot, before,
         "a committed Event does not make an existing notice disappear"
@@ -7505,4 +7545,20 @@ async fn window_loss_waits_for_a_coordinator(url: &str) {
     read.finish(Ok(())).await.unwrap();
     assert_eq!(produced, 0);
     assert_eq!(recursive_notices, 0);
+
+    // Wait for each fixture pool to acknowledge closure before the database
+    // owner starts DROP DATABASE. The storage clones share these pools.
+    if let (
+        crate::Pool::Postgres(original),
+        crate::Pool::Postgres(reopened),
+        crate::Pool::Postgres(restarted),
+    ) = (&storage.pool, &reopened.pool, &restarted.pool)
+    {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        tokio::time::timeout_at(deadline, async {
+            tokio::join!(original.close(), reopened.close(), restarted.close());
+        })
+        .await
+        .expect("window-loss PostgreSQL pools did not close");
+    }
 }

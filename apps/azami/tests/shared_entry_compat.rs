@@ -1,5 +1,9 @@
 #![cfg(unix)]
 
+#[cfg(feature = "bundled-herdr")]
+#[path = "support/herdr_registration.rs"]
+mod herdr_registration;
+
 #[path = "support/fixture_operator.rs"]
 mod fixture_operator;
 
@@ -100,6 +104,7 @@ struct Fixture {
     directory: FixtureDirectory,
     origin: String,
     socket: PathBuf,
+    member_runtime: Option<PathBuf>,
     server: Child,
     health: SocketAddr,
     listeners: Option<[TcpListener; 2]>,
@@ -222,6 +227,7 @@ impl Fixture {
             directory,
             origin,
             socket,
+            member_runtime: None,
             server,
             health: health_address,
             listeners,
@@ -324,6 +330,29 @@ impl Fixture {
         (status.success(), value)
     }
 
+    fn member_command(&self, binary: &Path, pane: &str) -> Command {
+        let mut command = fixture_command(self.directory.path(), binary);
+        if let Some(runtime) = &self.member_runtime {
+            command.env("XDG_RUNTIME_DIR", runtime);
+        }
+        command
+            .env("HERDR_PANE_ID", pane)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &self.socket);
+        command
+    }
+
+    // Keep local terminal discovery separate from observations sent to the Server.
+    fn publish_local_terminal(&self) -> azami_worker::hook_receipts::Listener {
+        let runtime = self
+            .member_runtime
+            .clone()
+            .unwrap_or_else(|| self.directory.path().join("runtime"));
+        let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(&runtime)).unwrap();
+        let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+        worker.publish_provider_socket(&self.socket).unwrap();
+        worker
+    }
+
     async fn invoke_from(
         &self,
         binary: &Path,
@@ -332,13 +361,11 @@ impl Fixture {
         body: Option<&str>,
         operator: bool,
     ) -> (ExitStatus, serde_json::Value) {
-        let mut command = fixture_command(self.directory.path(), binary);
+        let mut command = self.member_command(binary, pane);
         if !operator {
             command.env_remove(azami_config::CLIENT_TOKEN_ENV);
         }
         let mut child = command
-            .env("HERDR_PANE_ID", pane)
-            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &self.socket)
             .args(["--lang", "en", "--json"])
             .args(args)
             .stdin(if body.is_some() {
@@ -362,7 +389,7 @@ impl Fixture {
         }
         let output = timeout(Duration::from_secs(10), child.wait_with_output())
             .await
-            .expect("fixture CLI deadline")
+            .unwrap_or_else(|_| panic!("fixture CLI deadline: {args:?} from {pane}"))
             .unwrap();
         let data = if output.status.success() {
             &output.stdout
@@ -448,10 +475,7 @@ fn serve_fixture_with_bound_listeners() {
     let config = server_copy::configure_server(
         azami_server::Config::load(Some(Path::new("server.toml")), None, None).unwrap(),
     );
-    #[cfg(feature = "bundled-herdr")]
-    let mut hooks = azami_core::Hooks::with_plugins(&[&azami_plugin_herdr::HerdrPlugin]);
-    #[cfg(not(feature = "bundled-herdr"))]
-    let mut hooks = azami_core::Hooks::with_plugins(&[]);
+    let mut hooks = azami_core::Hooks::default();
     hooks.server_started.add(
         0,
         Box::new(move |_| {
@@ -1465,6 +1489,14 @@ fn start_fake_herdr_with_reviewer_and_process(
 async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_member_commands() {
     let binary = Path::new(CURRENT);
     let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    #[cfg(feature = "bundled-herdr")]
+    let _local_worker = {
+        let config = fixture.directory.path().join("config");
+        herdr_registration::register(&config);
+        azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+            .unwrap();
+        fixture.publish_local_terminal()
+    };
     let herdr = start_fake_herdr_with_source(&fixture.socket, "herdr:claude");
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
@@ -1557,6 +1589,17 @@ async fn start_worker_with_observation(
     operator: &Client,
     accepts: impl Fn(&azami_client::PickerPaneObservation) -> bool,
 ) -> (Child, Vec<SeatAdd>) {
+    if binary == Path::new(CURRENT) {
+        azami_config::save_worker_adapter(
+            &fixture.directory.path().join("config/azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap();
+        #[cfg(feature = "bundled-herdr")]
+        herdr_registration::register(&fixture.directory.path().join("config"));
+    }
     let mut observation = fixture
         .trace
         .as_ref()
@@ -1957,10 +2000,10 @@ async fn check_seated_lists(database: Option<&str>) {
                     context["actor"],
                     serde_json::json!({"mode":"member","team_id":TEAM,"member_id":"leader"})
                 );
-                let panes = context["result"]["panes"].as_array().unwrap();
+                let panes = context["result"]["targets"].as_array().unwrap();
                 let mut pane_ids: Vec<_> = panes
                     .iter()
-                    .map(|pane| pane["pane_id"].as_str().unwrap())
+                    .map(|pane| pane["target_id"].as_str().unwrap())
                     .collect();
                 pane_ids.sort_unstable();
                 assert_eq!(pane_ids, [PANE, REVIEW_PANE, SUCCESSOR_PANE]);
@@ -2199,7 +2242,7 @@ async fn check_seated_lists(database: Option<&str>) {
             }
             "pane" => {
                 assert!(exit.success(), "{value}");
-                let panes = value["result"]["panes"].as_array().unwrap();
+                let panes = value["result"]["targets"].as_array().unwrap();
                 assert!(!panes.is_empty(), "{value}");
                 assert!(
                     panes.iter().all(|pane| pane["node_id"] == binding.node_id),
@@ -2276,11 +2319,11 @@ async fn check_seated_lists(database: Option<&str>) {
             None,
         )
         .await;
-        let panes = panes["result"]["contexts"][0]["result"]["panes"]
+        let panes = panes["result"]["contexts"][0]["result"]["targets"]
             .as_array()
             .unwrap();
         if matches {
-            assert!(panes.iter().any(|row| row["pane_id"] == PANE));
+            assert!(panes.iter().any(|row| row["target_id"] == PANE));
             assert!(panes.iter().all(|row| row["node_id"] == node));
         } else {
             assert!(panes.is_empty());
@@ -2436,6 +2479,82 @@ async fn check_recipient_roles(database: Option<&str>) {
         )
         .await;
     assert!(!status.success());
+    let trace = fixture.trace.as_ref().unwrap();
+    for selector in [None, Some(TEAM), Some("entry-compat")] {
+        trace.take();
+        let mut args = vec![
+            "task",
+            "create",
+            "missing-role",
+            "--summary",
+            "Assign by Role",
+            "--acceptance",
+            "Finish the fixture task",
+            "--command-id",
+            "unavailable-recipient",
+        ];
+        if let Some(team) = selector {
+            args.extend(["--team", team]);
+        }
+        let (status, failure) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+        let paths = trace.take();
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| **path == "WorkerService/PrepareFormationEntry")
+                .count(),
+            1,
+            "{paths:?}"
+        );
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| **path == "WorkerService/ExecuteFormationEntry")
+                .count(),
+            usize::from(selector != Some("entry-compat")),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.contains(&"WorkerService/DiscoverMemberSeats"),
+            "{paths:?}"
+        );
+        assert_eq!(status.code(), Some(5), "{failure}");
+        assert_eq!(
+            failure["code"], "message_destination_unavailable",
+            "{failure}"
+        );
+        assert_eq!(failure["retry_safe"], false, "{failure}");
+        assert_eq!(
+            failure["next_commands"],
+            serde_json::json!([format!("azami member list '{TEAM}'")])
+        );
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap()
+                .contains("reviewer | review"),
+            "{failure}"
+        );
+    }
+
+    let (status, failure) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "read", "deadbeef"],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{failure}");
+    assert_eq!(failure["code"], "message_full_id_required", "{failure}");
+    assert_eq!(
+        failure["next_commands"],
+        serde_json::json!([format!(
+            "azami message read --team='{TEAM}' --history --json"
+        )])
+    );
+
     let task_args = [
         "task",
         "create",
@@ -2454,6 +2573,76 @@ async fn check_recipient_roles(database: Option<&str>) {
     assert!(!status.success());
     let task = successful_member(&fixture, binary, PANE, &scoped, None).await;
     assert_eq!(task["result"]["task_id"], "task:role-recipient-task");
+    trace.take();
+    let written = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &[
+            "task",
+            "write",
+            "task:role-recipient-task",
+            "-k",
+            "result",
+            "--command-id",
+            "role-recipient-report",
+        ],
+        Some("The fixture Result is complete."),
+    )
+    .await;
+    assert_eq!(
+        written["result"]["report_id"],
+        "report:role-recipient-report"
+    );
+    assert_eq!(written["result"]["delivery_stage"], "waiting");
+    assert!(written["result"].get("next_commands").is_none());
+    let paths = trace.take();
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|path| **path == "WorkerService/PrepareFormationEntry")
+            .count(),
+        1,
+        "{paths:?}"
+    );
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|path| **path == "WorkerService/ExecuteFormationEntry")
+            .count(),
+        1,
+        "{paths:?}"
+    );
+    assert!(
+        !paths.contains(&"FormationService/ListAssignmentReports"),
+        "{paths:?}"
+    );
+    let reconciled = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &[
+            "task",
+            "write",
+            "-k",
+            "result",
+            "--command-id",
+            "role-recipient-report",
+        ],
+        Some("The fixture Result is complete."),
+    )
+    .await;
+    assert_eq!(
+        reconciled["result"]["report_id"],
+        written["result"]["report_id"]
+    );
+    assert_eq!(reconciled["result"]["delivery_stage"], "not_confirmed");
+    assert_eq!(
+        reconciled["result"]["next_commands"],
+        serde_json::json!([format!(
+            "azami task read 'task:role-recipient-task' --team='{TEAM}' --history"
+        )])
+    );
     let received = successful_member(
         &fixture,
         binary,
@@ -2740,6 +2929,108 @@ async fn postgres_message_write_recovers_pre_dispatch_gate_and_uncertain_submit(
     }
 }
 
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn writes_keep_the_local_observation_error_before_execute() {
+    let binary = Path::new(CURRENT);
+    let close = ["task", "close", "task:matrix-task", "--team", TEAM];
+    let message = ["message", "write", "member", "reviewer", "--team", TEAM];
+    for (pane, args, body, stall) in [
+        (PANE, message.as_slice(), Some(MESSAGE_BODY), false),
+        (PANE, message.as_slice(), Some(MESSAGE_BODY), true),
+        (REVIEW_PANE, WRITE, Some(REPORT), false),
+        (PANE, close.as_slice(), None, false),
+        (PANE, MEMBER_DELETE, None, false),
+    ] {
+        let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap();
+        let local = tempfile::tempdir_in("/tmp").unwrap();
+        fixture.socket = local.path().join("cli-herdr");
+        fixture.member_runtime = Some(local.path().into());
+        let _local_worker = fixture.publish_local_terminal();
+        if stall {
+            std::fs::write(
+                fixture.directory.path().join("config/azami/config.toml"),
+                format!(
+                    "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 1200\n[plugins.herdr.worker]\nenabled = true\n",
+                    fixture.origin
+                ),
+            )
+            .unwrap();
+        }
+        let local_herdr = start_fake_herdr(&fixture.socket);
+        let trace = fixture.trace.as_ref().unwrap();
+        let before = history(&storage).await;
+        trace.take();
+        let (arrived, resume) = trace.pause_request(PREPARE_ENTRY);
+        let (status, failure) = {
+            let operation = fixture.invoke_from(binary, pane, args, body, false);
+            let mut operation = std::pin::pin!(operation);
+            let watchdog = tokio::time::Instant::now() + Duration::from_secs(5);
+            tokio::select! {
+                early = &mut operation => panic!("{args:?} ended before Prepare: {early:?}"),
+                reached = tokio::time::timeout_at(watchdog, arrived) => reached.unwrap().unwrap(),
+            }
+            local_herdr.abort();
+            let _ = local_herdr.await;
+            let stalled_herdr = if stall {
+                std::fs::remove_file(&fixture.socket).unwrap();
+                Some(UnixListener::bind(&fixture.socket).unwrap())
+            } else {
+                None
+            };
+            resume.send(()).unwrap();
+            let _held = if let Some(listener) = &stalled_herdr {
+                Some(
+                    tokio::time::timeout_at(watchdog, listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                )
+            } else {
+                None
+            };
+            tokio::time::timeout_at(watchdog, operation).await.unwrap()
+        };
+        assert_eq!(trace.take(), [PREPARE_ENTRY], "{args:?}");
+        assert_eq!(
+            status.code(),
+            Some(if stall { 7 } else { 8 }),
+            "{args:?}: {failure}"
+        );
+        assert_eq!(failure["retry_safe"], true, "{args:?}: {failure}");
+        let next = failure["next_commands"][0].as_str().unwrap();
+        if stall {
+            assert_eq!(failure["code"], "client_deadline_exceeded");
+            assert_eq!(
+                failure["diagnostic"]["reason"],
+                "member_verification_timed_out"
+            );
+            assert_eq!(next, "azami member show");
+        } else if args == WRITE {
+            assert_eq!(
+                next,
+                "azami task write 'task:matrix-task' --team='run:entry-compat' -k result -c 'matrix-report'"
+            );
+        } else {
+            assert_eq!(next, "azami node show", "{args:?}: {failure}");
+        }
+        if !stall {
+            assert_eq!(failure["code"], "client_unavailable");
+            assert_eq!(
+                failure["diagnostic"]["observation_stage"],
+                "local_observation"
+            );
+        }
+        assert_eq!(history(&storage).await.len(), before.len());
+        stop(&mut worker).await;
+        stop(&mut fixture.server).await;
+        herdr.abort();
+    }
+}
+
 async fn check_message_send(database: Option<&str>) {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
@@ -2923,6 +3214,9 @@ async fn check_message_send(database: Option<&str>) {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
+    let local_runtime = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local_runtime.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     let destination = ["message", "write", "member", "reviewer", "--team", TEAM];
     let (arrived, resume) = trace.pause_execute();
     let mut sending = seated_json_command(&fixture, PANE, &destination)
@@ -4754,11 +5048,9 @@ async fn seed_message(fixture: &Fixture, binary: &Path) -> (String, String) {
 }
 
 fn seated_json_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Command {
-    let mut command = fixture_command(fixture.directory.path(), Path::new(CURRENT));
+    let mut command = fixture.member_command(Path::new(CURRENT), pane);
     command
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env("HERDR_PANE_ID", pane)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--lang", "en", "--json"])
         .args(args)
         .stdin(Stdio::null())
@@ -4820,6 +5112,9 @@ async fn check_message_reads(database: Option<&str>) {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
+    let local_runtime = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local_runtime.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     for (pane, args) in [(REVIEW_PANE, exact.as_slice()), (PANE, lookup.as_slice())] {
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
@@ -5303,7 +5598,7 @@ async fn typed_seating_preparation_unavailability_retains_its_reason_at_the_dead
         std::fs::write(
             fixture.directory.path().join("config/azami/config.toml"),
             format!(
-                "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 500\n",
+                "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 500\n[plugins.herdr.worker]\nenabled = true\n",
                 fixture.origin
             ),
         )
@@ -5978,10 +6273,12 @@ async fn check_wait_replacement(all_open: bool) {
     let (opening, release_opening) = trace.pause_execute();
     let deadline = Instant::now() + Duration::from_secs(WAIT_SECONDS);
     let stage_deadline = |seconds| deadline.min(Instant::now() + Duration::from_secs(seconds));
-    let wait = fixture_command(fixture.directory.path(), binary)
+    let local = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local.path().into());
+    let _local_worker = fixture.publish_local_terminal();
+    let wait = fixture
+        .member_command(binary, PANE)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env("HERDR_PANE_ID", PANE)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -6299,6 +6596,7 @@ async fn check_open_task_wait(database: Option<&str>) {
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
     let (initial, release_initial) = trace.pause_execute();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
     let (status, first) = {
         let pending = fixture.invoke_from(
             binary,
@@ -6310,31 +6608,41 @@ async fn check_open_task_wait(database: Option<&str>) {
         let mut pending = std::pin::pin!(pending);
         tokio::select! {
             result = &mut pending => panic!("open wait returned before its first read: {result:?}"),
-            arrived = initial => arrived.unwrap(),
+            arrived = tokio::time::timeout_at(deadline, initial) => {
+                arrived.expect("open wait did not reach the initial read").unwrap();
+            }
         }
         let (held, release_held) = trace.pause_execute();
         release_initial.send(()).unwrap();
         tokio::select! {
             result = &mut pending => panic!("open wait returned before its held read: {result:?}"),
-            arrived = held => arrived.unwrap(),
+            arrived = tokio::time::timeout_at(deadline, held) => {
+                arrived.expect("open wait did not reach the held read").unwrap();
+            }
         }
         // The first snapshot was empty and the held read has not subscribed yet.
-        successful_member(&fixture, binary, PANE, CREATE, None).await;
-        let mut progress = WRITE.to_vec();
-        progress[6] = "progress";
-        progress[8] = "matrix-progress";
-        successful_member(
-            &fixture,
-            binary,
-            REVIEW_PANE,
-            &progress,
-            Some("Review started."),
-        )
-        .await;
-        successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        tokio::time::timeout_at(deadline, async {
+            successful_member(&fixture, binary, PANE, CREATE, None).await;
+            let mut progress = WRITE.to_vec();
+            progress[6] = "progress";
+            progress[8] = "matrix-progress";
+            successful_member(
+                &fixture,
+                binary,
+                REVIEW_PANE,
+                &progress,
+                Some("Review started."),
+            )
+            .await;
+            successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
+        })
+        .await
+        .expect("Task and Reports did not commit while the read was held");
         trace.take();
         release_held.send(()).unwrap();
-        pending.await
+        tokio::time::timeout_at(deadline, pending)
+            .await
+            .expect("the held read did not return the committed Result")
     };
     assert!(
         trace.take().is_empty(),
@@ -7322,7 +7630,7 @@ async fn open_task_wait_reprepares_after_its_initial_unary_budget() {
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 600\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 600\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10700,6 +11008,7 @@ async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
             result = arrived => result.unwrap(),
         }
         stop(&mut worker).await;
+        let local_worker = fixture.publish_local_terminal();
         wait_for_worker_observation_gap(&operator, PANE).await;
         resume.send(()).unwrap();
         let (status, result) = operation.await;
@@ -10715,6 +11024,7 @@ async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
             paths.len() > 1 && paths[1..].iter().all(|path| *path == EXECUTE_ENTRY),
             "{args:?}: {paths:?}"
         );
+        drop(local_worker);
         (worker, _) = start_worker(&fixture, binary, &operator).await;
     }
     stop(&mut worker).await;
@@ -10780,6 +11090,7 @@ async fn verified_members_can_correspond_after_server_restart_without_worker_obs
     )
     .unwrap();
     stop(&mut worker).await;
+    let _local_worker = fixture.publish_local_terminal();
     wait_for_worker_observation_gap(&operator, PANE).await;
     fixture.restart(binary).await;
     let trace = fixture.trace.as_ref().unwrap();
@@ -10787,7 +11098,7 @@ async fn verified_members_can_correspond_after_server_restart_without_worker_obs
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 4000\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 4000\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10837,7 +11148,7 @@ async fn message_prepare_keeps_observation_unavailability_at_the_invocation_dead
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10887,7 +11198,7 @@ async fn report_read_keeps_observation_unavailability_at_the_invocation_deadline
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10934,6 +11245,8 @@ async fn report_read_tolerates_a_missing_session_but_refuses_a_different_session
     let worker_session = fixture.socket.with_file_name("fixture-leader-session");
     let local = tempfile::tempdir_in("/tmp").unwrap();
     fixture.socket = local.path().join("local-herdr");
+    fixture.member_runtime = Some(local.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     let local_herdr = start_fake_herdr(&fixture.socket);
     let published = async |session: Option<&str>| {
         std::fs::write(&worker_session, session.unwrap_or_default()).unwrap();
@@ -11090,6 +11403,8 @@ async fn report_reads_wait_through_local_gaps_without_resetting_the_deadline() {
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let local = tempfile::tempdir_in("/tmp").unwrap();
     fixture.socket = local.path().join("cli-herdr");
+    fixture.member_runtime = Some(local.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     let local_herdr = start_fake_herdr(&fixture.socket);
     let session = fixture.socket.with_file_name("fixture-leader-session");
     let observed = session.with_extension("observed");
@@ -11227,6 +11542,7 @@ async fn same_session_revision_change_keeps_report_proof_and_directory_requires_
         .filter_map(|entry| entry.pane.into_option())
         .collect();
     stop(&mut worker).await;
+    let _local_worker = fixture.publish_local_terminal();
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
             .unwrap();

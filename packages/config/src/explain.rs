@@ -115,11 +115,6 @@ impl ResolvedSettings<'_> {
             Some(&self.delivery_deadline_ms),
             Scope::Setting,
         );
-        report.setting(
-            "delivery.allow_herdr",
-            Some(&self.allow_herdr),
-            Scope::Setting,
-        );
 
         let workflow = &self.workflow;
         let scope = Scope::Workflow;
