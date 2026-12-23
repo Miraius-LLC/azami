@@ -129,7 +129,7 @@ impl WindowsOwnedHost {
 
     pub(super) async fn caller(&self, peer: &Process) -> Option<(String, String, String)> {
         let parents = parent_processes().ok()?;
-        let (pane, verifier, launch) = {
+        let (pane, verifier, registered) = {
             let callers = self.callers.lock().expect("owned launch callers");
             let panes = self.panes.borrow();
             let mut matching = callers.iter().filter_map(|(pane, verifier)| {
@@ -147,14 +147,15 @@ impl WindowsOwnedHost {
             .ok()?
             .ok()?
             != ForegroundEvidence::Provider
-            || self.panes.borrow().get(&pane) != Some(&launch)
+            || self.panes.borrow().get(&pane) != Some(&registered)
         {
             return None;
         }
         Some((
             pane,
-            azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(launch.id)),
-            launch.connection_generation.to_string(),
+            azami_client::OwnedSessionProvider::Codex
+                .session_id(&hex::encode(registered.launch.id)),
+            registered.launch.connection_generation.to_string(),
         ))
     }
 
