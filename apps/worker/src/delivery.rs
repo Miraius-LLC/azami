@@ -5150,6 +5150,97 @@ done
         }
 
         #[tokio::test]
+        async fn fenced_codex_task_confirms_only_its_own_pickup() {
+            use futures_util::{SinkExt as _, StreamExt as _};
+            use serde_json::{Value, json};
+            use tokio_tungstenite::tungstenite::Message;
+
+            for matching in [false, true] {
+                let (_directory, endpoint, listener) = codex_initialization_fixture();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let client = async {
+                    let mut stage = DeadlineStage::Connect;
+                    submit_legacy_codex(
+                        &endpoint,
+                        SESSION,
+                        "delivery:fixture-task",
+                        Submission {
+                            target: &TargetId("pane".into()),
+                            expected_session: &SessionId(SESSION.into()),
+                            text: "Task body.",
+                            deadline,
+                        },
+                        InputDeadline {
+                            io: deadline,
+                            suspend: azami_client::suspend_aware_now().unwrap()
+                                + Duration::from_secs(5),
+                        },
+                        || async { Ok(()) },
+                        &mut stage,
+                    )
+                    .await
+                };
+                let peer = async {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut message_id: Option<String> = None;
+                    let mut checked_pickup = false;
+                    while let Some(Ok(Message::Text(frame))) = socket.next().await {
+                        let request: Value = serde_json::from_str(&frame).unwrap();
+                        let result = match request["method"].as_str().unwrap() {
+                            "initialize" => json!({}),
+                            "initialized" => continue,
+                            "thread/queue/add" => {
+                                assert!(message_id.is_none(), "input must be sent once");
+                                assert_eq!(request["params"]["threadId"], SESSION);
+                                assert_eq!(request["params"]["input"][0]["text"], "Task body.");
+                                message_id = Some(
+                                    request["params"]["clientUserMessageId"]
+                                        .as_str()
+                                        .unwrap()
+                                        .into(),
+                                );
+                                json!({})
+                            }
+                            "thread/turns/list" => {
+                                assert!(!checked_pickup, "pick up evidence at most once");
+                                assert_eq!(request["params"]["threadId"], SESSION);
+                                checked_pickup = true;
+                                let id = if matching {
+                                    message_id.as_deref().unwrap()
+                                } else {
+                                    "another-input"
+                                };
+                                json!({"data":[{"items":[{"type":"userMessage","clientId":id,"content":[]}]}]})
+                            }
+                            unexpected => panic!("unexpected RPC {unexpected}"),
+                        };
+                        socket
+                            .send(Message::Text(
+                                json!({"id": request["id"], "result": result})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    assert!(message_id.is_some(), "expected the original input");
+                    checked_pickup
+                };
+                let (outcome, checked_pickup) =
+                    tokio::time::timeout_at(deadline.into(), async { tokio::join!(client, peer) })
+                        .await
+                        .expect("Codex fixture did not finish by the submission deadline");
+                if matching {
+                    assert_eq!(outcome, confirmed_handoff());
+                    assert!(checked_pickup);
+                } else {
+                    assert_eq!(outcome, SubmissionOutcome::Uncertain);
+                }
+            }
+        }
+
+        #[tokio::test]
         async fn direct_codex_reconciles_a_lost_reply_without_submitting_input() {
             use futures_util::{SinkExt as _, StreamExt as _};
             use serde_json::{Value, json};
