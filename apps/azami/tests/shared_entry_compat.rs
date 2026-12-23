@@ -1298,21 +1298,14 @@ const READ: &[&str] = &[
 ];
 
 fn start_fake_herdr(socket: &Path) -> tokio::task::JoinHandle<()> {
-    start_fake_herdr_with_gate(socket, None, "fixture")
+    start_fake_herdr_with_source(socket, "fixture")
 }
 
-struct CredentialGate {
-    paths: Arc<Mutex<Vec<&'static str>>>,
-    reached: tokio::sync::oneshot::Sender<()>,
-    resume: tokio::sync::oneshot::Receiver<()>,
-}
-
-fn start_fake_herdr_with_gate(
+fn start_fake_herdr_with_source(
     socket: &Path,
-    gate: Option<CredentialGate>,
     session_source: &'static str,
 ) -> tokio::task::JoinHandle<()> {
-    start_fake_herdr_with_review_session(socket, gate, session_source, None)
+    start_fake_herdr_with_review_session(socket, session_source, None)
 }
 
 #[derive(Clone)]
@@ -1323,31 +1316,22 @@ struct FixtureClaudeProcess {
 
 fn start_fake_herdr_with_review_session(
     socket: &Path,
-    gate: Option<CredentialGate>,
     session_source: &'static str,
     foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
 ) -> tokio::task::JoinHandle<()> {
-    start_fake_herdr_with_reviewer_and_process(
-        socket,
-        gate,
-        session_source,
-        REVIEW_SESSION,
-        foreground,
-    )
+    start_fake_herdr_with_reviewer_and_process(socket, session_source, REVIEW_SESSION, foreground)
 }
 
 fn start_fake_herdr_with_reviewer(
     socket: &Path,
-    gate: Option<CredentialGate>,
     session_source: &'static str,
     review_session: &'static str,
 ) -> tokio::task::JoinHandle<()> {
-    start_fake_herdr_with_reviewer_and_process(socket, gate, session_source, review_session, None)
+    start_fake_herdr_with_reviewer_and_process(socket, session_source, review_session, None)
 }
 
 fn start_fake_herdr_with_reviewer_and_process(
     socket: &Path,
-    gate: Option<CredentialGate>,
     session_source: &'static str,
     review_session: &'static str,
     foreground: Option<tokio::sync::watch::Receiver<FixtureClaudeProcess>>,
@@ -1358,10 +1342,8 @@ fn start_fake_herdr_with_reviewer_and_process(
     let leader_session = socket.with_file_name("fixture-leader-session");
     let terminal_ids = socket.with_file_name("native-delivery-windows").exists();
     let codex_process = socket.with_file_name("fixture-review-codex-pid");
-    let gate = Arc::new(Mutex::new(gate));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let gate = Arc::clone(&gate);
             let mut foreground = foreground.clone();
             let destination_session = destination_session.clone();
             let reviewer_hidden = reviewer_hidden.clone();
@@ -1377,20 +1359,6 @@ fn start_fake_herdr_with_reviewer_and_process(
                 let response = match request["method"].as_str() {
                     Some("events.subscribe") => serde_json::json!({"type":"subscription_started"}),
                     Some("session.snapshot") => {
-                        let pause = {
-                            let mut gate = gate.lock().unwrap();
-                            if gate.as_ref().is_some_and(|pause| {
-                                pause.paths.lock().unwrap().contains(&PREPARE_CREDENTIAL)
-                            }) {
-                                gate.take()
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(pause) = pause {
-                            pause.reached.send(()).unwrap();
-                            pause.resume.await.unwrap();
-                        }
                         let agent = if session_source == "herdr:claude" {
                             "claude"
                         } else {
@@ -1497,7 +1465,7 @@ fn start_fake_herdr_with_reviewer_and_process(
 async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_member_commands() {
     let binary = Path::new(CURRENT);
     let fixture = Fixture::start_with_database(binary, false, None, true).await;
-    let herdr = start_fake_herdr_with_gate(&fixture.socket, None, "herdr:claude");
+    let herdr = start_fake_herdr_with_source(&fixture.socket, "herdr:claude");
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     register_worker(&fixture, &operator).await;
@@ -1703,86 +1671,35 @@ async fn transfer_fixture_coordinator(fixture: &Fixture) {
 }
 
 #[cfg(feature = "bundled-herdr")]
-const LEGACY_MEMBER_DELETE: &[&str] = &["member", "delete", "reviewer", "--team", TEAM];
+const MEMBER_DELETE: &[&str] = &["member", "delete", "reviewer", "--team", TEAM];
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
-async fn rejected_member_exchange_reprepares_only_the_original_seat() {
-    #[derive(Debug, Clone, Copy)]
-    enum Change {
-        Restart,
-        Transfer,
-        Revoke,
-        RefuseTwice,
-    }
-
+async fn member_delete_rejects_a_proof_after_its_source_seat_changes() {
     let binary = Path::new(CURRENT);
     for change in [
-        Change::Restart,
-        Change::Transfer,
-        Change::Revoke,
-        Change::RefuseTwice,
+        "server replacement",
+        "coordinator transfer",
+        "worker revocation",
     ] {
         let (mut fixture, mut worker, herdr) = credential_fixture().await;
         let operator =
             Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
-        let (reached, paused) = tokio::sync::oneshot::channel();
-        let (resume, released) = tokio::sync::oneshot::channel();
-        let cli_socket = fixture.directory.path().join("cli.sock");
-        let cli_herdr = start_fake_herdr_with_gate(
-            &cli_socket,
-            Some(CredentialGate {
-                paths: Arc::clone(&trace.paths),
-                reached,
-                resume: released,
-            }),
-            "fixture",
-        );
-        let cli = fixture_command(fixture.directory.path(), binary)
-            .env_remove(azami_config::CLIENT_TOKEN_ENV)
-            .env("HERDR_PANE_ID", PANE)
-            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, cli_socket)
-            .arg("--json")
-            .args(LEGACY_MEMBER_DELETE)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        timeout(Duration::from_secs(5), paused)
+        let storage = azami_storage::Storage::connect(&fixture.database_url)
             .await
-            .unwrap()
             .unwrap();
-
-        let (exit, code, expected_calls) = match change {
-            Change::Restart => {
+        let (arrived, resume) = trace.pause_request(EXECUTE_ENTRY);
+        let output = wait_for_paused_seated_command(&fixture, PANE, MEMBER_DELETE, arrived).await;
+        match change {
+            "server replacement" => {
                 stop(&mut worker).await;
                 fixture.restart(binary).await;
                 worker = start_worker(&fixture, binary, &operator).await.0;
-                (
-                    0,
-                    None,
-                    vec![
-                        PREPARE_CREDENTIAL,
-                        EXCHANGE_CREDENTIAL,
-                        PREPARE_CREDENTIAL,
-                        EXCHANGE_CREDENTIAL,
-                        APPLY_SEATING_PLAN,
-                    ],
-                )
             }
-            Change::Transfer => {
-                transfer_fixture_coordinator(&fixture).await;
-                (
-                    15,
-                    Some("client_member_credential_rejected"),
-                    vec![PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL, PREPARE_CREDENTIAL],
-                )
-            }
-            Change::Revoke => {
+            "coordinator transfer" => transfer_fixture_coordinator(&fixture).await,
+            "worker revocation" => {
                 let view = operator.read_picker_view(Default::default()).await.unwrap();
                 let pane = view
                     .panes
@@ -1790,67 +1707,45 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
                     .find(|pane| pane.pane.pane_id == PANE)
                     .unwrap();
                 assert!(
-                    azami_storage::Storage::connect(&fixture.database_url)
-                        .await
-                        .unwrap()
+                    storage
                         .revoke_worker_registration(&pane.node_id)
                         .await
                         .unwrap()
                 );
-                (
-                    12,
-                    Some("client_authentication_failed"),
-                    vec![PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL],
-                )
             }
-            Change::RefuseTwice => {
-                trace.refuse(EXCHANGE_CREDENTIAL, PERMISSION_DENIED, true);
-                (
-                    15,
-                    Some("client_member_credential_rejected"),
-                    vec![
-                        PREPARE_CREDENTIAL,
-                        EXCHANGE_CREDENTIAL,
-                        PREPARE_CREDENTIAL,
-                        EXCHANGE_CREDENTIAL,
-                    ],
-                )
-            }
-        };
+            _ => unreachable!(),
+        }
+        let before = history(&storage).await;
         resume.send(()).unwrap();
-        let output = timeout(Duration::from_secs(10), cli.wait_with_output())
+        let result = timeout(Duration::from_secs(5), output)
             .await
             .unwrap()
             .unwrap();
-        let (data, other) = if output.status.success() {
-            (&output.stdout, &output.stderr)
-        } else {
-            (&output.stderr, &output.stdout)
-        };
-        let json: serde_json::Value = serde_json::from_slice(data).unwrap_or_else(|error| {
-            panic!(
-                "{change:?}: {error}; stdout={:?}; stderr={:?}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            )
-        });
-        assert_eq!(output.status.code(), Some(exit), "{change:?}: {json}");
-        assert_eq!(json["code"].as_str(), code, "{change:?}: {json}");
-        assert!(other.is_empty(), "{change:?}");
-        let calls: Vec<_> = fixture
-            .trace
-            .as_ref()
-            .unwrap()
-            .take()
-            .into_iter()
-            .filter(|route| *route != DISCOVER_SEATS)
-            .collect();
-        assert_eq!(calls, expected_calls, "{change:?}");
-        if !matches!(change, Change::Revoke) {
+        assert!(
+            !result.status.success() && result.stdout.is_empty(),
+            "{change}: {result:?}"
+        );
+        assert_eq!(
+            before,
+            history(&storage).await,
+            "{change}: a stale proof wrote seating Events"
+        );
+        assert_eq!(
+            fixture
+                .trace
+                .as_ref()
+                .unwrap()
+                .take()
+                .into_iter()
+                .filter(|path| matches!(*path, PREPARE_ENTRY | EXECUTE_ENTRY))
+                .collect::<Vec<_>>(),
+            [PREPARE_ENTRY, EXECUTE_ENTRY],
+            "{change}",
+        );
+        if change != "worker revocation" {
             stop(&mut worker).await;
         }
         stop(&mut fixture.server).await;
-        cli_herdr.abort();
         herdr.abort();
     }
 }
@@ -2430,7 +2325,7 @@ async fn check_recipient_roles(database: Option<&str>) {
             .expect("fixture Ledger migration");
     }
     let fixture = Fixture::start_with_reader_lifetime(binary, false, database, true, None).await;
-    let herdr = start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "named-session");
+    let herdr = start_fake_herdr_with_reviewer(&fixture.socket, "fixture", "named-session");
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
     let directory =
         successful_member(&fixture, binary, PANE, &["member", "list", TEAM], None).await;
@@ -2797,57 +2692,31 @@ async fn compare_seated_lists(baseline: &Path, baseline_url: &str, candidate_url
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
-async fn member_delete_restarts_credential_preparation_on_unavailable() {
-    check_legacy_credential_refusal(
-        PREPARE_CREDENTIAL,
-        READER_UNAVAILABLE,
-        None,
-        &[
-            PREPARE_CREDENTIAL,
-            PREPARE_CREDENTIAL,
-            EXCHANGE_CREDENTIAL,
-            APPLY_SEATING_PLAN,
-        ],
-    )
-    .await;
-}
-
-#[tokio::test]
-#[cfg(feature = "bundled-herdr")]
-async fn member_delete_prepares_a_new_proof_after_an_unavailable_exchange() {
-    check_legacy_credential_refusal(
-        EXCHANGE_CREDENTIAL,
-        OBSERVATION_UNAVAILABLE,
-        None,
-        &[
-            PREPARE_CREDENTIAL,
-            EXCHANGE_CREDENTIAL,
-            PREPARE_CREDENTIAL,
-            EXCHANGE_CREDENTIAL,
-            APPLY_SEATING_PLAN,
-        ],
-    )
-    .await;
-}
-
-#[tokio::test]
-#[cfg(feature = "bundled-herdr")]
-async fn member_delete_does_not_retry_a_definitive_credential_refusal() {
-    for (message, reason) in [
-        ("member_observation_changed", "member_binding_changed"),
-        ("member_preparation_expired", "member_preparation_expired"),
-    ] {
-        check_legacy_credential_refusal(
-            EXCHANGE_CREDENTIAL,
-            Refusal {
-                status: 403,
-                message,
-            },
-            Some(reason),
-            &[PREPARE_CREDENTIAL, EXCHANGE_CREDENTIAL],
+async fn member_delete_retries_transient_preparation_before_execute() {
+    for refusal in [READER_UNAVAILABLE, OBSERVATION_UNAVAILABLE] {
+        check_seating_refusal(
+            PREPARE_ENTRY,
+            refusal,
+            None,
+            &[PREPARE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY],
         )
         .await;
     }
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn member_delete_does_not_retry_a_definitive_execute_refusal() {
+    check_seating_refusal(
+        EXECUTE_ENTRY,
+        Refusal {
+            status: 403,
+            message: "formation_preparation_rejected",
+        },
+        Some("client_member_credential_rejected"),
+        &[PREPARE_ENTRY, EXECUTE_ENTRY],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -3184,6 +3053,8 @@ async fn member_move_role_swap_is_atomic_and_refuses_unfinished_work() {
         let run = Run::replay(&facts).unwrap();
         run.member_role(&MemberId(id.into())).unwrap().0.clone()
     };
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take_all();
     successful_member(
         &fixture,
         binary,
@@ -3205,6 +3076,11 @@ async fn member_move_role_swap_is_atomic_and_refuses_unfinished_work() {
         None,
     )
     .await;
+    assert_eq!(
+        trace.take(),
+        [PREPARE_ENTRY, EXECUTE_ENTRY],
+        "Role moves use the shared seating route",
+    );
     let moved = history(&storage).await;
     assert_eq!(role_of(&moved, "reviewer"), "docs");
     assert_eq!(role_of(&moved, docs), "review");
@@ -3288,17 +3164,17 @@ async fn member_add_settles_a_lost_response_and_records_once() {
         "add-docs-once",
     ];
     trace.take_all();
-    trace.refuse_after(APPLY_SEATING_PLAN, RpcFault::LostCommittedReply, false, 0);
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
     let result = successful_member(&fixture, binary, PANE, &add, None).await;
     assert_eq!(result["result"]["command_id"], "add-docs-once");
     assert_eq!(result["result"]["added"][0]["pane_id"], SUCCESSOR_PANE);
     assert_eq!(
         trace
             .take_all()
-            .iter()
-            .filter(|&&path| path == APPLY_SEATING_PLAN)
-            .count(),
-        2,
+            .into_iter()
+            .filter(|path| matches!(*path, PREPARE_ENTRY | EXECUTE_ENTRY))
+            .collect::<Vec<_>>(),
+        [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY],
     );
     let events = history_after_formation_notice(&storage).await;
     assert_eq!(
@@ -3339,8 +3215,8 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     .await;
     let trace = fixture.trace.as_ref().unwrap();
     trace.take_all();
-    trace.refuse_after(APPLY_SEATING_PLAN, RpcFault::LostCommittedReply, false, 0);
-    trace.refuse(APPLY_SEATING_PLAN, PERMISSION_DENIED, false);
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    trace.refuse(PREPARE_ENTRY, PERMISSION_DENIED, false);
     let args = [
         "member",
         "add",
@@ -3381,129 +3257,6 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     let recorded = successful_member(&fixture, binary, PANE, &args, None).await;
     assert_eq!(recorded["result"]["added"][0]["pane_id"], SUCCESSOR_PANE);
     assert_eq!(history(&storage).await, before);
-    stop(&mut worker).await;
-    stop(&mut fixture.server).await;
-    herdr.abort();
-}
-
-#[tokio::test]
-#[ignore = "requires an older CLI in AZAMI_TEST_MEMBER_ADD_PREVIOUS_CLI"]
-async fn previous_cli_accepts_existing_role_commit_without_a_seat_receipt() {
-    use azami_application::{RunCommand, RunLifecycle, RunPrincipal};
-    use azami_formation::{RoleId, RunId, RunTransition, SeatingChange};
-    use sha2::{Digest as _, Sha256};
-
-    let current = Path::new(CURRENT);
-    let previous = std::env::var_os("AZAMI_TEST_MEMBER_ADD_PREVIOUS_CLI").unwrap();
-    let (mut fixture, mut worker, herdr) = credential_fixture().await;
-    let (added, result) = fixture
-        .invoke(
-            current,
-            &[
-                "member",
-                "add",
-                "--operator",
-                "--team",
-                TEAM,
-                "--new-role",
-                "spare@successor",
-            ],
-        )
-        .await;
-    assert!(added, "{result}");
-    let spare = result["result"]["added"][0]["member_id"].as_str().unwrap();
-    for member in ["reviewer", spare] {
-        let (deleted, result) = fixture
-            .invoke(
-                current,
-                &["member", "delete", member, "--operator", "--team", TEAM],
-            )
-            .await;
-        assert!(deleted, "{result}");
-    }
-
-    let storage = Arc::new(
-        azami_storage::Storage::connect(&fixture.database_url)
-            .await
-            .unwrap(),
-    );
-    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
-    let run = RunId(TEAM.into());
-    let id = "existing-role-without-receipt";
-    let trace = fixture.trace.as_ref().unwrap();
-    let (arrived, resume) = trace.pause_request(APPLY_SEATING_PLAN);
-    let args = [
-        "member",
-        "add",
-        "--operator",
-        "--team",
-        TEAM,
-        "review@successor",
-        "--command-id",
-        id,
-    ];
-    let commit_without_receipt = async {
-        timeout(Duration::from_secs(5), arrived)
-            .await
-            .unwrap()
-            .unwrap();
-        // Record the authorized intent before Apply reaches the Server,
-        // with a historical allocation that cannot supply the requested receipt.
-        let change = SeatingChange::Add {
-            role: RoleId("spare".into()),
-            member: azami_formation::MemberId("historical-member".into()),
-            binding: azami_formation::SeatBinding {
-                node_id: "historical-node".into(),
-                pane_id: "historical-pane".into(),
-                session_id: "historical-session".into(),
-                window_id: None,
-            },
-        };
-        let revision = lifecycle
-            .load_run(&run)
-            .await
-            .unwrap()
-            .unwrap()
-            .seating_revision(std::slice::from_ref(&change));
-        let intent = serde_json::json!([
-            2, "member-add", TEAM, "operator", "", [{"role": "review", "label": "successor"}],
-        ]);
-        lifecycle
-            .seat(
-                &RunCommand {
-                    run: &run,
-                    command_id: id,
-                    occurred_at: 2,
-                },
-                &RunPrincipal::Operator {
-                    operator_id: "operator".into(),
-                },
-                &revision,
-                &[change],
-                Some(Sha256::digest(intent.to_string()).into()),
-                |_| true,
-            )
-            .await
-            .unwrap();
-        resume.send(()).unwrap();
-    };
-    let ((status, value), ()) = tokio::join!(
-        fixture.invoke_from(Path::new(&previous), PANE, &args, None, true),
-        commit_without_receipt,
-    );
-    assert!(status.success(), "{status}: {value}");
-    assert_eq!(value["result"]["command_id"], id);
-    assert_eq!(
-        history(&storage)
-            .await
-            .iter()
-            .filter(|row| {
-                row.entry.command_id.as_deref() == Some(id)
-                    && matches!(row.entry.event.transition, RunTransition::ChangeSeat(_))
-            })
-            .count(),
-        1
-    );
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
@@ -3768,7 +3521,7 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
         .await
         .expect("the Worker reserved the notice and reported that its fixture has no Codex")
         .unwrap();
-    successful_member(&fixture, binary, PANE, LEGACY_MEMBER_DELETE, None).await;
+    successful_member(&fixture, binary, PANE, MEMBER_DELETE, None).await;
     resume.send(()).unwrap();
     let response = timeout(Duration::from_secs(5), response)
         .await
@@ -5532,7 +5285,7 @@ fn assert_message_read(result: &serde_json::Value, pane: &str, message: &str, co
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
-async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
+async fn typed_seating_preparation_unavailability_retains_its_reason_at_the_deadline() {
     let binary = Path::new(CURRENT);
     for (refusal, code, reason) in [
         (
@@ -5557,9 +5310,9 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
         .unwrap();
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
-        trace.refuse(PREPARE_CREDENTIAL, refusal, true);
+        trace.refuse(PREPARE_ENTRY, refusal, true);
         let (_, report) = fixture
-            .invoke_from(binary, PANE, LEGACY_MEMBER_DELETE, None, false)
+            .invoke_from(binary, PANE, MEMBER_DELETE, None, false)
             .await;
         let attempts = trace
             .take()
@@ -5569,7 +5322,7 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
         assert_eq!(report["code"], code, "{report}");
         assert_eq!(report["diagnostic"]["reason"].as_str(), reason, "{report}");
         assert!(
-            attempts.len() > 1 && attempts.iter().all(|path| *path == PREPARE_CREDENTIAL),
+            attempts.len() > 1 && attempts.iter().all(|path| *path == PREPARE_ENTRY),
             "{attempts:?}"
         );
         stop(&mut worker).await;
@@ -5579,7 +5332,7 @@ async fn typed_credential_unavailability_retains_its_reason_at_the_deadline() {
 }
 
 #[cfg(feature = "bundled-herdr")]
-async fn check_legacy_credential_refusal(
+async fn check_seating_refusal(
     route: &'static str,
     refusal: Refusal,
     expected_rejection: Option<&str>,
@@ -5591,19 +5344,15 @@ async fn check_legacy_credential_refusal(
     trace.take();
     trace.refuse(route, refusal, false);
     let (status, report) = fixture
-        .invoke_from(binary, PANE, LEGACY_MEMBER_DELETE, None, false)
+        .invoke_from(binary, PANE, MEMBER_DELETE, None, false)
         .await;
     let paths = trace.take();
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
-    if let Some(reason) = expected_rejection {
-        assert_eq!(status.code(), Some(15), "{report}");
-        assert_eq!(
-            report["code"], "client_member_credential_rejected",
-            "{report}"
-        );
-        assert_eq!(report["diagnostic"]["reason"], reason, "{report}");
+    if let Some(code) = expected_rejection {
+        assert!(!status.success(), "{report}");
+        assert_eq!(report["code"], code, "{report}");
     } else {
         assert!(status.success(), "{status}: {report}; {paths:?}");
         assert!(report["result"].to_string().contains(TEAM), "{report}");
@@ -5615,10 +5364,12 @@ async fn check_legacy_credential_refusal(
     assert_eq!(attempts, expected);
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn credential_fixture() -> (Fixture, Child, tokio::task::JoinHandle<()>) {
     credential_fixture_with_lifetime(None).await
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn credential_fixture_with_lifetime(
     reader_lifetime_ms: Option<u64>,
 ) -> (Fixture, Child, tokio::task::JoinHandle<()>) {
@@ -8094,7 +7845,7 @@ async fn check_member_rebind(database: Option<&str>) {
     )
     .unwrap();
     let replacement =
-        start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "review-replacement");
+        start_fake_herdr_with_reviewer(&fixture.socket, "fixture", "review-replacement");
     let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
     let (observed, observations) = timeout(Duration::from_secs(5), async {
         loop {
@@ -8768,8 +8519,7 @@ async fn managed_claude_fixture(
     let fixture = Fixture::start_with_database(binary, false, None, true).await;
     let child = managed_fixture_child(&fixture, MANAGED_REVIEW_SESSION).await;
     let (foreground, updates) = tokio::sync::watch::channel(child.observation());
-    let herdr =
-        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
     let (fixture, worker, herdr) = seat_fixture(fixture, binary, herdr).await;
     (fixture, worker, herdr, foreground, child)
 }
@@ -8965,8 +8715,7 @@ async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
     let capture = fixture.directory.path().join("native-input");
     let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
     let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
-    let herdr =
-        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, &old, herdr).await;
     let worker_pid = worker.id().unwrap();
     let send = ["message", "write", "member", "reviewer", "--team", TEAM];
@@ -9043,8 +8792,7 @@ async fn previous_worker_receives_a_task_cancellation_body() {
     let capture = fixture.directory.path().join("native-input");
     let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
     let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
-    let herdr =
-        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, &old, herdr).await;
 
     // Seed an open Task with no previous input to settle before cancellation.
@@ -9106,8 +8854,7 @@ async fn current_worker_delivers_on_the_previous_server() {
     let capture = fixture.directory.path().join("native-input");
     let mut native = managed_fixture_peer(&fixture, MANAGED_REVIEW_SESSION, Some(&capture)).await;
     let (_foreground, updates) = tokio::sync::watch::channel(native.observation());
-    let herdr =
-        start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
+    let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, Path::new(CURRENT), herdr).await;
     send_fixture_direct_message(&fixture, &old, "New Worker on the previous Server").await;
     await_fixture_native_input(&capture, "New Worker on the previous Server").await;
@@ -9194,7 +8941,6 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             .map(|peer| tokio::sync::watch::channel(peer.observation()));
         let herdr = start_fake_herdr_with_reviewer_and_process(
             &fixture.socket,
-            None,
             "fixture",
             REVIEW_SESSION,
             observations.as_ref().map(|(_, receiver)| receiver.clone()),
@@ -9515,7 +9261,6 @@ async fn worker_history_confirmation_with_lost_commit_ack_withdraws_remote_notic
     install_fixture_codex(&root);
     let herdr = start_fake_herdr_with_reviewer_and_process(
         &fixture.socket,
-        None,
         "fixture",
         REVIEW_SESSION,
         None,
@@ -9844,7 +9589,6 @@ async fn busy_codex_window_does_not_delay_a_message_to_another_window() {
     install_fixture_codex(root);
     let herdr = start_fake_herdr_with_reviewer_and_process(
         &fixture.socket,
-        None,
         "fixture",
         REVIEW_SESSION,
         None,
@@ -12041,7 +11785,6 @@ async fn measure_codex_queue_capability() {
         let inbox = tokio::net::UnixDatagram::bind(root.join("home/input.sock")).unwrap();
         let herdr = start_fake_herdr_with_reviewer_and_process(
             &fixture.socket,
-            None,
             "fixture",
             REVIEW_SESSION,
             None,

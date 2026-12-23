@@ -546,7 +546,10 @@ impl PreparedFormationEntry {
         corrections: &mut Vec<String>,
     ) -> Result<(http::HeaderMap, WireResult), ClientError> {
         let report = matches!(command, Command::WriteTask(_));
-        let completion = matches!(command, Command::CloseTask(_) | Command::CancelTask(_));
+        let completion = matches!(
+            command,
+            Command::CloseTask(_) | Command::CancelTask(_) | Command::ApplySeating(_)
+        );
         let closure = matches!(command, Command::CloseTeam(_));
         let message_submit = matches!(command, Command::SubmitMessage(_));
         let opens_wait_reader = matches!(

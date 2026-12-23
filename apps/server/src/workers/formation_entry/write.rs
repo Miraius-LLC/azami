@@ -76,7 +76,8 @@ impl WorkerTransport {
         };
         let seat = &placement.seat;
         let principal = RunPrincipal::Member {
-            placement_event: None,
+            placement_event: (pending.request.route == Route::MemberSeating)
+                .then(|| placement.event_id.clone()),
             run: seat.run.clone(),
             member: seat.member.clone(),
             role: seat.role.clone(),
@@ -84,7 +85,7 @@ impl WorkerTransport {
         };
         let correlation = crate::workers::random_identifier()?;
         let owned = pending.is_owned();
-        let commit_gate = owned.then(|| {
+        let commit_gate = (owned && pending.request.route != Route::MemberSeating).then(|| {
             self.connections
                 .authorization_gate(&pending.binding.node_id)
         });
@@ -162,6 +163,39 @@ impl WorkerTransport {
         };
 
         match command {
+            WireCommand::ApplySeating(mut request) => {
+                let intent = request
+                    .seating_intent
+                    .as_deref()
+                    .ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
+                pending.check_write(
+                    &request.run_id,
+                    &request.command_id,
+                    None,
+                    Intent::MemberSeating(intent),
+                )?;
+                if request.formation_notice_language.is_some() {
+                    return Err(EntryError::InvalidScope.rpc_error());
+                }
+                request.seating_intent =
+                    Some(crate::run_commands::canonical_member_seating_intent(
+                        intent,
+                        &seat.run,
+                        &seat.member,
+                    )?);
+                let response = crate::run_commands::apply_seating_with_authority(
+                    &self.lifecycle,
+                    &self.connections,
+                    self.formation_notice_renderer,
+                    &principal,
+                    *request,
+                    Some(self),
+                    Some(admission),
+                    confirm_live,
+                )
+                .await?;
+                Ok(WireResult::AppliedSeating(Box::new(response.body)))
+            }
             WireCommand::RebindMember(request) => {
                 pending.check_write(
                     &request.team_id,

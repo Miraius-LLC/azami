@@ -18,7 +18,9 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | cli | Reuse the Formation connection for seated Member changes | Adopted | Seated changes used one connection and two RPCs, and median PostgreSQL exchanges fell from 108 to 47 for add and from 86 to 34 for move and delete. | [Record](../cli/member/seated-seating-entry.md#results) |
 | 2026-12-24 | cli | Read sent Message placement Events with the current seats | Adopted | Sent-list preparation eliminated one placement SELECT per invocation while preserving results. | [Record](../cli/read-path-snapshots.md#results) |
+| 2026-12-24 | cli | Wake Team close when a notice receipt commits | Adopted | Receipt wakeup reduced prompt-handoff median from 172.042 to 121.632 ms and unconfirmed closure from 152 to 60 median SQL exchanges while retaining the wait. | [Record](../cli/team/team-close-receipt-signal.md) |
 | 2026-12-24 | cli | Reuse the Codex queue capability in a running Worker | Adopted | Warm delivery started one instead of two Codex children with matched inputs and counted RPCs. Wall time stayed within A/A variation. | [Record](../cli/worker/codex-queue-capability.md) |
 | 2026-12-24 | cli | Attribute live Worker status latency | Adopted | Reuse live Worker observations and build identity. With verified launchd ownership, isolated macOS status had p50 70 ms and p95 77 ms. | [Record](../cli/worker/worker-status-latency.md) |
 | 2026-12-24 | client | Measure native root loading in a fresh macOS CLI process | Adopted | Direct macOS verification brings the isolated HTTPS read from 77.068 to 9.192 ms at the median, within 1 ms of bundled roots. Unknown, mismatched, and expired certificates are rejected. Windows and Linux load native roots in about 1 to 3 ms and keep that path. OS-installed private CA acceptance is still to be confirmed on a live deployment. | [Record](../client/macos-native-root-startup.md) |
@@ -132,6 +134,7 @@ for the source format.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-24 | cli | Read Message placement Events with the seat lookup | On hold | The candidate removes four PostgreSQL exchanges per write and passes the macOS workspace check. Windows verification is pending. | [Record](../cli/message/write-placement-events.md#results) |
 | 2026-12-24 | cli | Count PostgreSQL and Server exchanges by CLI command | On hold | The baseline identifies repeated ledger reads and closure polling. Candidate changes have not been measured. | [Record](../cli/postgres-command-round-trips.md#results) |
+| 2026-12-24 | cli | Measure previously unmeasured CLI cutover commands | On hold | On the merged release, 31 isolated command paths had no red timings and six yellow timings. Agent launch and fresh Node registration remain unmeasured. | [Record](../cli/startup/cli-cutover-coverage.md) |
 | 2026-12-24 | cli | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/startup/command-latency-baseline.md) |
 | 2026-12-21 | check | Run the CLI tests without the bundled terminal plugin | On hold | The follow-up added 35.22 s over the faster check. Its 12.11 s baseline spread also exceeded the registered limit. | [Record](../check/herdr-off-test-execution.md) |
 | 2026-12-21 | herdr | Measure missing Herdr pane observation signals | On hold | Herdr reports pane creation promptly and publishes no event for the tested session identity updates. | [Record](../herdr/pane-creation-notice-gap.md#results) |
@@ -299,6 +302,7 @@ No recorded trials.
 
 - **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))
 - **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
+- **Measure previously unmeasured CLI cutover commands** — Repeat with a disposable provider login profile or isolated native trust for first-time Node registration. ([Record](../cli/startup/cli-cutover-coverage.md))
 - **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
 - **Run the CLI tests without the bundled terminal plugin** — Not recorded ([Record](../check/herdr-off-test-execution.md))
 - **Measure missing Herdr pane observation signals** — Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change. ([Record](../herdr/pane-creation-notice-gap.md#results))

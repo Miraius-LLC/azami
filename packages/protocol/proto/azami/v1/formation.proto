@@ -1841,6 +1841,7 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19;
   FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 20;
   FORMATION_ENTRY_ROUTE_MESSAGE_SENT = 21;
+  FORMATION_ENTRY_ROUTE_MEMBER_SEATING = 22;
 }
 
 message PrepareFormationEntryRequest {
@@ -1860,6 +1861,7 @@ message PrepareFormationEntryRequest {
   // Exact authorized selection for the current owned launch.
   FormationEntryActor owned_actor = 12;
   string owned_generation = 13;
+  optional bytes seating_lookup = 14;
   reserved 23;
   reserved "operator_message";
 }
@@ -1879,6 +1881,7 @@ message PrepareFormationEntryResponse {
   // Set only when the issuer supports grouped report reads.
   optional uint32 max_report_visits = 5;
   string message_command_id = 6;
+  ReadPickerViewResponse seating_view = 7;
 }
 
 message ExecuteFormationEntryRequest {
@@ -1904,6 +1907,7 @@ message ExecuteFormationEntryRequest {
     ReadOpenTaskWait read_open_wait = 17;
     RebindMember rebind_member = 19;
     RequestManagedRestartRequest restart_member = 20;
+    ApplySeatingPlanRequest apply_seating = 22;
   }
 }
 
@@ -2021,6 +2025,7 @@ message ExecuteFormationEntryResponse {
     OpenTaskWait open_wait = 17;
     MemberRebindResult member_rebound = 19;
     ManagedRestartStatus managed_restart = 20;
+    ApplySeatingPlanResponse applied_seating = 22;
   }
 }
 

@@ -1,0 +1,6 @@
+case	index	exit	ns	load1	load5	load15	reason
+node-add-registered	0	0	361580875	-	-	-	-
+node-add-current	0	0	245724875	-	-	-	-
+worker-restart	0	0	10311526292	-	-	-	-
+worker-stop	0	0	185352375	-	-	-	-
+node-delete-stopped	0	0	222974083
