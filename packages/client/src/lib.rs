@@ -222,7 +222,7 @@ pub enum MemberBindingFailure {
 /// The known source of a temporary Member observation failure.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemberObservationStage {
-    LocalHerdr,
+    LocalObservation,
     ServerPrepare,
     ServerExecute,
 }
@@ -231,7 +231,7 @@ impl MemberObservationStage {
     /// Stable value used in structured CLI diagnostics.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::LocalHerdr => "local_herdr",
+            Self::LocalObservation => "local_observation",
             Self::ServerPrepare => "server_prepare",
             Self::ServerExecute => "server_execute",
         }

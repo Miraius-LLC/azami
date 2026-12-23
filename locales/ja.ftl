@@ -305,15 +305,15 @@ cli-error-timeout = 作業がタイムアウトしました。
 cli-error-resource-exhausted = リソース不足のため、作業が中断されました。
 cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
-cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。
+cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。
 cli-member-no-pane = この端末には Member の席を確認するための窓情報がなく、観察に進む前に確認が止まりました。すでに席がある場合は、着席済みのエージェントの窓に移ってから実行してください。既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
 cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
 cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
 cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
-cli-member-observation-missing = 選択した Herdr の観察で、この窓を確認できませんでした。azami worker status を実行し、表示された Herdr の socket と、この窓があるセッションの socket を比べてください。
+cli-member-observation-missing = Worker の観測では、目的の実行先を確認できませんでした。azami worker status で稼働中の Worker を確認し、着席済みのエージェントのセッションから再実行してください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
-cli-member-caller-session-mismatch = この Claude Code の会話が、Herdr が窓で観測した会話と異なるため、席を選べません。正しい窓にいる場合は、Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行してください。窓が違う場合は、人に正しい窓から会話を再開してもらってください。
+cli-member-caller-session-mismatch = 現在のセッションが Worker の観測と異なるため、席を選べません。このセッションで合っている場合は、Worker の観測が更新されたら、azami member show を実行してください。異なる場合は、人に着席済みのセッションを開き直してもらってください。
 cli-member-preparation-expired = 確認済みの準備が期限切れになり、Member 資格情報の交換が止まりました。もう一度コマンドを実行する前に、azami member show で席を確認してください。
 cli-member-prepare-rpc-timeout = Member 資格情報の準備の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
 cli-member-exchange-rpc-timeout = Member 資格情報の交換の応答を期限内に確認できませんでした。管理下の Worker は azami worker status で、手動で起動した Worker はその出力で確認してください。その後、azami member show を実行してください。
@@ -1511,7 +1511,7 @@ cli-message-prepare-timed-out-unsent = Message は未送信です。Command ID �
 
 cli-member-observation-stage =
     { $stage ->
-        [local_herdr] ローカルの Herdr から観測を取得できませんでした。Herdr のセッションを確認してください。
+        [local_observation] ローカルの観測を取得できませんでした。稼働中の Worker とエージェントのセッションを確認してください。
         [server_prepare] Server がコマンドを準備する段階で観測を確認できませんでした。
        *[server_execute] Server が準備済みのコマンドを実行する段階で観測を確認できませんでした。
     }

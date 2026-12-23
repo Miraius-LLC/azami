@@ -3094,7 +3094,7 @@ async fn observe_member_connection(
         .map_err(|_| {
             Failure::MemberConnection(ClientError::MemberBinding(
                 MemberBindingFailure::ObservationUnavailable(Some(
-                    azami_client::MemberObservationStage::LocalHerdr,
+                    azami_client::MemberObservationStage::LocalObservation,
                 )),
             ))
         })?

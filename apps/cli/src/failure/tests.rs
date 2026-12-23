@@ -358,8 +358,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami worker status",
-            "Compare the socket",
-            "socket を比べてください",
+            "Check the active Worker",
+            "稼働中の Worker",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationUnavailable(
@@ -387,8 +387,8 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "client_member_credential_rejected",
             15,
             "azami member show",
-            "wait for Herdr to update, then run azami member show in the same pane",
-            "Herdr の観測が更新されるのを待ち、同じ窓で azami member show を実行",
+            "wait for the Worker to observe it again, then run azami member show",
+            "Worker の観測が更新されたら、azami member show を実行",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::PreparationExpired)),
@@ -495,11 +495,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
     for (language, message) in [
         (
             Language::English,
-            "Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.",
+            "Verifying the Member seat timed out before the binding could be confirmed. Check the current agent session and Worker connection, then run azami member show.",
         ),
         (
             Language::Japanese,
-            "結び付きが確認できる前に、Member の席の確認が期限を超えました。ローカルの Herdr セッションと Worker の接続を確認し、azami member show を実行してください。",
+            "結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。",
         ),
     ] {
         assert_eq!(
@@ -1476,9 +1476,9 @@ fn temporary_member_observation_diagnostic_identifies_its_stage_in_both_language
 
     for (stage, english, japanese) in [
         (
-            MemberObservationStage::LocalHerdr,
-            "local Herdr",
-            "ローカルの Herdr",
+            MemberObservationStage::LocalObservation,
+            "local observation",
+            "ローカルの観測",
         ),
         (
             MemberObservationStage::ServerPrepare,

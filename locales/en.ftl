@@ -305,15 +305,15 @@ cli-error-timeout = Work timed out.
 cli-error-resource-exhausted = Work stopped because resources were exhausted.
 cli-error-invalid-configuration = The client settings are invalid.
 cli-error-missing-formation-server-origin = Set server_url to the Formation server origin.
-cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the local Herdr session and Worker connection, then run azami member show.
+cli-error-member-preparation-timeout = Verifying the Member seat timed out before the binding could be confirmed. Check the current agent session and Worker connection, then run azami member show.
 cli-member-no-pane = This terminal has no pane context for a Member seat, so verification stopped before observation. If you already have a seat, move to your seated agent pane before trying again. To join an existing Team, ask its coordinator to seat your agent.
 cli-read-unseated-operator = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator from a terminal configured with the Operator credential.
 cli-read-unseated-operator-team = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator and an explicit Team from a terminal configured with the Operator credential.
 cli-read-unseated-operator-member = This terminal has no verified Member seat for this read. Use a seated agent pane, or specify --operator, an explicit Team, and a Member other than self from a terminal configured with the Operator credential.
 cli-member-observation-unavailable = Member seat verification stopped at observation because no current pane and agent session observation is available. For a managed Worker on this machine, run azami worker status. For a manually started Worker, check its output. When observations return, retry the same command.
-cli-member-observation-missing = The selected Herdr observation could not verify this pane. Compare the socket shown by azami worker status with the socket of the session containing this pane.
+cli-member-observation-missing = The Worker observation could not verify the intended execution target. Check the active Worker with azami worker status, then retry from the seated agent session.
 cli-member-binding-changed = Member seat verification stopped because the observed binding changed during the check. Interact with the agent in that pane once, then run azami member show to verify your seat.
-cli-member-caller-session-mismatch = Azami could not select your seat because this Claude Code session differs from the one Herdr sees for the pane. If you are in the correct pane, wait for Herdr to update, then run azami member show in the same pane. If you are in the wrong pane, ask a person to resume the session from the correct pane.
+cli-member-caller-session-mismatch = Azami could not select your seat because your current session differs from the session the Worker observed. If this is the intended session, wait for the Worker to observe it again, then run azami member show. Otherwise ask a person to reopen the seated session.
 cli-member-preparation-expired = Member credential exchange stopped because the verified preparation expired. Use azami member show to check your seat before issuing the command again.
 cli-member-prepare-rpc-timeout = The client could not confirm the Member credential preparation response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
 cli-member-exchange-rpc-timeout = The client could not confirm the Member credential exchange response before the deadline. For a managed Worker, check azami worker status. For a manually started Worker, check its output. Then run azami member show.
@@ -1515,7 +1515,7 @@ cli-message-prepare-timed-out-unsent = The Message was not sent. No Command ID w
 
 cli-member-observation-stage =
     { $stage ->
-        [local_herdr] The local Herdr observation could not be read. Check the Herdr session.
+        [local_observation] The local observation could not be read. Check the active Worker and agent session.
         [server_prepare] The Server could not verify the observation while preparing the command.
        *[server_execute] The Server could not verify the observation when executing the prepared command.
     }
