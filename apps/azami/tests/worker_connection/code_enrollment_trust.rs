@@ -822,11 +822,16 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     })
     .await
     .unwrap();
-    assert!(!status.success(), "{diagnostic}");
+    assert_eq!(status.code(), Some(12), "{diagnostic}");
     assert!(
         diagnostic.contains("client_authentication_failed"),
         "{diagnostic}"
     );
+    assert!(
+        diagnostic.contains(&format!("next: azami worker forget '{origin}'")),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
     assert!(store.resolve(&worker).unwrap().is_some());
 
     let forgotten = success(

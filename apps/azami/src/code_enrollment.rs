@@ -78,6 +78,8 @@ enum Error {
     Trust(#[from] TrustFailure),
     #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
+    #[error("the Server rejected the previous Worker credential at {origin}")]
+    ReplacementCredentialRejected { origin: String },
 }
 
 impl From<ClientError> for Error {
@@ -119,6 +121,14 @@ impl Error {
             Self::Registry(error) => Failure::CodeEnrollment {
                 error,
                 next,
+                approving: false,
+            },
+            Self::ReplacementCredentialRejected { origin } => Failure::CodeEnrollment {
+                error: ClientError::RemoteAuthenticationRejected.into(),
+                next: format!(
+                    "azami worker forget {}",
+                    azami_cli::quote_shell_word(&origin)
+                ),
                 approving: false,
             },
         }
