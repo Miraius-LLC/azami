@@ -1,9 +1,11 @@
 ## 1. Correct actionable diagnostics
 
-- [ ] 1.1 Before editing production code, demonstrate the HTTP enrollment, different-origin join, and malformed revocation Node ID diagnostics through their normal entry points. Keep the tests isolated from the live deployment and credentials.
-- [ ] 1.2 Correct the English and Japanese text and next commands. Remove the unused pairing-only prompts, failure variants and keys after checking product and Fluent references. Retain the tests for refusal before reading piped secrets or contacting a Server.
+- [x] 1.1 Before editing production code, demonstrate the HTTP enrollment, different-origin join, and malformed revocation Node ID diagnostics through their normal entry points. Keep the tests isolated from the live deployment and credentials.
+- [x] 1.2 Correct the English and Japanese text and next commands. Remove the unused pairing-only prompts, failure variants and keys after checking product and Fluent references. Retain the tests for refusal before reading piped secrets or contacting a Server.
 
 ## 2. Consolidate the parser and current call sites
+
+Wait for the naming review before implementing any new or renamed command.
 
 - [ ] 2.1 Write a table-driven clap test in every applicable platform build that rejects each removed flag and alias, including the composed aliases, plural help topics, `target list`, `team seat`, `--as-member`, Worker code mode, and ignored Worker config options. Pair each changed intent with a current accepted command. Preserve default selection, Member batch behavior, and the distinct acting Team and Operator flag behavior.
 - [ ] 2.2 Move the eligible unseated discovery route to Pane list, with test cases for verified own launch, stale or unrelated panes, and seated inventory. Move Message sending to one positional grammar with tests for an ID colliding with a Role, an exact ID that is absent, an explicit announcement versus a Team with the same name, sent listing by default, and read-only reconciliation.

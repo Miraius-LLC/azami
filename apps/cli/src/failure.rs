@@ -338,18 +338,6 @@ pub enum Failure {
         error: ClientError,
         retry_command: Option<&'static str>,
     },
-    EmptyWorkerInput {
-        next_command: &'static str,
-    },
-    WorkerStdinUnreadable {
-        next_command: &'static str,
-    },
-    WorkerInputEncoding {
-        next_command: &'static str,
-    },
-    WorkerInputTooLong {
-        next_command: &'static str,
-    },
     OperatorTokenInputCancelled {
         next_command: &'static str,
     },
@@ -361,22 +349,10 @@ pub enum Failure {
     InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
-    WorkerEnrollmentInterrupted,
-    WorkerEnrollmentOutcomeUnknown,
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerEnrollmentMissing,
     WorkerSavedCredentialRejected,
-    WorkerEnrollmentCredentialSaveFailed {
-        node_id: String,
-        revoke_command: String,
-    },
-    WorkerEnrollmentOriginSaveFailed {
-        node_id: String,
-        recover_command: String,
-        #[source]
-        error: std::io::Error,
-    },
     WorkerOriginSaveFailed(#[source] std::io::Error),
     HookInstallFailed,
     CodexHookInstallFailedAfterClaude,
@@ -575,8 +551,6 @@ pub struct FailureReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -906,9 +880,6 @@ impl Failure {
                     ..
                 } => vec![next_command, list],
                 Self::Message(_) if next_command.is_empty() => Vec::new(),
-                Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
-                    vec![next_command, "azami worker recover --help"]
-                }
                 Self::WorkerSavedCredentialRejected => {
                     vec![next_command, "azami worker forget --help"]
                 }
@@ -962,11 +933,6 @@ impl Failure {
             retry_after_seconds,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
-                _ => None,
-            },
-            node_id: match self {
-                Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. }
-                | Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some(node_id),
                 _ => None,
             },
             credential_removal: match self {
@@ -1099,9 +1065,6 @@ impl Failure {
                 "cli-operator-token-input-cancelled".to_owned()
             }
             Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
-            Self::WorkerEnrollmentOutcomeUnknown => {
-                "cli-error-worker-enrollment-outcome-unknown".to_owned()
-            }
             Self::WorkerRevocationOutcomeUnknown => {
                 "cli-error-worker-revocation-outcome-unknown".to_owned()
             }
@@ -1122,9 +1085,6 @@ impl Failure {
             Self::ReportInput => "cli-error-report-input".to_owned(),
             Self::ReportInputUnreadable => "cli-error-report-input-unreadable".to_owned(),
             Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
-            Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
-            Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
-            Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
             Self::InvalidWorkerNodeId => "cli-error-worker-node-id".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
@@ -1321,14 +1281,6 @@ impl Failure {
                     ("budget_seconds", MessageValue::Text(budget_seconds)),
                     ("stage", MessageValue::Text(stage)),
                 ],
-            )),
-            Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. } => Some((
-                "cli-error-worker-credential-save-failed",
-                vec![("node_id", MessageValue::Text(node_id))],
-            )),
-            Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some((
-                "cli-error-worker-enrollment-origin-save-failed",
-                vec![("node_id", MessageValue::Text(node_id))],
             )),
             Self::Service(ServiceFailure::ReceiptSocketPathTooLong { path, saved }) => Some((
                 if *saved {

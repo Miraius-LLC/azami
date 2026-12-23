@@ -347,36 +347,11 @@ impl Failure {
                 "azami worker join --help",
                 ClientError::AuthenticationFailed.exit_code(),
             ),
-            Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
-                "worker_credential_save_failed",
-                false,
-                revoke_command.as_str(),
-                78,
-            ),
-            Self::WorkerEnrollmentOriginSaveFailed {
-                recover_command, ..
-            } => (
-                "worker_origin_save_failed",
-                false,
-                recover_command.as_str(),
-                78,
-            ),
             Self::WorkerOriginSaveFailed(_) => (
                 "worker_origin_save_failed",
                 false,
                 "azami worker recover --help",
                 78,
-            ),
-            Self::WorkerEnrollmentInterrupted => (
-                "worker_enrollment_interrupted",
-                false,
-                "azami worker revoke --help",
-                130,
-            ),
-            Self::WorkerEnrollmentOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker revoke --help",
             ),
             Self::WorkerEnrollmentBusy => (
                 "worker_enrollment_busy",
@@ -384,16 +359,6 @@ impl Failure {
                 "azami worker join --help",
                 75,
             ),
-            Self::EmptyWorkerInput { next_command } => {
-                ("worker_input_empty", true, *next_command, 2)
-            }
-            Self::WorkerStdinUnreadable { next_command }
-            | Self::WorkerInputEncoding { next_command } => {
-                client_classification(ClientError::InvalidConfiguration, None, |_| *next_command)
-            }
-            Self::WorkerInputTooLong { next_command } => {
-                client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
-            }
             Self::OperatorTokenInputCancelled { next_command } => {
                 ("worker_input_cancelled", true, *next_command, 130)
             }

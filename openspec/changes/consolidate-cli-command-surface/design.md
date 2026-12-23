@@ -26,7 +26,11 @@ command without moving that path would break first seating.
 
 ## Decisions
 
-### Set the canonical syntax once
+### Proposed syntax for naming review
+
+Confirm new and renamed commands against the shared CLI verb conventions
+before changing the parser. The spellings below are proposals until that
+review settles them.
 
 | Intent | Current syntax after the cut |
 | --- | --- |
