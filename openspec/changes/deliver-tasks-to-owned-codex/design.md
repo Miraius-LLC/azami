@@ -248,7 +248,67 @@ stock-rejecting delta last, after Stage B. The new Delivery negotiation
 does not activate any retirement behavior. This needs no temporary
 activation command or configuration.
 
-### Stage B: workflow parity before stock retirement
+### Stage B: deliver ordinary Messages to the owned window
+
+**Reuse the existing paths.** Keep the Message row, direct offer, withdrawal,
+expiry, short reference and reconciliation. Route the existing Message offer
+through the same authenticated lifetime stream, destination lookup and
+`Ready` / `Submit` exchange that Task Delivery uses. Add a typed Message
+payload to that exchange. Its body and reference come from the existing
+Message renderer. Preserve the current Message size limit, including a
+bounded body frame on the owner stream. A Task still carries only its
+identifier and keeps its existing input policy. Use the existing Worker
+subscription and outcome RPC, with no new queue or migration.
+
+**Select the same window and the same conversation.** Offer Messages only
+when the current Worker and verified owner both advertise Message support.
+Use the verified terminal identity as `window_id`, including the TTY
+identity for an ordinary Unix terminal and the verified terminal generation
+for the existing Windows host. Neither a reused pane number nor an owned
+launch ID alone establishes a window. Fill an empty seat window ID only
+when the observed owned session matches the stored one. The offer and the
+pre-write check must agree on the live window, exact owned launch/session,
+placement and Worker generation. Use the existing owned binding revision
+to fence the launch and the direct offer reference to fence the attempt.
+Keep the provider thread ID local to the owner. A window match by itself
+cannot authorize delivery to a replacement conversation. Workers and
+owners that only know Task Delivery keep their existing path.
+
+**Order input on the owner stream.** Use one serialized provider writer.
+For an idle owner, submit the rendered Message as a `turn/start` input and
+reuse start correlation. For a steerable active turn, choose and recheck
+the current turn immediately before writing `turn/steer` with its exact
+`expectedTurnId`. Preserve the human draft, console interaction and pending
+approval. A definite refusal or turn change before any possible acceptance
+may leave the same Message pending for the same verified conversation.
+A closed or replaced owner never redirects the body to the successor,
+generic App Server or terminal input.
+
+**Confirm the Message once.** Match provider replies to the submitted request
+and the original conversation. A steer acknowledgment alone can precede
+consumption. Require evidence of the short reference in that thread and
+original turn before marking the Message received. Reuse direct
+reconciliation to check the same attempt without writing its body again.
+Loss after a possibly accepted write remains unknown. An already recorded
+Receipt stays idempotent across a lost acknowledgment. Task Receipt
+correlation and provenance retain their existing rules.
+
+**Windows uses the same exchange.** Move the request/reply dispatcher and
+owner console bridge onto the existing cross-platform owned stream, keeping
+the same-logon named pipe, the current owner/provider/terminal verification
+and Job Object lifetime on Windows. The Windows owner loop currently
+dispatches only tools, and the shared deadline clock returns no reading
+there. Qualify a Windows suspend-inclusive, boot-relative clock before
+advertising automatic Message input. The pinned `winsafe` exposes a safe
+`GetTickCount64` wrapper. Use Microsoft's
+[resolution and time base guidance](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64)
+and test two processes, sleep/resume and a conservative deadline cutoff
+on standard-user Windows 11. Share the admission checks and Message
+command handling across transports. Enable the new Windows Message
+capability only after qualification. Windows Task qualification remains
+its own gate.
+
+### Related workflow qualification before stock retirement
 
 - **Questions and answers.** Keep one Task open. The Member asks the
   coordinator a question and the coordinator replies through existing
@@ -288,8 +348,9 @@ activation command or configuration.
   reconciliation. It does not provide a continuity transfer.
 
 Keep Stage B and the coordinator migration decision as gates before
-retiring stock seats. Defer arbitrary active-turn steering, detached
-sessions, Antigravity automatic Delivery and old thread resumption.
+retiring stock seats. Active-turn steering here is scoped to ordinary
+Messages for the exact owned conversation. Detached sessions, Antigravity
+automatic Delivery and old thread resumption remain outside this scope.
 
 ### Codex coordinator migration (decision pending)
 

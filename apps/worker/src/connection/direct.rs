@@ -73,6 +73,8 @@ impl AttemptOutcome {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DirectFailure {
+    #[error("Could not confirm input at the verified owned conversation.")]
+    OwnedUnconfirmed,
     #[error("The delivery did not include a body.")]
     MissingBody,
     #[cfg(unix)]
@@ -132,6 +134,7 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         Err(DirectFailure::Window(DirectWindowError::ReceiptCheckUnavailable)) => {
             AttemptOutcome::RetryReceiptCheck
         }
+        Err(DirectFailure::OwnedUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         Err(DirectFailure::AgentUnavailable) => AttemptOutcome::Retry,
         #[cfg(unix)]
         Err(
@@ -216,6 +219,54 @@ pub(super) async fn submit(
     let started = &tracking.started;
     let (route, outcome) = if let Some(route) = started.route() {
         (route, Ok(()))
+    } else if let Some(placement) = offer.owned_message_placement.as_deref() {
+        let mut cancelled = tracking.cancelled.subscribe();
+        let outcome = if let Some(((host, _), message, window)) = input
+            .zip(offer.message.as_option())
+            .zip(offer.window_id.as_deref())
+            .map(|((input, message), window)| (input, message, window))
+            && worker.supports_owned_message_delivery()
+            && azami_client::ExternalSession::classify(&offer.expected_session_id).is_owned_codex()
+            && offer.owned_binding_revision.is_some()
+            && !offer.short_reference.is_empty()
+        {
+            let read_only = tracking.retransmission || offer.retransmission;
+            let target = TargetId(offer.pane_id.clone());
+            let body = if read_only {
+                String::new()
+            } else {
+                emit(
+                    Priority::Routine,
+                    format_args!("Submitting owned Message {}", offer.delivery_id),
+                );
+                rendered_body(&offer, &message.body, false)
+            };
+            tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|cancelled| *cancelled) => return Ok(AttemptOutcome::Complete),
+                    result = host.submit_owned_message(azami_plugin::worker::OwnedMessageSubmission {
+                        target: &target,
+                        window,
+                        session: &offer.expected_session_id,
+                        generation: worker.generation(),
+                        team: &offer.run_id,
+                        member: &offer.member_id,
+                        placement,
+                        reference: &offer.short_reference,
+                        body: &body,
+                        read_only,
+                        deadline: Instant::now() + Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+                    }) => match result {
+                        SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
+                        _ if read_only => Err(DirectFailure::OwnedUnconfirmed),
+                        SubmissionOutcome::Uncertain => Err(DirectFailure::OwnedUnconfirmed),
+                        _ => Err(DirectFailure::AgentUnavailable),
+                    },
+            }
+        } else {
+            Err(DirectFailure::AgentUnavailable)
+        };
+        (DirectDeliveryRoute::SessionSocket, outcome)
     } else {
         match input {
             #[cfg(unix)]
@@ -371,6 +422,9 @@ async fn report_attempt(
         tracking.cancelled.send_replace(true);
     }
     let (outcome, reason) = match outcome {
+        Ok(()) if offer.owned_message_placement.is_some() => {
+            (DirectDeliveryOutcome::OwnedMessageReceived, String::new())
+        }
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
         Err(reason) if awaiting_endpoint || disposition.is_unconfirmed() => {
             (DirectDeliveryOutcome::InputUnknown, reason.to_string())
@@ -506,6 +560,31 @@ async fn submit_seating_notice(host: &dyn WorkerHost, offer: &Delivery) {
     );
 }
 
+fn rendered_body(offer: &Delivery, raw: &str, retransmission: bool) -> String {
+    let message = offer.message.as_option().expect("Message payload");
+    let mut body = if retransmission || offer.retransmission {
+        format!("[再送 / Resent delivery {}]\n\n{}", offer.delivery_id, raw)
+    } else {
+        raw.to_owned()
+    };
+    if offer.delivery_id.starts_with("delivery:message:")
+        && !message.operator_sender
+        && let Some(reply) = azami_message::formation::message_reply_command(
+            &message.source_team_id,
+            &message.source_member_id,
+            &offer.run_id,
+            &offer.member_id,
+        )
+    {
+        body = format!("{reply}\n\n{body}");
+    }
+    if offer.short_reference.is_empty() {
+        body
+    } else {
+        azami_message::DeliveryFrame::append_reference(&body, &offer.short_reference)
+    }
+}
+
 #[cfg(unix)]
 async fn submit_body(
     worker: &ConnectedWorker,
@@ -523,30 +602,7 @@ async fn submit_body(
     };
     let target = TargetId(offer.pane_id.clone());
     let deadline = Instant::now() + budget;
-    let mut body = if tracking.retransmission || offer.retransmission {
-        format!(
-            "[再送 / Resent delivery {}]\n\n{}",
-            offer.delivery_id, message.body
-        )
-    } else {
-        message.body.clone()
-    };
-    if offer.delivery_id.starts_with("delivery:message:")
-        && !message.operator_sender
-        && let Some(reply) = azami_message::formation::message_reply_command(
-            &message.source_team_id,
-            &message.source_member_id,
-            &offer.run_id,
-            &offer.member_id,
-        )
-    {
-        body = format!("{reply}\n\n{body}");
-    }
-    let text = if offer.short_reference.is_empty() {
-        body
-    } else {
-        azami_message::DeliveryFrame::append_reference(&body, &offer.short_reference)
-    };
+    let text = rendered_body(offer, &message.body, tracking.retransmission);
     let native = async {
         use crate::delivery::native_input::CodexReconciliation;
         use sha2::{Digest, Sha256};

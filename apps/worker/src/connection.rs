@@ -309,7 +309,7 @@ pub async fn run_connection_with_persistent_receipts_and_connect(
 pub async fn run_foreground_worker(
     client: &Client,
     timing: WorkerTiming,
-    host: Option<Box<dyn WorkerHost>>,
+    (host, owned_messages): (Option<Box<dyn WorkerHost>>, bool),
     shutdown: impl Future<Output = ()>,
     (observe, on_connected): (impl Fn(WorkerLifecycle), impl FnMut(&ConnectedWorker)),
 ) -> Result<(), ClientError> {
@@ -317,8 +317,17 @@ pub async fn run_foreground_worker(
         shutdown.await;
         observe(WorkerLifecycle::Stopping);
     };
+    let client = if owned_messages && host.is_some() {
+        client
+            .clone()
+            .with_delivery_offers()
+            .with_direct_delivery()
+            .with_owned_message_delivery(true)
+    } else {
+        client.clone()
+    };
     let result = run_connections(
-        client,
+        &client,
         timing,
         ObservationSources {
             terminal: host,
@@ -327,7 +336,7 @@ pub async fn run_foreground_worker(
         stop,
         (on_connected, &observe),
         async |_, _, _| Err(ClientError::ProtocolIncompatible),
-        (false, &HookReceiptQueue::default(), None, true),
+        (false, &HookReceiptQueue::default(), None, !owned_messages),
     )
     .await;
     if result.is_err() {
@@ -1603,6 +1612,14 @@ async fn receive_negotiated_offer(
         receive_compatible_offer(subscription, worker.supports_direct_delivery()).await?
     {
         let required = match (offer.action.as_known(), offer.purpose.as_known()) {
+            (Some(DeliveryAction::DirectHandOff), Some(DeliveryPurpose::TeamMessage))
+                if offer.owned_message_placement.is_some() =>
+            {
+                if worker.supports_owned_message_delivery() {
+                    return Ok(Some(offer));
+                }
+                "owned Message Delivery"
+            }
             (_, _)
                 if offer.owned_binding_revision.is_some()
                     && !worker.supports_owned_task_delivery() =>
