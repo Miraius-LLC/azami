@@ -476,7 +476,7 @@ mod tests {
         for (path, expected) in [
             (
                 "message list",
-                &["最新の配送状況", "送信済み", "配送の成否が不明"][..],
+                &["最新の配送状況", "自分が送った Message", "配送の成否が不明"][..],
             ),
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
