@@ -137,35 +137,21 @@ fn text(value: &str, max: usize) -> Result<&str> {
     }
 }
 
-fn scope(value: Option<EnrollmentScope>) -> Result<Scope> {
-    match value {
-        Some(EnrollmentScope::Client) => Ok(Scope::Client),
-        Some(EnrollmentScope::Worker) => Ok(Scope::Worker),
-        _ => Err(registry::Refusal::InvalidRequest),
-    }
-}
-
 fn start<'a>(
     req: &'a StartCodeEnrollmentRequest,
     ctx: &RequestContext,
 ) -> Result<registry::Start<'a>> {
-    if req.candidates.len() > 2 {
+    let [candidate] = req.candidates.as_slice() else {
+        return Err(registry::Refusal::InvalidRequest);
+    };
+    if candidate.scope.as_known() != Some(EnrollmentScope::Worker) {
         return Err(registry::Refusal::InvalidRequest);
     }
-    let candidates = req
-        .candidates
-        .iter()
-        .map(|candidate| {
-            Ok((
-                scope(candidate.scope.as_known())?,
-                candidate
-                    .bearer_digest
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| registry::Refusal::InvalidRequest)?,
-            ))
-        })
-        .collect::<Result<_>>()?;
+    let candidate_digest = candidate
+        .bearer_digest
+        .as_slice()
+        .try_into()
+        .map_err(|_| registry::Refusal::InvalidRequest)?;
     Ok(registry::Start {
         id: text(&req.start_id, 128)?,
         requester: req
@@ -173,7 +159,7 @@ fn start<'a>(
             .as_slice()
             .try_into()
             .map_err(|_| registry::Refusal::InvalidRequest)?,
-        candidates,
+        candidates: vec![(Scope::Worker, candidate_digest)],
         label: req
             .device_label
             .as_deref()
@@ -211,7 +197,10 @@ fn proof(req: &CodeEnrollmentProofRequest) -> Result<Proof<'_>> {
 }
 
 fn complete(req: &CompleteCodeEnrollmentRequest) -> Result<Operation<'_>> {
-    if req.candidates.len() > 2 {
+    let [candidate] = req.candidates.as_slice() else {
+        return Err(registry::Refusal::InvalidRequest);
+    };
+    if candidate.scope.as_known() != Some(EnrollmentScope::Worker) {
         return Err(registry::Refusal::InvalidRequest);
     }
     let proof = proof(
@@ -219,25 +208,16 @@ fn complete(req: &CompleteCodeEnrollmentRequest) -> Result<Operation<'_>> {
             .as_option()
             .ok_or(registry::Refusal::InvalidRequest)?,
     )?;
-    let candidates = req
-        .candidates
-        .iter()
-        .map(|candidate| {
-            let bearer = std::str::from_utf8(&candidate.bearer)
-                .map_err(|_| registry::Refusal::InvalidRequest)?;
-            if bearer.len() < 32
-                || bearer.len() > 1024
-                || !bearer.bytes().all(|byte| byte.is_ascii_graphic())
-            {
-                return Err(registry::Refusal::InvalidRequest);
-            }
-            Ok((
-                scope(candidate.scope.as_known())?,
-                Sha256::digest(&candidate.bearer).into(),
-            ))
-        })
-        .collect::<Result<_>>()?;
-    Ok(Operation::Complete(proof, candidates))
+    let bearer =
+        std::str::from_utf8(&candidate.bearer).map_err(|_| registry::Refusal::InvalidRequest)?;
+    if bearer.len() < 32
+        || bearer.len() > 1024
+        || !bearer.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(registry::Refusal::InvalidRequest);
+    }
+    let digest = Sha256::digest(&candidate.bearer).into();
+    Ok(Operation::Complete(proof, vec![(Scope::Worker, digest)]))
 }
 
 pub(crate) fn attempt(value: registry::Attempt) -> CodeEnrollmentAttempt {

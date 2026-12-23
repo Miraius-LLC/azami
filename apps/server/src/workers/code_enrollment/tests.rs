@@ -43,7 +43,7 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             .unwrap(),
     );
     let operator = "operator-fixture";
-    let candidate = "client-candidate-fixture-long-value";
+    let candidate = "worker-candidate-fixture-long-value";
     let key = [42; 32];
     let authority = digest(operator);
     storage
@@ -115,7 +115,7 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
         );
     }
 
-    let request = StartCodeEnrollmentRequest {
+    let mut request = StartCodeEnrollmentRequest {
         start_id: "test-start".into(),
         requester_proof: vec![7; 32],
         candidates: vec![azami_protocol::azami::v1::CodeEnrollmentCandidate {
@@ -125,6 +125,53 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
         }],
         ..Default::default()
     };
+    let denied = rpc(&tls_origin, "CodeEnrollmentService/Start")
+        .body(encode_proto(&request).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let denied: StartCodeEnrollmentResponse = decode_proto(&denied).unwrap();
+    assert!(
+        matches!(
+            denied.outcome,
+            Some(start_code_enrollment_response::Outcome::Rejection(ref rejection))
+                if rejection.code == code_enrollment_rejection::Code::InvalidRequest
+        ),
+        "{denied:?}"
+    );
+    request
+        .candidates
+        .push(azami_protocol::azami::v1::CodeEnrollmentCandidate {
+            scope: EnrollmentScope::Worker.into(),
+            bearer_digest: digest(candidate).to_vec(),
+            ..Default::default()
+        });
+    let mixed = rpc(&tls_origin, "CodeEnrollmentService/Start")
+        .body(encode_proto(&request).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let mixed: StartCodeEnrollmentResponse = decode_proto(&mixed).unwrap();
+    assert!(
+        matches!(
+            mixed.outcome,
+            Some(start_code_enrollment_response::Outcome::Rejection(ref rejection))
+                if rejection.code == code_enrollment_rejection::Code::InvalidRequest
+        ),
+        "{mixed:?}"
+    );
+    // The same start ID with only the Node candidate has no earlier reservation.
+    request.candidates.remove(0);
     let reply = rpc(&tls_origin, "CodeEnrollmentService/Start")
         .body(encode_proto(&request).unwrap())
         .send()
@@ -216,7 +263,7 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
         }
         .into(),
         candidates: vec![azami_protocol::azami::v1::CodeEnrollmentBearerProof {
-            scope: EnrollmentScope::Client.into(),
+            scope: EnrollmentScope::Worker.into(),
             bearer: candidate.as_bytes().to_vec(),
             ..Default::default()
         }],
@@ -248,24 +295,14 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             && attempt.effects == started.attempt.effects)
     );
 
-    let accepted = rpc(&tls_origin, "HandshakeService/Handshake")
-        .bearer_auth(candidate)
-        .body(
-            encode_proto(&HandshakeRequest {
-                peer: PeerCompatibility {
-                    version: 1,
-                    minimum_supported_version: 1,
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        storage
+            .authenticate_worker(&origin, &digest(candidate))
+            .await
+            .unwrap()
+            .as_deref(),
+        started.attempt.effects[0].node_id.as_deref()
+    );
     let retired = http
         .post(format!("{tls_origin}/worker/pairing"))
         .bearer_auth(candidate)
@@ -340,9 +377,12 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             .renew(local_node, generation)
             .is_err()
     );
-    let id = started.attempt.effects[0].credential_id.clone().unwrap();
+    let id = "credential:local-fixture";
+    azami_storage::test_fixtures::seed_enrolled_client(&storage, id, &origin, &[47; 32])
+        .await
+        .unwrap();
     assert_eq!(
-        storage.enrolled_client_status(&origin, &id).await.unwrap(),
+        storage.enrolled_client_status(&origin, id).await.unwrap(),
         registry::ClientStatus::Active
     );
     tls.abort();

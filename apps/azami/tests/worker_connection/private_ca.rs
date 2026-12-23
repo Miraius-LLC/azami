@@ -53,6 +53,7 @@ struct Server {
     _listeners: ServerListeners,
     task: JoinHandle<std::io::Result<()>>,
     config: PathBuf,
+    database: String,
     origin: String,
 }
 
@@ -100,6 +101,7 @@ impl Server {
             _listeners: listeners,
             task,
             config,
+            database,
             origin: format!("https://{listen}"),
         }
     }

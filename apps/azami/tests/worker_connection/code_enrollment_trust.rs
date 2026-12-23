@@ -220,7 +220,7 @@ impl CredentialKeyring for FileOnly {
 }
 
 #[tokio::test]
-async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cli() {
+async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocation() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("operator");
     fs::create_dir(&home).unwrap();
@@ -257,14 +257,18 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         .unwrap();
     assert!(!denied.status.success());
     let candidate = "fixture-enrolled-operator-bearer";
-    let active_client = activate_enrollment(
-        &client,
-        &server,
-        "registered-operator-team-list",
-        &[(EnrollmentScope::Client, candidate)],
+    let storage = azami_storage::Storage::connect(&server.database)
+        .await
+        .unwrap();
+    let id = "credential:retained";
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        id,
+        origin,
+        &Sha256::digest(candidate).into(),
     )
-    .await;
-
+    .await
+    .unwrap();
     store.save_client(origin, candidate.into()).unwrap();
     let target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
     assert_eq!(
@@ -342,7 +346,6 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         Some(ClientError::RemoteAuthenticationRejected)
     );
     // Inspect the locally approved Client by its immutable credential ID.
-    let id = active_client.effects[0].credential_id.as_deref().unwrap();
     success(
         azami(&home)
             .args(["server", "admin", "revoke-client", id, "--config"])
@@ -370,13 +373,14 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     assert_eq!(report["diagnostic"]["reason"], "remote_credential_rejected");
 
     let replacement = "fixture-recovered-operator-bearer";
-    activate_enrollment(
-        &client,
-        &server,
-        "recovered-operator-team-list",
-        &[(EnrollmentScope::Client, replacement)],
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "credential:retained-alternate",
+        origin,
+        &Sha256::digest(replacement).into(),
     )
-    .await;
+    .await
+    .unwrap();
     store.save_client(origin, replacement.into()).unwrap();
     let read = success(
         cli()
