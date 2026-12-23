@@ -38,3 +38,17 @@ the [paired wait trace](../startup/command-latency-baseline.md#existing-result-w
 - [Task wait backoff](task-wait-backoff.md) records draining pending report pages before idle backoff.
 - [Held-wait prototypes](held-task-wait.md) and [targetless wait costs](open-task-wait-cost.md) retain earlier comparisons.
 - [Formation hot paths](formation-hot-path-latency.md) and the [command census](../startup/all-commands-census.md#results) cover Task create, read, write, and list at their recorded baselines.
+
+## PostgreSQL exchanges
+
+[PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
+
+| Command | PostgreSQL exchanges per invocation |
+| --- | ---: |
+| `task create` | 23–24 |
+| `task list` | 14–15 |
+| `task read` | 23–24 |
+| `task write` | 20–22 |
+| `task wait, ready Result` | 28–29 |
+| `task close` | 22 |
+| `task cancel` | 25–31 |

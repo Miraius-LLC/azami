@@ -20,3 +20,11 @@
 
 Overlay p95 is the maximum of eight warm A/B observations per variant. Samples: [final](picker-overlay-opening-samples.tsv) ·
 [draft](picker-overlay-opening-draft-samples.tsv).
+
+## PostgreSQL exchanges
+
+[PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
+
+| Command | PostgreSQL exchanges per invocation |
+| --- | ---: |
+| `pane list` | 12–13 |

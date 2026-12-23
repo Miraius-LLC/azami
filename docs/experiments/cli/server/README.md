@@ -34,3 +34,11 @@
 
 No CLI readiness before/after comparison is available in this area. See the
 [Server experiments](../../server/README.md) for service-side trials.
+
+## PostgreSQL exchanges
+
+[PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.
+
+| Command | PostgreSQL exchanges per invocation |
+| --- | ---: |
+| `server node list` | 0; rejected by the CLI (exit 2) |

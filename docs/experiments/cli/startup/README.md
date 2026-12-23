@@ -13,6 +13,12 @@
 | `azami setup --help` | Local | 6.166 / 7.739 | 0 | 0 |
 | `azami setup` (noninteractive) | Local | 47.957 / 65.879 | — | — |
 
+## PostgreSQL exchange baseline
+
+[PostgreSQL round trips by CLI command](../postgres-command-round-trips.md#results)
+records SQL statements, explicit transactions, PostgreSQL exchanges,
+Server connections, and RPCs for the measured command forms.
+
 ## Earlier records
 
 | Operation | p50 / p95 (ms) | RPCs | Adopted change |
