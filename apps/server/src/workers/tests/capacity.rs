@@ -453,17 +453,54 @@ async fn sqlite_reconnect_preserves_reserved_task_registration_order() {
     let fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    reconnect_preserves_reserved_task_registration_order(fixture.url()).await;
+    reconnect_order(fixture.url(), ReconnectOrder::Reserved).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_reconnect_preserves_reserved_task_registration_order() {
     let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
-    reconnect_preserves_reserved_task_registration_order(fixture.url()).await;
+    reconnect_order(fixture.url(), ReconnectOrder::Reserved).await;
 }
 
-async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReconnectOrder {
+    Reserved,
+    ChangedSession,
+    Publishing,
+}
+
+#[tokio::test]
+async fn sqlite_reconnect_skips_a_reserved_task_for_a_displaced_session() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::ChangedSession).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_reconnect_skips_a_reserved_task_for_a_displaced_session() {
+    let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::ChangedSession).await;
+}
+
+#[tokio::test]
+async fn sqlite_reconnect_waits_for_replay_publication_in_the_same_window() {
+    let fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::Publishing).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL service"]
+async fn postgres_reconnect_waits_for_replay_publication_in_the_same_window() {
+    let fixture = azami_storage::PostgresDatabase::create().await.unwrap();
+    reconnect_order(fixture.url(), ReconnectOrder::Publishing).await;
+}
+
+async fn reconnect_order(url: &str, case: ReconnectOrder) {
     use azami_application::RunCommand;
     use azami_formation::{Task, TaskId};
 
@@ -491,9 +528,19 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
         pane_id: "pane".into(),
         session_id: "session".into(),
     };
+    let new_binding = SeatBinding {
+        session_id: "new-session".into(),
+        ..binding.clone()
+    };
+    let other_binding = SeatBinding {
+        window_id: Some("other-window".into()),
+        pane_id: "other-pane".into(),
+        session_id: "other-session".into(),
+        ..binding.clone()
+    };
     let member = MemberId("member".into());
     let role = RoleId("lead".into());
-    let connect = |generation: &str| {
+    let connect = |generation: &str, visible: &SeatBinding| {
         transport.connections.connect(
             node,
             generation,
@@ -519,16 +566,19 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
                     sequence: 1,
                     report: Some(report_observations_request::Report::Snapshot(Box::new(
                         azami_protocol::azami::v1::ObservationSnapshot {
-                            panes: vec![ObservedPane {
-                                pane_id: binding.pane_id.clone(),
-                                window_id: binding.window_id.clone(),
-                                session: ObservedSession {
-                                    session_id: binding.session_id.clone(),
+                            panes: [visible, &other_binding]
+                                .into_iter()
+                                .map(|seat| ObservedPane {
+                                    pane_id: seat.pane_id.clone(),
+                                    window_id: seat.window_id.clone(),
+                                    session: ObservedSession {
+                                        session_id: seat.session_id.clone(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
                                     ..Default::default()
-                                }
-                                .into(),
-                                ..Default::default()
-                            }],
+                                })
+                                .collect(),
                             ..Default::default()
                         },
                     ))),
@@ -545,7 +595,11 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
             )
             .unwrap()
     };
-    let record_task = async |run: &RunId, command: &str, prior: Option<&str>, generation: &str| {
+    let record_task = async |run: &RunId,
+                             command: &str,
+                             seat: &SeatBinding,
+                             prior: Option<&str>,
+                             generation: &str| {
         transport
             .lifecycle
             .create_task_with_fenced_delivery(
@@ -559,7 +613,7 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
                     run: run.clone(),
                     member: member.clone(),
                     role: role.clone(),
-                    binding: binding.clone(),
+                    binding: seat.clone(),
                 },
                 Task {
                     id: TaskId(format!("assignment:{command}")),
@@ -576,9 +630,20 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
             .await
             .unwrap()
     };
-    let old = connect("old");
-    let tasks = [("team-z", "first"), ("team-a", "second")];
-    for (team, command) in tasks {
+    let old = connect("old", &binding);
+    let second_binding = if case == ReconnectOrder::ChangedSession {
+        &new_binding
+    } else {
+        &binding
+    };
+    let mut tasks = vec![
+        ("team-z", "first", &binding),
+        ("team-a", "second", second_binding),
+    ];
+    if case == ReconnectOrder::Publishing {
+        tasks.push(("team-other", "unrelated", &other_binding));
+    }
+    for &(team, command, seat) in &tasks {
         let run = RunId(team.into());
         transport.lifecycle.start_with_seating(
             &SeatingCommand {
@@ -598,11 +663,20 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
                 operator_id: "operator".into(),
                 communication_tag: None,
                 source_run: None,
-                seats: vec![SeatingChange::Add { role: role.clone(), member: member.clone(), binding: binding.clone() }],
+                seats: vec![SeatingChange::Add { role: role.clone(), member: member.clone(), binding: seat.clone() }],
             },
             |_| true,
         ).await.unwrap();
-        let write = record_task(&run, command, None, "old").await;
+        storage
+            .remember_direct_window(
+                node,
+                &seat.pane_id,
+                &seat.session_id,
+                seat.window_id.as_deref().unwrap(),
+            )
+            .await
+            .unwrap();
+        let write = record_task(&run, command, seat, None, "old").await;
         assert_eq!(
             write
                 .projection
@@ -612,38 +686,22 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
     }
 
     drop(old);
-    let mut replacement = connect("replacement");
-    // Retrying the second create before the stream starts cannot move its fence.
-    let retried = record_task(
-        &RunId("team-a".into()),
-        "second",
-        Some("old"),
-        "replacement",
-    )
-    .await;
-    assert_eq!(
-        retried
-            .projection
-            .fenced_delivery_generation(&DeliveryId("delivery:second".into())),
-        Some("old")
-    );
+    let mut replacement = connect("replacement", second_binding);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    for (team, command) in tasks {
-        let delivery = DeliveryId(format!("delivery:{command}"));
-        let offer = tokio::time::timeout_at(deadline, replacement.next())
+    let receive = async |stream: &mut ServiceStream<Delivery>| {
+        tokio::time::timeout_at(deadline, stream.next())
             .await
+            .expect("the next Task must reach the Worker")
             .unwrap()
             .unwrap()
-            .unwrap();
-        assert_eq!(offer.run_id, team);
-        assert_eq!(offer.delivery_id, delivery.0);
-        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+    };
+    let record_handoff = async |command: &str| {
         transport
             .lifecycle
             .record_delivery_receipt(
                 node,
                 &DeliveryCommand {
-                    delivery: &delivery,
+                    delivery: &DeliveryId(format!("delivery:{command}")),
                     command_id: &format!("received-{command}"),
                     occurred_at: 3,
                 },
@@ -652,5 +710,110 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
             )
             .await
             .unwrap();
+    };
+    match case {
+        ReconnectOrder::Reserved => {
+            // Retrying the second create before the stream starts cannot move its fence.
+            let retried = record_task(
+                &RunId("team-a".into()),
+                "second",
+                &binding,
+                Some("old"),
+                "replacement",
+            )
+            .await;
+            assert_eq!(
+                retried
+                    .projection
+                    .fenced_delivery_generation(&DeliveryId("delivery:second".into())),
+                Some("old")
+            );
+        }
+        ReconnectOrder::ChangedSession => {
+            let old_team = transport
+                .lifecycle
+                .load_run(&RunId("team-z".into()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(old_team.seat_binding(&member), Some(&binding));
+            let offer = receive(&mut replacement).await;
+            assert_eq!(offer.delivery_id, "delivery:second");
+            assert_eq!(offer.expected_session_id, second_binding.session_id);
+            return;
+        }
+        ReconnectOrder::Publishing => {
+            let run = RunId("team-z".into());
+            let first = DeliveryId("delivery:first".into());
+            let mut reservation = None;
+            let replay = transport
+                .lifecycle
+                .create_task_with_fenced_delivery(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "first",
+                        occurred_at: 2,
+                    },
+                    &RunPrincipal::Member {
+                        placement_event: None,
+                        run: run.clone(),
+                        member: member.clone(),
+                        role: role.clone(),
+                        binding: binding.clone(),
+                    },
+                    Task {
+                        id: TaskId("assignment:first".into()),
+                        member: member.clone(),
+                        summary: "first".into(),
+                        touching: vec![],
+                        acceptance: vec!["Deliver once".into()],
+                    },
+                    |destination, previous| {
+                        let reserved = transport
+                            .connections
+                            .reserve_task_offer(destination, previous)?;
+                        let generation = reserved.generation.clone();
+                        reservation = Some(reserved);
+                        Ok((generation, true))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                replay.projection.fenced_delivery_generation(&first),
+                Some("replacement")
+            );
+
+            // Leave A committed but unpublished. An unrelated window must still get its offer.
+            assert_eq!(
+                receive(&mut replacement).await.delivery_id,
+                "delivery:unrelated"
+            );
+            record_handoff("unrelated").await;
+            tasks.pop();
+            let offer = crate::run_commands::task_offer(
+                &run,
+                "first",
+                "assignment:first",
+                "member",
+                &binding,
+                "first".into(),
+            );
+            assert!(matches!(
+                transport
+                    .connections
+                    .dispatch_task_offer(&transport.lifecycle, reservation.unwrap(), offer, |_| {},)
+                    .await,
+                super::super::TaskOfferDispatch::Queued
+            ));
+        }
+    }
+    for (team, command, _) in tasks {
+        let delivery = DeliveryId(format!("delivery:{command}"));
+        let offer = receive(&mut replacement).await;
+        assert_eq!(offer.run_id, team);
+        assert_eq!(offer.delivery_id, delivery.0);
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        record_handoff(command).await;
     }
 }
