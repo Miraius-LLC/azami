@@ -1,6 +1,7 @@
 //! Sent Messages, with indexed delivery status and bounded previews.
 
 use super::*;
+use crate::ledger::enrolled_seats::current_seats_at;
 
 pub struct SentMessage {
     pub message_id: String,

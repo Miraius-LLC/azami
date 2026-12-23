@@ -180,8 +180,9 @@ cost:
    [Message preparation and submission](../../../packages/storage/src/ledger/messages.rs#L944)
    use 45 statements across 2 RPCs. The same
    [placement Event read](../../../packages/storage/src/ledger.rs#L5511)
-   ran 80 times in 20 sends. The fixture seats both Members in the same Team-start Event. Reuse the
-   decoded placement Event within the transaction. Keep the writer's current-seat and
+   ran 80 times in 20 sends. Sender and recipient have distinct placement
+   Events. Fetch each Event with its current seat inside the same
+   transaction. Keep the writer's current-seat and
    eligibility checks, and compare cross-Team sends separately.
 
 ## Revisit conditions
