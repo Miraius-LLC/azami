@@ -279,11 +279,11 @@ cli-error-server-configuration-invalid = Fix the Server configuration before sta
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
-cli-error-worker-enrollment-missing = No saved Worker enrollment is available. Use azami setup --server SERVER under this account and ask the Server administrator to approve the Node.
-cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with azami setup --server SERVER.
+cli-error-worker-enrollment-missing = No saved Worker enrollment is available. Use { -node-registration-command } SERVER under this account and ask the Server administrator to approve the Node.
+cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with { -node-registration-command } SERVER.
 cli-error-worker-credential-store-windows = The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA.
-cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available. Use azami setup --server SERVER under this Windows account and ask the Server administrator to approve the Node.
-cli-error-worker-saved-credential-rejected-windows = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with azami setup --server SERVER.
+cli-error-worker-enrollment-missing-windows = No saved Worker enrollment is available. Use { -node-registration-command } SERVER under this Windows account and ask the Server administrator to approve the Node.
+cli-error-worker-saved-credential-rejected-windows = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami worker forget SERVER and request a new enrollment with { -node-registration-command } SERVER.
 cli-error-worker-credential-save-failed = The server enrolled Node { $node_id }, but this machine could not save its new Worker credential. The pairing input has been used. Fix the local credential store and have an Operator revoke that Node with their token on standard input before issuing fresh pairing input.
 cli-error-worker-enrollment-origin-save-failed = The server enrolled Node { $node_id } and its Worker credential was saved, but this machine could not save its server origin. Fix the Worker configuration directory and use the recovery command for the same server.
 cli-error-worker-origin-save-failed = The Worker credential is saved, but its server origin could not be saved. Fix the Worker configuration directory and run azami worker recover with the same server.
@@ -1071,7 +1071,7 @@ herdr-picker-shortcut = Open shortcut (Herdr config)
 herdr-picker-shortcut-unknown = Cannot read the Herdr shortcut settings.
 herdr-picker-authority = Connection credential
 herdr-picker-node = Registered Node
-herdr-picker-node-missing = Use azami setup --server SERVER in a terminal, then reopen.
+herdr-picker-node-missing = Use { -node-registration-command } SERVER in a terminal, then reopen.
 herdr-picker-node-unreadable = Cannot read this Node's credential. Check the keyring or credential file.
 herdr-picker-node-endpoint = Check the server URL in Azami settings, then reopen.
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
@@ -1202,9 +1202,10 @@ cli-message-notice-short-retrying-codex-thread-missing = Held: Codex thread miss
 cli-message-notice-short-expired-codex-thread-missing = Expired: Codex thread missing
 cli-message-notice-short-deferred-codex-thread-missing = Codex thread missing
 
+-node-registration-command = azami setup --server
 cli-command-setup = Prepare local agent integrations and the Worker service.
 cli-details-setup =
-    Set up local integrations, then run azami setup --server SERVER to register the machine.
+    Set up local integrations, then run { -node-registration-command } SERVER to register the machine.
     The administrator approves the code with azami server admin approve.
     Example origin: https://server.example.com:7420. Omit the path.
     For a private CA, have the administrator run azami server trust-export.
@@ -1283,7 +1284,7 @@ cli-enrollment-registered = Registration is ready on { $origin }.
 cli-error-enrollment-terminal-required = An interactive terminal is required for this registration command.
 cli-error-enrollment-origin-mismatch = Set the effective Server origin to the exact registration origin and repeat the command.
 cli-error-enrollment-https-required = Use an HTTPS Server URL to register this machine.
-cli-error-enrollment-https-required-windows = Use an HTTPS Server URL with azami setup --server SERVER.
+cli-error-enrollment-https-required-windows = Use an HTTPS Server URL with { -node-registration-command } SERVER.
 cli-error-enrollment-credential-override = Unset AZAMI_TOKEN before registering an Operator credential.
 cli-error-enrollment-store-unconfirmed = Check the local credential store and repeat the same command to resume registration.
 cli-error-enrollment-worker-credential-save-unconfirmed = Credential Manager could not confirm the Worker credential. Check access under this Windows account and repeat the same registration command to resume.
@@ -1297,7 +1298,7 @@ cli-error-enrollment-inactive = The Server did not activate this registration.
 cli-error-enrollment-code-expired = The approval code expired. To request a new code, repeat the registration command.
 cli-error-enrollment-approval-pending = Approval is still pending. Check the requesting terminal.
 cli-error-code-enrollment-unsupported = This Server does not support approval-code enrollment.
-cli-error-code-enrollment-unsupported-windows = Use matching Azami builds on the Server and this machine, then run azami setup --server SERVER.
+cli-error-code-enrollment-unsupported-windows = Use matching Azami builds on the Server and this machine, then run { -node-registration-command } SERVER.
 cli-error-code-enrollment-invalid-request = The Server rejected the enrollment request.
 cli-error-code-enrollment-lookup-rejected = The Server could not verify this approval or enrollment attempt.
 cli-error-code-enrollment-requester-proof-rejected = The Server could not verify the requester.
@@ -1511,7 +1512,7 @@ cli-error-result-seat-binding-changed =
 
 cli-error-codex-owned-launch-required = Start Codex with azami agent run codex in a dedicated pane and select that pane in the picker.
 
-cli-legacy-operator-token-configured = Unset AZAMI_TOKEN, then use the saved account or run azami setup --server to enroll.
+cli-legacy-operator-token-configured = Unset AZAMI_TOKEN, then use the saved account or run { -node-registration-command } to enroll.
 
 cli-option-agent-run-team = Choose the Team by ID for this Codex conversation.
 

@@ -57,7 +57,9 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_registration::{write_worker_forget, write_worker_recovery};
+pub use worker_registration::{
+    node_registration_command, write_worker_forget, write_worker_recovery,
+};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -103,6 +105,8 @@ pub fn command_definition() -> clap::Command {
     <Cli as clap::CommandFactory>::command()
 }
 
+pub const SETUP_COMMAND: &str = "setup";
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Show detailed object help or human setup guidance.
@@ -120,6 +124,7 @@ pub enum Command {
     #[command(subcommand)]
     Message(team_messages::MessageCommand),
     /// Prepare local agent integrations and the Worker service.
+    #[command(name = SETUP_COMMAND)]
     Setup {
         /// Register the Node at this HTTPS Server origin.
         #[arg(long, value_name = "SERVER", conflicts_with_all = ["yes", "agent"])]

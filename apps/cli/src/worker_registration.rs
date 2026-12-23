@@ -6,7 +6,15 @@ use azami_i18n::MessageValue;
 
 use crate::Language;
 
-/// Confirm local Worker credential removal and show the fresh join command.
+/// Render the Node registration invocation shown in CLI guidance.
+#[must_use]
+pub fn node_registration_command(origin: &str, replace: bool) -> String {
+    let server = crate::quote_shell_word(origin);
+    let option = if replace { " --replace" } else { "" };
+    format!("azami {} --server {server}{option}", crate::SETUP_COMMAND)
+}
+
+/// Confirm local Worker credential removal and show the fresh registration command.
 ///
 /// # Errors
 /// Returns an error if the confirmation cannot be written.
@@ -16,7 +24,7 @@ pub fn write_worker_forget(
     language: Language,
     origin: &str,
 ) -> io::Result<()> {
-    let next_command = format!("azami setup --server {}", crate::quote_shell_word(origin));
+    let next_command = node_registration_command(origin, false);
     if json {
         let result = serde_json::json!({
             "origin": origin, "operation": "forgotten", "next_command": next_command,

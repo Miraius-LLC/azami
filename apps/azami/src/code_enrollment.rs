@@ -55,12 +55,6 @@ impl Scopes {
     }
 }
 
-pub(crate) fn registration_command(origin: &str, replace: bool) -> String {
-    let server = azami_cli::quote_shell_word(origin);
-    let option = if replace { " --replace" } else { "" };
-    format!("azami setup --server {server}{option}")
-}
-
 #[derive(Debug, thiserror::Error)]
 enum Error {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -181,7 +175,7 @@ pub(crate) async fn register_node(
     Failure::require_local_protected_state("azami setup --help")?;
     let next = canonical_hint(server).as_deref().map_or_else(
         || "azami setup --help".into(),
-        |origin| registration_command(origin, replace),
+        |origin| azami_cli::node_registration_command(origin, replace),
     );
     let scopes = Scopes::Worker;
     let run = async {

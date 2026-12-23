@@ -235,8 +235,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
-            _ if name == "setup" && id == "server" => "setup-server",
-            _ if name == "setup" && id == "replace" => "setup-replace",
+            _ if name == crate::SETUP_COMMAND && id == "server" => "setup-server",
+            _ if name == crate::SETUP_COMMAND && id == "replace" => "setup-replace",
             _ if parent == Some("member") && name == "rebind" => match id {
                 "target" => "rebind-target",
                 "team" => "rebind-team",
@@ -299,8 +299,8 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if id == "server" && name == "trust-export" => "trust-export-origin",
             _ if id == "file" && name == "trust-import" => "trust-import-file",
             _ if id == "server" && name == "recover" => "recover-origin",
-            _ if id == "yes" && name == "setup" => "setup-yes",
-            _ if id == "agent" && name == "setup" => "setup-agent",
+            _ if id == "yes" && name == crate::SETUP_COMMAND => "setup-yes",
+            _ if id == "agent" && name == crate::SETUP_COMMAND => "setup-agent",
             _ if id == "agent" && name == "install" && parent == Some("hooks") => {
                 "hooks-install-agent"
             }

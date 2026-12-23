@@ -279,11 +279,11 @@ cli-error-server-configuration-invalid = サーバーを起動する前に設定
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
-cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで azami setup --server SERVER を実行し、サーバー管理者に承認を依頼してください。
-cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、azami setup --server SERVER で登録をやり直してください。
+cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
+cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
 cli-error-worker-credential-store-windows = Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。
-cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで azami setup --server SERVER を実行し、サーバー管理者に承認を依頼してください。
-cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、azami setup --server SERVER で登録をやり直してください。
+cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
+cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami worker forget SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami worker recover を実行してください。
@@ -1071,7 +1071,7 @@ herdr-picker-shortcut = 開くキー（Herdr の設定）
 herdr-picker-shortcut-unknown = Herdr のキー設定を読み取れません。
 herdr-picker-authority = 接続に使う資格
 herdr-picker-node = 登録済みの Node
-herdr-picker-node-missing = 端末で azami setup --server SERVER を実行し、開き直してください。
+herdr-picker-node-missing = 端末で { -node-registration-command } SERVER を実行し、開き直してください。
 herdr-picker-node-unreadable = この Node の資格を読めません。キーリングか資格ファイルを確認してください。
 herdr-picker-node-endpoint = Azami のサーバー URL を確認し、開き直してください。
 herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.open
@@ -1202,9 +1202,10 @@ cli-message-notice-short-retrying-codex-thread-missing = 再試行待ち（Codex
 cli-message-notice-short-expired-codex-thread-missing = 期限切れ（Codex セッションなし）
 cli-message-notice-short-deferred-codex-thread-missing = Codex セッションなし
 
+-node-registration-command = azami setup --server
 cli-command-setup = ローカルのエージェント連携と Worker サービスを準備します。
 cli-details-setup =
-    ローカルの連携を準備し、azami setup --server SERVER で機械を登録します。
+    ローカルの連携を準備し、{ -node-registration-command } SERVER で機械を登録します。
     管理者が azami server admin approve でコードを承認します。
     アドレスの例は https://server.example.com:7420 です。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
     プライベート CA を使う場合は、管理者が azami server trust-export を実行します。
@@ -1283,7 +1284,7 @@ cli-enrollment-registered = { $origin } への登録が完了しました。
 cli-error-enrollment-terminal-required = この登録コマンドは対話端末で実行してください。
 cli-error-enrollment-origin-mismatch = 有効なサーバーのアドレスを登録先と一致させてから再実行してください。
 cli-error-enrollment-https-required = この機械を登録するには HTTPS の Server URL を指定してください。
-cli-error-enrollment-https-required-windows = azami setup --server SERVER には HTTPS のサーバー URL を指定してください。
+cli-error-enrollment-https-required-windows = { -node-registration-command } SERVER には HTTPS のサーバー URL を指定してください。
 cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
 cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
 cli-error-enrollment-worker-credential-save-unconfirmed = 資格情報マネージャーで Worker の資格情報を確認できませんでした。この Windows アカウントでのアクセスを確認し、同じ登録コマンドで再開してください。
@@ -1297,7 +1298,7 @@ cli-error-enrollment-inactive = サーバーはこの登録を有効にしませ
 cli-error-enrollment-code-expired = コードの期限が切れました。登録コマンドをもう一度実行して、新しいコードを取得してください。
 cli-error-enrollment-approval-pending = 承認はまだ保留です。要求端末を確認してください。
 cli-error-code-enrollment-unsupported = このサーバーは承認コードによる登録に対応していません。
-cli-error-code-enrollment-unsupported-windows = サーバーとこの機械の Azami を同じ版に揃え、azami setup --server SERVER を実行してください。
+cli-error-code-enrollment-unsupported-windows = サーバーとこの機械の Azami を同じ版に揃え、{ -node-registration-command } SERVER を実行してください。
 cli-error-code-enrollment-invalid-request = サーバーが登録要求を拒否しました。
 cli-error-code-enrollment-lookup-rejected = サーバーが承認または登録要求を確認できませんでした。
 cli-error-code-enrollment-requester-proof-rejected = サーバーが要求元を確認できませんでした。
@@ -1507,7 +1508,7 @@ cli-error-result-seat-binding-changed =
 
 cli-error-codex-owned-launch-required = 専用ペインで azami agent run codex を起動し、配席画面でそのペインを選んでください。
 
-cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、azami setup --server で登録してください。
+cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、{ -node-registration-command } で登録してください。
 
 cli-option-agent-run-team = この Codex の会話で使う Team を ID で選びます。
 
