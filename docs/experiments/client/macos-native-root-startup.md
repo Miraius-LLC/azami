@@ -4,8 +4,8 @@ topic = "client"
 trial_kind = "latency"
 title = "Measure native root loading in a fresh macOS CLI process"
 status = "On hold"
-reason = "The SecTrust prototype saved 67–68 ms at both the median and p95 in two isolated HTTPS comparisons. OS-installed private-CA qualification is pending."
-revisit_when = "Verify OS-installed CA acceptance and rejection of invalid chains, names and expiration, then repeat the 20-trio HTTPS comparison on a production candidate."
+reason = "The macOS candidate was within 1 ms of bundled roots at the median and p95. The isolated HTTPS certificate rejection checks passed. OS-installed private-CA qualification is pending."
+revisit_when = "Confirm the default verifier accepts a private CA already installed in the OS trust settings and preserves the measured full-command latency."
 +++
 
 # Native root startup on macOS
@@ -192,3 +192,43 @@ on the same Mac. The benchmark overlay was removed afterward.
 - [Repeat native loading samples](macos-native-root-startup-load-repeat.tsv) · SHA-256 `44eefa54eb7467552c5307c167083edffccae78ccbd599ce26bf8e4081cc1b4d`
 - [Repeat HTTPS samples](macos-native-root-startup-https-repeat.tsv) · SHA-256 `2bb033b94ffd8da2b4bbf0da805d6a44001c2b6edd2e513207ef0597286bc5f2`
 - Benchmark release CLI SHA-256 `bf37bae7358752167dab5cae5bec6bcf513a8318e43894014e1c457cbcbcf315`
+
+## Default macOS verifier candidate
+
+The implementation candidate at
+`cc24b5ad24dd23752c09780b43aea0b39877deaf` is based on
+`33f1bed926485d1cdf342d1c9e4d4e55d8ff2f26`. It delegates the macOS
+default HTTPS path to the platform verifier. Explicit Rustls roots and
+certificate-file or directory overrides retain their existing path.
+`rustls-native-certs` also remains the default on Windows and Linux.
+Cargo's target graphs confirmed the platform verifier is macOS-only.
+
+Repeat the 20-trio release fixture on the candidate tree with a temporary
+overlay. Add the same synthetic CA to each arm in memory. Preserve the
+system trust settings. The SecTrust arm uses the same verifier as the
+candidate, with its extra-root constructor for the fixture. The
+shared check queue started empty, and one-minute load was 4.94 before
+and after the HTTPS run.
+
+| HTTPS root source | Successful samples | Median (ms) | p95 (ms) | Min–max (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Native root enumeration | 20 | 77.068 | 78.874 | 76.334–79.006 |
+| Bundled roots | 20 | 8.198 | 9.191 | 7.672–9.261 |
+| SecTrust | 20 | 9.192 | 9.949 | 8.762–10.169 |
+
+All 72 measured commands returned identical JSON and exited 0. The
+absolute A/A paired-gap p95 was 0.827 ms. SecTrust added 0.994 ms to the
+bundled cohort median and 0.758 ms to its p95, within the registered
+5 ms bound. Within each trio the median saving against native enumeration
+was 67.923 ms. The HTTPS fixture rejected an untrusted chain, name
+mismatch, and expired leaf via SecTrust with `client_tls_failed` and exit
+11. Eight repository TLS integration cases passed on the implementation
+without the overlay, including default unknown-CA rejection, file-root
+override, and a provisioned CA passed through the client API. The CLI
+already rejects the retired `--ca` flag. Acceptance of an OS-installed
+private CA remains unverified because the fixture leaves the OS trust
+store untouched.
+
+- [Candidate HTTPS samples](macos-native-root-startup-prototype.tsv) · SHA-256 `41118f2672ea78785cf885da130dcaa894f7189df505c71bd817f80fe8800f30`
+- Benchmark release CLI SHA-256 `aaeb61ccc7b3ff48bf411cc446486570126f7e6818be302f3f568a173b2aa9c9`
+- Overlay archive SHA-256 `2fb52ee0b8217914748e208c4a314dfb7f8f994b34e1125593b00046082f7929`
