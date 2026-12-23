@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | cli | Attribute live Worker status latency | Adopted | Reuse live Worker observations and build identity. With verified launchd ownership, isolated macOS status had p50 70 ms and p95 77 ms. | [Record](../cli/worker/worker-status-latency.md) |
 | 2026-12-23 | storage | Separate Ledger reader renewal writer and commit time | Adopted | Unchanged SQLite renewals omit one activation statement. Four-reader median hold fell from 0.989 to 0.426 ms in the confirmation, with one sync per renewal on both revisions. | [Record](../storage/ledger-reader-renewal-writer.md) |
 | 2026-12-22 | check | Compare SQLite Ledger fixture runtime under default parallelism | Adopted | A private-cache WAL fixture preserves the production read and write overlap. Library test timings are descriptive. | [Record](../check/sqlite-runtime-fixtures.md) |
 | 2026-12-21 | cli | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/pane/picker-overlay-opening.md) |

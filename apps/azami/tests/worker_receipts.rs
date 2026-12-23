@@ -2342,8 +2342,8 @@ impl azami_plugin::ObservationUpdates for ReplacementFixtureUpdates {
 
 #[cfg(unix)]
 #[test]
-fn managed_worker_probe_advertises_old_and_current_protocols() {
-    for (requested, expected) in [(None, "1"), (Some("2"), "2"), (Some("7"), "7")] {
+fn managed_worker_probe_requires_the_current_hello_contract() {
+    for requested in [None, Some("1"), Some("8"), Some("9"), Some("10")] {
         let mut probe = std::process::Command::new(receipt_server_binary());
         probe.arg("__azami-managed-worker-protocol").env_clear();
         if let Some(version) = requested {
@@ -2351,10 +2351,11 @@ fn managed_worker_probe_advertises_old_and_current_protocols() {
         }
         let output = probe.output().unwrap();
         assert!(output.status.success());
-        assert_eq!(
-            output.stdout,
-            format!("azami-managed-worker:{expected}\n").into_bytes()
-        );
+        if requested == Some("9") {
+            assert_eq!(output.stdout, b"azami-managed-worker:9\n");
+        } else {
+            assert!(output.stdout.is_empty(), "{requested:?}");
+        }
     }
 }
 

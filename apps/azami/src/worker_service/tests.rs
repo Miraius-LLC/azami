@@ -1,4 +1,5 @@
 use super::*;
+
 use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
@@ -297,7 +298,7 @@ async fn repeat_worker_install_keeps_running_pid_and_leaves_stopped_jobs_alone()
             })
         );
         assert_eq!(status.plan.as_ref(), Some(&plan));
-        assert_eq!(status.provider_availability, "unknown");
+        assert_eq!(status.provider_availability, Some("unknown"));
         assert!(manager.actions.borrow().is_empty());
     }
     assert_eq!(fs::read(&paths.plist).unwrap(), definition);
@@ -330,6 +331,38 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
     assert!(manager.actions.borrow().is_empty());
     drop(receipt);
     assert!(!receipt_running(&socket).unwrap());
+}
+
+#[tokio::test]
+async fn status_rejects_a_different_loaded_definition_or_worker_environment() {
+    let (_temp, mut paths, plan) = fixture();
+    paths.platform = Platform::Mac;
+    paths.plist = paths.home.join("agents/worker.plist");
+    let _lock = lock(&paths).unwrap();
+    prepare_files(&paths, &plan).unwrap();
+    let manager = FakeManager::default();
+    register(&paths, &plan, &manager);
+    let loaded = manager.job.borrow().clone().unwrap();
+    let mut wrong_environment = loaded.clone();
+    let home = wrong_environment
+        .arguments
+        .iter_mut()
+        .find(|arg| arg.starts_with("HOME="))
+        .unwrap();
+    *home = "HOME=/different-home".into();
+    for wrong in [
+        Job {
+            path: paths.home.join("another.plist"),
+            ..loaded
+        },
+        wrong_environment,
+    ] {
+        *manager.job.borrow_mut() = Some(wrong);
+        assert!(matches!(
+            describe_registration(&paths, &manager, RegistrationView::Status).await,
+            Err(Error::DefinitionConflict)
+        ));
+    }
 }
 
 #[test]
@@ -844,7 +877,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
     assert_no_terminal_notices(&paths);
     assert_eq!(before.running_build.as_ref().unwrap().version, "0.0.3-dev");
     assert_eq!(before.state, "running");
-    assert_eq!(before.provider_availability, "unavailable");
+    assert_eq!(before.provider_availability, None);
     assert_eq!(before.server_connection, "unknown");
     assert_eq!(
         before.server_connection_log_events,
@@ -1171,7 +1204,7 @@ async fn worker_install_renders_the_outcome_in_each_language() {
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
     register(&paths, &plan, &manager);
-    let mut status = describe_registration(&paths, &manager, false)
+    let mut status = describe_registration(&paths, &manager, RegistrationView::Inspect)
         .await
         .unwrap();
     for (language, outcomes) in [
@@ -1291,9 +1324,10 @@ fn delivery_executable_uses_the_supervisors_pinned_child() {
 #[tokio::test]
 async fn worker_status_distinguishes_delivery_and_supervisor_builds() {
     let (_temp, paths, _) = fixture();
-    let mut status = describe_registration(&paths, &FakeManager::default(), false)
-        .await
-        .unwrap();
+    let mut status =
+        describe_registration(&paths, &FakeManager::default(), RegistrationView::Inspect)
+            .await
+            .unwrap();
     status.running_build = Some(Build {
         version: "0.0.3-dev".into(),
         commit: "older".into(),
