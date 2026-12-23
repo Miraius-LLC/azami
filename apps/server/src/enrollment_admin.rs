@@ -123,7 +123,7 @@ impl Endpoint {
         let admin = admin_config(config)?;
         let ledger = ledger_identity(config, admin)?;
         let uid = nix::unistd::geteuid().as_raw();
-        let directory = admin.runtime_directory.clone();
+        let directory = enrollment_directory(config)?.to_owned();
         verify_directory(&directory, uid)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -262,7 +262,7 @@ impl SelectedEndpoint {
         let deployment = deployment_path(Some(&config_path))?;
         let admin = admin_config(config)?;
         let uid = nix::unistd::geteuid().as_raw();
-        let directory = admin.runtime_directory.clone();
+        let directory = enrollment_directory(config)?.to_owned();
         verify_directory(&directory, uid)?;
         let identity = identity_file(&directory.join(IDENTITY), uid)?;
         if identity.origin != admin.origin
@@ -329,6 +329,13 @@ fn admin_config(config: &crate::Config) -> Result<&EnrollmentAdmin, Error> {
         .ok_or(Error::MissingConfiguration)
 }
 
+fn enrollment_directory(config: &crate::Config) -> Result<&Path, Error> {
+    config
+        .enrollment_runtime_directory
+        .as_deref()
+        .ok_or(Error::MissingConfiguration)
+}
+
 fn ledger_identity(config: &crate::Config, admin: &EnrollmentAdmin) -> Result<Digest, Error> {
     let url = config
         .database_url
@@ -369,7 +376,7 @@ fn deployment_path(path: Option<&Path>) -> Result<PathBuf, Error> {
     fs::canonicalize(path.ok_or(Error::MissingConfiguration)?).map_err(Error::Connection)
 }
 
-fn verify_directory(path: &Path, uid: u32) -> Result<(), Error> {
+pub(crate) fn verify_directory(path: &Path, uid: u32) -> Result<(), Error> {
     let metadata = fs::symlink_metadata(path).map_err(Error::Connection)?;
     let canonical = fs::canonicalize(path).map_err(Error::Connection)?;
     if !metadata.is_dir()

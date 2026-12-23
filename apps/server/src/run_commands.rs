@@ -706,17 +706,24 @@ async fn read_picker_view(
             }));
         }
         let mut panes = workers.picker_observations();
-        if !panes.iter().any(|pane| {
-            pane.node_id == identity.node_id
-                && pane.pane.pane_id == identity.pane_id
-                && pane.binding_revision.is_some()
-                && pane
-                    .pane
-                    .session
-                    .as_option()
-                    .is_some_and(|session| session.session_id == source.session_id)
-        }) {
-            return Err(worker_create_denied());
+        let observation_unavailable =
+            || ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE);
+        let current = panes
+            .iter()
+            .find(|pane| {
+                pane.node_id == identity.node_id
+                    && pane.pane.pane_id == identity.pane_id
+                    && pane.freshness == ObservationFreshness::Current
+            })
+            .ok_or_else(observation_unavailable)?;
+        match current.pane.session.as_option() {
+            Some(session)
+                if session.session_id == source.session_id
+                    && current.binding_revision.is_some() => {}
+            None if current.seating_issue.is_set() || current.binding_revision.is_some() => {
+                return Err(observation_unavailable());
+            }
+            _ => return Err(worker_create_denied()),
         }
         // Keep pending observations in the same vacancy check so the CLI
         // can explain why a selected pane cannot be seated.
