@@ -32,6 +32,7 @@ seat and role that permit the requested operation.
 - **WHEN** the current coordinator adds, removes, or moves a Member, renames the Team, or closes it
 - **THEN** the existing intent, binding, Command ID, and lifecycle checks apply
 - **AND** closing with unresolved work remains refused
+- **AND** the coordinator can add an eligible seat on a different enrolled Node in one `azami member add` command
 
 #### Scenario: Deny an unseated write to an existing Team
 

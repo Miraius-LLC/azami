@@ -118,40 +118,24 @@ Retain the existing continuation/reconnect operation with exact
 placement and identity proof. Keep Member announcements with their
 existing authorized recipients.
 
-### Local administrative announcements and coordinator recovery
+### Seated announcements and retained emergency recovery
 
-Add the two exceptional operations to the existing protected
-`server admin` socket, sharing the established deployment, peer UID,
-origin and live instance checks. These requests authorize their own
-operations only. They issue no public Operator token or generic
-Ledger-write capability.
-
-- **Deployment-wide announcement**. Use a dedicated `server admin announce`
-  entry that requires an explicit all-coordinators audience and Command
-  ID. Review the active coordinator recipients and any skipped unseated
-  Teams before confirming the body. Reuse the existing audience and
-  Message transaction and native delivery. Bind confirmation to the
-  reviewed recipient placements and body. If the audience changes before
-  commit, show a fresh review instead of expanding the send. A lookup by
-  the original Command ID is read-only and reports the recorded outcome.
-- **Recover a lost coordinator**. Use `server admin recover-coordinator`
-  with one immutable Team ID and the exact replacement target. Preview the
-  existing coordinator and replacement session, and bind confirmation to
-  the old placement and new binding revisions. Reuse the existing owner
-  rebind rules in the writer, including the same Node and target, current
-  replacement and evidence that the previous session is stale. Preserve
-  the Member ID, Role, Tasks, Messages and existing delivery fences.
-  A changed placement or missing proof requires fresh review. Lookup by
-  the original Command ID is read-only. An ordinary Node cannot request
-  this administrative substitution.
+Retire the deployment-wide Operator announcement at the CLI and Server.
+Keep the seated coordinator's existing `message write --all` with the
+same recipient rules and Message delivery. Keep the dedicated Operator
+rebind route and its read-only Command ID reconciliation as an emergency
+exception until its retirement is approved. Its existing checks preserve
+the original coordinator Member, work and delivery evidence. Do not use
+this credential as a fallback for any daily command. A Node credential
+does not gain administrative authority.
 
 ### Compatibility and delivery order
 
 First make Worker-only enrollment and Node reads work with an isolated
 new checkout, preserving the existing behavior of authorized seats.
-Qualify the Windows Node-only path and the two local administrative
-replacements before retiring the public Operator paths and removing
-ambient Client selection. At the authority cutover, the new Server
+Qualify the Windows Node-only path before retiring public daily Operator
+paths. Keep explicit Operator rebind as an isolated emergency path; it
+does not authorize any retired daily operation. At the authority cutover, the new Server
 must reject old Client-only daily writes, remote approval, and
 revocation without a change to the Ledger. Preserve the order and
 semantics of retained Events. Verify older clients against the new
