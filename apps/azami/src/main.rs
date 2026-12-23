@@ -3382,7 +3382,9 @@ async fn run_worker(
                 use azami_plugin_herdr::windows_foreground::{
                     FOREGROUND_CACHE_INTERVAL, WindowsTerminalHost,
                 };
-                let terminal = WindowsTerminalHost::new(&socket, &executable).ok()?;
+                let terminal =
+                    std::sync::Arc::new(WindowsTerminalHost::new(&socket, &executable).ok()?);
+                let labels = terminal.clone();
                 owned_worker::windows::WindowsOwnedHost::new(
                     move |pane| {
                         let terminal = terminal.open()?;
@@ -3394,6 +3396,10 @@ async fn run_worker(
                             running: Box::new(running),
                         })
                     },
+                    Box::new(move |pane, instance| {
+                        let terminal = labels.clone();
+                        Box::pin(async move { terminal.pane_label(pane, instance).await })
+                    }),
                     FOREGROUND_CACHE_INTERVAL,
                 )
                 .ok()

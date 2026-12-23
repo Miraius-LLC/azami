@@ -76,10 +76,13 @@ pub(crate) struct WindowsTerminal {
 }
 
 type TerminalEndpoint = Arc<dyn Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync>;
+type TerminalLabel =
+    dyn Fn(TargetId, (u32, u64)) -> HostFuture<'static, io::Result<Option<String>>> + Send + Sync;
 #[derive(Clone, PartialEq, Eq)]
 struct WindowsPane {
     launch: OwnedLaunch,
     window_id: String,
+    label: Option<String>,
 }
 
 type Panes = BTreeMap<String, WindowsPane>;
@@ -88,6 +91,7 @@ const CHECK_BUDGET: Duration = Duration::from_millis(500);
 /// A foreground Windows provider that reports verified owned launches only.
 pub(crate) struct WindowsOwnedHost {
     terminal: TerminalEndpoint,
+    label: Box<TerminalLabel>,
     foreground_retry: Duration,
     azami_image: (u64, u64),
     panes: watch::Sender<Panes>,
@@ -98,10 +102,12 @@ pub(crate) struct WindowsOwnedHost {
 impl WindowsOwnedHost {
     pub(crate) fn new(
         terminal: impl Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync + 'static,
+        label: Box<TerminalLabel>,
         foreground_retry: Duration,
     ) -> io::Result<Self> {
         Ok(Self {
             terminal: Arc::new(terminal),
+            label,
             foreground_retry,
             azami_image: image(&std::env::current_exe()?)?,
             panes: watch::Sender::default(),
@@ -158,7 +164,14 @@ impl WindowsOwnedHost {
                     if check_deadline(deadline).is_err() || panes.contains_key(&pane.0) {
                         return false;
                     }
-                    panes.insert(pane.0.clone(), WindowsPane { launch, window_id });
+                    panes.insert(
+                        pane.0.clone(),
+                        WindowsPane {
+                            launch,
+                            window_id,
+                            label: None,
+                        },
+                    );
                     true
                 })
             {
@@ -185,14 +198,29 @@ impl WindowsOwnedHost {
         }
         let dispatch = dispatch(owner, tool, lifetime, verifier.clone());
         tokio::pin!(dispatch);
+        let terminal_generation = *verifier.0.terminal_generation.get().ok_or_else(denied)?;
         loop {
             tokio::select! {
                 biased;
                 () = &mut dispatch => return Ok(()),
                 current = async {
                     sleep(Duration::from_secs(1)).await;
-                    verifier.verify().await
-                } => if !current { return Ok(()); },
+                    if !verifier.verify().await {
+                        return None;
+                    }
+                    Some(timeout(CHECK_BUDGET, (self.label)(pane.clone(), terminal_generation))
+                        .await.ok().and_then(Result::ok).flatten())
+                } => {
+                    let Some(label) = current else { return Ok(()) };
+                    self.panes.send_if_modified(|panes| {
+                        let Some(current) = panes.get_mut(&pane.0) else { return false };
+                        if current.label == label {
+                            return false;
+                        }
+                        current.label = label;
+                        true
+                    });
+                },
             }
         }
     }
@@ -358,7 +386,7 @@ fn observation(pane: &str, observed: &WindowsPane) -> PaneObservation {
             .message_delivery_supported
             .then(|| observed.window_id.clone()),
         workspace_id: None,
-        label: None,
+        label: observed.label.clone(),
         session: None,
     }
 }
@@ -439,6 +467,58 @@ mod tests {
     const FOREGROUND_RETRY: Duration = Duration::from_millis(140);
     const SHELL_PID: u32 = 10;
     const PROVIDER_PID: u32 = 20;
+
+    #[tokio::test]
+    async fn owned_windows_observations_include_the_live_pane_label() {
+        let host = WindowsOwnedHost::new(
+            |_| unreachable!(),
+            Box::new(|_, _| unreachable!()),
+            FOREGROUND_RETRY,
+        )
+        .unwrap();
+        let launch = OwnedLaunch {
+            provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+            id: [1; 16],
+            connection_generation: "fixture-generation".into(),
+            task_delivery_supported: false,
+            message_delivery_supported: true,
+        };
+        let pane = "fixture-pane";
+        host.panes.send_modify(|panes| {
+            panes.insert(
+                pane.into(),
+                WindowsPane {
+                    launch: launch.clone(),
+                    window_id: "fixture-window".into(),
+                    label: Some("first label".into()),
+                },
+            );
+        });
+        let mut observed = host.observe().await.unwrap();
+        assert_eq!(
+            observed.initial.panes[0].label.as_deref(),
+            Some("first label")
+        );
+        for replacement in [Some("renamed"), None] {
+            host.panes.send_modify(|panes| {
+                panes.get_mut(pane).unwrap().label = replacement.map(str::to_owned);
+            });
+            let change = timeout(Duration::from_secs(1), observed.updates.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let ObservationChange::PaneUpdated(updated) = change else {
+                panic!("a label change updates the existing pane")
+            };
+            assert_eq!(updated.target.0, pane);
+            assert_eq!(updated.window_id.as_deref(), Some("fixture-window"));
+            assert_eq!(updated.label.as_deref(), replacement);
+            assert_eq!(
+                observed.updates.owned_launch(&updated.target),
+                Some(launch.clone())
+            );
+        }
+    }
 
     fn foreground(pids: &[u32]) -> ForegroundEvidence {
         foreground_evidence(
