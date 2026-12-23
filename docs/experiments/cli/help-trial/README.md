@@ -1,7 +1,7 @@
 # Help trial tools
 
 Run these operator tools with Python 3.11 or newer. The
-[preregistration](../help-discovery-trial.md) defines roles, paired sampling,
+[preregistration](../startup/help-discovery-trial.md) defines roles, paired sampling,
 budgets, and interpretation. The tools prepare and score evidence offline.
 They do not contact a model or run a command suggested by an answer.
 

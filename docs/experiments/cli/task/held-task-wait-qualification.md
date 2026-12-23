@@ -15,12 +15,12 @@ Follow the [original hold experiment](held-task-wait.md) and its fixed-hold
 diagnostic. Test baseline `1b0e5177` and candidate `f58d6f5d` on one shared
 macOS arm64 host with disposable loopback PostgreSQL and synthetic panes.
 Use the same test-profile CLI and Server builds and the pinned
-[held wait fixture](held-task-wait-fixture/run.sh). The binary digests,
+[held wait fixture](../held-task-wait-fixture/run.sh). The binary digests,
 load and observed timestamps belong in the original sample journal.
 The measured entry points are the CLI wait loop, the prepared wait RPC,
-and the Server drain path. [CLI batch loop](../../../apps/azami/src/main.rs#L3239),
-[prepared wait](../../../apps/server/src/workers/formation_entry.rs#L1180),
-[Server drain](../../../apps/server/src/lib.rs#L271).
+and the Server drain path. [CLI batch loop](../../../../apps/azami/src/main.rs#L3239),
+[prepared wait](../../../../apps/server/src/workers/formation_entry.rs#L1180),
+[Server drain](../../../../apps/server/src/lib.rs#L271).
 
 1. Use the existing 15-second idle fixture with one A/B pair each for
    1, 8, 9 and 12 Tasks. Count command SQL exchanges and wait batch RPCs.
@@ -55,8 +55,8 @@ not adopt on incomplete qualification.
 
 ### Concurrency fixture and comparison statistic
 
-The test-only [overlay](held-task-wait-qualification-fixture/extend.ts)
-adds [32 simultaneous CLI waiters](held-task-wait-qualification-fixture/concurrent.rs)
+The test-only [overlay](../held-task-wait-qualification-fixture/extend.ts)
+adds [32 simultaneous CLI waiters](../held-task-wait-qualification-fixture/concurrent.rs)
 to the same disposable fixture. The Server sees 32 distinct reader
 handles, and the candidate records all 32 reservations in use. Apply
 the overlay after the historical instrument and pacing overlays to both
@@ -67,7 +67,7 @@ Record query counts after the initial reads, before the foreground
 write or shutdown. The pass boundary is unchanged reader authority,
 successful shutdown and no increase beyond ordinary baseline variance.
 
-The [summary](held-task-wait-qualification-fixture/summarize.ts) uses the
+The [summary](../held-task-wait-qualification-fixture/summarize.ts) uses the
 95th percentile of absolute paired A/A differences as the spread.
 CPU uses milliseconds per wall second with the median paired A/B
 difference and a limit of the greater of 10 percent of baseline median
@@ -81,7 +81,7 @@ with 18 logical CPUs and 64 GiB memory. The fixture used Cargo test
 profile, synthetic verified panes and fresh databases per sample. It
 had no quiet reservation. The numeric journals record actual load,
 toolchain version and executable hashes. The concurrent fixture uses
-the same pinned source revisions with [additional test-only telemetry](held-task-wait-qualification-fixture/extend.ts).
+the same pinned source revisions with [additional test-only telemetry](../held-task-wait-qualification-fixture/extend.ts).
 The baseline and candidate CLI SHA-256 values in the idle, CPU and
 latency runs were
 `fbb648dd2ea30e1ba0c3cd90e80df46a054e4d6e820cfcf057f24c3207f5d9a0`
@@ -163,11 +163,11 @@ The shared workspace's full mise check and the TLS cohort were not run.
 
 | Journal | SHA-256 |
 | --- | --- |
-| [Idle cost](held-task-wait-qualification-fixture/idle.txt) | `7ef131a9f279bd51fda150c60d41fd38d66e8f0ec6f8b63aeff0a245abc9149b` |
-| [CPU pairs](held-task-wait-qualification-fixture/cpu.txt) | `d23a5640a4a28d7c0d4f589427b9db6a84b2884970504fa90a952401b2c0f649` |
-| [32 waits and drain](held-task-wait-qualification-fixture/concurrent.txt) | `24d3589272192edc9c094b16ed78a7cd21c2a0553bfd0b5ec95c97aaa2a2d872` |
+| [Idle cost](../held-task-wait-qualification-fixture/idle.txt) | `7ef131a9f279bd51fda150c60d41fd38d66e8f0ec6f8b63aeff0a245abc9149b` |
+| [CPU pairs](../held-task-wait-qualification-fixture/cpu.txt) | `d23a5640a4a28d7c0d4f589427b9db6a84b2884970504fa90a952401b2c0f649` |
+| [32 waits and drain](../held-task-wait-qualification-fixture/concurrent.txt) | `24d3589272192edc9c094b16ed78a7cd21c2a0553bfd0b5ec95c97aaa2a2d872` |
 
-| [Latency pairs](held-task-wait-qualification-fixture/latency.txt) | `9ba7a8a0d2ee7724c40657f59fb8bd58b65dd71c1e4fd1035f1562778e049572` |
+| [Latency pairs](../held-task-wait-qualification-fixture/latency.txt) | `9ba7a8a0d2ee7724c40657f59fb8bd58b65dd71c1e4fd1035f1562778e049572` |
 
 The CPU runner was stopped after the last CPU pair to run the
 concurrent fixture and is preserved with its first latency warm-up.
