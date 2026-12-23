@@ -102,16 +102,17 @@ delivery evidence.
 #### Scenario: The original coordinator seat cannot be proved
 
 - **WHEN** a caller loses the original seat and continuity cannot be established
-- **THEN** the CLI explains the failed continuity check and directs the caller to `member move --here` when a current replacement window is available
+- **THEN** the CLI explains the failed continuity check and directs the caller to `member move MEMBER` from a current replacement window
 - **AND** the reconnect attempt transfers no placement or delivery authority
 
 ### Requirement: Move a coordinator to the current enrolled window
 
-`member move --here MEMBER --team TEAM` SHALL verify the caller as the
-current destination, require evidence that the original session has ended,
+When the caller omits the destination pane, `member move MEMBER` SHALL
+verify the caller's current window as the destination, require evidence
+that the original session has ended,
 and recheck the credential, observations, and original placement at the
 Ledger writer. The move SHALL preserve the Member, Role, work, and delivery
-fences. The Command ID SHALL permit read-only lookup for the same caller.
+fences. The original `--command-id` SHALL permit read-only lookup for the same caller.
 The move SHALL take one invocation without a preview or confirmation code.
 
 #### Scenario: The original session has ended
@@ -126,9 +127,9 @@ The move SHALL take one invocation without a preview or confirmation code.
 
 ### Requirement: Move another Member by pane ID
 
-A seated coordinator SHALL be able to move another Member in one invocation
-using `member move --member MEMBER --pane PANE --team TEAM`. The destination
-SHALL be a verified pane on the Member's original Node. `bind` and `rebind`
+A seated coordinator SHALL be able to move another Member in one
+`member move` invocation with an explicit destination pane. The
+destination SHALL be a verified pane on the Member's original Node. `bind` and `rebind`
 SHALL use the same command and argument rules.
 
 #### Scenario: An explicitly selected pane is eligible

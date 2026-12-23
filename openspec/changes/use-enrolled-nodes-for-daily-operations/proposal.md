@@ -20,7 +20,7 @@ credential can also approve or revoke a Worker remotely.
   Setup displays that command. Remove `login --with-worker` and `worker join`.
 - Keep approval, revocation, and reset on the protected Server
   administration entry point. Use enrolled Node authority for
-  `member move --here` from the destination window.
+  `member move MEMBER` from the destination window.
   Retire cross-Team broadcasts and public Operator rebind.
 - **BREAKING** Ship Server, Worker, and CLI together. Remove the Operator
   credential selection, retired CLI forms, and public administration RPCs

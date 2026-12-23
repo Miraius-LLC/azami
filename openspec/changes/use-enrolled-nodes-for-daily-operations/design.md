@@ -135,18 +135,17 @@ senders. Keep explicit single-Team and Member destinations. Remove public Operat
 and its lookup. Keep verified same-seat reconnect and its placement and
 delivery fences.
 
-`member move --here MEMBER --team TEAM` moves the named coordinator to
-the caller's current window. The Server derives the destination Node from
+`member move MEMBER` moves the named coordinator to the caller's current
+window when the destination pane is omitted. The Server derives the destination Node from
 the enrolled Worker credential and verifies the window and session against
 its observations. It requires current source observations that establish
 the old session has ended. A missing or stale source view is insufficient.
 The Ledger writer rechecks the credential and previous placement and pins
 the source and destination observations through commit. The move preserves
 the Member, Role, work, delivery fences, and gated Event version.
-Read-only reconciliation uses the original Command ID and caller binding.
-A seated coordinator moves another Member using
-`member move --member MEMBER --pane PANE --team TEAM` and the destination
-pane's current binding on the Member's original Node. Both forms move in
+Read-only reconciliation uses `--command-id` with the original ID and
+verifies the caller binding. A seated coordinator can name an explicit
+destination pane with a current binding on the Member's original Node. Both forms move in
 one invocation. They mint no confirmation code and show no preview.
 `bind` and `rebind` name the same command.
 
