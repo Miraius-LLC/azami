@@ -237,6 +237,21 @@ pub trait WorkerServiceAdapter: Send + Sync {
     ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
 }
 
+/// A direct Message for the verified owner of a live conversation.
+pub struct OwnedMessageSubmission<'a> {
+    pub target: &'a TargetId,
+    pub window: &'a str,
+    pub session: &'a str,
+    pub generation: &'a str,
+    pub team: &'a str,
+    pub member: &'a str,
+    pub placement: &'a str,
+    pub reference: &'a str,
+    pub body: &'a str,
+    pub read_only: bool,
+    pub deadline: std::time::Instant,
+}
+
 /// An active provider's observation and guarded submission services.
 pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
@@ -253,6 +268,14 @@ pub trait WorkerHost: Send + Sync {
     /// Whether this host verifies the local owner, pane, logon and tool channel.
     fn supports_owned_observations(&self) -> bool {
         false
+    }
+
+    /// Submit through the live owner channel, without an alternate input route.
+    fn submit_owned_message<'a>(
+        &'a self,
+        _message: OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
     }
 
     /// Observe one target for ordinary Member authorization.
@@ -449,6 +472,13 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
 
     fn supports_owned_observations(&self) -> bool {
         (**self).supports_owned_observations()
+    }
+
+    fn submit_owned_message<'a>(
+        &'a self,
+        message: OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_owned_message(message)
     }
 
     fn member_binding_at<'a>(
@@ -758,6 +788,8 @@ pub struct OwnedLaunch {
     pub connection_generation: std::sync::Arc<str>,
     /// Whether the verified owner negotiated the local Task Delivery exchange.
     pub task_delivery_supported: bool,
+    /// Whether the verified owner can accept a direct Message.
+    pub message_delivery_supported: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

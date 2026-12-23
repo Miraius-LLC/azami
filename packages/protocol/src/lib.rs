@@ -69,6 +69,8 @@ pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 pub const WORKER_OWNED_OBSERVATIONS_CAPABILITY: &str = "worker.owned-launch-observations";
 /// This Worker can deliver Tasks through a verified owned Codex exchange.
 pub const WORKER_OWNED_DELIVERY_CAPABILITY: &str = "worker.owned-task-delivery";
+/// This Worker can deliver Messages through a verified owned Codex exchange.
+pub const WORKER_OWNED_MESSAGE_CAPABILITY: &str = "worker.owned-message-delivery";
 
 /// This Worker participates in the deployment that retires stock Codex authority.
 pub const WORKER_OWNED_CODEX_CAPABILITY: &str = "worker.owned-codex";

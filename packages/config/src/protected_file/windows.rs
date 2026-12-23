@@ -275,6 +275,17 @@ pub(crate) fn open_file(root: &Directory, name: &str) -> Result<Option<File>, Cr
     Ok(Some(file))
 }
 
+pub(crate) fn append_file(root: &Directory, name: &str) -> Result<File, CredentialError> {
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(root.entry(name)?)
+        .map_err(operation)?;
+    root.check(&file)?;
+    Ok(file)
+}
+
 pub(crate) fn lock_file(root: &Directory, name: &str) -> Result<File, CredentialError> {
     let file = OpenOptions::new()
         .read(true)

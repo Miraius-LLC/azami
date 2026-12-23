@@ -362,7 +362,7 @@ pub enum WorkerCommand {
     /// Run the enrolled Node Worker.
     Start,
     /// Start the enrolled Worker at login or refresh its saved PATH.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Install {
         /// Preserve this executable entry for future restarts.
         #[arg(long)]
@@ -372,13 +372,13 @@ pub enum WorkerCommand {
         working_directory: Option<PathBuf>,
     },
     /// Inspect the owned login service, its process, and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Status,
     /// Gracefully stop and restart the owned login service.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Restart,
     /// Remove the owned login service, retaining enrollment and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Uninstall,
     /// Register a Worker with a live approval code.
     Join {
@@ -1169,7 +1169,7 @@ mod tests {
         for action in ["install", "status", "restart", "uninstall"] {
             assert_eq!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
-                cfg!(any(target_os = "macos", target_os = "linux"))
+                cfg!(any(target_os = "macos", target_os = "linux", windows))
             );
         }
         assert!(

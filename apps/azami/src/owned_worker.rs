@@ -19,7 +19,6 @@ mod unix;
 #[cfg(windows)]
 pub(super) mod windows;
 use serde::Deserialize;
-#[cfg(unix)]
 use serde::Serialize;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
@@ -33,10 +32,8 @@ use tokio::{
 const FRAME_LIMIT: u16 = 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 // A submitted attempt can still return correlated turn evidence after its permit expires.
-#[cfg(unix)]
 const OWNED_SUBMISSION_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 
-#[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum OwnedDeliveryRequest {
@@ -48,9 +45,16 @@ pub(super) enum OwnedDeliveryRequest {
         task_id: String,
         expires: Duration,
     },
+    SubmitMessage {
+        reference: String,
+        body_bytes: u16,
+        expires: Duration,
+    },
+    CheckMessage {
+        reference: String,
+    },
 }
 
-#[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum OwnedDeliveryReply {
@@ -58,7 +62,6 @@ pub(super) enum OwnedDeliveryReply {
     Outcome { outcome: OwnedDeliveryOutcome },
 }
 
-#[cfg(unix)]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum OwnedDeliveryOutcome {
@@ -66,27 +69,31 @@ pub(super) enum OwnedDeliveryOutcome {
     Ignored,
     Unknown,
     TurnStarted { turn_id: String },
+    MessageReceived,
 }
 
-#[cfg(unix)]
+// The rendered frame also includes the reply command and Delivery reference.
+pub(super) const MESSAGE_INPUT_LIMIT: usize = azami_cli::team_messages::MESSAGE_BODY_LIMIT + 4096;
+
 type OwnedDestination = (String, String, String);
 
-#[cfg(unix)]
 type DeliveryCheck = std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>;
 
-#[cfg(unix)]
+type MessageCheck = Arc<dyn Fn(String, String, String, String) -> DeliveryCheck + Send + Sync>;
+
 struct LocalOffer {
     team_id: String,
     member_id: String,
     request: LocalDeliveryRequest,
 }
 
-#[cfg(unix)]
 enum LocalDeliveryRequest {
+    #[cfg(unix)]
     Ready {
         task_id: String,
         reply: oneshot::Sender<bool>,
     },
+    #[cfg(unix)]
     Submit {
         delivery_id: String,
         bind_event_id: String,
@@ -95,16 +102,25 @@ enum LocalDeliveryRequest {
         expires: Duration,
         reply: oneshot::Sender<azami_worker::OwnedTaskSubmission>,
     },
+    SubmitMessage {
+        window: String,
+        placement: String,
+        reference: String,
+        body: String,
+        read_only: bool,
+        expires: Duration,
+        reply: oneshot::Sender<azami_plugin::SubmissionOutcome>,
+    },
 }
 
-#[cfg(unix)]
 pub(super) struct OwnedTaskRelay {
+    #[cfg(unix)]
     receipt_socket: PathBuf,
     owners: Mutex<HashMap<OwnedDestination, tokio::sync::mpsc::Sender<LocalOffer>>>,
 }
 
-#[cfg(unix)]
 impl OwnedTaskRelay {
+    #[cfg(unix)]
     pub(super) fn new(receipt_socket: PathBuf) -> Self {
         Self {
             receipt_socket,
@@ -112,6 +128,70 @@ impl OwnedTaskRelay {
         }
     }
 
+    #[cfg(windows)]
+    fn new() -> Self {
+        Self {
+            owners: Mutex::default(),
+        }
+    }
+
+    pub(super) async fn submit_message(
+        &self,
+        message: azami_plugin::worker::OwnedMessageSubmission<'_>,
+    ) -> azami_plugin::SubmissionOutcome {
+        use azami_plugin::SubmissionOutcome;
+
+        let Some(sender) = self
+            .owners
+            .lock()
+            .expect("owned relay")
+            .get(&(
+                message.target.0.clone(),
+                message.session.to_owned(),
+                message.generation.to_owned(),
+            ))
+            .cloned()
+        else {
+            return SubmissionOutcome::Unavailable;
+        };
+        let Some(clock) = azami_client::suspend_aware_now() else {
+            return SubmissionOutcome::Unavailable;
+        };
+        let Some(remaining) = message
+            .deadline
+            .checked_duration_since(std::time::Instant::now())
+        else {
+            return SubmissionOutcome::Unavailable;
+        };
+        #[cfg(windows)]
+        // GetTickCount64 advances in timer ticks. Leave two ticks of margin.
+        let remaining = remaining.saturating_sub(Duration::from_millis(32));
+        let Some(expires) = clock.checked_add(remaining) else {
+            return SubmissionOutcome::Unavailable;
+        };
+        let (reply, result) = oneshot::channel();
+        if sender
+            .try_send(LocalOffer {
+                team_id: message.team.to_owned(),
+                member_id: message.member.to_owned(),
+                request: LocalDeliveryRequest::SubmitMessage {
+                    window: message.window.to_owned(),
+                    placement: message.placement.to_owned(),
+                    reference: message.reference.to_owned(),
+                    body: message.body.to_owned(),
+                    read_only: message.read_only,
+                    expires,
+                    reply,
+                },
+            })
+            .is_err()
+        {
+            return SubmissionOutcome::Unavailable;
+        }
+        result.await.unwrap_or(SubmissionOutcome::Uncertain)
+    }
+
+    #[cfg(unix)]
     pub(super) async fn deliver(
         &self,
         worker: &azami_client::ConnectedWorker,
@@ -184,17 +264,19 @@ impl OwnedTaskRelay {
     async fn serve(
         &self,
         mut stream: Stream,
-        pane: &str,
-        session: &str,
-        generation: &str,
-        automatic: bool,
-        allowed: impl Fn(String, String) -> DeliveryCheck + Send,
+        key: OwnedDestination,
+        #[cfg(unix)] automatic: bool,
+        #[cfg(unix)] allowed: impl Fn(String, String) -> DeliveryCheck + Send,
+        message_allowed: Option<MessageCheck>,
     ) {
-        if !automatic {
+        #[cfg(windows)]
+        let automatic = false;
+        if !automatic && message_allowed.is_none() {
             let _ = stream.read_u8().await;
             return;
         }
-        let key = (pane.to_owned(), session.to_owned(), generation.to_owned());
+        #[cfg(unix)]
+        let (_, session, generation) = key.clone();
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         {
             let mut owners = self.owners.lock().unwrap();
@@ -214,6 +296,76 @@ impl OwnedTaskRelay {
             };
             let Some(offer) = offer else { return };
             match offer.request {
+                LocalDeliveryRequest::SubmitMessage {
+                    window,
+                    placement,
+                    reference,
+                    body,
+                    read_only,
+                    expires,
+                    mut reply,
+                } => {
+                    use azami_plugin::{HandoffEvidence, NonSubmissionReason, SubmissionOutcome};
+                    let not_submitted = || {
+                        SubmissionOutcome::DefinitiveNonSubmission(
+                            NonSubmissionReason::RejectedBeforeInput,
+                        )
+                    };
+                    let Some(check) = message_allowed.as_ref() else {
+                        let _ = reply.send(not_submitted());
+                        continue;
+                    };
+                    if reply.is_closed()
+                        || !check(offer.team_id, offer.member_id, placement, window).await
+                    {
+                        let _ = reply.send(not_submitted());
+                        continue;
+                    }
+                    if reply.is_closed()
+                        || azami_client::suspend_aware_now().is_none_or(|now| now >= expires)
+                    {
+                        let _ = reply.send(not_submitted());
+                        continue;
+                    }
+                    if !read_only && (body.is_empty() || body.len() > MESSAGE_INPUT_LIMIT) {
+                        let _ = reply.send(not_submitted());
+                        continue;
+                    }
+                    let request = if read_only {
+                        OwnedDeliveryRequest::CheckMessage { reference }
+                    } else {
+                        OwnedDeliveryRequest::SubmitMessage {
+                            reference,
+                            body_bytes: u16::try_from(body.len()).expect("bounded Message"),
+                            expires,
+                        }
+                    };
+                    let response = tokio::select! {
+                        biased;
+                        () = reply.closed() => return,
+                        response = timeout(OWNED_SUBMISSION_REPLY_TIMEOUT, async {
+                            write_delivery_frame(&mut stream, &request).await?;
+                            if !read_only {
+                                stream.write_all(body.as_bytes()).await?;
+                            }
+                            read_delivery_frame::<OwnedDeliveryReply>(&mut stream).await
+                        }) => response,
+                    };
+                    let Ok(Ok(OwnedDeliveryReply::Outcome { outcome })) = response else {
+                        return;
+                    };
+                    let _ = reply.send(match outcome {
+                        OwnedDeliveryOutcome::MessageReceived => {
+                            SubmissionOutcome::ConfirmedHandoff(HandoffEvidence {
+                                receipt_id: None,
+                                observed_at: None,
+                            })
+                        }
+                        OwnedDeliveryOutcome::NotSubmitted => not_submitted(),
+                        _ => SubmissionOutcome::Uncertain,
+                    });
+                }
+                #[cfg(unix)]
                 LocalDeliveryRequest::Ready { task_id, reply } => {
                     if !allowed(offer.team_id, offer.member_id).await {
                         let _ = reply.send(false);
@@ -230,6 +382,7 @@ impl OwnedTaskRelay {
                     };
                     let _ = reply.send(idle);
                 }
+                #[cfg(unix)]
                 LocalDeliveryRequest::Submit {
                     delivery_id,
                     bind_event_id,
@@ -280,10 +433,10 @@ impl OwnedTaskRelay {
                             }
                             .into(),
                             owned_evidence: wire::OwnedDeliveryEvidence {
-                                session_id: session.into(),
+                                session_id: session.as_str().into(),
                                 bind_event_id,
                                 admission_event_id,
-                                admission_generation: generation.into(),
+                                admission_generation: generation.as_str().into(),
                                 turn_id,
                                 ..Default::default()
                             }
@@ -324,7 +477,6 @@ async fn exchange_delivery_frame(
     .map_err(io::Error::other)?
 }
 
-#[cfg(unix)]
 pub(super) async fn write_delivery_frame(
     socket: &mut Stream,
     value: &impl Serialize,
@@ -338,7 +490,6 @@ pub(super) async fn write_delivery_frame(
     socket.write_all(&bytes).await
 }
 
-#[cfg(unix)]
 pub(super) async fn read_delivery_frame<T: serde::de::DeserializeOwned>(
     socket: &mut Stream,
 ) -> io::Result<T> {
@@ -373,6 +524,8 @@ enum Hello {
         member: String,
         #[serde(default)]
         task_delivery_supported: bool,
+        #[serde(default)]
+        message_delivery_supported: bool,
     },
     Tool {
         key: Key,
@@ -391,14 +544,15 @@ pub(super) fn start_dispatch(
     terminal: (
         impl FnOnce(watch::Receiver<unix::PaneLaunches>) -> Result<(), azami_plugin::HostUnavailable>,
         unix::Foreground,
+        Arc<dyn azami_plugin::WorkerHost>,
     ),
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: Arc<OwnedTaskRelay>,
 ) -> Option<JoinSet<()>> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
-    let (enable_observations, foreground) = terminal;
-    let launches = Arc::new(LaunchHost::new(executable, foreground).ok()?);
+    let (enable_observations, foreground, windows) = terminal;
+    let launches = Arc::new(LaunchHost::new(executable, foreground, windows).ok()?);
     enable_observations(launches.subscribe()).ok()?;
     Some(dispatch(listener, launches, worker, generation, deliveries))
 }
@@ -411,7 +565,13 @@ pub(super) fn start_windows_dispatch(
 ) -> io::Result<JoinSet<()>> {
     let path = windows::rendezvous()?;
     let listener = windows::listen(&path)?;
-    Ok(dispatch(listener, host, worker, generation))
+    Ok(dispatch(
+        listener,
+        host.clone(),
+        worker,
+        generation,
+        host.deliveries.clone(),
+    ))
 }
 
 #[cfg(unix)]
@@ -424,7 +584,7 @@ fn dispatch(
     host: Arc<LaunchHost>,
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
-    #[cfg(unix)] deliveries: Arc<OwnedTaskRelay>,
+    deliveries: Arc<OwnedTaskRelay>,
 ) -> JoinSet<()> {
     let mut relay = JoinSet::new();
     relay.spawn(async move {
@@ -438,11 +598,9 @@ fn dispatch(
                         let host = Arc::clone(&host);
                         let worker = worker.clone();
                         let generation = generation.clone();
-                        #[cfg(unix)]
                         let deliveries = Arc::clone(&deliveries);
                         connections.spawn(async move {
                             let _ = attach(stream, &pending, &host, worker, generation,
-                                #[cfg(unix)]
                                 deliveries,
                             ).await;
                         });
@@ -485,7 +643,7 @@ async fn attach(
     host: &LaunchHost,
     worker: azami_client::Client,
     mut generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
-    #[cfg(unix)] deliveries: Arc<OwnedTaskRelay>,
+    deliveries: Arc<OwnedTaskRelay>,
 ) -> io::Result<()> {
     #[cfg(windows)]
     host.verify_azami(&stream)?;
@@ -526,9 +684,15 @@ async fn attach(
                     )
                     .await?;
                 stream.write_all(epoch.as_bytes()).await?;
-                // Older owners read just the epoch and close the probe.
-                if task_delivery {
-                    stream.write_u8(1).await?;
+                let messages = generation.borrow().as_ref().is_some_and(|current| {
+                    current.generation() == epoch && current.supports_owned_message_delivery()
+                });
+                // The first flag is unchanged for older owners.
+                if task_delivery || messages {
+                    stream.write_u8(u8::from(task_delivery)).await?;
+                    if messages {
+                        stream.write_u8(1).await?;
+                    }
                 }
                 Ok(())
             })
@@ -544,6 +708,7 @@ async fn attach(
             team,
             member,
             task_delivery_supported,
+            message_delivery_supported,
         } => {
             if pane.is_empty() || pane.len() > 256 || provider_pid == 0 {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -590,9 +755,15 @@ async fn attach(
                         .borrow()
                         .as_ref()
                         .is_some_and(|worker| worker.supports_owned_task_delivery()),
+                message_delivery_supported: message_delivery_supported
+                    && generation
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|worker| worker.supports_owned_message_delivery()),
             };
             #[cfg(unix)]
             let automatic = launch.task_delivery_supported;
+            let message_delivery = launch.message_delivery_supported;
             let revoke = async {
                 let _ = generation
                     .wait_for(|connected| {
@@ -624,42 +795,70 @@ async fn attach(
                                 member_id: member,
                                 ..Default::default()
                             },
-                            (live, automatic),
-                            move || {
+                            (live, automatic || message_delivery),
+                            {
                                 let verifier = verifier.clone();
-                                Box::pin(async move { verifier.verify().await })
+                                move || {
+                                    let verifier = verifier.clone();
+                                    Box::pin(async move { verifier.verify().await })
+                                }
                             },
                         ));
                         let delivery_seat = Arc::clone(&seat);
+                        let message_allowed = message_delivery.then(|| {
+                            let seat = Arc::clone(&seat);
+                            Arc::new(move |team: String, member: String, placement: String, window: String| -> DeliveryCheck {
+                                let seat = Arc::clone(&seat);
+                                let verifier = verifier.clone();
+                                Box::pin(async move {
+                                    seat.allows_placement(&team, &member, Some(&placement)).await
+                                        && verifier.window_matches(&window).await
+                                })
+                            }) as MessageCheck
+                        });
                         tokio::select! {
-                            () = deliveries.serve(owner, &pane.0, &session, &epoch, automatic,
+                            () = deliveries.serve(owner, (pane.0, session, epoch), automatic,
                                 move |team, member| {
                                     let seat = Arc::clone(&delivery_seat);
                                     Box::pin(async move { seat.allows_delivery(&team, &member).await })
-                                },
+                                }, message_allowed,
                             ) => {}
                             _ = crate::owned_mcp::serve_seat(stream, &seat) => {}
                         }
                     };
                     #[cfg(windows)]
-                    let dispatch = async move |stream, live, verifier: windows::OwnedLaunchVerifier| {
-                        let seat = crate::owned_mcp::OwnedSeat::checked(
-                            worker,
-                            pane.0,
-                            azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id)),
-                            epoch,
+                    let dispatch = async move |owner, stream, live, verifier: windows::OwnedLaunchVerifier| {
+                        let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
+                        let seat = Arc::new(crate::owned_mcp::OwnedSeat::checked(
+                            worker, pane.0.clone(), session.clone(), epoch.clone(),
                             azami_client::formation_entry::FormationEntryActor {
                                 team_id: team,
                                 member_id: member,
                                 ..Default::default()
                             },
-                            (live, false),
-                            move || {
+                            (live, message_delivery),
+                            {
                                 let verifier = verifier.clone();
-                                Box::pin(async move { verifier.verify().await })
+                                move || {
+                                    let verifier = verifier.clone();
+                                    Box::pin(async move { verifier.verify().await })
+                                }
                             },
-                        );
-                        let _ = crate::owned_mcp::serve_seat(stream, &seat).await;
+                        ));
+                        let check = message_delivery.then(|| {
+                            let seat = seat.clone();
+                            Arc::new(move |team: String, member: String, placement: String, window: String| -> DeliveryCheck {
+                                let seat = seat.clone();
+                                let same_window = verifier.window_id().as_deref() == Some(window.as_str());
+                                Box::pin(async move {
+                                    same_window && seat.allows_placement(&team, &member, Some(&placement)).await
+                                })
+                            }) as MessageCheck
+                        });
+                        tokio::select! {
+                            () = deliveries.serve(owner, (pane.0, session, epoch), check) => {}
+                            _ = crate::owned_mcp::serve_seat(stream, &seat) => {}
+                        }
                     };
                     dispatch
                 },
@@ -865,9 +1064,7 @@ mod tests {
             tokio::join!(
                 relay.serve(
                     worker,
-                    "pane",
-                    launch,
-                    "generation",
+                    ("pane".into(), launch.into(), "generation".into()),
                     true,
                     |team, member| {
                         Box::pin(std::future::ready(
@@ -875,7 +1072,8 @@ mod tests {
                                 && member == "member"
                                 && foreground.load(std::sync::atomic::Ordering::SeqCst),
                         ))
-                    }
+                    },
+                    None,
                 ),
                 drive
             );
