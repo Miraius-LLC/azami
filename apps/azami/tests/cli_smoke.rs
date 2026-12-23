@@ -574,7 +574,8 @@ fn executable_and_server_help_are_available() {
     for (args, entries) in [
         (&["help", "setup"][..], &["config", "server", "worker"][..]),
         (&["--version"][..], &["azami"][..]),
-        (&["worker", "--help"][..], &["start", "recover"][..]),
+        (&["worker", "--help"][..], &["start", "stop", "restart"][..]),
+        (&["node", "--help"][..], &["add", "show", "delete"][..]),
         (
             &["server", "--help"][..],
             &["start", "show", "--config"][..],
@@ -1102,9 +1103,9 @@ fn json_diagnostics_remain_english_across_display_languages() {
     let (status, code, english, japanese, next) = (
         12,
         "client_authentication_failed",
-        "No saved Worker enrollment is available for startup.",
-        "起動に使える保存済みの Worker 登録がありません。",
-        "azami setup --help",
+        "No saved Worker enrollment is available.",
+        "保存済みの Worker 登録がありません。",
+        "azami node add --help",
     );
     #[cfg(not(any(unix, windows)))]
     let (status, code, english, japanese, next) = (
@@ -1143,7 +1144,7 @@ fn json_diagnostics_remain_english_across_display_languages() {
     assert!(terminal.contains(japanese), "{terminal}");
     #[cfg(any(unix, windows))]
     assert!(
-        terminal.contains("登録を承認できる Operator に承認を依頼してください"),
+        terminal.contains("サーバー管理者に承認を依頼してください"),
         "{terminal}"
     );
 }
@@ -1538,7 +1539,7 @@ fn executable_reports_argument_and_worker_authentication_failures() {
                 "local_protected_state_unsupported"
             },
             if cfg!(any(unix, windows)) {
-                "azami setup --help"
+                "azami node add --help"
             } else {
                 "azami worker start --help"
             },
