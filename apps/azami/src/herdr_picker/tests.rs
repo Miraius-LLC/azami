@@ -69,7 +69,7 @@ fn pane(
 
 fn popup() -> Popup {
     let mut popup = Popup::start(Ok(Settings::default()));
-    popup.client = OnceCell::from(Err("herdr-picker-operator-missing"));
+    popup.client = OnceCell::from(Err("herdr-picker-node-missing"));
     popup.draft.formation = Some(FormationDefinition::from_toml(FORMATION).unwrap());
     popup.draft.name = "fixture-team".into();
     popup.panes = observations(ReadPickerViewResponse {
@@ -531,18 +531,14 @@ fn reads_only_small_regular_herdr_configs_and_accepts_a_bom() {
 }
 
 #[tokio::test]
-async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
+async fn node_setup_guidance_precedes_details_in_a_short_popup() {
     let mut popup = popup();
     let settings = popup.settings.as_mut().unwrap();
     settings.endpoint = Some(format!("https://{}.example", "long".repeat(35)));
     let catalog = product_catalog(Language::English).unwrap();
     for (failure, settings_readable, expected) in [
         (Failure::MissingFormationServerOrigin, true, "server_url"),
-        (
-            Failure::MissingOperatorCredential,
-            true,
-            "azami login SERVER",
-        ),
+        (Failure::WorkerEnrollmentMissing, true, "azami login SERVER"),
         (
             Failure::InvalidConfiguration {
                 diagnostic: "private fixture".into(),
@@ -558,7 +554,7 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
             "azami config explain",
         ),
     ] {
-        let message = operator_setup_message(failure, settings_readable);
+        let message = node_setup_message(failure, settings_readable);
         popup.client = OnceCell::from(Err(message));
         popup.read_teams(false);
         assert!(popup.team_load.is_none());

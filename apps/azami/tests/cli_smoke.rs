@@ -3988,7 +3988,7 @@ mod worker_connection {
             explanation["result"]["settings"]["server_url"]["value"],
             format!("{}/", fixture.origin)
         );
-        assert_eq!(explanation["result"]["credential_source"], "protected_file");
+        assert!(explanation["result"].get("credential_source").is_none());
         assert!(!String::from_utf8_lossy(&output.stdout).contains(OPERATOR));
         let output = invoke(&["team", "list", "--operator"], None).await;
         assert!(output.status.success(), "{output:?}");
@@ -4472,6 +4472,22 @@ mod worker_connection {
             &fixture.origin,
         )
         .unwrap();
+        if popup.is_none() {
+            let mut explain = fixture.directory.azami();
+            let output = explain
+                .env_remove("AZAMI_SERVER_URL")
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .args(["--json", "config", "explain"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let explanation: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(
+                explanation["result"]["settings"]["server_url"]["value"],
+                format!("{}/", fixture.origin)
+            );
+            assert_eq!(explanation["result"]["credential_source"], "protected_file");
+        }
         let worker_client = fixture.worker_client();
         let worker = if popup.is_some() {
             let client = worker_client.clone().with_delivery_offers();
@@ -4513,11 +4529,7 @@ mod worker_connection {
                 .chain(test_pending_seats.then_some(("observe-pane", "observer desk", None)))
                 .chain(picker_case.then_some(("docs-pane", "docs desk", Some("docs-session"))))
                 .chain(picker_case.then_some(("test-pane", "test desk", Some("test-session"))))
-                .chain(picker_case.then_some((
-                    "operator-pane",
-                    "operator desk",
-                    Some("operator-session"),
-                )))
+                .chain([("operator-pane", "operator desk", Some("operator-session"))])
                 .chain(picker_case.then_some(("self-pane", "self desk", Some("self-session"))))
                 .chain(bool::then_some(
                     duplicate,
@@ -5061,6 +5073,51 @@ mod worker_connection {
         assert_eq!(status.team_name.as_deref(), Some("enrolled-team"));
         assert_eq!(status.seated_roles, 1);
         assert_eq!(status.ledger_sequence, before.ledger_sequence);
+        let retained = operator
+            .start_run(azami_client::StartRunRequest {
+                command_id: "retained-operator-team".into(),
+                team_name: "retained-operator-team".into(),
+                formation_toml: formation.clone(),
+                initial_seats: vec![seat("operator-pane", "lead")],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut seated_directory = fixture.directory.azami();
+        seated_directory
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "lead-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .args(["--json", "team", "list"]);
+        let seated = tokio::task::spawn_blocking(move || seated_directory.output().unwrap())
+            .await
+            .unwrap();
+        assert!(seated.status.success(), "{seated:?}");
+        let seated: serde_json::Value = serde_json::from_slice(&seated.stdout).unwrap();
+        let listed = seated["result"]["teams"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["team_id"], status.run_id);
+        assert!(
+            operator
+                .list_active_teams(Default::default())
+                .await
+                .unwrap()
+                .teams
+                .iter()
+                .any(|team| team.team_id == retained.run_id)
+        );
+        let mut retained_show = fixture.directory.azami();
+        retained_show
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "operator-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .args(["--json", "team", "show", "--team", &retained.run_id]);
+        let retained_show = tokio::task::spawn_blocking(move || retained_show.output().unwrap())
+            .await
+            .unwrap();
+        assert!(retained_show.status.success(), "{retained_show:?}");
         let add_pending = || {
             let mut command = fixture.directory.azami();
             command
@@ -5119,6 +5176,81 @@ mod worker_connection {
         assert_eq!(directory["actor"]["mode"], "enrolled_node");
         assert_eq!(directory["result"]["teams"].as_array().unwrap().len(), 1);
         assert_eq!(directory["result"]["teams"][0]["team_id"], status.run_id);
+        let mut panes = fixture.directory.azami();
+        panes
+            .env_remove("AZAMI_SERVER_URL")
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .env("HERDR_PANE_ID", "verify-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+            .args(["--json", "pane", "list"]);
+        let panes = tokio::task::spawn_blocking(move || panes.output().unwrap())
+            .await
+            .unwrap();
+        assert!(panes.status.success(), "{panes:?}");
+        let panes: serde_json::Value = serde_json::from_slice(&panes.stdout).unwrap();
+        let panes = panes["result"]["panes"].as_array().unwrap();
+        assert!(
+            panes
+                .iter()
+                .all(|pane| pane["node_id"] != remote_registration.node_id)
+        );
+        assert!(
+            panes
+                .iter()
+                .any(|pane| pane["pane_id"] == "lead-pane" && pane["eligible"] == false)
+        );
+        assert!(
+            panes
+                .iter()
+                .any(|pane| pane["pane_id"] == "verify-pane" && pane["eligible"] == true)
+        );
+        for selector in ["enrolled-team", status.run_id.as_str()] {
+            let mut show = fixture.directory.azami();
+            show.env_remove("AZAMI_SERVER_URL")
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", "verify-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .args(["--json", "team", "show", "--team", selector]);
+            let show = tokio::task::spawn_blocking(move || show.output().unwrap())
+                .await
+                .unwrap();
+            assert!(show.status.success(), "{show:?}");
+            let show: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+            assert_eq!(show["actor"]["mode"], "enrolled_node");
+            assert_eq!(show["result"]["team_id"], status.run_id);
+            assert_eq!(show["result"]["roles"][0]["member_id"], "lead-member");
+            assert!(show["result"]["roles"][0].get("node_id").is_none());
+        }
+        for args in [
+            vec!["member", "list", "--team", status.run_id.as_str()],
+            vec![
+                "member",
+                "show",
+                "coordinator",
+                "--team",
+                status.run_id.as_str(),
+            ],
+        ] {
+            let mut members = fixture.directory.azami();
+            members
+                .env_remove("AZAMI_SERVER_URL")
+                .env_remove(azami_config::CLIENT_TOKEN_ENV)
+                .env("HERDR_PANE_ID", "verify-pane")
+                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &socket)
+                .arg("--json")
+                .args(args);
+            let members = tokio::task::spawn_blocking(move || members.output().unwrap())
+                .await
+                .unwrap();
+            assert!(members.status.success(), "{members:?}");
+            let members: serde_json::Value = serde_json::from_slice(&members.stdout).unwrap();
+            assert_eq!(members["actor"]["mode"], "enrolled_node");
+            let [lead] = members["result"]["roles"].as_array().unwrap().as_slice() else {
+                panic!("expected just the seated coordinator: {members}");
+            };
+            assert_eq!(lead["member_id"], "lead-member");
+            assert!(lead.get("pane_id").is_none());
+        }
         let remote_source = azami_cli::enrolled_create_source(
             ("remote-pane", r#"["fixture","codex","remote-session"]"#),
             &(),
@@ -5134,6 +5266,26 @@ mod worker_connection {
             .await
             .unwrap();
         assert!(remote_directory.enrolled_team_directory.teams.is_empty());
+        for selector in [
+            azami_client::ReadRunStatusRequest {
+                run_id: status.run_id.clone(),
+                ..Default::default()
+            },
+            azami_client::ReadRunStatusRequest {
+                team_name: Some("enrolled-team".into()),
+                ..Default::default()
+            },
+        ] {
+            let denied = remote_client
+                .read_picker_view(azami_client::ReadPickerViewRequest {
+                    worker_create: Some(remote_source.clone()).into(),
+                    enrolled_team_status: Some(selector).into(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code(), "run_not_found");
+        }
 
         let mut add_remote = fixture.directory.azami();
         add_remote

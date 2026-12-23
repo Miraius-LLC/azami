@@ -1058,7 +1058,7 @@ herdr-picker-pending-help = Interact with the agent in this pane once, then pres
 herdr-picker-stale-help = Check the Worker connection for this pane, then press R.
 herdr-picker-unavailable-help = Check the Worker and agent in this pane, then press R.
 herdr-picker-incompatible = The server does not support this read. Use matching Azami builds, then press R.
-herdr-picker-denied = This Operator cannot read the selected data. Check the configured account before retrying.
+herdr-picker-denied = This Node cannot read the selected data. Check the active window and Node registration.
 herdr-picker-read-error = The server did not return this view. Check the connection, then press R.
 herdr-picker-read-timeout = Some Picker information could not be read in time. Press R to refresh.
 herdr-picker-roles-loading = Loading
@@ -1084,10 +1084,10 @@ herdr-picker-language-ja = Japanese
 herdr-picker-shortcut = Open shortcut (Herdr config)
 herdr-picker-shortcut-unknown = Cannot read the Herdr shortcut settings.
 herdr-picker-authority = Connection credential
-herdr-picker-operator = Operator
-herdr-picker-operator-missing = Use azami login SERVER in a terminal, then reopen.
-herdr-picker-operator-unreadable = Cannot read Operator credentials. Check the keyring or credential file.
-herdr-picker-operator-endpoint = Check the server URL in Azami settings, then reopen.
+herdr-picker-node = Registered Node
+herdr-picker-node-missing = Use azami login SERVER in a terminal, then reopen.
+herdr-picker-node-unreadable = Cannot read this Node's credential. Check the keyring or credential file.
+herdr-picker-node-endpoint = Check the server URL in Azami settings, then reopen.
 herdr-picker-keyless = Open without a binding: herdr plugin action invoke azami.open
 herdr-picker-binding = To add a shortcut, bind azami.open to an unused key in Herdr.
 cli-error-task-close-input-unresolved =
@@ -1270,14 +1270,14 @@ cli-error-setup-herdr-connection = Herdr could not connect to its service ({ $de
 cli-error-setup-herdr-status = Herdr returned invalid plugin status JSON at { $detail }.
 cli-error-setup-herdr-io = Herdr could not access the target: { $detail }.
 
-cli-command-login = Register an Operator credential with a live approval code.
+cli-command-login = Register this machine with an approval code or verify its saved Node.
 cli-command-approve = Review and approve a registration from a verified device.
 cli-enrollment-origin = Server { $origin }
 cli-enrollment-request =
     Server { $origin }
     Approval code { $code }
     Verification phrase { $phrase }
-    Ask the Operator to run azami approve and compare this screen. Waiting for approval.
+    Ask the Server administrator to run azami server admin approve and compare this screen. Waiting for approval.
 cli-enrollment-enter-code = Approval code:
 cli-enrollment-enter-phrase = Read the phrase from the verified requester's live screen and enter it here:
 cli-enrollment-confirm = Approve these changes? [y/N]
@@ -1301,7 +1301,7 @@ cli-error-enrollment-worker-credential-save-unconfirmed = Credential Manager cou
 cli-error-enrollment-slot-busy = Wait for the other registration using this local slot.
 cli-error-enrollment-pending-scope = Resume the registration with the original scopes and replacement option.
 cli-error-enrollment-worker-replacement-required = Review the existing Worker registration. Use --replace to keep its Node and replace its credential.
-cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. To replace that registration, use legacy Worker join with --replace and a pairing input.
+cli-error-enrollment-worker-origin-changed = The saved Worker belongs to another Server. Use the original registration origin or clear the Server URL override to use the saved origin.
 cli-error-enrollment-worker-origin-changed-windows = The saved Worker belongs to another Server. Set the configured Server URL to the original registration origin, or clear the Server URL overrides to use the saved origin. Then start the Worker.
 cli-error-enrollment-worker-identity-unconfirmed = Verify the existing Worker enrollment before replacing its credential.
 cli-error-enrollment-inactive = The Server did not activate this registration.

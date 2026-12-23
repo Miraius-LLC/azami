@@ -17,12 +17,13 @@ use std::{
     sync::Arc,
 };
 
-use azami_cli::{Failure, Language, LocalConfig, product_catalog};
+use azami_cli::{Failure, Language, product_catalog};
 use azami_client::{
     ActiveTeam, Client, ListActiveTeamsRequest, ListActiveTeamsResponse, ObservationFreshness,
-    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, SeatingIssueReason,
+    ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse,
+    SeatingIssueReason,
 };
-use azami_config::{Invocation, PublicValue, resolve};
+use azami_config::PublicValue;
 use azami_formation::FormationDefinition;
 use azami_i18n::Catalog;
 use azami_plugin_herdr::picker::terminal::{PaneState, Tab};
@@ -378,11 +379,8 @@ struct Settings {
 }
 
 fn public_settings() -> Result<Settings, Failure> {
-    let (local, environment) = super::capture_config_environment(|xdg, home| {
-        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(|_| Failure::InvalidArguments)
-    })?;
-    let settings = resolve(local.inputs(), &environment, &Invocation::default())
-        .map_err(|_| Failure::InvalidArguments)?;
+    let configuration = super::LocalWorkerConfiguration::load()?;
+    let settings = configuration.resolve()?;
     let public = settings.explain();
     let source = |key| {
         public.settings.get(key).map(|setting| {
@@ -458,14 +456,13 @@ fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
     configured_open_shortcuts(config.trim_prefix('\u{feff}'))
 }
 
-fn operator_setup_message(error: Failure, settings_readable: bool) -> &'static str {
+fn node_setup_message(error: Failure, settings_readable: bool) -> &'static str {
     match error {
         Failure::MissingFormationServerOrigin => "herdr-picker-endpoint-help",
-        Failure::MissingOperatorCredential => "herdr-picker-operator-missing",
-        Failure::InvalidConfiguration { .. } if settings_readable => {
-            "herdr-picker-operator-unreadable"
-        }
-        Failure::OperatorConnection(_) => "herdr-picker-operator-endpoint",
+        Failure::WorkerEnrollmentMissing => "herdr-picker-node-missing",
+        Failure::WorkerCredentialStore => "herdr-picker-node-unreadable",
+        Failure::InvalidConfiguration { .. } if settings_readable => "herdr-picker-node-unreadable",
+        Failure::MemberConnection(_) => "herdr-picker-node-endpoint",
         _ => "herdr-picker-settings-error",
     }
 }
@@ -515,10 +512,7 @@ struct Teams {
     loaded: bool,
 }
 
-type TeamPage = (
-    bool,
-    Result<ListActiveTeamsResponse, azami_client::ClientError>,
-);
+type TeamPage = (bool, Result<ListActiveTeamsResponse, &'static str>);
 
 impl Teams {
     fn new() -> Self {
@@ -885,15 +879,26 @@ impl Popup {
         });
     }
 
-    fn operator_client(&self) -> &Result<Client, &'static str> {
+    fn node_client(&self) -> &Result<Client, &'static str> {
         self.client.get_or_init(|| {
-            super::configured_operator_client()
-                .map_err(|error| operator_setup_message(error, self.settings.is_ok()))
+            (|| {
+                let configuration = super::LocalWorkerConfiguration::load()?;
+                let settings = configuration.resolve()?;
+                let origin = settings
+                    .server_url
+                    .as_ref()
+                    .ok_or(Failure::MissingFormationServerOrigin)?;
+                super::enrolled_worker_client(
+                    origin.value.as_str(),
+                    settings.unary_deadline_ms.value.get(),
+                )
+            })()
+            .map_err(|error| node_setup_message(error, self.settings.is_ok()))
         })
     }
 
     fn read_teams(&mut self, more: bool) {
-        let client = match self.operator_client().clone() {
+        let client = match self.node_client().clone() {
             Ok(client) => client,
             Err(error) => {
                 self.message = Some(error);
@@ -908,13 +913,26 @@ impl Popup {
         } else {
             String::new()
         };
+        let origin = self.origin.clone();
         self.team_load = Some(Box::pin(async move {
-            let result = client
-                .list_active_teams(ListActiveTeamsRequest {
-                    page_token,
+            let result = read_node_view(
+                &origin,
+                &client,
+                ReadPickerViewRequest {
+                    enrolled_team_directory: Some(ListActiveTeamsRequest {
+                        page_token,
+                        ..Default::default()
+                    })
+                    .into(),
                     ..Default::default()
-                })
-                .await;
+                },
+            )
+            .await
+            .and_then(|view| {
+                view.enrolled_team_directory
+                    .into_option()
+                    .ok_or("herdr-picker-incompatible")
+            });
             (more, result)
         }));
     }
@@ -952,7 +970,7 @@ impl Popup {
             Err(error) => {
                 self.teams = Teams::new();
                 if self.tab == Tab::Teams {
-                    self.message = Some(read_error(&error));
+                    self.message = Some(error);
                 }
             }
         }
@@ -960,20 +978,56 @@ impl Popup {
 
     async fn read_team(&mut self) {
         self.teams.detail = None;
-        if let (Ok(client), Some(row)) = (
-            self.operator_client(),
-            self.teams.rows.get(self.teams.focus),
-        ) {
-            match client
-                .read_run_status(ReadRunStatusRequest {
-                    run_id: row.team_id.clone(),
+        if let (Ok(client), Some(row)) = (self.node_client(), self.teams.rows.get(self.teams.focus))
+        {
+            match read_node_view(
+                &self.origin,
+                client,
+                ReadPickerViewRequest {
+                    enrolled_team_status: Some(ReadRunStatusRequest {
+                        run_id: row.team_id.clone(),
+                        ..Default::default()
+                    })
+                    .into(),
                     ..Default::default()
-                })
-                .await
-            {
-                Ok(detail) if detail.run_id == row.team_id => self.teams.detail = Some(detail),
+                },
+            )
+            .await
+            .and_then(|view| {
+                view.enrolled_team_status
+                    .into_option()
+                    .ok_or("herdr-picker-incompatible")
+            }) {
+                Ok(detail) if detail.team_id == row.team_id => {
+                    let mut members = Vec::new();
+                    let mut vacant_role_ids = Vec::new();
+                    for role in detail.roles {
+                        if let Some(member_id) = role.member_id {
+                            members.push(azami_client::RunMemberStatus {
+                                member_id,
+                                role_id: role.role_id,
+                                is_coordinator: Some(role.coordinator),
+                                ..Default::default()
+                            });
+                        } else {
+                            vacant_role_ids.push(role.role_id);
+                        }
+                    }
+                    self.teams.detail = Some(ReadRunStatusResponse {
+                        run_id: detail.team_id,
+                        team_name: Some(detail.team_name),
+                        seated_roles: members.len() as u64,
+                        vacant_role_ids,
+                        member_overview: Some(azami_client::RunMemberOverview {
+                            members,
+                            ..Default::default()
+                        })
+                        .into(),
+                        ..Default::default()
+                    });
+                }
                 Ok(_) => self.message = Some("herdr-picker-read-error"),
-                Err(error) => self.message = Some(read_error(&error)),
+                Err(error) => self.message = Some(error),
             }
         }
     }
@@ -1570,6 +1624,59 @@ async fn recheck_local_seats<'a>(
 }
 
 const READ_TIMEOUT: &str = "herdr-picker-read-timeout";
+
+async fn read_node_view(
+    origin: &PickerOrigin,
+    client: &Client,
+    mut request: ReadPickerViewRequest,
+) -> Result<ReadPickerViewResponse, &'static str> {
+    let source = origin.pane.as_deref().ok_or("herdr-picker-create-window")?;
+    let configuration =
+        super::LocalWorkerConfiguration::load().map_err(|_| "herdr-picker-create-connect")?;
+    let settings = configuration
+        .resolve()
+        .map_err(|_| "herdr-picker-create-connect")?;
+    if settings
+        .server_url
+        .as_ref()
+        .and_then(|origin| origin.value.as_str().parse().ok())
+        .as_ref()
+        != Some(client.origin())
+    {
+        return Err("herdr-picker-node-endpoint");
+    }
+    let host = picker_host(&settings)?;
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    let snapshot = |error| match error {
+        PickerSnapshotError::DifferentHost => "herdr-picker-herdr-mismatch",
+        PickerSnapshotError::Unavailable => "herdr-picker-herdr-unavailable",
+        PickerSnapshotError::TimedOut => READ_TIMEOUT,
+    };
+    let current = origin
+        .snapshot(&host, deadline, |_| {})
+        .await
+        .map_err(snapshot)?;
+    let session = current
+        .source_session()
+        .ok_or("herdr-picker-source-unavailable")?;
+    request.worker_create = Some(
+        azami_cli::enrolled_create_source((source, &session.0), &())
+            .map_err(|_| "herdr-picker-create-connect")?,
+    )
+    .into();
+    let view = timeout_at(deadline, client.read_picker_view(request))
+        .await
+        .map_err(|_| READ_TIMEOUT)?
+        .map_err(|error| read_error(&error))?;
+    let latest = origin
+        .snapshot(&host, deadline, |_| {})
+        .await
+        .map_err(snapshot)?;
+    if latest.source_session() != Some(session) {
+        return Err("herdr-picker-source-unavailable");
+    }
+    Ok(view)
+}
 
 fn picker_connection_error(error: &Failure) -> &'static str {
     match error {

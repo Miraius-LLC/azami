@@ -244,6 +244,46 @@ fn trust_slot(path: &std::path::Path) -> Result<(&std::path::Path, &str), crate:
         .ok_or(crate::CredentialError::MissingDirectory)
 }
 
+/// Locate the saved Node origin for the account's protected configuration.
+#[cfg(windows)]
+pub fn worker_origin_path(
+    _: Option<&std::path::Path>,
+    _: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    windows_worker_state_directory().map(|root| root.join("worker-origin"))
+}
+
+/// Locate the saved Node origin for the account's protected configuration.
+#[cfg(not(windows))]
+pub fn worker_origin_path(
+    xdg: Option<&std::path::Path>,
+    home: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    crate::user_config_path(xdg, home).map(|path| path.with_file_name("worker-origin"))
+}
+
+/// Apply the saved Node origin when no configuration layer supplies a Server.
+pub fn apply_saved_worker_origin<'a>(
+    settings: &mut crate::ResolvedSettings<'a>,
+    path: Option<&'a std::path::Path>,
+) -> std::io::Result<()> {
+    if settings.server_url.is_none()
+        && let Some(path) = path
+    {
+        match load_worker_origin(path) {
+            Ok(origin) => {
+                settings.server_url = Some(crate::Resolved {
+                    value: origin.parse().map_err(std::io::Error::other)?,
+                    origin: crate::Origin::File(crate::FileLayer::User, path),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Read the non-secret server origin selected by the last successful Worker enrollment.
 pub fn load_worker_origin(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind, Read as _};

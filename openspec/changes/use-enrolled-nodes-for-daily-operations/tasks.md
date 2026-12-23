@@ -1,7 +1,7 @@
 ## 1. Verify the authorization boundary
 
 - [ ] 1.1 Review the exact native Windows caller proof and protected enrollment administration requests. Preserve seated access to retained Teams without creator provenance. Keep the isolated existing Operator recovery route.
-- [ ] 1.2 Check the current event envelope and directory representation for follow-on creator provenance. Keep old rows replayable and present any event or migration change before implementing it. Check existing experiment records before changing the directory query.
+- [x] 1.2 Check the current event envelope and directory representation for follow-on creator provenance. Keep old rows replayable and present any event or migration change before implementing it. Check existing experiment records before changing the directory query.
 
 ## 2. Cover one registration and daily operations
 

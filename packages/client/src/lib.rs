@@ -29,15 +29,15 @@ pub use azami_protocol::azami::v1::{
     DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose,
     DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DeliveryWaitingDetail,
     DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
-    EndRunResponse, InboxEntry, InboxEntryKind, ListActiveTeamsRequest, ListActiveTeamsResponse,
-    ListAssignmentReportsRequest, ListAssignmentReportsResponse, ListMemberPanesRequest,
-    ListMemberPanesResponse, MemberCredentialBinding, MemberCredentialRevision, MemberPane,
-    ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, OwnedDeliveryEvidence,
-    OwnedLaunchObservation, OwnedLaunchProvider, PickerPaneObservation, PickerSeat, PickerSeating,
-    ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse,
-    ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource, ReceiptStage,
-    RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
+    EndRunResponse, EnrolledTeamSummary, InboxEntry, InboxEntryKind, ListActiveTeamsRequest,
+    ListActiveTeamsResponse, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
+    ListMemberPanesRequest, ListMemberPanesResponse, MemberCredentialBinding,
+    MemberCredentialRevision, MemberPane, ObservationContinuityLost, ObservationContinuityReason,
+    ObservationFreshness, ObservationSnapshot, ObservedPane, ObservedSession,
+    OwnedDeliveryEvidence, OwnedLaunchObservation, OwnedLaunchProvider, PickerPaneObservation,
+    PickerSeat, PickerSeating, ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest,
+    ReadPickerViewResponse, ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource,
+    ReceiptStage, RecordDeliveryReceiptRequest, RenameTeamRequest, RenameTeamResponse,
     ReportDeliveryDeferralRequest, ReportDeliveryRecoveryRequest, ReportKind, SeatAdd, SeatReseat,
     SeatTarget, SeatTransfer, SeatVacate, SeatingChange, SeatingIssue, SeatingIssueReason,
     SeatingRecoveryAction, StartRunRequest, StartRunResponse, SubmitReportRequest,
@@ -3046,6 +3046,8 @@ impl Client {
         if !target_matches
             || seating.is_some_and(|seating| seating.seating_plan_revision.is_empty())
             || view.enrolled_team_directory.is_set() != request.enrolled_team_directory.is_set()
+            || view.enrolled_team_status.is_set() != request.enrolled_team_status.is_set()
+            || view.enrolled_current_panes != request.enrolled_current_panes
         {
             return Err(ClientError::ProtocolIncompatible);
         }

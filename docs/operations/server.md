@@ -394,19 +394,14 @@ that will request or approve enrollment or connect to the Server.
    azami worker join https://server.example.com:7420 --code
    ```
 
-   For an Operator Client, use `azami login https://server.example.com:7420`.
-   Keep any old launch environment for rollback. In the new profile's shell,
-   first run `unset AZAMI_TOKEN` or, in PowerShell,
-   `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
-   Add `--with-worker` when the same OS account needs both credentials.
-
-   For the first Operator, and for any request that includes Client
-   access, use [local enrollment administration](#local-enrollment-administration)
-   on the Server host. Once the Operator has enrolled, that Operator can
-   approve a Worker-only request from a client terminal.
+   `azami login https://server.example.com:7420` uses the same Node
+   enrollment. In the requesting terminal, unset `AZAMI_TOKEN` if set.
+   In PowerShell use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
+   Use [local enrollment administration](#local-enrollment-administration)
+   on the Server host.
 
    ```sh
-   azami approve https://server.example.com:7420
+   azami server admin approve --config server.toml
    ```
 
    Enter the code, review the origin and each requested effect, then read
@@ -415,13 +410,10 @@ that will request or approve enrollment or connect to the Server.
    let the requester finish registration.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
-   In a terminal with the enrolled Operator credential, select the
-   same origin. Run `azami --json config explain` and confirm that
-   `server_url` is that origin and `credential_source` is `keyring` or
-   `protected_file`. Then check the observed panes.
+   From a verified agent window on that Node, check the observed panes.
 
    ```sh
-   AZAMI_SERVER_URL=https://server.example.com:7420 azami --json pane list --operator
+   azami --json pane list
    ```
 
    Match the pane's Node ID to the one reported during enrollment. Check
@@ -554,16 +546,11 @@ docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
   --config /run/azami/server.toml > azami-trust.json
 ```
 
-In the new profile's Operator shell, run `unset AZAMI_TOKEN` before
+In the new profile's Node shell, run `unset AZAMI_TOKEN` before
 `azami login "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
 for rollback. Approve through the local administration endpoint inside the
-running container. Run `azami --json config explain` and confirm that
-`server_url` matches the configured HTTPS origin and `credential_source` is
-`keyring` or `protected_file`. Then check an authenticated read.
-
-```sh
-azami --json team list --operator </dev/null
-```
+running container. Once approved, run the same login command to verify the
+saved credential, then start the registered Worker.
 
 ### Docker Compose reference
 
@@ -694,8 +681,8 @@ revoke another Client by its ID.
 
 ### Enrollment after Server replacement or restore
 
-Enrollment by approval code requires verified TLS and an Operator who can
-approve the request. A server restart expires unapproved codes by default.
+Enrollment by approval code requires verified TLS and a Server administrator
+who can approve the request. A server restart expires unapproved codes by default.
 Run the same `azami login` or `azami worker join --code` command again to
 request a fresh code. Requests already approved can still complete, and
 active credentials remain valid.

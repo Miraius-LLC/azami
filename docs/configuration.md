@@ -81,8 +81,8 @@ affected invocation.
    deployment file. Account for environment and argument overrides,
    including `AZAMI_DATABASE_URL`, and identify the effective database,
    listener and TLS settings. Confirm the Worker origin separately.
-   When no URL is configured, Worker start can use its saved
-   `worker-origin` even if `azami config explain` shows no URL.
+   When no URL is configured, Worker start and `azami config explain`
+   use the saved `worker-origin`.
 2. Preserve the effective database setting. If a global layer supplied
    it, move that winning value to the protected explicit deployment file
    or deployment environment used by the invocation. If the deployment
@@ -127,14 +127,13 @@ protected directory with mode `0700` and files with mode `0600`.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
-Run `azami login SERVER` to register an Operator Client at the exact HTTPS
-origin. Confirm with the Server administrator. Once enrollment succeeds,
-`azami --json team list --operator </dev/null` verifies a saved credential
-from a fresh noninteractive process. Explicit Operator commands use the
-saved account even with redirected input. Use separate OS accounts to
-isolate automation that must not use the Operator store.
+Run `azami login SERVER` to register the Node at the exact HTTPS origin.
+Ask the Server administrator to approve the request. Running login again
+verifies the saved Node. Explicit Operator commands use any existing
+Client credential even with redirected input. Use separate OS accounts
+when isolating access to a retained Client credential.
 
-`azami --json config explain` reports the credential kind in
+`azami --json config explain` reports the Node credential kind in
 `result.credential_source` without exposing its value, location, or ID.
 On headless Linux, `protected_file` identifies the user-owned file fallback.
 If a Keychain save fails, read the reported operation and OSStatus. Restore

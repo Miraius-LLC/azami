@@ -49,9 +49,10 @@ use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
 pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
 pub use worker_deployment::{
-    WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin, load_worker_trust,
-    save_worker_origin, save_worker_trust, valid_worker_display_name, worker_display_name,
-    worker_lease_timeout, worker_trust_path,
+    WorkerDeployment, WorkerTiming, apply_saved_worker_origin, canonical_worker_origin,
+    load_worker_origin, load_worker_trust, save_worker_origin, save_worker_trust,
+    valid_worker_display_name, worker_display_name, worker_lease_timeout, worker_origin_path,
+    worker_trust_path,
 };
 
 #[cfg(windows)]

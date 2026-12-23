@@ -905,7 +905,11 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                     report["result"]["settings"]["server_url"]["value"],
                     format!("{origin}/")
                 );
-                assert_eq!(report["result"]["credential_source"], "keyring");
+                if scopes.worker() {
+                    assert_eq!(report["result"]["credential_source"], "keyring");
+                } else {
+                    assert!(report["result"].get("credential_source").is_none());
+                }
                 assert!(crate::configured_operator_client().is_ok());
                 check_native_client_trust(&origin);
                 slot.clear().unwrap();

@@ -320,17 +320,6 @@ async fn start_run(
             .map_err(ledger_error)?,
         None => lifecycle.load_run(&run).await.map_err(load_error)?,
     };
-    // A first create has no Member authority over other Nodes. Keep
-    // reconciliation of already-recorded commands independent of the new limit.
-    if recorded.is_none()
-        && let Some((_, _, _, identity)) = &worker_create
-        && plan
-            .targets
-            .iter()
-            .any(|(binding, _)| binding.node_id != identity.node_id)
-    {
-        return Err(worker_create_denied());
-    }
     let communication_tag = match &recorded {
         Some(run) => run.communication_tag().map(str::to_owned),
         None => request.formation_notice_language.filter(|tag| {
@@ -712,11 +701,14 @@ async fn read_picker_view(
         }
         let (origin, digest) = crate::workers::request_credential(&context)?;
         let identity = enrolled_create_source(lifecycle, origin, &digest, &source).await?;
-        if let Some(directory) = request.enrolled_team_directory.take() {
-            if request.worker_create_command_id.is_some() {
+        if request.enrolled_team_status.is_set() || request.enrolled_team_directory.is_set() {
+            if request.worker_create_command_id.is_some()
+                || request.enrolled_current_panes
+                || (request.enrolled_team_status.is_set()
+                    && request.enrolled_team_directory.is_set())
+            {
                 return Err(worker_create_denied());
             }
-            let limit = crate::formation_reads::team_directory_limit(&directory)?;
             let binding = SeatBinding {
                 node_id: identity.node_id,
                 pane_id: identity.pane_id,
@@ -726,6 +718,63 @@ async fn read_picker_view(
             let observed = workers
                 .enrolled_directory_binding(&binding)
                 .ok_or_else(|| ledger_error(LedgerError::MemberObservationUnavailable))?;
+            let confirm = || {
+                if workers.enrolled_directory_binding(&binding).as_ref() == Some(&observed) {
+                    Ok(())
+                } else {
+                    Err(LedgerError::MemberObservationUnavailable)
+                }
+            };
+            if let Some(status) = request.enrolled_team_status.take() {
+                let invalid = || ConnectError::invalid_argument("invalid_arguments");
+                if status.message_recipients_only
+                    || status.team_name.is_some() != status.run_id.is_empty()
+                {
+                    return Err(invalid());
+                }
+                let id = RunId(status.run_id);
+                let name = status
+                    .team_name
+                    .as_deref()
+                    .map(azami_formation::TeamName::parse)
+                    .transpose()
+                    .map_err(|_| invalid())?;
+                let team = lifecycle
+                    .read_enrolled_team_summary(
+                        &binding,
+                        (origin, &digest),
+                        name.as_ref().map_or(Ok(&id), Err),
+                        confirm,
+                    )
+                    .await
+                    .map_err(ledger_error)?
+                    .ok_or_else(run_not_found)?;
+                let response = azami_protocol::azami::v1::EnrolledTeamSummary {
+                    team_id: team.id().0.clone(),
+                    team_name: team.name().ok_or_else(run_not_found)?.as_str().to_owned(),
+                    formation_id: team.start_facts().definition.id.0.clone(),
+                    has_open_work: team.has_open_tasks(),
+                    roles: team
+                        .effective_roles()
+                        .map(|role| azami_protocol::azami::v1::EnrolledTeamRole {
+                            role_id: role.id.0.clone(),
+                            member_id: team.occupant(&role.id).map(|member| member.0.clone()),
+                            coordinator: role.id == team.start_facts().definition.coordinator,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                return Ok(Response::new(ReadPickerViewResponse {
+                    enrolled_team_status: Some(response).into(),
+                    ..Default::default()
+                }));
+            }
+            let directory = request
+                .enrolled_team_directory
+                .take()
+                .expect("one enrolled read");
+            let limit = crate::formation_reads::team_directory_limit(&directory)?;
             let scope = vec![
                 "enrolled_node".into(),
                 origin.into(),
@@ -739,14 +788,7 @@ async fn read_picker_view(
                     (origin, &digest),
                     directory.machine_id.as_deref(),
                     scope,
-                    || {
-                        if workers.enrolled_directory_binding(&binding).as_ref() == Some(&observed)
-                        {
-                            Ok(())
-                        } else {
-                            Err(LedgerError::MemberObservationUnavailable)
-                        }
-                    },
+                    confirm,
                 )
                 .await
                 .map_err(ledger_error)?;
@@ -759,6 +801,9 @@ async fn read_picker_view(
             }));
         }
         if let Some(command) = request.worker_create_command_id {
+            if request.enrolled_current_panes {
+                return Err(worker_create_denied());
+            }
             let run = RunId(start_run_id(&command));
             let result = lifecycle
                 .read_enrolled_create(&run, &command, &identity, (origin, &digest))
@@ -804,8 +849,26 @@ async fn read_picker_view(
         // can explain why a selected pane cannot be seated.
         panes.retain(|pane| {
             pane.node_id == identity.node_id
-                && (pane.binding_revision.is_some() || pane.seating_issue.is_set())
+                && if request.enrolled_current_panes {
+                    pane.freshness == ObservationFreshness::Current
+                } else {
+                    pane.binding_revision.is_some() || pane.seating_issue.is_set()
+                }
         });
+        let binding = SeatBinding {
+            node_id: identity.node_id.clone(),
+            pane_id: identity.pane_id.clone(),
+            session_id: source.session_id.clone(),
+            window_id: None,
+        };
+        let observed = request
+            .enrolled_current_panes
+            .then(|| {
+                workers
+                    .enrolled_directory_binding(&binding)
+                    .ok_or_else(observation_unavailable)
+            })
+            .transpose()?;
         let candidates: Vec<_> = panes
             .iter()
             .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
@@ -824,13 +887,32 @@ async fn read_picker_view(
             )
             .await
             .map_err(ledger_error)?;
-        panes.retain(|pane| vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone())));
+        let is_vacant = |pane: &azami_protocol::azami::v1::PickerPaneObservation| {
+            vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone()))
+        };
+        if request.enrolled_current_panes {
+            if workers.enrolled_directory_binding(&binding) != observed {
+                return Err(observation_unavailable());
+            }
+            for pane in &mut panes {
+                if !is_vacant(pane) {
+                    pane.binding_revision = None;
+                }
+            }
+        } else {
+            panes.retain(is_vacant);
+        }
         return Ok(Response::new(ReadPickerViewResponse {
             panes,
+            enrolled_current_panes: request.enrolled_current_panes,
             ..Default::default()
         }));
     }
-    if request.worker_create_command_id.is_some() || request.enrolled_team_directory.is_set() {
+    if request.worker_create_command_id.is_some()
+        || request.enrolled_team_directory.is_set()
+        || request.enrolled_team_status.is_set()
+        || request.enrolled_current_panes
+    {
         return Err(worker_create_denied());
     }
     let principal = authenticate_run_principal(hashes, &context).await?;

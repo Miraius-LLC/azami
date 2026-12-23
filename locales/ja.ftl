@@ -1084,10 +1084,10 @@ herdr-picker-language-ja = 日本語
 herdr-picker-shortcut = 開くキー（Herdr の設定）
 herdr-picker-shortcut-unknown = Herdr のキー設定を読み取れません。
 herdr-picker-authority = 接続に使う資格
-herdr-picker-operator = Operator
-herdr-picker-operator-missing = 端末で azami login SERVER を実行し、開き直してください。
-herdr-picker-operator-unreadable = Operator の資格を読めません。キーリングか資格ファイルを確認してください。
-herdr-picker-operator-endpoint = Azami のサーバー URL を確認し、開き直してください。
+herdr-picker-node = 登録済みの Node
+herdr-picker-node-missing = 端末で azami login SERVER を実行し、開き直してください。
+herdr-picker-node-unreadable = この Node の資格を読めません。キーリングか資格ファイルを確認してください。
+herdr-picker-node-endpoint = Azami のサーバー URL を確認し、開き直してください。
 herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.open
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
@@ -1270,14 +1270,14 @@ cli-error-setup-herdr-connection = Herdr のサービスに接続できません
 cli-error-setup-herdr-status = Herdr が返したプラグイン状態の JSON が正しくありません（{ $detail }）。
 cli-error-setup-herdr-io = Herdr が対象にアクセスできませんでした（{ $detail }）。
 
-cli-command-login = 照合コードを使って Operator 資格情報を登録します。
+cli-command-login = 承認コードでこの機械を登録するか、保存済みの Node を確認します。
 cli-command-approve = 確認した端末からの登録内容を確認し、承認します。
 cli-enrollment-origin = サーバー { $origin }
 cli-enrollment-request =
     サーバー { $origin }
     承認コード { $code }
     照合句 { $phrase }
-    Operator に azami approve を実行し、この画面と照合してもらってください。承認を待っています。
+    サーバーの管理者に azami server admin approve を実行し、この画面と照合してもらってください。承認を待っています。
 cli-enrollment-enter-code = 承認コード:
 cli-enrollment-enter-phrase = 確認済みの要求端末の画面から照合句を読み、入力してください:
 cli-enrollment-confirm = この変更を承認しますか？ [y/N]
@@ -1301,7 +1301,7 @@ cli-error-enrollment-worker-credential-save-unconfirmed = 資格情報マネー�
 cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。
 cli-error-enrollment-pending-scope = 元のスコープと置き換えオプションで登録を再開してください。
 cli-error-enrollment-worker-replacement-required = 既存の Worker 登録を確認してください。Node を維持して資格情報を置き換えるには --replace を使います。
-cli-error-enrollment-worker-origin-changed = 保存済みの Worker は別のサーバーに登録されています。置き換えるには、ペアリング入力を用意し、従来の worker join に --replace を付けてください。
+cli-error-enrollment-worker-origin-changed = 保存済みの Worker は別のサーバーに登録されています。登録時の URL に戻すか、URL の上書き設定を解除して保存済みの接続先を使ってください。
 cli-error-enrollment-worker-origin-changed-windows = 保存済みの Worker は別のサーバーに登録されています。接続先を登録時の URL に戻すか、URL の上書き設定を解除して保存済みの接続先を使い、Worker を起動してください。
 cli-error-enrollment-worker-identity-unconfirmed = 資格情報を置き換える前に既存の Worker 登録を確認してください。
 cli-error-enrollment-inactive = サーバーはこの登録を有効にしませんでした。

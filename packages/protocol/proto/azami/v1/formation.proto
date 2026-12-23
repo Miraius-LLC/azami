@@ -1599,6 +1599,10 @@ message ReadPickerViewRequest {
   optional string worker_create_command_id = 6;
   // Requires worker_create with a current source and no seating command.
   ListActiveTeamsRequest enrolled_team_directory = 7;
+  // Accepts an exact Team ID or name. Returns only summary and roles.
+  ReadRunStatusRequest enrolled_team_status = 8;
+  // Include occupied current panes on the requesting Node.
+  bool enrolled_current_panes = 9;
 }
 
 message ReadPickerViewResponse {
@@ -1614,6 +1618,23 @@ message ReadPickerViewResponse {
   StartRunResponse committed_worker_create = 4;
   // Present even for an empty authorized directory.
   ListActiveTeamsResponse enrolled_team_directory = 5;
+  EnrolledTeamSummary enrolled_team_status = 6;
+  // Confirms the request used the enrolled inventory view.
+  bool enrolled_current_panes = 7;
+}
+
+message EnrolledTeamSummary {
+  string team_id = 1;
+  string team_name = 2;
+  string formation_id = 3;
+  bool has_open_work = 4;
+  repeated EnrolledTeamRole roles = 5;
+}
+
+message EnrolledTeamRole {
+  string role_id = 1;
+  optional string member_id = 2;
+  bool coordinator = 3;
 }
 
 message PickerPaneObservation {

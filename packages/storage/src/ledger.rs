@@ -1512,6 +1512,9 @@ impl Storage {
                     else {
                         return Err(LedgerError::InvalidCommand);
                     };
+                    if binding.node_id != source.node_id {
+                        return Err(LedgerError::RunActorRequired);
+                    }
                     if !targets.insert((binding.node_id.clone(), binding.pane_id.clone()))
                         || !crate::workers::active_enrolled_node(
                             transaction.connection(),

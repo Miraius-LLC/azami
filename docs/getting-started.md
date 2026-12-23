@@ -45,36 +45,24 @@ azami worker trust-import azami-trust.json
    skills and receipt hooks and the Worker service,
    then review and apply.
    At registration, enter the verified HTTPS origin and choose Worker.
-   Choose Operator and Worker if this account also needs Operator access.
-2. For a Worker-only request, run `azami approve https://server.example:8443`
-   with the saved Operator credential for that exact origin. For a request
-   containing Operator access, ask the Server administrator to run
+2. Ask the Server administrator to run
    `azami server admin approve --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
-3. If you registered an Operator, run `azami --json config explain` and
-   confirm `result.settings.server_url.value` is the verified HTTPS origin
-   and `result.credential_source` is `keyring` or `protected_file`.
-   Then verify a read with `azami --json team list --operator </dev/null`.
-   Check the Worker service with `azami worker status`, then
+3. Check the Worker service with `azami worker status`, then
    [start a Team](#start-a-team-with-herdr). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
-Use the standalone command for the same role to start or resume a request.
-With `azami setup --yes`, setup prints these commands instead of starting
-registration.
+Use `azami login https://server.example:8443` to start or resume Node
+registration from a terminal. Running it after registration verifies the
+saved Node. With `azami setup --yes`, setup prints the Worker registration
+command instead of starting registration.
 
 If input ends during setup, the command stops with a nonzero exit status.
 At a registration prompt, press Ctrl+D on an empty input line to stop.
 Components already installed remain in place. If a component installation
 or preference save already failed, setup returns that failure's exit status.
-
-| Registration | Request command |
-| --- | --- |
-| Worker | `azami worker join https://server.example:8443 --code` |
-| Operator and Worker | `azami login https://server.example:8443 --with-worker` |
-| Operator | `azami login https://server.example:8443` |
 
 ## Try a local SQLite server
 
@@ -145,7 +133,7 @@ export HERDR_SESSION=azami-preview
 export AZAMI_SERVER_URL="$(cat origin)"
 ```
 
-In the requesting terminal, register the Operator.
+In the requesting terminal, register the Node.
 
 ```sh
 azami server check-ready --config server.toml &&
@@ -157,21 +145,7 @@ azami server check-ready --config server.toml &&
 From a second terminal in the same directory, run
 `azami server admin approve --config server.toml`. Enter the request code,
 review the effects, enter the phrase displayed by the requester, and
-confirm. After the requester finishes, check that the effective origin and
-credential source match this trial before making an authenticated read:
-
-```sh
-azami --json config explain | jq -e --arg origin "$AZAMI_SERVER_URL/" '
-  .result as $r | $r.settings.server_url.value == $origin and
-  ($r.credential_source == "keyring" or $r.credential_source == "protected_file")
-' &&
-  azami --json team list --operator </dev/null
-```
-
-Now run `azami worker join "$AZAMI_SERVER_URL" --code` in the requesting
-terminal. Export the same configuration, data and origin in the second
-terminal and run `azami approve "$AZAMI_SERVER_URL"` to approve this
-Worker-only request. After registration, run `azami setup` in the requester.
+confirm. After registration, run `azami setup` in the requesting terminal.
 
 Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
 Worker service unselected for this trial. At the Server URL prompt, type

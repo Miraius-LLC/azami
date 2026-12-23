@@ -12,7 +12,7 @@ read access to Team and Member summaries.
 
 - **WHEN** a verified unseated window lists Teams or reads the summary or Members of a Team created by its Node
 - **THEN** the CLI returns only the authorized views without a Client credential
-- **AND** pane and target reads in this mode return only live eligible windows of that Node
+- **AND** the pane inventory returns current windows of that Node with their eligibility, and the target inventory returns only eligible windows
 
 #### Scenario: Scope does not follow a name, cursor, or seat
 

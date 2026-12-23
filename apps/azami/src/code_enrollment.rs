@@ -329,15 +329,7 @@ async fn register_with_resume(
             if cfg!(windows) {
                 "azami worker start".to_owned()
             } else {
-                origin_hint.map_or_else(
-                    || "azami worker join --help".into(),
-                    |origin| {
-                        format!(
-                            "azami worker join {} --replace",
-                            azami_cli::quote_shell_word(&origin)
-                        )
-                    },
-                )
+                "azami worker status".to_owned()
             }
         } else {
             next

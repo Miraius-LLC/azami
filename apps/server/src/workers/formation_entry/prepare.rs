@@ -290,7 +290,7 @@ impl WorkerTransport {
                 Ok(observation) => observation,
                 Err(error) => return Ok(Err(error)),
             };
-            if unseated {
+            if unseated || (scope.route == Route::PaneList && placements.is_empty()) {
                 return Ok(Err(ConnectError::failed_precondition(
                     "member_pane_unseated",
                 )));
