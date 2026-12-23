@@ -3716,12 +3716,7 @@ mod worker_connection {
         }
 
         #[cfg(unix)]
-        fn worker_client(&self) -> Client {
-            self.worker_client_from(&self.directory.0.join("xdg/azami/worker-origin"))
-        }
-
-        #[cfg(unix)]
-        fn worker_client_from(&self, origin_path: &std::path::Path) -> Client {
+        fn worker_client(&self, origin_path: &std::path::Path) -> Client {
             let origin = azami_config::load_worker_origin(origin_path).unwrap();
             assert_eq!(origin, self.origin);
             let store = azami_config::CredentialStore::new(
@@ -4457,11 +4452,8 @@ mod worker_connection {
         store
             .save_enrollment(&target, Ok(enrolled.credential.clone()))
             .unwrap();
-        azami_config::save_worker_origin(
-            &fixture.directory.0.join("xdg/azami/worker-origin"),
-            &fixture.origin,
-        )
-        .unwrap();
+        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        azami_config::save_worker_origin(&origin_path, &fixture.origin).unwrap();
         if popup.is_none() {
             let mut explain = fixture.directory.azami();
             let output = explain
@@ -4478,7 +4470,7 @@ mod worker_connection {
             );
             assert_eq!(explanation["result"]["credential_source"], "protected_file");
         }
-        let worker_client = fixture.worker_client();
+        let worker_client = fixture.worker_client(&origin_path);
         let worker = if popup.is_some() {
             let client = worker_client.clone().with_delivery_offers();
             let client = if localized_pending || disband {
@@ -12582,7 +12574,7 @@ mod worker_connection {
         assert!(!journal.contains("gui/"));
         assert_eq!(
             fixture
-                .worker_client_from(&origin_path)
+                .worker_client(&origin_path)
                 .connect_worker(report())
                 .await
                 .unwrap()
