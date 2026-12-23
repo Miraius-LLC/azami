@@ -8,6 +8,9 @@ mod fixture_operator;
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
+#[cfg(feature = "bundled-herdr")]
+#[path = "../src/worker_service/restart_request.rs"]
+mod restart_request;
 
 use std::{
     collections::HashMap,
@@ -17,7 +20,10 @@ use std::{
     os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -47,6 +53,8 @@ const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-tas
 const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
 const REBOUND_MESSAGE: &str = "Fixture Message for the rebound Codex window.";
+const REOPEN_MESSAGE: &str = "Fixture Message for the reopened Codex window.";
+const REOPEN_REPLY: &str = "The reopened Codex window replied from its Member seat.";
 const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";
 const IDLE: &str = "Ctrl+D";
@@ -58,8 +66,16 @@ type Steps = Arc<Mutex<HashMap<String, String>>>;
 struct BusyTurn {
     entered: Notify,
     release: Notify,
+    released: AtomicBool,
     received: Notify,
     idle_received: Notify,
+}
+
+impl BusyTurn {
+    fn resume(&self) {
+        self.released.store(true, Ordering::Relaxed);
+        self.release.notify_one();
+    }
 }
 
 async fn response(
@@ -76,14 +92,16 @@ async fn response(
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
-    if user_text
-        .iter()
-        .any(|text| text.contains(IDLE_MESSAGE) || text.contains(REBOUND_MESSAGE))
-    {
+    let holding = user_text.contains(&BUSY_PROMPT);
+    if user_text.iter().any(|text| {
+        text.contains(IDLE_MESSAGE)
+            || text.contains(REBOUND_MESSAGE)
+            || text.contains(REOPEN_MESSAGE)
+    }) {
         busy.idle_received.notify_one();
     } else if user_text.iter().any(|text| text.contains(BUSY_MESSAGE)) {
         busy.received.notify_one();
-    } else if user_text.contains(&BUSY_PROMPT) {
+    } else if holding && !busy.released.load(Ordering::Relaxed) {
         busy.entered.notify_one();
         busy.release.notified().await;
     }
@@ -100,10 +118,15 @@ async fn response(
         .find_map(|text| {
             commands.remove(if text.contains(TASK) {
                 TASK_PROMPT
+            } else if text.contains(REOPEN_MESSAGE) {
+                REOPEN_MESSAGE
             } else {
                 text
             })
-        });
+        })
+        // The Worker logs its submission before the owner writes to Codex.
+        // Keep the same turn alive while Codex takes up that input.
+        .or_else(|| holding.then(|| "/usr/bin/true".to_owned()));
     drop(commands);
 
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -148,6 +171,19 @@ async fn until<T>(label: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
     })
     .await
     .unwrap_or_else(|_| panic!("Timed out waiting for {label}"))
+}
+
+async fn wait_for_owned_submission(fixture: &Fixture, log: &str, message_id: &str) {
+    let log = fixture.root.join(log);
+    let submission = format!("Submitting owned Message delivery:{message_id}");
+    until("Worker submits to the working Codex", async || {
+        fs::read_to_string(&log)
+            .ok()?
+            .lines()
+            .any(|line| line == submission)
+            .then_some(())
+    })
+    .await;
 }
 
 struct Process(Child);
@@ -211,7 +247,7 @@ impl Fixture {
         let azami = bin.join("azami");
         let source = std::env::var_os("AZAMI_TEST_BINARY")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_azami").into());
-        fs::hard_link(source, &azami).unwrap();
+        fs::copy(source, &azami).unwrap();
         fs::hard_link(std::env::current_exe().unwrap(), bin.join("terminal-entry")).unwrap();
         fs::hard_link(codex, bin.join("codex")).unwrap();
         let sandbox = root.join("sandbox.sb");
@@ -506,6 +542,17 @@ impl HerdrFixture {
         ];
         command.extend_from_slice(args);
         check(self.command(fixture, &command).await);
+    }
+
+    async fn enter(&self, fixture: &Fixture, pane: &str, prompt: &str) {
+        check(
+            self.command(fixture, &["pane", "send-text", pane, prompt])
+                .await,
+        );
+        check(
+            self.command(fixture, &["pane", "send-keys", pane, "enter"])
+                .await,
+        );
     }
 }
 
@@ -1130,10 +1177,181 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             user_input_turns(&fixture.profile.join("sessions"), REBOUND_MESSAGE).len(),
             1
         );
+
+        let current_placement = async || {
+            storage.direct_seats_for_team(&team_id).await.unwrap()["reviewer"]
+                .3
+                .clone()
+        };
+        let before_restart = current_placement().await;
+        herdr.enter(&fixture, &replacement, BUSY_PROMPT).await;
+        timeout(TIMEOUT, busy.entered.notified()).await.unwrap();
+        let state = home.join("Library/Application Support/azami/org.azami.worker");
+        let worker_pid = _worker.0.id();
+        let next = fixture.root.join("bin/next-azami");
+        let alternate = std::env::var_os("AZAMI_TEST_REPLACEMENT_BINARY");
+        let new_worker = alternate
+            .as_ref()
+            .map_or_else(|| fixture.azami.clone(), PathBuf::from);
+        fs::copy(new_worker, &next).unwrap();
+        fs::rename(&next, &fixture.azami).unwrap();
+        restart_request::stop(
+            &state,
+            nix::unistd::Uid::effective().as_raw(),
+            Some(worker_pid),
+            async move || {
+                drop(_worker);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        let handoff: Value = serde_json::from_slice(
+            &fs::read(state.join("recovery/owned-restart-launches")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            handoff.as_array().unwrap().len(),
+            2,
+            "both live owners should be eligible"
+        );
+        let _replacement_worker = fixture.start("replacement-worker.log", &mut worker_command);
+        until(
+            "replacement Worker observes both surviving owned Codex launchers",
+            async || {
+                let mut operator = fixture.command(&fixture.azami);
+                operator.env("AZAMI_SERVER_URL", &origin);
+                let output = fixture
+                    .cli_from(operator, &["pane", "list", "--operator"], None)
+                    .await;
+                let rows: Value = serde_json::from_slice(&output.stdout).ok()?;
+                let panes = rows["result"]["panes"].as_array()?;
+                [lead_target.as_str(), replacement.as_str()]
+                    .into_iter()
+                    .all(|target| {
+                        panes.iter().any(|pane| {
+                            pane["pane_id"] == target && pane["seating"]["status"] == "ready"
+                        })
+                    })
+                    .then_some(())
+            },
+        )
+        .await;
+        if alternate.is_some() {
+            let identity = |log: &str| {
+                fs::read_to_string(fixture.root.join(log))
+                    .unwrap()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .find(|value| value["event"] == "build_identity")
+                    .map(|value| [value["commit"].clone(), value["source_state"].clone()])
+                    .expect("Worker build identity")
+            };
+            assert_ne!(identity("worker.log"), identity("replacement-worker.log"));
+        }
+        let busy_message = fixture
+            .step(
+                &mut lead,
+                "RESTART-BUSY-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(BUSY_MESSAGE),
+            )
+            .await;
+        let busy_id = busy_message["result"]["message_id"].as_str().unwrap();
+        wait_for_owned_submission(&fixture, "replacement-worker.log", busy_id).await;
+        busy.resume();
+        timeout(TIMEOUT, busy.received.notified()).await.unwrap();
+        let busy_delivery = format!("delivery:{busy_id}");
+        until(
+            "original turn's Receipt after Worker replacement",
+            async || {
+                (azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                    &storage,
+                    &busy_delivery,
+                )
+                .await
+                .unwrap()
+                    == 1)
+                    .then_some(())
+            },
+        )
+        .await;
+        let sessions = fixture.profile.join("sessions");
+        let original = user_input_turns(&sessions, BUSY_PROMPT);
+        assert_eq!(original.len(), 1);
+        assert!(original[0].1.is_some());
+        assert_eq!(user_input_turns(&sessions, BUSY_MESSAGE), original);
+        assert_eq!(current_placement().await, before_restart);
+
+        herdr.enter(&fixture, &replacement, "/exit").await;
+        until("old owner leaves the same pane", async || {
+            let output = herdr
+                .command(&fixture, &["pane", "process-info", "--pane", &replacement])
+                .await;
+            let result: Value = serde_json::from_slice(&output.stdout).ok()?;
+            let processes = result["result"]["process_info"]["foreground_processes"].as_array()?;
+            (!processes.iter().any(|process| {
+                process["argv"]
+                    .as_array()
+                    .is_some_and(|args| args.iter().any(|arg| arg == "codex"))
+            }))
+            .then_some(())
+        })
+        .await;
+        herdr
+            .run_codex(
+                &fixture,
+                &replacement,
+                &["--team", &team_id.0, "--member", "reviewer"],
+            )
+            .await;
+        until(
+            "automatic seat rebind after reopening in the original pane",
+            async || (current_placement().await != before_restart).then_some(()),
+        )
+        .await;
+        fixture.steps.lock().unwrap().insert(
+            REOPEN_MESSAGE.into(),
+            fixture.tool(
+                &["message", "write", "member", "lead", "--team", TEAM],
+                Some(REOPEN_REPLY),
+            ),
+        );
+        let reopened = fixture
+            .step(
+                &mut lead,
+                "REOPEN-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(REOPEN_MESSAGE),
+            )
+            .await;
+        let reopened_delivery = format!(
+            "delivery:{}",
+            reopened["result"]["message_id"].as_str().unwrap()
+        );
+        until(
+            "one receipt for the reopened conversation and its Member reply",
+            async || {
+                let receipts = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                    &storage,
+                    &reopened_delivery,
+                )
+                .await
+                .unwrap();
+                let replies = azami_storage::test_fixtures::fixture_message_body_count(
+                    &storage,
+                    REOPEN_REPLY,
+                )
+                .await
+                .unwrap();
+                (receipts == 1 && replies == 1).then_some(())
+            },
+        )
+        .await;
+        assert_eq!(user_input_turns(&sessions, REOPEN_MESSAGE).len(), 1);
     }
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
-        let previous = fs::read_to_string(fixture.root.join("worker.log")).unwrap();
         reviewer
             .terminal
             .send(format!("{BUSY_PROMPT}\r").as_bytes());
@@ -1149,14 +1367,8 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             )
             .await;
         let message_id = sent["result"]["message_id"].as_str().expect("Message ID");
-        until("a delivery attempt before the model response", async || {
-            let logs = fs::read_to_string(fixture.root.join("worker.log")).ok()?;
-            logs.get(previous.len()..)?
-                .contains(message_id)
-                .then_some(())
-        })
-        .await;
-        busy.release.notify_one();
+        wait_for_owned_submission(&fixture, "worker.log", message_id).await;
+        busy.resume();
         timeout(TIMEOUT, busy.received.notified())
             .await
             .expect("the real Codex receives the Message body");

@@ -166,6 +166,17 @@ attempt cannot cross into the new conversation. The coordinator receives the
 existing continuation notice when the moving Member has an open Task or a
 waiting Message.
 
+For owned Codex, carry the exact ended launch ID with the authenticated
+current launch observation. Track the previously verified process instance
+by its start identity. Relay EOF, a missing observation or an inconclusive
+process query leave that launch's end unconfirmed. Inside the Ledger writer,
+compare the ended launch, previous placement and saved window for each seat.
+Under the Node gate, recheck the current generation, revision and unique
+window on the same Node and pane. Explicit Team and Member selectors
+constrain the existing placement and confer no seating authority. Use the
+owned comparison and recovery mode separately from the native path. Reuse
+the withdrawal and delivery wake after commit.
+
 - **Handed off**: the native route accepted the whole input, or the terminal
   host wrote and submitted it. A prompt hook can still record that a turn
   started. A queued or steered Codex Message needs pickup evidence

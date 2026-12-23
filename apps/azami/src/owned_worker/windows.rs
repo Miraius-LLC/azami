@@ -482,6 +482,7 @@ mod tests {
             connection_generation: "fixture-generation".into(),
             task_delivery_supported: false,
             message_delivery_supported: true,
+            ended_launch_id: None,
         };
         let pane = "fixture-pane";
         host.panes.send_modify(|panes| {

@@ -71,6 +71,13 @@ async fn owned_stdio_registers_before_worker_approval_and_relays_only_typed_requ
         assert_eq!(reply, json!({"report_id":"report:fixture"}));
 
         drop(pipe);
+        input.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"id\":4,\"params\":{\"name\":\"task_list\",\"arguments\":{}}}\n").await.unwrap();
+        let mut unavailable = String::new();
+        output.read_line(&mut unavailable).await.unwrap();
+        let unavailable: Value = serde_json::from_str(&unavailable).unwrap();
+        assert_eq!(unavailable["id"], 4);
+        assert_eq!(unavailable["result"]["isError"], true);
+        drop(input);
         assert_eq!(output.read_line(&mut String::new()).await.unwrap(), 0);
         let mut stderr = adapter.stderr.take().unwrap();
         assert!(adapter.wait().await.unwrap().success());
