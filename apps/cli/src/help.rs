@@ -229,11 +229,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             .and_then(|names| names.first())
             .map(|name| name.as_str());
         let suffix = match target {
-            _ if parent == Some("member") && name == "move" && id == "here" => "move-here",
-            _ if parent == Some("member") && name == "move" && id == "pane" => "move-pane",
-            _ if parent == Some("member") && name == "move" && id == "reconcile" => {
-                "move-reconcile"
-            }
             _ if parent == Some("node") && name == "add" && id == "server" => "node-add-server",
             _ if parent == Some("node") && name == "add" && id == "replace" => "node-add-replace",
             Some("MEMBER")
@@ -259,7 +254,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
                 "task-wait-progress"
             }
             _ if parent == Some("task") && name == "read" && id == "history" => "task-read-history",
-            _ if parent == Some("message") && name == "list" && id == "sent" => "message-list-sent",
             _ if parent == Some("message") && name == "list" && id == "undelivered" => {
                 "message-list-undelivered"
             }
@@ -277,7 +271,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             Some("MESSAGE") if parent == Some("message") && name == "read" => "message-id",
             Some("ROLE@LABEL") if id == "entries" => "add",
-            Some("ROLE=MEMBER") => "move-entry",
             _ if id == "page_size" && parent == Some("team") => "team-page-size",
             _ if id == "page_size" && parent == Some("message") => "message-page-size",
             _ if id == "command_id" && parent == Some("task") && name == "create" => {

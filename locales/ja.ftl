@@ -14,9 +14,6 @@ cli-command-config-show = 有効な公開設定とその出どころを表示し
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-option-move-pane = azami pane list で確認した、Member と同じ Node にある移動先の窓の ID を指定します。
-cli-option-move-here = 現在の登録済みの窓で司令塔を復旧します。Member ID とチームの不変 ID を指定します。
-cli-option-move-reconcile = 元の Command ID と移動先で結果を照合します。
 cli-command-node = この機械を登録し、ローカルの Worker サービスを管理します。
 cli-command-node-add = SERVER に登録し、ログイン時の Worker の起動を設定します。
 cli-command-node-show = 登録したサービス、プロセス、ログを確認します。
@@ -750,7 +747,6 @@ cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書�
 
 cli-option-team = 稼働中の Team の正確な名前か、不変の Team ID で選びます。
 
-cli-option-move-entry = ROLE=MEMBER の形で Member を移動先の Role に移します。
 
 cli-error-reserved-member-id = Member ID の self と coordinator は大文字と小文字にかかわらず予約されています。別の ID を指定してください。
 
@@ -1122,7 +1118,6 @@ cli-error-managed-child-running = この Member の端末で Claude Code が動�
 cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami node show を確認してください。
 cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結果不明の配送入力があります。Team を確認し、仕事か配送を解決してから再起動してください。
 cli-details-agent = 対象と権限: agent create は今の端末で Claude Code を起動します。Team の席は不要です。
-cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
 
 cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
 cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
