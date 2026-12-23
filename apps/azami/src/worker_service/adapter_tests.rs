@@ -511,21 +511,19 @@ fn an_invocation_override_does_not_replace_the_approved_service_plan() {
             false,
         )
         .unwrap()
-        .unwrap()
     };
 
-    assert_eq!(desired_plan(&paths, &saved).unwrap(), saved);
-    let from_deployment = resolve(&deployment, false);
-    assert_eq!(from_deployment.path, deployment);
-    assert_eq!(from_deployment.source, "worker.provider_socket");
+    assert_eq!(desired_plan(&paths, &saved).unwrap().provider_socket, None);
+    assert!(resolve(&deployment, false).is_none());
+    assert!(resolve(&override_path, true).is_none());
 
     approve(
         &paths,
         &saved,
         &format!("enabled = true\nsocket = {:?}", approved.to_str().unwrap()),
     );
-    assert_eq!(resolve(&deployment, false).path, approved);
-    let from_override = resolve(&override_path, true);
+    assert_eq!(resolve(&deployment, false).unwrap().path, approved);
+    let from_override = resolve(&override_path, true).unwrap();
     assert_eq!(from_override.path, override_path);
     assert_eq!(from_override.source, WORKER_PROVIDER_SOCKET_ENV);
     assert_eq!(
@@ -550,7 +548,7 @@ fn an_invocation_override_does_not_replace_the_approved_service_plan() {
         .unwrap()
         .is_none()
     );
-    assert_eq!(resolve(&override_path, true).path, override_path);
+    assert!(resolve(&override_path, true).is_none());
 }
 
 #[tokio::test]
@@ -657,6 +655,13 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
     } else if case == "absent" {
         let deployment = paths.home.join("worker.toml");
         fs::write(&deployment, "[worker]\nprovider_socket = 'missing.sock'\n").unwrap();
+        let config = origin_path.with_file_name("config.toml");
+        let source = fs::read_to_string(&config).unwrap();
+        fs::write(
+            &config,
+            format!("{source}\n[plugins.herdr.worker]\nenabled = true\n"),
+        )
+        .unwrap();
         assert!(matches!(
             apply_action(
                 &paths,
@@ -672,8 +677,6 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
         assert!(!paths.manifest().exists());
         assert!(manager.actions.borrow().is_empty());
 
-        let config = origin_path.with_file_name("config.toml");
-        let source = fs::read_to_string(&config).unwrap();
         fs::write(
             &config,
             format!(
@@ -783,14 +786,13 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
     } else {
         None
     };
-    let installed = apply_action_with_adapter(
+    let installed = apply_action(
         &paths,
         &manager,
         None,
         &install,
         Some((true, Language::English)),
         Some(OsStr::new(MINIMAL_PATH)),
-        listener.is_none(),
     )
     .await
     .unwrap();
@@ -845,7 +847,9 @@ async fn failed_bootstrap_preserves_the_old_definition_and_offers_restart() {
 #[tokio::test]
 async fn login_accepts_a_verified_definition_with_a_pending_adapter_removal() {
     for platform in [Platform::Linux, Platform::Mac] {
-        let (_home, paths, plan) = fixture(platform);
+        let (_home, paths, mut plan) = fixture(platform);
+        plan.provider_source = "plugin".into();
+        approve(&paths, &plan, "enabled = true");
         let listener = endpoint_fixture(plan.provider_socket.as_deref().unwrap());
         let manager = FakeManager {
             paths: &paths,
@@ -1022,7 +1026,9 @@ async fn writable_approval_target_is_refused_even_behind_a_symlink() {
 
 #[tokio::test]
 async fn rollback_unloads_the_stopped_new_launchd_job_before_restoring_the_old_definition() {
-    let (_home, paths, plan) = fixture(Platform::Mac);
+    let (_home, paths, mut plan) = fixture(Platform::Mac);
+    plan.provider_source = "plugin".into();
+    approve(&paths, &plan, "enabled = true");
     let previous_endpoint = endpoint_fixture(plan.provider_socket.as_deref().unwrap());
     let manager = FakeManager {
         paths: &paths,

@@ -49,7 +49,7 @@ impl Plugin for HerdrPlugin {
         &self,
         selection: azami_plugin::setup::Selection,
     ) -> azami_plugin::HostFuture<'_, Option<azami_plugin::setup::Offer>> {
-        Box::pin(setup::discover(selection))
+        Box::pin(std::future::ready(setup::discover(selection)))
     }
 
     #[cfg(windows)]

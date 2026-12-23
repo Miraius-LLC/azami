@@ -1466,6 +1466,7 @@ cli-error-setup-plugin-exit = The integration returned { $detail }.
 cli-error-setup-plugin-connection = The integration could not connect to its service ({ $detail }).
 cli-error-setup-plugin-status = The integration returned invalid plugin status JSON at { $detail }.
 cli-error-setup-plugin-io = The integration could not access the target: { $detail }.
+cli-error-setup-plugin-version = The integration requires version { $detail } or later.
 cli-error-plugin-worker-stop-unconfirmed = Azami could not confirm that the Worker stopped. Stop the Worker from the terminal where it was started, then run the same plugin uninstall command again.
 cli-error-unknown-plugin = Azami has no bundled plugin with this ID.
 cli-error-plugin-unavailable = The plugin executable or bundled files are unavailable.

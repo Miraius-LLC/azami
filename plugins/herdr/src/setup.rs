@@ -34,7 +34,7 @@ struct HerdrPluginSource {
     kind: String,
 }
 
-pub(super) async fn discover(selection: Selection) -> Option<Offer> {
+pub(super) fn discover(selection: Selection) -> Option<Offer> {
     let executable = env::split_paths(&env::var_os("PATH")?)
         .map(|directory| directory.join("herdr"))
         .find(|path| {
@@ -42,16 +42,7 @@ pub(super) async fn discover(selection: Selection) -> Option<Offer> {
                 .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
         })?;
     let manifest = bundled_manifest()?;
-    let version = herdr_action(
-        herdr_process(&executable).arg("--version"),
-        &executable,
-        "herdr --version",
-    )
-    .await
-    .ok()?;
-    if !compatible_version(&manifest, &version.stdout)? {
-        return None;
-    }
+    let minimum = minimum_version(&manifest)?;
     let selected = match selection {
         Selection::Automatic { enabled } => {
             let disabled = installed_without_writes()?.is_some_and(|plugin| !plugin.enabled);
@@ -69,26 +60,24 @@ pub(super) async fn discover(selection: Selection) -> Option<Offer> {
         registration: Box::new(HerdrRegistration {
             executable,
             manifest,
+            minimum,
         }),
     })
 }
 
-fn compatible_version(manifest: &Path, output: &[u8]) -> Option<bool> {
+fn minimum_version(manifest: &Path) -> Option<Option<semver::Version>> {
     #[derive(serde::Deserialize)]
     struct Requirements {
         min_herdr_version: Option<String>,
     }
     let manifest = fs::read_to_string(manifest).ok()?;
     let requirements = toml::from_str::<Requirements>(&manifest).ok()?;
-    let Some(minimum) = requirements.min_herdr_version else {
-        return Some(true);
-    };
-    let minimum = semver::Version::parse(&minimum).ok()?;
-    let actual = std::str::from_utf8(output)
-        .ok()?
-        .split_ascii_whitespace()
-        .nth(1)?;
-    Some(semver::Version::parse(actual).ok()? >= minimum)
+    requirements
+        .min_herdr_version
+        .as_deref()
+        .map(semver::Version::parse)
+        .transpose()
+        .ok()
 }
 
 // The upstream list command can create a registry lock. Consult the existing
@@ -114,11 +103,36 @@ fn installed_without_writes() -> Option<Option<HerdrPlugin>> {
 struct HerdrRegistration {
     executable: PathBuf,
     manifest: PathBuf,
+    minimum: Option<semver::Version>,
 }
 
 impl Registration for HerdrRegistration {
     fn apply(&self, action: Action, explicit: bool) -> HostFuture<'_, Result<Applied, Failure>> {
         Box::pin(async move {
+            if action.enables()
+                && let Some(minimum) = &self.minimum
+            {
+                let version = herdr_action(
+                    herdr_process(&self.executable).arg("--version"),
+                    &self.executable,
+                    "herdr --version",
+                )
+                .await?;
+                let actual = std::str::from_utf8(&version.stdout)
+                    .ok()
+                    .and_then(|value| value.split_ascii_whitespace().nth(1))
+                    .and_then(|value| semver::Version::parse(value).ok());
+                if actual.as_ref().is_none_or(|actual| actual < minimum) {
+                    return Err(Failure {
+                        path: self.executable.clone(),
+                        inspect: true,
+                        next: "herdr --version".into(),
+                        reason: Reason::UnsupportedVersion {
+                            minimum: minimum.to_string(),
+                        },
+                    });
+                }
+            }
             let list = inspect_herdr(&self.executable).await.map_err(|mut error| {
                 error.inspect = true;
                 error
@@ -311,6 +325,7 @@ esac
         let registration = HerdrRegistration {
             executable,
             manifest,
+            minimum: None,
         };
         let enabled = root.path().join("enabled");
         registration.apply(Action::Enable, true).await.unwrap();

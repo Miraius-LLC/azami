@@ -1,5 +1,15 @@
 //! Composition of the executable's optional host adapter.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn approved_terminal(
+    local: &azami_cli::LocalConfig,
+) -> Option<&azami_config::WorkerAdapterConfig> {
+    let adapter = super::worker_service_adapter()?;
+    local
+        .worker_adapter(adapter.id())
+        .filter(|registration| registration.enabled)
+}
+
 #[cfg(windows)]
 pub(super) fn plugin_home() -> Option<std::path::PathBuf> {
     std::env::var_os("USERPROFILE").map(std::path::PathBuf::from)

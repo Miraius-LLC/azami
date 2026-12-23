@@ -833,6 +833,12 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
             .output()
             .unwrap()
     };
+    let install = || {
+        setup_command()
+            .args(["plugin", "install", "herdr", "--json"])
+            .output()
+            .unwrap()
+    };
     stub_managed_herdr(root.path());
     let get_plugin = |report: &serde_json::Value| {
         report["steps"]
@@ -842,8 +848,9 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
             .find(|step| step["plugin_id"] == "herdr")
             .cloned()
     };
-    let first = result(&run());
-    let step = get_plugin(&first).unwrap();
+    assert!(get_plugin(&result(&run())).is_none());
+    assert!(!root.path().join("home/manifest").exists());
+    let step = result(&install());
     assert_eq!(step["component"], "plugin");
     assert_eq!(step["outcome"], "ready", "{step}");
     assert_eq!(step["registration"], "ready");
@@ -856,11 +863,12 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
         .unwrap();
     let linked_manifest = fs::read_to_string(root.path().join("home/manifest")).unwrap();
     assert_eq!(Path::new(linked_manifest.trim_end()), checkout_manifest);
-    assert_eq!(get_plugin(&result(&run())), Some(step));
+    assert_eq!(result(&install()), step);
     let config = root.path().join("home/.config/azami/config.toml");
     assert!(
-        !config.exists(),
-        "automatic setup must allow a Worker without a socket"
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("enabled = true")
     );
     fs::create_dir_all(config.parent().unwrap()).unwrap();
     fs::write(
@@ -904,12 +912,12 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     );
     fs::write(root.path().join("home/source"), "github\n").unwrap();
     fs::write(root.path().join("home/enabled"), "false\n").unwrap();
-    let managed = result(&run());
+    let managed = result(&install());
     assert_eq!(
-        get_plugin(&managed).unwrap()["next_command"],
+        managed["next_command"],
         "herdr plugin list --plugin azami --json"
     );
-    assert_eq!(get_plugin(&managed).unwrap()["outcome"], "preserved");
+    assert_eq!(managed["outcome"], "preserved");
 
     let external = root.path().join("external-herdr.toml");
     fs::write(&external, "# externally managed link").unwrap();
@@ -1172,6 +1180,19 @@ fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
             home.join(".config").display()
         );
         assert_eq!(step["next_command"], retry);
+        let unconfirmed = env(root.path(), &["claude"])
+            .args(["plugin", action, "herdr", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(unconfirmed.status.code(), Some(5), "{unconfirmed:?}");
+        let error: Value = serde_json::from_slice(&unconfirmed.stderr).unwrap();
+        assert_eq!(error["code"], "plugin_worker_stop_unconfirmed");
+        assert_eq!(fs::read(&worker_config).unwrap(), approval);
+        assert_eq!(fs::read(&skill).unwrap(), installed_skill);
+        assert_eq!(fs::read(&operations).unwrap(), initial_operations);
+
+        // The malformed fixture definition is only needed for the refusals.
+        fs::remove_file(manifest).unwrap();
         let retried = env(root.path(), &["claude"])
             .args(["plugin", action, "herdr", "--json"])
             .output()
@@ -1180,6 +1201,42 @@ fn named_plugin_refuses_a_config_root_different_from_the_managed_worker() {
         assert!(!skill.exists());
         assert!(!other_config.exists());
     }
+}
+
+#[tokio::test]
+#[cfg(all(unix, feature = "bundled-herdr"))]
+async fn uninstall_waits_for_the_foreground_worker_before_removing_registration() {
+    let root = setup_root();
+    stub_managed_herdr(root.path());
+    let command = |action| {
+        env(root.path(), &["claude"])
+            .args(["plugin", action, "herdr", "--json"])
+            .output()
+            .unwrap()
+    };
+    result(&command("install"));
+    let config = root.path().join("home/.config/azami/config.toml");
+    let installed = fs::read(&config).unwrap();
+    let receipt = root.path().join("run/azami-hooks/receipt.sock");
+    let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+
+    let output = command("uninstall");
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["code"], "plugin_worker_stop_unconfirmed");
+    assert_eq!(fs::read(&config).unwrap(), installed);
+    assert_eq!(
+        fs::read_to_string(root.path().join("home/herdr-operations")).unwrap(),
+        "--enabled\n"
+    );
+
+    drop(worker);
+    assert_eq!(result(&command("uninstall"))["outcome"], "removed");
+    assert!(
+        fs::read_to_string(config)
+            .unwrap()
+            .contains("enabled = false")
+    );
 }
 
 #[test]
@@ -1239,7 +1296,7 @@ fn plugin_setup_retries_the_skill_after_registration_succeeds() {
     let root = setup_root();
     let run = || {
         env(root.path(), &["claude"])
-            .args(["setup", "--yes", "--json"])
+            .args(["plugin", "install", "herdr", "--json"])
             .output()
             .unwrap()
     };
@@ -1279,18 +1336,12 @@ esac
     assert_eq!(plugin["registration"], "ready");
     assert_eq!(plugin["skill_installation"], "failed");
     assert_eq!(plugin["outcome"], "failed");
-    assert_eq!(plugin["next_command"], "azami setup");
+    assert_eq!(plugin["next_command"], "azami plugin install herdr");
     let skill = root.path().join("home/.claude/skills/azami-herdr/SKILL.md");
     assert_eq!(fs::read_to_string(&skill).unwrap(), "local skill\n");
     fs::remove_file(&skill).unwrap();
     fs::remove_dir(skill.parent().unwrap()).unwrap();
-    let retried = result(&run());
-    let plugin = retried["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|step| step["plugin_id"] == "herdr")
-        .unwrap();
+    let plugin = result(&run());
     assert_eq!(plugin["outcome"], "ready");
     assert_eq!(plugin["plugin_skills"][0]["outcome"], "ready");
     assert!(skill.is_file());
@@ -1335,6 +1386,12 @@ fn setup_diagnoses_legacy_config_before_registering_the_plugin() {
     let legacy = "listen = 'localhost:7420'\ndatabase_url = 'sqlite://fixture.db'\n";
     fs::write(&config, legacy).unwrap();
 
+    #[cfg(feature = "bundled-herdr")]
+    let output = command
+        .args(["plugin", "install", "herdr", "--json"])
+        .output()
+        .unwrap();
+    #[cfg(not(feature = "bundled-herdr"))]
     let output = command.args(["setup", "--yes", "--json"]).output().unwrap();
     #[cfg(feature = "bundled-herdr")]
     {
@@ -1530,11 +1587,15 @@ fn hook_write_failure_keeps_the_typed_cause_and_retry_command() {
 
 #[test]
 #[cfg(unix)]
-fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
+fn noninteractive_setup_never_starts_an_uninstalled_adapter() {
     let root = setup_root();
     let mut command = env(root.path(), &["claude"]);
     let herdr = root.path().join("bin/herdr");
-    executable_fixture::write_executable(&herdr, "#!/bin/sh\nexec /bin/sleep 30\n", 0o755);
+    executable_fixture::write_executable(
+        &herdr,
+        "#!/bin/sh\n: > \"$HOME/started-herdr\"\nexit 1\n",
+        0o755,
+    );
     let report = result(&command.args(["setup", "--yes", "--json"]).output().unwrap());
     assert_eq!(report["steps"][0]["outcome"], "ready", "{report}");
     assert!(
@@ -1544,6 +1605,7 @@ fn unresponsive_herdr_is_unavailable_and_does_not_block_other_components() {
             .iter()
             .all(|step| step.get("plugin_id").is_none())
     );
+    assert!(!root.path().join("home/started-herdr").exists());
 }
 
 #[test]
@@ -1609,7 +1671,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
 
 #[test]
 #[cfg(all(unix, feature = "bundled-herdr"))]
-fn herdr_registry_lookup_waits_for_confirmation() {
+fn herdr_commands_wait_for_confirmation() {
     let root = setup_root();
     let (executable, _) = install_herdr_fixture(&root.path().join("package"));
     let mut command = setup_env(Command::new(&executable), root.path(), &["claude"]);
@@ -1617,10 +1679,7 @@ fn herdr_registry_lookup_waits_for_confirmation() {
     executable_fixture::write_executable(
         &herdr,
         r#"#!/bin/sh
-case "$1" in
-    --version) printf 'herdr 0.9.5\n' ;;
-    *) : > "$HOME/queried-registry" ;;
-esac
+: > "$HOME/started-herdr"
 "#,
         0o755,
     );
@@ -1629,11 +1688,11 @@ esac
     assert!(checklist.contains("[x] Herdr"), "{checklist}");
     terminal.send(b"\r");
     terminal.wait_output(&mut child, "Enter Continue");
-    let registry = root.path().join("home/queried-registry");
-    assert!(!registry.exists());
+    let started = root.path().join("home/started-herdr");
+    assert!(!started.exists());
     terminal.send(&[3]);
     assert!(pairing_terminal::finish(child).status.success());
-    assert!(!registry.exists());
+    assert!(!started.exists());
     let mut command = env(root.path(), &["claude"]);
     let (mut terminal, mut child) = spawn_setup(command.args(["--lang", "en", "setup"]));
     let checklist = terminal.wait_output(&mut child, "Esc Cancel");
@@ -1650,7 +1709,7 @@ esac
     skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
-    assert!(!registry.exists());
+    assert!(!started.exists());
     assert!(!root.path().join("home/.claude/skills/azami-herdr").exists());
 }
 
@@ -1672,8 +1731,12 @@ esac
 "#,
         0o755,
     );
-    let report = failed_setup(&command.args(["setup", "--yes", "--json"]).output().unwrap());
-    assert_eq!(report["steps"][0]["outcome"], "ready");
+    let report = failed_setup(
+        &command
+            .args(["plugin", "install", "herdr", "--json"])
+            .output()
+            .unwrap(),
+    );
     let failure = report["steps"]
         .as_array()
         .unwrap()
@@ -1791,10 +1854,7 @@ fn package_upgrade_relinks_the_current_manifest_with_the_previous_enabled_state(
     let current = opt.join("azami/bin/azami");
     fs::remove_file(&old_manifest).unwrap();
 
-    for (enabled, flag, outcome) in [
-        (true, "--enabled", "ready"),
-        (false, "--disabled", "disabled"),
-    ] {
+    for (enabled, flag) in [(true, "--enabled"), (false, "--disabled")] {
         let fixture = root_path.join(flag);
         let run = || {
             setup_env(Command::new(&current), &fixture, &[])
@@ -1833,36 +1893,40 @@ esac
 "#,
             0o755,
         );
-        let first = result(&run());
-        let plugin = first["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|step| step["plugin_id"] == "herdr")
-            .unwrap();
-        assert_eq!(plugin["outcome"], outcome);
-        let actual_manifest = fs::read_to_string(home.join("manifest")).unwrap();
-        let expected = if enabled {
-            &current_manifest
-        } else {
-            &old_manifest
-        };
-        assert_eq!(actual_manifest.trim_end(), expected.to_str().unwrap());
-        let second = result(&run());
-        let plugin = second["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|step| step["plugin_id"] == "herdr")
-            .unwrap();
-        assert_eq!(plugin["outcome"], outcome);
+        let setup = result(&run());
+        assert!(
+            setup["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|step| { step.get("plugin_id").is_none() })
+        );
+        assert_eq!(
+            fs::read_to_string(home.join("manifest"))
+                .unwrap()
+                .trim_end(),
+            old_manifest.to_str().unwrap()
+        );
+        assert!(!home.join("operations").exists());
         if enabled {
+            let repair = || {
+                setup_env(Command::new(&current), &fixture, &[])
+                    .args(["plugin", "install", "herdr", "--json"])
+                    .output()
+                    .unwrap()
+            };
+            assert_eq!(result(&repair())["outcome"], "ready");
+            assert_eq!(result(&repair())["outcome"], "ready");
+            assert_eq!(
+                fs::read_to_string(home.join("manifest"))
+                    .unwrap()
+                    .trim_end(),
+                current_manifest.to_str().unwrap()
+            );
             assert_eq!(
                 fs::read_to_string(home.join("operations")).unwrap(),
                 format!("{flag}\n")
             );
-        } else {
-            assert!(!home.join("operations").exists());
         }
     }
 }
@@ -1884,7 +1948,7 @@ async fn setup_checks_main_after_the_unnamed_listener_stops() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 #[cfg(all(unix, feature = "bundled-herdr"))]
-async fn setup_checks_the_herdr_session_selected_by_the_environment() {
+async fn setup_checks_the_saved_session_instead_of_the_environment() {
     assert_setup_checks_herdr_socket(Some("work-1"), false).await;
 }
 
@@ -1904,7 +1968,14 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
         .join(session.unwrap_or("main"))
         .join("herdr.sock");
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    let listener = UnixListener::bind(socket).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    azami_config::save_worker_adapter(
+        &root.path().join("home/.config/azami/config.toml"),
+        "herdr",
+        true,
+        session.map(|_| socket.as_path()),
+    )
+    .unwrap();
     let unnamed = directory.join("herdr.sock");
     let _stale_socket = stale_default.then(|| socket_fixture::bind_without_listening(&unnamed));
     let default_listener =
@@ -1918,8 +1989,8 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
             root.path().join("elsewhere/config.toml"),
         )
         .kill_on_drop(true);
-    if let Some(session) = session {
-        command.env("HERDR_SESSION", session);
+    if session.is_some() {
+        command.env("HERDR_SESSION", "default");
     }
     let output = command.output();
     let serve_snapshot = async {
@@ -1932,11 +2003,8 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
                 0
             );
         }
-        let snapshot = if session.is_some() {
-            serde_json::json!({"type": "unexpected_snapshot"})
-        } else {
-            serde_json::json!({"type": "session_snapshot", "snapshot": {"panes": []}})
-        };
+        // A rejected snapshot keeps this setup check off the live manager.
+        let snapshot = serde_json::json!({"type": "unexpected_snapshot"});
         for (method, result) in [
             (
                 "events.subscribe",
@@ -1969,33 +2037,15 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
     .unwrap();
     drop(default_listener);
     let output = output.unwrap();
-    let report = if session.is_some() {
-        // A rejected snapshot keeps the selected-session test off the live manager.
-        result(&output)
-    } else {
-        // The implicit pane check stops before setup consults the live manager.
-        failed_setup(&output)
-    };
+    let report = result(&output);
     let worker = &report["steps"][0];
     assert_eq!(worker["component"], "worker_service", "{report}");
     assert_eq!(worker["operation"], "detect", "{worker}");
-    if session.is_some() {
-        assert_eq!(worker["outcome"], "not_applicable", "{worker}");
-        assert_eq!(
-            worker["diagnostic"]["code"], "service_provider_unavailable",
-            "{worker}"
-        );
-    } else {
-        assert_eq!(worker["outcome"], "unavailable", "{worker}");
-        assert_eq!(
-            worker["diagnostic"]["code"], "service_provider_pane_unverified",
-            "{worker}"
-        );
-        assert_eq!(
-            worker["next_command"], "azami worker install --help",
-            "{worker}"
-        );
-    }
+    assert_eq!(worker["outcome"], "not_applicable", "{worker}");
+    assert_eq!(
+        worker["diagnostic"]["code"], "service_provider_unavailable",
+        "{worker}"
+    );
     assert_eq!(
         worker["next_command"],
         worker["diagnostic"]["next_commands"][0]
@@ -2027,59 +2077,25 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
         };
         let report = result(&output);
         let worker = &report["steps"][0];
-        #[cfg(feature = "bundled-herdr")]
-        {
-            assert_eq!(worker["outcome"], "not_applicable", "{worker}");
-            assert_eq!(
-                worker["diagnostic"]["code"], "service_provider_unavailable",
-                "{worker}"
-            );
-            assert_eq!(
-                worker["next_command"],
-                worker["diagnostic"]["next_commands"][0]
-            );
-        }
-        #[cfg(not(feature = "bundled-herdr"))]
-        {
-            assert_eq!(worker["outcome"], "deferred", "{worker}");
-            assert_eq!(worker["next_command"], "azami worker install", "{worker}");
-        }
+        assert_eq!(worker["outcome"], "deferred", "{worker}");
+        assert_eq!(worker["next_command"], "azami worker install", "{worker}");
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 #[cfg(unix)]
-fn setup_explains_how_to_correct_an_invalid_herdr_session() {
+fn setup_ignores_an_invalid_session_for_an_uninstalled_adapter() {
     let root = setup_root();
     let output = env(root.path(), &[])
         .args(["setup", "--yes", "--json"])
         .env("HERDR_SESSION", "../main")
         .output()
         .unwrap();
-    #[cfg(feature = "bundled-herdr")]
-    {
-        let report = failed_setup(&output);
-        let worker = &report["steps"][0];
-        assert_eq!(worker["outcome"], "unavailable", "{worker}");
-        assert_eq!(
-            worker["diagnostic"]["code"], "invalid_configuration",
-            "{worker}"
-        );
-        assert_eq!(worker["next_command"], "azami config show", "{worker}");
-        let message = worker["diagnostic"]["message"].as_str().unwrap();
-        assert!(
-            message.contains("Correct or unset HERDR_SESSION"),
-            "{worker}"
-        );
-    }
-    #[cfg(not(feature = "bundled-herdr"))]
-    {
-        let report = result(&output);
-        let worker = &report["steps"][0];
-        assert_eq!(worker["outcome"], "deferred", "{worker}");
-        assert_eq!(worker["next_command"], "azami worker install", "{worker}");
-    }
+    let report = result(&output);
+    let worker = &report["steps"][0];
+    assert_eq!(worker["outcome"], "deferred", "{worker}");
+    assert_eq!(worker["next_command"], "azami worker install", "{worker}");
 }
 
 #[test]

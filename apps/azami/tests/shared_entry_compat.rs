@@ -1637,6 +1637,15 @@ async fn start_worker_after(
     operator: &Client,
     previous: Option<&azami_client::PickerPaneObservation>,
 ) -> (Child, Vec<SeatAdd>) {
+    if binary == Path::new(CURRENT) {
+        azami_config::save_worker_adapter(
+            &fixture.directory.path().join("config/azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap();
+    }
     let mut observation = fixture
         .trace
         .as_ref()

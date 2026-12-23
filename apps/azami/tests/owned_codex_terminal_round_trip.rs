@@ -764,6 +764,13 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     worker_command.args(["worker", "start"]);
     #[cfg(feature = "bundled-herdr")]
     if let Some(herdr) = &herdr {
+        azami_config::save_worker_adapter(
+            &home.join("config/azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap();
         // Keep the stale Herdr hints on agent launches, not the Worker.
         let output = herdr
             .command(&fixture, &["status", "server", "--json"])

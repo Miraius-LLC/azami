@@ -63,6 +63,8 @@ pub enum Reason {
     Connection(std::process::ExitStatus),
     #[error("Invalid plugin status JSON at line {line}, column {column}.")]
     InvalidStatus { line: usize, column: usize },
+    #[error("The integration needs version {minimum} or later.")]
+    UnsupportedVersion { minimum: String },
     #[error("The integration could not access its target: {0}.")]
     Io(#[from] std::io::Error),
 }

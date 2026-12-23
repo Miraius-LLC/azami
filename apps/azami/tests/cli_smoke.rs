@@ -11950,6 +11950,13 @@ mod worker_connection {
             &fixture.origin,
         )
         .unwrap();
+        azami_config::save_worker_adapter(
+            &socket_directory.join("azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap();
         let socket = socket_directory.join("herdr/herdr.sock");
         let default_listener = UnixListener::bind(&socket).unwrap();
         let deployed = socket_directory.join("herdr/deployed.sock");
