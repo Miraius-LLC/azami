@@ -493,17 +493,34 @@ async fn rejects_a_restore_missing_the_applied_ledger_table() {
 #[cfg(test)]
 #[tokio::test]
 async fn fresh_sqlite_expiry_rolls_back_after_the_first_schema_write() {
-    bounded_fresh_sqlite_expiry_rollback(false).await;
+    use sqlx::SqlSafeStr as _;
+
+    let mut baseline = compatibility::release_baseline(&MIGRATIONS)
+        .unwrap()
+        .clone();
+    // Keep both metadata notifications in one SQLite statement. The SQLite
+    // worker can then reach the second hook even after the async deadline.
+    baseline.sql = sqlx::AssertSqlSafe(format!(
+        "{}\nCREATE TRIGGER test_repeat_history_write AFTER INSERT ON _sqlx_migrations
+         BEGIN UPDATE _sqlx_migrations SET execution_time = 0 WHERE version = NEW.version; END;",
+        baseline.sql.as_str(),
+    ))
+    .into_sql_str();
+    let migrations = Migrator {
+        migrations: vec![baseline].into(),
+        ..Migrator::DEFAULT
+    };
+    bounded_fresh_sqlite_expiry_rollback(false, &migrations).await;
 }
 
 #[cfg(test)]
 #[tokio::test]
 async fn fresh_sqlite_expiry_rolls_back_before_the_first_schema_write() {
-    bounded_fresh_sqlite_expiry_rollback(true).await;
+    bounded_fresh_sqlite_expiry_rollback(true, &MIGRATIONS).await;
 }
 
 #[cfg(test)]
-async fn bounded_fresh_sqlite_expiry_rollback(expire_before_write: bool) {
+async fn bounded_fresh_sqlite_expiry_rollback(expire_before_write: bool, migrations: &Migrator) {
     use std::{
         cell::Cell,
         sync::{
@@ -518,7 +535,12 @@ async fn bounded_fresh_sqlite_expiry_rollback(expire_before_write: bool) {
     let write_pauses = Arc::new(AtomicUsize::new(0));
     let result = tokio::time::timeout_at(
         deadline,
-        fresh_sqlite_expiry_rolls_back(expire_before_write, &stage, Arc::clone(&write_pauses)),
+        fresh_sqlite_expiry_rolls_back(
+            expire_before_write,
+            migrations,
+            &stage,
+            Arc::clone(&write_pauses),
+        ),
     )
     .await;
     assert!(
@@ -532,6 +554,7 @@ async fn bounded_fresh_sqlite_expiry_rollback(expire_before_write: bool) {
 #[cfg(test)]
 async fn fresh_sqlite_expiry_rolls_back(
     expire_before_write: bool,
+    migrations: &Migrator,
     stage: &std::cell::Cell<&str>,
     write_pauses: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) {
@@ -604,8 +627,10 @@ async fn fresh_sqlite_expiry_rolls_back(
 
     stage.set("waiting for the schema write or rollback hook");
     let deadline = Instant::now() + Duration::from_secs(2);
-    let migration =
-        EXPIRE_BEFORE_SCHEMA_WRITE.scope(expire_before_write, migrate(&pool, Some(deadline)));
+    let migration = EXPIRE_BEFORE_SCHEMA_WRITE.scope(
+        expire_before_write,
+        migrate_with(&pool, migrations, Some(deadline)),
+    );
     tokio::pin!(migration);
     let wrote_before_rollback = tokio::select! {
         result = &mut migration => panic!("migration returned before rollback: {result:?}"),
