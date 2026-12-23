@@ -76,7 +76,7 @@ by what changes. A read-only inspection uses `show` or `list`; a recorded
 outcome uses `read`; reassigning an existing identity uses `move`; adding
 or removing a registration uses `add` or `delete` while preserving history.
 The commands below omit the `azami` prefix. Selectors and flags show how
-to disambiguate intents. Their final spelling also needs review.
+to disambiguate intents. Approval is recorded in the relevant rows.
 
 #### Server and Server-local administration
 
@@ -131,7 +131,7 @@ enrollment. A Worker can restart using the same Node identity.
 | --- | --- | --- |
 | `worker join SERVER` (including code and replace forms) | `node add SERVER` (approved); hidden alias `node update`; `node add SERVER --replace` | Use one registration entry. The replacement mode rotates the credential of the same Node. |
 | `worker status` | `node show` (approved) | Inspect local enrollment and available Worker service and connection status. Report process presence and confirmed connectivity separately. |
-| `worker recover SERVER` | `node add SERVER` | Verify the saved credential for the explicit origin and restore the local origin with the same Node identity. |
+| `worker recover SERVER` | `node add SERVER` (approved) | Verify the saved credential for the explicit origin and restore the local origin with the same Node identity. |
 | `worker forget SERVER` | `node delete SERVER` (verb approved; origin operand proposed) | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
 | `worker trust-import FILE` | `node add trust FILE` | Store the CA and exact origin for enrollment from the verified artifact displayed by `server show trust`. |
 | `worker revoke SERVER NODE` | Remove; use `server node delete NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
@@ -181,12 +181,12 @@ operation.
 | `member reconnect` | `member move --here` | Move the same Member's binding to the verified current pane and session. Keep the same-window and stale-source checks and immutable Team selection. Use `member read COMMAND` for lookup. |
 | `member restart MEMBER --fresh` | `member move MEMBER --fresh` (approved) | Move the seat to a fresh conversation in the same Role. The explicit fresh mode retains the existing confirmation and seats a new Member. Use `member read COMMAND` for the original outcome. |
 | `agent run PROVIDER` | `agent create PROVIDER` | Create a foreground Azami agent launch. Preserve the existing attach and resume inputs for the provider conversation. |
-| `config explain` | `config show` | Inspect effective settings and their sources, including hook status and its source, with current redaction. This is the only action under `config`. |
-| `config plugin enable ID` | `plugin install ID` (aliases `add` and `update`) | Install or repair the managed integration through the top-level `plugin` object. |
-| `config plugin remove ID` | `plugin uninstall ID` (alias `remove`) | Remove the managed integration through the top-level `plugin` object. |
+| `config explain` | `config show` (approved) | Inspect effective settings and their sources, including hook status and its source, with current redaction. This is the only action under `config`. |
+| `config plugin enable ID` | `plugin install ID` (approved, aliases `add` and `update`) | Install or repair the managed integration through the top-level `plugin` object. |
+| `config plugin remove ID` | `plugin uninstall ID` (approved, alias `remove`) | Remove the managed integration through the top-level `plugin` object. |
 | `config plugin disable ID` | Remove (approved) | Use `plugin uninstall ID` and install the integration again when needed. |
-| `hooks install`, `hooks uninstall` | `hooks install` (aliases `add` and `update`), `hooks uninstall` (alias `remove`) | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
-| `skills install`, `skills uninstall` | `skills install` (aliases `add` and `update`), `skills uninstall` (alias `remove`) | Add or remove owned skill registrations, preserving user edits. |
+| `hooks install`, `hooks uninstall` | `hooks install` (aliases `add` and `update`), `hooks uninstall` (alias `remove`), both approved | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
+| `skills install`, `skills uninstall` | `skills install` (aliases `add` and `update`), `skills uninstall` (alias `remove`), both approved | Add or remove owned skill registrations, preserving user edits. |
 | `skills status` | `skills show` | Inspect installation metadata. |
 | `skills show ROLE` | `skills read ROLE` | Read the bundled role guidance offline. |
 | `pane list` and `target list` | `pane list` | Keep the existing pane inventory and authorized, eligible unseated discovery under one listing. |
