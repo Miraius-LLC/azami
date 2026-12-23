@@ -113,12 +113,15 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             .ok()
             .and_then(Route::from_code)
             .ok_or(EntryError::InvalidScope)?;
+        let task_create_id_only = route == Route::TaskCreate
+            && request.reconcile_only
+            && request.target_ids.is_empty()
+            && request.payload_digest == Intent::TaskCreateLookup.payload_digest();
         let valid_target_count = match route {
-            Route::TaskCreate
-            | Route::TaskClose
-            | Route::TaskCancel
-            | Route::MemberRebind
-            | Route::MemberRestart => request.target_ids.len() == 1,
+            Route::TaskCreate => task_create_id_only || request.target_ids.len() == 1,
+            Route::TaskClose | Route::TaskCancel | Route::MemberRebind | Route::MemberRestart => {
+                request.target_ids.len() == 1
+            }
             Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
@@ -143,7 +146,8 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
                 && !request.command_id.is_empty()
                 && (!valid_id(&request.command_id) || request.team_id.is_empty()))
             || message_write != request.message_write.as_option().is_some()
-            || (request.reconcile_only && (!reconcilable || request.team_name.is_some()))
+            || (request.reconcile_only
+                && (!reconcilable || (request.team_name.is_some() && !task_create_id_only)))
         {
             return Err(EntryError::InvalidScope);
         }
@@ -967,20 +971,26 @@ fn validate_recorded_intent(
             )));
         }
         RecordedMemberCommand::Create { task, role_alias } if scope.route == Route::TaskCreate => {
-            let [recipient] = scope.targets.as_slice() else {
-                return Err(ConnectError::failed_precondition("ledger_command_conflict"));
+            let valid = match scope.targets.as_slice() {
+                [] => {
+                    scope.reconcile_only
+                        && scope.payload_digest == Intent::TaskCreateLookup.payload_digest()
+                }
+                [recipient] => {
+                    let digest = Intent::TaskCreate {
+                        recipient,
+                        summary: &task.summary,
+                        editable_paths: &task.touching,
+                        acceptance: &task.acceptance,
+                    }
+                    .payload_digest();
+                    scope.payload_digest == digest
+                        && (recipient == &task.member.0
+                            || role_alias.as_ref().is_some_and(|role| &role.0 == recipient))
+                }
+                _ => false,
             };
-            let digest = Intent::TaskCreate {
-                recipient,
-                summary: &task.summary,
-                editable_paths: &task.touching,
-                acceptance: &task.acceptance,
-            }
-            .payload_digest();
-            if scope.payload_digest == digest
-                && (recipient == &task.member.0
-                    || role_alias.as_ref().is_some_and(|role| &role.0 == recipient))
-            {
+            if valid {
                 return Ok(WireResult::CreatedTask(Box::new(
                     azami_protocol::azami::v1::CreateAssignmentResponse {
                         assignment_id: task.id.0.clone(),

@@ -8121,8 +8121,9 @@ mod worker_connection {
                     command,
                 ]
             };
+            let lookup = |command| ["task", "create", "--command-id", command];
             let before = history().await;
-            let incomplete = invoke("lead-pane", &args("issue-only"), None)
+            let incomplete = invoke("lead-pane", &lookup("issue-only"), None)
                 .await
                 .unwrap();
             assert!(!incomplete.status.success(), "{incomplete:?}");
@@ -8130,8 +8131,7 @@ mod worker_connection {
             assert_eq!(error["code"], "client_outcome_unknown", "{error}");
             assert_eq!(history().await, before);
 
-            let mut missing_args = args("unrecorded-task");
-            missing_args[7] = "-c";
+            let missing_args = ["task", "create", "-c", "unrecorded-task"];
             let missing = invoke("lead-pane", &missing_args, None).await.unwrap();
             assert_eq!(missing.status.code(), Some(9), "{missing:?}");
             let diagnostic: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
@@ -8139,7 +8139,10 @@ mod worker_connection {
             assert_eq!(diagnostic["retry_safe"], false);
             assert_eq!(
                 diagnostic["next_commands"],
-                serde_json::json!(["azami task list --all"])
+                serde_json::json!([format!(
+                    "azami task create --command-id={}",
+                    azami_cli::quote_shell_word("unrecorded-task")
+                )])
             );
             let message = diagnostic["message"].as_str().unwrap();
             assert!(message.contains("creates no Task"));
@@ -8156,7 +8159,7 @@ mod worker_connection {
             assert_eq!(expected["actor"]["team_id"], run);
             assert_eq!(expected["result"]["task_id"], "task:with-delivery");
             let before = history().await;
-            let reconciled = invoke("lead-pane", &args("with-delivery"), None)
+            let reconciled = invoke("lead-pane", &lookup("with-delivery"), None)
                 .await
                 .unwrap();
             assert!(reconciled.status.success(), "{reconciled:?}");
@@ -11339,7 +11342,13 @@ mod worker_connection {
             let body = "Follow-on result";
             let reconcile = async || {
                 (
-                    invoke("review-pane", &create, None).await.unwrap(),
+                    invoke(
+                        "review-pane",
+                        &["task", "create", "--command-id", "follow-on-create"],
+                        None,
+                    )
+                    .await
+                    .unwrap(),
                     invoke("review-pane", &report, Some(body)).await.unwrap(),
                 )
             };

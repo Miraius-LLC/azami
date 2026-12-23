@@ -1285,26 +1285,35 @@ pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Member who will receive the Task.
-    #[arg(value_name = "MEMBER")]
+    #[arg(
+        value_name = "MEMBER",
+        default_value = "",
+        hide_default_value = true,
+        required_unless_present = "command_id"
+    )]
     member: String,
     /// Describe the work the receiving Member should do.
-    #[arg(long)]
-    summary: String,
+    #[arg(long, required_unless_present = "command_id")]
+    summary: Option<String>,
     /// Allow edits to this repository-relative path. Repeat to add paths.
     #[arg(long)]
     touching: Vec<String>,
     /// State what must be true before accepting the result. Repeat for each condition.
-    #[arg(long, required = true)]
+    #[arg(long, required_unless_present = "command_id")]
     acceptance: Vec<String>,
-    /// With no --team, look up this command ID without creating a Task.
+    /// Supply only this ID (and an optional Team) to look up a prior write.
     #[arg(long, short = 'c')]
     command_id: Option<String>,
 }
 
 impl CreateTaskArgs {
-    /// Whether the caller may be retrying a known Command ID.
-    pub fn has_explicit_command_id(&self) -> bool {
+    /// Whether the caller supplied only the original ID, without creation inputs.
+    pub fn reconcile_only(&self) -> bool {
         self.command_id.is_some()
+            && self.member.is_empty()
+            && self.summary.is_none()
+            && self.touching.is_empty()
+            && self.acceptance.is_empty()
     }
 
     /// Normalize a typed create request and pin its Command ID before admission.
@@ -1316,13 +1325,13 @@ impl CreateTaskArgs {
             command_id: id.clone(),
             run_id: self.actor.run.clone(),
             member_id: self.member.clone(),
-            summary: self.summary.clone(),
+            summary: self.summary.clone().unwrap_or_default(),
             editable_paths: self.touching.clone(),
             acceptance_criteria: self.acceptance.clone(),
             ..Default::default()
         }
     }
-    pub(crate) fn validate_command_id(&self) -> Result<(), Failure> {
+    pub(crate) fn validate(&self) -> Result<(), Failure> {
         if self
             .command_id
             .as_deref()
@@ -1330,7 +1339,25 @@ impl CreateTaskArgs {
         {
             return Err(Failure::InvalidTaskCommandId);
         }
-        Ok(())
+        if self.reconcile_only() {
+            return Ok(());
+        }
+        let missing = if self.member.trim().is_empty() {
+            Some("MEMBER")
+        } else if self.summary.is_none() {
+            Some("--summary")
+        } else if self.acceptance.is_empty() {
+            Some("--acceptance")
+        } else {
+            None
+        };
+        match missing {
+            Some(flag) => Err(Failure::MissingTarget {
+                flag,
+                help: "azami task create --help".into(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Render the original Task input with its immutable Team and Command IDs.
@@ -1365,7 +1392,7 @@ impl CreateTaskArgs {
                 command_id: id.clone(),
                 run_id: self.actor.run,
                 member_id: self.member,
-                summary: self.summary,
+                summary: self.summary.unwrap_or_default(),
                 editable_paths: self.touching,
                 acceptance_criteria: self.acceptance,
                 ..Default::default()

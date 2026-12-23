@@ -82,9 +82,12 @@ fn task_create_command_id_help_explains_reconciliation_only() {
     for (language, explanation) in [
         (
             "en",
-            "Without --team, this only looks up the command and creates no Task.",
+            "Use only the original Command ID to look up a prior write without creating a Task.",
         ),
-        ("ja", "--team を省くと照合だけを行い、Task は作成しません。"),
+        (
+            "ja",
+            "照合だけ行う場合は元の Command ID を指定し、作成用の入力は省いてください。",
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()

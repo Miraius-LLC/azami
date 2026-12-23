@@ -611,8 +611,11 @@ current evidence. The same Command ID and inputs identify the same Task and
 can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
 and adds `delivery` and `next_commands` to the result.
 
-For `azami task create`, supplying `-c` (`--command-id`) without `--team`
-only looks up the original command. It creates no Task.
+For `azami task create`, pass the original `--command-id` with no recipient,
+summary, acceptance criteria, or editable paths for a read-only lookup. Use
+`--team` only to select the Team. With the full creation inputs, the same
+Command ID and verified actor identify the same write whether the Team is
+selected explicitly or from the current seat.
 
 ### Team Messages
 

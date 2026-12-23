@@ -738,7 +738,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         _ => {}
     }
     if let Command::Task(TaskCommand::Create(create)) = &command {
-        create.validate_command_id()?;
+        create.validate()?;
     }
     Ok(command)
 }
