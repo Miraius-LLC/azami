@@ -460,6 +460,7 @@ async fn windows_origin_mismatch_guides_the_worker_back_to_its_saved_origin() {
     let saved = fixture.peer.worker_dir.join("worker-origin");
     let saved_origin = "https://original.example.test";
     fixture.seed_origin(saved_origin).await;
+    let before = fs::read(&saved).unwrap();
     let (exit, diagnostic) = fixture.join().await;
     assert_eq!(exit.code(), Some(5), "{diagnostic}");
     assert!(
@@ -475,7 +476,7 @@ async fn windows_origin_mismatch_guides_the_worker_back_to_its_saved_origin() {
         !diagnostic.contains("--replace") && !diagnostic.contains("legacy"),
         "{diagnostic}"
     );
-    assert_eq!(fs::read_to_string(saved).unwrap(), saved_origin);
+    assert_eq!(fs::read(saved).unwrap(), before);
     assert_eq!(
         *fixture.peer.calls.lock().unwrap(),
         [HANDSHAKE_SERVICE_HANDSHAKE_SPEC.procedure]

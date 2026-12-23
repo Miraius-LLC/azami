@@ -182,17 +182,14 @@ edit the owned plist or manifest to bypass the check.
 
 ## Return to a foreground Worker
 
-Before uninstalling, record the saved socket, config and runtime context
-from status. Keep that socket value for the foreground invocation, then run:
+Record the saved socket, config and runtime context from `azami node show`.
+Stop the managed process while preserving its enrollment:
 
 ```sh
-azami node delete
+azami worker stop
 azami node show
 ```
 
-Confirm `Installed: false`, `Worker status: not_loaded` and `pid: -` (JSON:
-`installed: false`, `loaded: false`, `pid: null`). If uninstall reports a
-stop timeout or conflict, resolve it first; do not start a second Worker.
 Once the managed process is confirmed stopped, use the same HOME and
 XDG runtime context in the intended Herdr session:
 
@@ -202,7 +199,8 @@ AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
 
 Keep that terminal open and use Ctrl+C to stop it. If the service used a
 nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
-No re-enrollment or hook reinstall is needed.
+Stop the foreground Worker before logging out or restarting the managed
+Worker. The login definition and enrollment remain available.
 
 ## Receipt during a Worker outage
 
@@ -259,7 +257,6 @@ Worker status: not_loaded (pid: -)
 Installed: false; Enabled at login: false
 Selected build: unknown
 Running build: unknown
-No login service is installed. Enrollment and logs are retained.
 Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
 tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
 Next: azami node add SERVER

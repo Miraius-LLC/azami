@@ -1,6 +1,37 @@
 //! Fault injection for disposable storage fixtures.
 
+use std::cell::RefCell;
+
 use azami_formation::{DeliveryId, MemberId, Run, RunEvent, RunId, RunTransition, SeatBinding};
+use tokio::sync::oneshot;
+
+type TaskReplayOrderPause = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
+tokio::task_local! {
+    static TASK_REPLAY_ORDER_PAUSE: RefCell<Option<TaskReplayOrderPause>>;
+}
+
+/// Pause this replay after an earlier Task blocks its replacement offer.
+pub async fn with_task_replay_order_pause<T>(
+    reached: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+    replay: impl Future<Output = T>,
+) -> T {
+    TASK_REPLAY_ORDER_PAUSE
+        .scope(RefCell::new(Some((reached, resume))), replay)
+        .await
+}
+
+pub(crate) async fn pause_blocked_task_replay() {
+    let pause = TASK_REPLAY_ORDER_PAUSE
+        .try_with(|pause| pause.borrow_mut().take())
+        .ok()
+        .flatten();
+    if let Some((reached, resume)) = pause {
+        let _ = reached.send(());
+        let _ = resume.await;
+    }
+}
 
 tokio::task_local! {
     static RUN_EVENT_READS: std::cell::Cell<(usize, usize)>;

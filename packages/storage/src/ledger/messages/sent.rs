@@ -1,7 +1,6 @@
 //! Sent Messages, with indexed delivery status and bounded previews.
 
 use super::*;
-use crate::ledger::enrolled_seats::current_seats_at;
 
 pub struct SentMessage {
     pub message_id: String,
@@ -280,7 +279,7 @@ impl Storage {
             )
             .await?;
             let mut placements = Vec::new();
-            for seat in current_seats_at(&mut tx.0, binding).await? {
+            for seat in current_message_seats_at(&mut tx.0, binding).await? {
                 if team.is_some_and(|team| team.0 != seat.team_id) {
                     continue;
                 }
