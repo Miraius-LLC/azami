@@ -59,9 +59,8 @@ self-identification endpoint. Remove their CLI commands and caller code.
 The public requester operations remain `Start`, `Poll`, `Resume`,
 `Complete`, and `Cancel`, scoped to Worker enrollment and its existing
 proof of intent and origin. Already active Node credentials and recorded
-revocations retain their effects. Use the administrator's local approval
-for a fresh request when a previous Client-approved request was unfinished
-at rollout.
+revocations retain their effects. Pending records from retired approval paths have no decoder. Start a
+fresh request and approve it through the local Server command.
 
 ### Read scope and provenance
 
@@ -155,11 +154,10 @@ one invocation. They mint no confirmation code and show no preview.
 First make Worker-only enrollment and Node reads work with an isolated
 new checkout, preserving the existing behavior of authorized seats.
 Qualify the native Windows Node-only path and enrolled coordinator recovery
-before shipping. Release the Server, Worker, and CLI at the same version.
-Update ADR 0003 and the release instructions to reflect the same-version
-requirement. Remove old CLI commands,
-options, aliases, hidden commands, credential readers, protocol routes,
-and dispatch branches reserved for earlier builds. Check the current CLI
+before shipping. Stop the Server and all Nodes before replacement, then
+start the Server, Workers, and CLI at the same version. Retire the
+replaced CLI forms, RPCs, wire values, and stored compatibility readers
+in the same change. Check the current CLI
 surface and RPC registration for those removals and confirm that calls
 to those addresses have no Ledger effects. Keep current Command ID
 reconciliation and the order and semantics of retained Events.

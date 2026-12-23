@@ -419,10 +419,10 @@ async fn check_local_authority(storage: &Storage, current_id: &str) {
     ));
 }
 
-async fn check_retired_client_approval(storage: &Storage, client: &str) {
+async fn check_changed_approval_authority(storage: &Storage) {
     const DIGEST: Digest = [83; 32];
     let credentials = vec![(Scope::Worker, DIGEST)];
-    let source = "retired-client-approval";
+    let source = "changed-approval-authority";
     let pending = started(call(storage, source, start(source, credentials.clone())).await);
     db::clear_review_fixture_budget(storage, &OPERATOR).await;
     approve(storage, &pending).await;
@@ -434,7 +434,11 @@ async fn check_retired_client_approval(storage: &Storage, client: &str) {
         .await
         .unwrap()
         .unwrap();
-    row.record.approved_by_client = Some(client.into());
+    let mut retired = serde_json::to_value(&row.record).unwrap();
+    retired["approved_by_client"] = serde_json::json!("obsolete-client");
+    assert!(serde_json::from_value::<Record>(retired).is_err());
+
+    row.record.authority = Some([84; 32]);
     db::save(&mut tx, &row, true).await.unwrap();
     tx.finish(Ok(())).await.unwrap();
 
@@ -777,7 +781,7 @@ async fn check_registry(url: &str) {
 
     db::set_fixture_deadline(&storage, enrolled_id, active.expires_at_ms).await;
 
-    check_retired_client_approval(&storage, &active.effects[0].credential_id).await;
+    check_changed_approval_authority(&storage).await;
     check_local_authority(&storage, &active.effects[0].credential_id).await;
 
     let fresh = [90; 32];
