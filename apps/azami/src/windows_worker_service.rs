@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use azami_cli::{Failure, Language, ServiceFailure, SuccessReport, WorkerCommand};
+use azami_cli::{Failure, Language, ServiceFailure, SuccessReport, WorkerAction};
 use azami_config::{CredentialError, WindowsWorkerServiceState};
 use azami_plugin::windows_process::{Process, current_user_sid, image};
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,7 @@ fn instance_guard(state: &WindowsWorkerServiceState) -> Result<File> {
 
 pub(crate) async fn run(
     deployment: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     json: bool,
     language: Language,
     install_origin: Option<&str>,
@@ -122,18 +122,29 @@ pub(crate) async fn run(
     .map_err(Failure::OutputFailed)
 }
 
+pub(crate) async fn remove_for_node() -> Result<()> {
+    manage(
+        None,
+        &WorkerAction::Uninstall,
+        None,
+        Instant::now() + OPERATION_BUDGET,
+    )
+    .await?;
+    Ok(())
+}
+
 async fn manage(
     deployment: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     install_origin: Option<&str>,
     deadline: Instant,
 ) -> Result<Status> {
     let sid = current_user_sid().map_err(|_| ServiceFailure::ManagerUnavailable)?;
-    let install = matches!(action, WorkerCommand::Install { .. });
+    let install = matches!(action, WorkerAction::Install { .. });
     let state = WindowsWorkerServiceState::open(install).map_err(state_failure)?;
     let _lock = state
         .as_ref()
-        .filter(|_| !matches!(action, WorkerCommand::Status))
+        .filter(|_| !matches!(action, WorkerAction::Status))
         .map(WindowsWorkerServiceState::lock_changes)
         .transpose()
         .map_err(state_failure)?;
@@ -142,7 +153,7 @@ async fn manage(
     let mut task = request(Operation::Inspect).await?;
     let mut runtime = None;
     match action {
-        WorkerCommand::Install {
+        WorkerAction::Install {
             executable,
             working_directory,
         } => {
@@ -172,17 +183,17 @@ async fn manage(
             }
             runtime = control::inspect(&requested, deadline).await?;
         }
-        WorkerCommand::Status => {
+        WorkerAction::Status => {
             if let Some(registration) = registration.as_ref().filter(|_| task.registered) {
                 runtime = control::inspect(registration, deadline).await?;
             }
         }
-        WorkerCommand::Restart | WorkerCommand::Uninstall if task.registered => {
+        WorkerAction::Stop | WorkerAction::Restart | WorkerAction::Uninstall if task.registered => {
             let state = state.as_ref().ok_or(ServiceFailure::DefinitionConflict)?;
             let registration = registration
                 .as_ref()
                 .ok_or(ServiceFailure::DefinitionConflict)?;
-            if matches!(action, WorkerCommand::Restart) {
+            if matches!(action, WorkerAction::Restart) {
                 registration.start_image()?;
             }
             if let Some(process) = control::stop(registration, deadline).await? {
@@ -192,9 +203,13 @@ async fn manage(
                 return Err(ServiceFailure::StopTimeout);
             }
             let instance = instance_guard(state)?;
-            task = if matches!(action, WorkerCommand::Restart) {
+            task = if matches!(action, WorkerAction::Restart) {
                 drop(instance);
                 request(Operation::Start).await?
+            } else if matches!(action, WorkerAction::Stop) {
+                let stopped = request(Operation::Inspect).await?;
+                drop(instance);
+                stopped
             } else {
                 // Hold the instance lock during removal so a logon trigger cannot
                 // start a Worker between the exit check and deletion.
@@ -204,8 +219,8 @@ async fn manage(
                 removed
             };
         }
-        WorkerCommand::Restart => return Err(ServiceFailure::StartFailed),
-        WorkerCommand::Uninstall => {}
+        WorkerAction::Restart => return Err(ServiceFailure::StartFailed),
+        WorkerAction::Stop | WorkerAction::Uninstall => {}
         _ => return Err(ServiceFailure::ConfigurationInvalid),
     }
     Ok(Status {
@@ -275,12 +290,12 @@ impl Status {
             if japanese {
                 writeln!(
                     output,
-                    "このログオンからは Worker の PID と Server 接続を確認できません。Windows の対話ログオンで azami worker status を実行してください。"
+                    "このログオンからは Worker の PID と Server 接続を確認できません。Windows の対話ログオンで azami node show を実行してください。"
                 )?;
             } else {
                 writeln!(
                     output,
-                    "The Worker PID and Server connection cannot be verified from this logon. Run azami worker status from the interactive Windows session."
+                    "The Worker PID and Server connection cannot be verified from this logon. Run azami node show from the interactive Windows session."
                 )?;
             }
         }
@@ -375,7 +390,7 @@ fn managed_start() -> u8 {
         output.service_log = log.try_clone().ok();
         let result = crate::run_worker(
             registration.deployment.as_deref(),
-            WorkerCommand::Start,
+            WorkerAction::Start,
             false,
             Language::English,
             &mut output,

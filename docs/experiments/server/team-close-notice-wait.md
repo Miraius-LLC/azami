@@ -150,7 +150,7 @@ Keep the existing ordering. The
 gives active windows a bounded chance to receive advance notice, then
 allows Close even with unconfirmed handoff. The
 [dispatch lookup](../../../apps/server/src/workers/direct_delivery.rs#L518)
-uses the current recipient seat. [Closing the Team](../../../packages/storage/migrations/sqlite/0020_direct_delivery.sql#L38)
+uses the current recipient seat. [Closing the Team](../../../packages/storage/migrations/sqlite/0001_v003_baseline.sql#L318)
 removes those seats, so swapping Close and dispatch would lose that
 delivery route. The deferred-notice design would need explicit
 post-close delivery authority and a different notification contract.

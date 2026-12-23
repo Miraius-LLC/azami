@@ -2269,12 +2269,12 @@ pub mod native_input {
     }
 
     fn team_show_command(run: &str) -> String {
-        format!("azami team show --team={}", shell_argument(run))
+        format!("azami team show {}", shell_argument(run))
     }
 
     fn oversized_payload_diagnostic(catalog: &Catalog, run: &str) -> serde_json::Value {
         let command = team_show_command(run);
-        let worker = "azami worker status";
+        let worker = "azami node show";
         let message = catalog
             .render(
                 "worker-delivery-payload-too-large",
@@ -2547,7 +2547,7 @@ pub mod native_input {
             let actor = format!("--team={}", shell_argument(&offer.run_id));
             (
                 format!(
-                    "azami task write {actor} --task={} --kind result",
+                    "azami task write {actor} {} --kind result",
                     shell_argument(&offer.assignment_id),
                 ),
                 format!("azami task list {actor}"),
@@ -2755,12 +2755,118 @@ pub mod native_input {
             .find(|path| path.is_file())
             .ok_or(missing)?;
         let mut command = Command::new(&executable);
-        if let Some(directory) = working_directory {
-            command.current_dir(directory);
+        let supported = if let (None, None) = (environment, working_directory) {
+            static CAPABILITY: tokio::sync::Mutex<Option<CodexQueueCapability>> =
+                tokio::sync::Mutex::const_new(None);
+            cached_queue_capability(&CAPABILITY, &executable, command, deadline).await?
+        } else {
+            if let Some(directory) = working_directory {
+                command.current_dir(directory);
+            }
+            if let Some(environment) = environment {
+                command.env_clear().envs(environment);
+            }
+            probe_queue_capability(command, deadline).await?
+        };
+        supported.then_some(executable).ok_or(unavailable)
+    }
+
+    #[derive(PartialEq, Eq)]
+    struct ExecutableIdentity {
+        device: u64,
+        inode: u64,
+        length: u64,
+        modified: (i64, i64),
+        changed: (i64, i64),
+    }
+
+    impl ExecutableIdentity {
+        fn read(path: &std::path::Path) -> Option<Self> {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let metadata = std::fs::metadata(path).ok()?;
+            (metadata.is_file() && metadata.ino() != 0).then(|| Self {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                length: metadata.len(),
+                modified: (metadata.mtime(), metadata.mtime_nsec()),
+                changed: (metadata.ctime(), metadata.ctime_nsec()),
+            })
         }
-        if let Some(environment) = environment {
-            command.env_clear().envs(environment);
+    }
+
+    struct CodexQueueCapability {
+        path: PathBuf,
+        identity: ExecutableIdentity,
+        supported: bool,
+    }
+
+    async fn cached_queue_capability(
+        cache: &tokio::sync::Mutex<Option<CodexQueueCapability>>,
+        executable: &std::path::Path,
+        command: Command,
+        deadline: Instant,
+    ) -> Result<bool, NativeRouteRejection> {
+        let mut cached = until(deadline, cache.lock())
+            .await
+            .ok_or(NativeRouteRejection::DeadlineExpired)?;
+        let identity = ExecutableIdentity::read(executable);
+        if let Some(entry) = cached.as_ref()
+            && entry.path == executable
+            && identity.as_ref() == Some(&entry.identity)
+        {
+            return Ok(entry.supported);
         }
+
+        // A launcher script can select a different binary while the script
+        // itself stays unchanged. Keep probing where that identity is unknown.
+        let Some(identity) = identity.filter(|_| native_executable(executable)) else {
+            drop(cached);
+            return probe_queue_capability(command, deadline).await;
+        };
+        let supported = probe_queue_capability(command, deadline).await?;
+        if ExecutableIdentity::read(executable).as_ref() == Some(&identity) {
+            *cached = Some(CodexQueueCapability {
+                path: executable.to_owned(),
+                identity,
+                supported,
+            });
+        }
+        Ok(supported)
+    }
+
+    fn native_executable(path: &std::path::Path) -> bool {
+        use rustix::fs::{Mode, OFlags, open};
+        use std::io::Read as _;
+
+        let Ok(file) = open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return false;
+        };
+        let mut magic = [0; 4];
+        std::fs::File::from(file).read_exact(&mut magic).is_ok()
+            && matches!(
+                u32::from_be_bytes(magic),
+                0x7f454c46
+                    | 0xfeedface
+                    | 0xcefaedfe
+                    | 0xfeedfacf
+                    | 0xcffaedfe
+                    | 0xcafebabe
+                    | 0xbebafeca
+                    | 0xcafebabf
+                    | 0xbfbafeca
+            )
+    }
+
+    async fn probe_queue_capability(
+        mut command: Command,
+        deadline: Instant,
+    ) -> Result<bool, NativeRouteRejection> {
+        let unavailable = NativeRouteRejection::NoEligibleRoute;
         let output = until(
             deadline,
             command
@@ -2774,9 +2880,10 @@ pub mod native_input {
         .ok_or(NativeRouteRejection::DeadlineExpired)?
         .map_err(|_| unavailable)?;
         let help = std::str::from_utf8(&output.stdout).map_err(|_| unavailable)?;
-        (output.status.success() && help.contains("--thread") && help.contains("--message"))
-            .then_some(executable)
-            .ok_or(unavailable)
+        if !output.status.success() {
+            return Err(unavailable);
+        }
+        Ok(help.contains("--thread") && help.contains("--message"))
     }
 
     pub(crate) fn codex_thread_id(id: &str) -> bool {
@@ -4163,10 +4270,7 @@ pub mod native_input {
             assert_eq!(unknown["reason"], "client_outcome_unknown");
             assert_eq!(unknown["outcome"], "admission_unconfirmed");
             assert_eq!(unknown["retry_safe"], false);
-            assert_eq!(
-                unknown["next_commands"][0],
-                "azami team show --team='run:fixture'"
-            );
+            assert_eq!(unknown["next_commands"][0], "azami team show 'run:fixture'");
             assert!(
                 unknown["message"]
                     .as_str()
@@ -4619,10 +4723,7 @@ pub mod native_input {
                 assert_eq!(header.lines().count(), 6, "{header}");
                 for expected in [
                     "azami task list --team='run:reviewer'\\''s'",
-                    &format!(
-                        "--task={} --kind result",
-                        shell_argument(&offer.assignment_id)
-                    ),
+                    &format!("{} --kind result", shell_argument(&offer.assignment_id)),
                 ] {
                     assert!(header.contains(expected), "{header}");
                 }
@@ -6438,7 +6539,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 assert_eq!(diagnostic["retry_safe"], false);
                 assert_eq!(
                     diagnostic["next_commands"][0],
-                    "azami team show --team='run:fixture'"
+                    "azami team show 'run:fixture'"
                 );
                 assert!(
                     diagnostic["message"]
@@ -6541,7 +6642,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 assert_eq!(diagnostic["retry_safe"], false);
                 assert_eq!(
                     diagnostic["next_commands"][0],
-                    "azami team show --team='run:fixture'"
+                    "azami team show 'run:fixture'"
                 );
                 let message = diagnostic["message"].as_str().unwrap();
                 if recorded {
@@ -6557,7 +6658,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     }));
                 } else {
                     assert_eq!(diagnostic["reason"], "payload_too_large");
-                    assert_eq!(diagnostic["next_commands"][1], "azami worker status");
+                    assert_eq!(diagnostic["next_commands"][1], "azami node show");
                     assert!(message.contains(match language {
                         Language::English => "on the destination machine",
                         Language::Japanese => "届け先の機械",
@@ -6674,6 +6775,47 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 "application/proto",
                 b"\x0a\x08deferred".to_vec(),
             )
+        }
+
+        #[tokio::test]
+        async fn queue_capability_is_shared_and_reprobed_after_replacing_the_image() {
+            let dir = tempfile::tempdir().unwrap();
+            let executable = dir.path().join("codex");
+            std::fs::copy("/bin/echo", &executable).unwrap();
+            let calls = dir.path().join("calls");
+            let cache = tokio::sync::Mutex::new(None);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let probe = |help: &'static str| {
+                let mut command = Command::new("/bin/sh");
+                command
+                    .args([
+                        "-c",
+                        r#"printf 'probe\n' >> "$1"; printf '%s\n' "$2""#,
+                        "sh",
+                    ])
+                    .arg(&calls)
+                    .arg(help);
+                cached_queue_capability(&cache, &executable, command, deadline)
+            };
+            let (first, concurrent) =
+                tokio::join!(probe("--thread --message"), probe("--thread --message"));
+            assert_eq!((first, concurrent), (Ok(true), Ok(true)));
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), "probe\n");
+
+            let replacement = dir.path().join("replacement");
+            std::fs::copy("/bin/echo", &replacement).unwrap();
+            std::fs::rename(replacement, &executable).unwrap();
+            assert_eq!(probe("--thread").await, Ok(false));
+            assert_eq!(probe("--thread --message").await, Ok(false));
+            assert_eq!(std::fs::read_to_string(&calls).unwrap(), "probe\nprobe\n");
+
+            std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+            assert_eq!(probe("--thread").await, Ok(false));
+            assert_eq!(probe("--thread --message").await, Ok(true));
+            assert_eq!(
+                std::fs::read_to_string(&calls).unwrap(),
+                "probe\n".repeat(4)
+            );
         }
 
         #[tokio::test]
@@ -7138,7 +7280,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
             assert!(text.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(text.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' --task='assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nFor updates, replace result with progress and keep working in this turn while you can.\nSubmit a Result only when every acceptance criterion is met.\nIf blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.\n"
+                "Task assignment:fixture · run:fixture/reviewer\nReport (stdin): azami task write --team='run:fixture' 'assignment:fixture' --kind result\nScope and acceptance: azami task list --team='run:fixture' --json\nFor updates, replace result with progress and keep working in this turn while you can.\nSubmit a Result only when every acceptance criterion is met.\nIf blocked on a reply or signal, or after sending your Result, end your turn. Wait for the reply, signal, or next Task without sleeping or polling.\n"
             ), "unexpected Codex delivery header");
             assert!(
                 text.split_once("\n\n")
@@ -7224,7 +7366,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     render_native_delivery_text(&offer, &token, &catalog, Some("5a17c0de"), None)
                         .unwrap();
                 assert!(same_team.contains(&format!(
-                    "azami message write member --member-id='{member}' --team='run:destination-team'"
+                    "azami message write member id='{member}' --team='run:destination-team'"
                 )));
                 assert!(same_team.contains("source-team/member-aaaaaaaa…"));
                 let message = offer.message.as_option_mut().unwrap();
@@ -7256,7 +7398,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                         .unwrap();
                 assert!(text.contains("Worker") && text.contains("run:fixture"));
                 assert!(!text.contains("fixture-team"));
-                assert!(text.contains("azami skills show coordinator"));
+                assert!(text.contains("azami skills read coordinator"));
                 assert!(!text.contains("azami message read"));
                 let short = render_native_delivery_text(
                     &coordinator_guide_offer(),
@@ -7267,7 +7409,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 )
                 .unwrap();
                 assert!(short.ends_with("[azami-delivery:v3 5a17c0de]"));
-                assert!(short.contains("azami skills show coordinator"));
+                assert!(short.contains("azami skills read coordinator"));
             }
         }
 
@@ -7763,7 +7905,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 text,
                 format!(
                     "source-team/member-01234567…
-azami message write member --member-id='{sender}' --team='{team}'
+azami message write member id='{sender}' --team='{team}'
 {body}
 
 [azami-delivery:v3 {receipt}]"
@@ -8142,7 +8284,7 @@ azami message write member --member-id='{sender}' --team='{team}'
             assert!(body.contains("[azami-delivery:v2 "));
             assert_eq!(frame.correlation_token().len(), 22);
             assert!(body.starts_with(
-                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' --task='assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n"
+                "Task assignment:fixture · run:fixture/reviewer\n報告（標準入力）: azami task write --team='run:fixture' 'assignment:fixture' --kind result\n作業範囲と受け入れ条件: azami task list --team='run:fixture' --json\n途中の報告は result を progress に替え、進められる作業は同じターンで続けてください。\nすべての受け入れ条件を満たしたら Result を送ってください。\n合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。\n"
             ), "unexpected Claude delivery header");
             assert!(
                 body.split_once("\n\n")
@@ -8615,7 +8757,6 @@ pub(super) mod tests {
         "worker.delivery-input",
         "worker.delivery-reoffer",
         "worker.delivery_recovery",
-        "worker.coordinator-guide",
     ];
 
     pub(crate) async fn connect_fixture_worker(
@@ -8740,8 +8881,7 @@ pub(super) mod tests {
             azami_client::Credential::Worker("fixture-worker".into()),
         )
         .unwrap()
-        .with_delivery_offers()
-        .with_coordinator_guides();
+        .with_delivery_offers();
         let direct = capabilities.contains(&azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY);
         let client = if direct {
             client.with_direct_delivery()
@@ -9187,7 +9327,7 @@ pub mod hook_receipts {
             "event": "hook_receipt_intake_failed",
             "stage": stage,
             "reason": reason,
-            "next_commands": ["azami worker status"],
+            "next_commands": ["azami node show"],
         });
         if let Some(id) = delivery_id {
             record["delivery_id"] = serde_json::json!(id);
@@ -10838,26 +10978,26 @@ pub mod hook_receipts {
             for (line, expected) in records.iter().zip([
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "read_report",
                     "reason": "unreadable_report",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "read_report",
                     "reason": "report_too_large",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "verify_session",
                     "reason": "observation_unavailable",
                     "delivery_id": "delivery:42",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "acknowledge",
                     "reason": "write_failed",
                     "error_kind": io::ErrorKind::BrokenPipe.to_string(),
@@ -10899,7 +11039,7 @@ pub mod hook_receipts {
                 serde_json::from_str::<serde_json::Value>(&line).unwrap(),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "read_report",
                     "reason": "read_failed",
                     "error_kind": io::ErrorKind::ConnectionReset.to_string(),

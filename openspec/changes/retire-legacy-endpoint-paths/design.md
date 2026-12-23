@@ -33,9 +33,9 @@ the fresh Ledger or infer non-submission from an empty spool.
   originating build, stop its automatic launcher, confirm it cannot
   respawn, and repair it with the existing installer and matching old
   executable. Keep the existing one-time restart for an owned supported
-  single-process registration and live replacement for a supported
-  managed registration. Use the running stable-host acceptance below
-  before either removal affects the supported update or rollback path.
+  single-process registration and live replacement for a managed
+  registration when the child contract matches. Apply the managed
+  replacement and restart checks below to updates and rollbacks.
 - **M3 before M1 in deployment.** Converge verified hooks while the
   matching build still understands their old execution path. Drain or
   close native sessions whose in-memory hooks can still produce old
@@ -69,27 +69,23 @@ Continue accepting durable evidence saved by current code.
 
 ### M2 — Managed delivery child protocol
 
-[The managed Worker](../../../apps/azami/src/managed_worker.rs) currently
-negotiates child v1 (including the missing environment selection), v2
-and v3. Child version, host control version and installed package version
-are distinct. Retire only child negotiation once the supported
-replacement matrix allows it. Preserve the host's control protocol,
-listener and lock, pinned child recovery, activation record, and queued
-ordinary and late Receipts. A stable host can serve a different supported
-build of its child.
+[The managed Worker](../../../apps/azami/src/managed_worker.rs) uses a
+single child protocol contract. This contract, the host control version,
+and the installed package version are distinct. Before sending Prepare
+to the running child, the host probes the pinned executable with its
+current child contract. The replacement uses that pinned image and the
+same contract for launch and Hello. A mismatch leaves the running child
+serving deliveries. Keep the host control protocol, listener and lock,
+pinned child recovery, activation record, and queued ordinary and late
+Receipts.
 
-For both M2 and M4, start with the immediately preceding supported
-stable release's managed host and child actually running. Keep that host
-and its listener open, live-replace the child with the candidate, and
-send ordinary and late Receipts through the same listener. Then use the
-supported rollback to the stable child on that host and verify both
-Receipt classes again. Keep the host identity and listener ownership
-through both transitions. Hold the affected retirement until the
-stable-host → candidate-child → stable-child matrix passes using v3 in
-both directions. Verify that unsupported
-negotiation keeps the old child or fails before opening another delivery
-connection. Demonstrate forwarding after restart and that late evidence
-is neither lost nor submitted by a child that cannot check admission.
+For M2 and M4, exercise live replacement in both directions for builds
+that implement the same contract. Verify that the same host and listener
+handle ordinary and late Receipts after each transition. For a contract
+change, stop the host and child and start them from the selected build.
+Use that restart path for rollback across contracts as well. Check that
+the restarted Worker forwards pending Receipts and preserves the
+admission requirements for late evidence.
 
 ### M3 — Hook execution and intake
 

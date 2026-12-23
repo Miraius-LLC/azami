@@ -206,34 +206,6 @@ pub(super) async fn authenticate_client(
     .map_err(|_| LedgerError::Read)
 }
 
-pub(crate) async fn active_client_id(
-    tx: &mut LedgerWriteTx,
-    origin: &str,
-    digest: &Digest,
-) -> Result<Option<String>, LedgerError> {
-    sql!(tx, |conn| sqlx::query_scalar::<_, String>(
-        "SELECT credential_id FROM azami_enrollment_clients
-         WHERE digest = $1 AND origin = $2 AND NOT revoked"
-    )
-    .bind(digest.as_slice())
-    .bind(origin)
-    .fetch_optional(conn))
-}
-
-pub(super) async fn client_is_active(
-    tx: &mut LedgerWriteTx,
-    origin: &str,
-    id: &str,
-) -> Result<bool, LedgerError> {
-    sql!(tx, |conn| sqlx::query_scalar::<_, bool>(
-        "SELECT NOT revoked FROM azami_enrollment_clients WHERE origin = $1 AND credential_id = $2"
-    )
-    .bind(origin)
-    .bind(id)
-    .fetch_optional(conn))
-    .map(|active| active == Some(true))
-}
-
 pub(super) async fn client_status(
     storage: &Storage,
     origin: &str,

@@ -50,12 +50,14 @@ task write/read SHALL infer an omitted Task only from exactly one open non-cance
 - **WHEN** exactly one held Task remains open with a recorded Result
 - **THEN** it remains eligible for inference subject to normal authorization
 
-### Requirement: Selectors and positional equality
-The common selectors SHALL be --team, --member, --task, --machine and --operator as admitted by the table. The primary positional target SHALL equal its named form; conflicting forms SHALL fail before action. Stage 1 team create SHALL reject a positional source Team; --team alone selects its source, and future positional content is a new name.
+### Requirement: Positional targets
+The CLI SHALL take Task and Team operation targets as positional arguments.
+An acting or source Team uses `--team`. Team creation uses its positional
+argument for the new Team name.
 
-#### Scenario: Equal or conflicting Task inputs
-- **WHEN** positional and --task inputs are provided together
-- **THEN** equal resolved targets are accepted and different targets fail without mutation
+#### Scenario: Reject the duplicate Task selector
+- **WHEN** a caller supplies `--task` to choose the primary Task
+- **THEN** the parser refuses the option before dispatch
 
 #### Scenario: Administrative evidence
 - **WHEN** team abandon-input names an explicit Team and --delivery
@@ -63,7 +65,7 @@ The common selectors SHALL be --team, --member, --task, --machine and --operator
 - **AND** --delivery remains a local recovery input, not a global sixth selector
 
 ### Requirement: Authorized listings and lookup-only coordinator
-team list SHALL include all active same-owner Teams across Nodes visible to an Operator or current coordinator. pane list SHALL retain its existing visibility. Both SHALL reject --team and apply optional --machine only as an authorized Node filter. member show coordinator SHALL be lookup-only in Stage 1; cross-Team contact and message operations are deferred.
+team list SHALL include all active same-owner Teams across Nodes visible to an Operator or current coordinator. pane list SHALL retain its existing visibility. Both SHALL reject --team and apply optional --node only as an authorized Node filter. member show coordinator SHALL be lookup-only in Stage 1; cross-Team contact and message operations are deferred.
 
 #### Scenario: Machine filter
 - **WHEN** team list filters by an immutable Node ID
@@ -121,28 +123,24 @@ The operational CLI SHALL use the shared twelve verb meanings. team create/show/
 - **WHEN** member show coordinator is invoked
 - **THEN** it resolves the symbolic target under the same rules as --member coordinator and never sends content
 
-### Requirement: Hidden finite aliases
-The CLI SHALL accept ls for list on team/member/task/pane and plural teams/members/tasks/panes for those objects. Aliases SHALL compose and preserve normalized command intent, authority and results. No rm or removed-command compatibility aliases SHALL be added. User-facing generated surfaces SHALL use only canonical singular objects and verbs.
+### Requirement: Canonical directory commands
+The CLI SHALL use the singular object names for team, member, task and pane
+and the canonical list verb. The parser SHALL reject plural objects and ls
+before dispatch. Generated surfaces SHALL use the canonical spelling.
 
-#### Scenario: Combined aliases
-- **WHEN** azami teams ls is parsed
-- **THEN** it selects the same operation and permissions as azami team list
-- **AND** output and generated follow-up commands use the canonical spelling
-
-#### Scenario: Hidden completion entries
-- **WHEN** help, command documentation or completion suggestions are generated
-- **THEN** no plural-object or ls alias entries are emitted
-- **AND** completion after an explicitly typed alias still supplies canonical child options
+#### Scenario: Reject a directory alias
+- **WHEN** a caller invokes a plural object or the `ls` verb
+- **THEN** parsing fails before dispatch
 
 ### Requirement: Object help equivalence and no implicit operation
-help OBJECT SHALL render the same localized object help as OBJECT --help, including accepted plural inputs, without remote access. A bare object SHALL return a missing-subcommand usage error without performing an operation. Removed commands SHALL NOT receive dedicated migration routing or destination guidance.
+help OBJECT SHALL render the same localized object help as OBJECT --help without remote access. A bare object SHALL return a missing-subcommand usage error without performing an operation. Removed commands SHALL NOT receive dedicated migration routing or destination guidance.
 
 #### Scenario: Plural object help
 - **WHEN** azami help members is invoked
-- **THEN** it renders canonical member --help content and successful help exit status without seat discovery
+- **THEN** the parser rejects the topic before dispatch
 
 #### Scenario: Bare object
-- **WHEN** azami tasks is invoked without a verb
+- **WHEN** azami task is invoked without a verb
 - **THEN** it returns missing-subcommand usage/help and does not list Tasks or select a seat
 
 #### Scenario: Removed command

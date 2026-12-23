@@ -30,7 +30,7 @@ use azami_protocol::azami::v1::{
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
-use azami_storage::{LedgerError, SeatingAdmission};
+use azami_storage::{LedgerError, SeatingAdmission, TaskOfferChecks};
 use connectrpc::{
     ConnectError, ErrorDetail, RequestContext, Response, ServiceResult, handler::FnHandler,
 };
@@ -331,8 +331,7 @@ async fn start_run(
         }),
     };
     check_owned_coordinator(&definition.coordinator, &plan.changes, |binding| {
-        binding.pane_id.starts_with("tty:")
-            && ExternalSession::classify(&binding.session_id).is_owned_codex()
+        ExternalSession::classify(&binding.session_id).is_owned_codex()
             && worker_create
                 .as_ref()
                 .is_some_and(|(source, _, _, identity)| {
@@ -340,12 +339,31 @@ async fn start_run(
                         && binding.pane_id == identity.pane_id
                         && binding.session_id == source.session_id
                 })
+            && (binding.pane_id.starts_with("tty:") || workers.owned_revision(binding).is_some())
     })?;
+    let enrolled_create = if let Some(recorded) = &recorded {
+        recorded.start_facts().enrolled_create.clone()
+    } else if let Some((_, _, _, identity)) = &worker_create {
+        Some(identity.clone())
+    } else if let Some(RunPrincipal::Member { binding, .. }) = &principal {
+        let intent = serde_json::to_vec(&(
+            source_id.as_ref().map(|id| id.0.as_str()),
+            name.as_str(),
+            &request.formation_toml,
+            &request.command_id,
+        ))
+        .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+        Some(EnrolledCreate {
+            node_id: binding.node_id.clone(),
+            pane_id: binding.pane_id.clone(),
+            intent_digest: Sha256::digest(intent).into(),
+        })
+    } else {
+        None
+    };
     let start = RunStart {
         definition,
-        enrolled_create: worker_create
-            .as_ref()
-            .map(|(_, _, _, identity)| identity.clone()),
+        enrolled_create,
         definition_digest: hex::encode(Sha256::digest(request.formation_toml.as_bytes())),
         azami_version: recorded.as_ref().map_or_else(
             || env!("CARGO_PKG_VERSION").into(),
@@ -387,7 +405,7 @@ async fn start_run(
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
                     let guide = source.coordinator_guide
                         && azami_protocol::valid_coordinator_guide_team_id(&run.0)
-                        && workers.supports_coordinator_guide(&identity.node_id);
+                        && workers.supports_native_recovery(&identity.node_id);
                     let observation = workers.observed_create_source(
                         &identity.node_id,
                         &identity.pane_id,
@@ -683,7 +701,110 @@ async fn read_picker_view(
         }
         let (origin, digest) = crate::workers::request_credential(&context)?;
         let identity = enrolled_create_source(lifecycle, origin, &digest, &source).await?;
+        if request.enrolled_team_status.is_set() || request.enrolled_team_directory.is_set() {
+            if request.worker_create_command_id.is_some()
+                || request.enrolled_current_panes
+                || (request.enrolled_team_status.is_set()
+                    && request.enrolled_team_directory.is_set())
+            {
+                return Err(worker_create_denied());
+            }
+            let binding = SeatBinding {
+                node_id: identity.node_id,
+                pane_id: identity.pane_id,
+                session_id: source.session_id,
+                window_id: None,
+            };
+            let observed = workers
+                .enrolled_directory_binding(&binding)
+                .ok_or_else(|| ledger_error(LedgerError::MemberObservationUnavailable))?;
+            let confirm = || {
+                if workers.enrolled_directory_binding(&binding).as_ref() == Some(&observed) {
+                    Ok(())
+                } else {
+                    Err(LedgerError::MemberObservationUnavailable)
+                }
+            };
+            if let Some(status) = request.enrolled_team_status.take() {
+                let missing = || ConnectError::not_found("run_not_found");
+                let invalid = || ConnectError::invalid_argument("invalid_arguments");
+                if status.message_recipients_only
+                    || status.team_name.is_some() != status.run_id.is_empty()
+                {
+                    return Err(invalid());
+                }
+                let id = RunId(status.run_id);
+                let name = status
+                    .team_name
+                    .as_deref()
+                    .map(azami_formation::TeamName::parse)
+                    .transpose()
+                    .map_err(|_| invalid())?;
+                let team = lifecycle
+                    .read_enrolled_team_summary(
+                        &binding,
+                        (origin, &digest),
+                        name.as_ref().map_or(Ok(&id), Err),
+                        confirm,
+                    )
+                    .await
+                    .map_err(ledger_error)?
+                    .ok_or_else(missing)?;
+                let response = azami_protocol::azami::v1::EnrolledTeamSummary {
+                    team_id: team.id().0.clone(),
+                    team_name: team.name().ok_or_else(missing)?.as_str().to_owned(),
+                    formation_id: team.start_facts().definition.id.0.clone(),
+                    has_open_work: team.has_open_tasks(),
+                    roles: team
+                        .effective_roles()
+                        .map(|role| azami_protocol::azami::v1::EnrolledTeamRole {
+                            role_id: role.id.0.clone(),
+                            member_id: team.occupant(&role.id).map(|member| member.0.clone()),
+                            coordinator: role.id == team.start_facts().definition.coordinator,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                return Ok(Response::new(ReadPickerViewResponse {
+                    enrolled_team_status: Some(response).into(),
+                    ..Default::default()
+                }));
+            }
+            let directory = request
+                .enrolled_team_directory
+                .take()
+                .expect("one enrolled read");
+            let limit = crate::formation_reads::team_directory_limit(&directory)?;
+            let scope = vec![
+                "enrolled_node".into(),
+                origin.into(),
+                binding.node_id.clone(),
+                binding.pane_id.clone(),
+                binding.session_id.clone(),
+            ];
+            let view = lifecycle
+                .read_enrolled_team_directory(
+                    &binding.node_id,
+                    (origin, &digest),
+                    directory.machine_id.as_deref(),
+                    scope,
+                    confirm,
+                )
+                .await
+                .map_err(ledger_error)?;
+            return Ok(Response::new(ReadPickerViewResponse {
+                enrolled_team_directory: Some(crate::formation_reads::team_directory_response(
+                    view, &directory, limit,
+                )?)
+                .into(),
+                ..Default::default()
+            }));
+        }
         if let Some(command) = request.worker_create_command_id {
+            if request.enrolled_current_panes {
+                return Err(worker_create_denied());
+            }
             let run = RunId(start_run_id(&command));
             let result = lifecycle
                 .read_enrolled_create(&run, &command, &identity, (origin, &digest))
@@ -727,7 +848,28 @@ async fn read_picker_view(
         }
         // Keep pending observations in the same vacancy check so the CLI
         // can explain why a selected pane cannot be seated.
-        panes.retain(|pane| pane.binding_revision.is_some() || pane.seating_issue.is_set());
+        panes.retain(|pane| {
+            pane.node_id == identity.node_id
+                && if request.enrolled_current_panes {
+                    pane.freshness == ObservationFreshness::Current
+                } else {
+                    pane.binding_revision.is_some() || pane.seating_issue.is_set()
+                }
+        });
+        let binding = SeatBinding {
+            node_id: identity.node_id.clone(),
+            pane_id: identity.pane_id.clone(),
+            session_id: source.session_id.clone(),
+            window_id: None,
+        };
+        let observed = request
+            .enrolled_current_panes
+            .then(|| {
+                workers
+                    .enrolled_directory_binding(&binding)
+                    .ok_or_else(observation_unavailable)
+            })
+            .transpose()?;
         let candidates: Vec<_> = panes
             .iter()
             .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
@@ -746,13 +888,32 @@ async fn read_picker_view(
             )
             .await
             .map_err(ledger_error)?;
-        panes.retain(|pane| vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone())));
+        let is_vacant = |pane: &azami_protocol::azami::v1::PickerPaneObservation| {
+            vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone()))
+        };
+        if request.enrolled_current_panes {
+            if workers.enrolled_directory_binding(&binding) != observed {
+                return Err(observation_unavailable());
+            }
+            for pane in &mut panes {
+                if !is_vacant(pane) {
+                    pane.binding_revision = None;
+                }
+            }
+        } else {
+            panes.retain(is_vacant);
+        }
         return Ok(Response::new(ReadPickerViewResponse {
             panes,
+            enrolled_current_panes: request.enrolled_current_panes,
             ..Default::default()
         }));
     }
-    if request.worker_create_command_id.is_some() {
+    if request.worker_create_command_id.is_some()
+        || request.enrolled_team_directory.is_set()
+        || request.enrolled_team_status.is_set()
+        || request.enrolled_current_panes
+    {
         return Err(worker_create_denied());
     }
     let principal = authenticate_run_principal(hashes, &context).await?;
@@ -948,7 +1109,7 @@ fn expected_seating_revision(
 
 async fn create_task(
     lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
+    workers: &Arc<WorkerConnections>,
     hashes: TokenHashes,
     context: RequestContext,
     request: CreateAssignmentRequest,
@@ -973,7 +1134,7 @@ fn legacy_delivery_slot(
 
 pub(super) async fn create_task_with_authority(
     lifecycle: &RunLifecycle,
-    workers: &WorkerConnections,
+    workers: &Arc<WorkerConnections>,
     principal: RunPrincipal,
     request: CreateAssignmentRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
@@ -1001,8 +1162,20 @@ pub(super) async fn create_task_with_authority(
         command_id: &request.command_id,
         occurred_at,
     };
+    let delivery = DeliveryId(format!("delivery:{}", request.command_id));
+    let order_probe = workers.task_order_probe();
+    let fence_commit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let checks = TaskOfferChecks {
+        order_probe: Some(&order_probe),
+        fence_commit: Some(&fence_commit),
+    };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
-        let reserved = workers.reserve_task_offer(destination, previous_generation)?;
+        let reserved = workers.reserve_tracked_task_offer(
+            &delivery,
+            destination,
+            previous_generation,
+            Some(Arc::clone(&fence_commit)),
+        )?;
         let capability = (reserved.generation.clone(), true);
         reservation = Some((reserved, destination.clone()));
         Ok(capability)
@@ -1010,16 +1183,17 @@ pub(super) async fn create_task_with_authority(
     let result = match admission {
         Some(admission) => {
             lifecycle
-                .create_task_with_entry(&command, &principal, task, reserve, admission)
+                .create_task_with_entry(&command, &principal, task, checks, reserve, admission)
                 .await
         }
         None => {
             lifecycle
-                .create_task_with_fenced_delivery(&command, &principal, task, reserve)
+                .create_task_with_fenced_delivery_ordered(
+                    &command, &principal, task, checks, reserve,
+                )
                 .await
         }
     };
-    let delivery = DeliveryId(format!("delivery:{}", request.command_id));
     let (projection, reoffer_error, commit_unknown, first_sequence) = match result {
         Ok(result) => (
             result.projection,
@@ -1047,7 +1221,9 @@ pub(super) async fn create_task_with_authority(
     let offer_uncertain = commit_unknown || reoffer_error == Some(LedgerError::CommitUnknown);
     let dispatch = if let Some((reserved, destination)) = reservation
         && projection.delivery_is_pending(&delivery)
-        && (reoffer_error.is_none() || offer_uncertain)
+        && (offer_uncertain
+            || (reoffer_error.is_none()
+                && projection.fenced_delivery_generation(&delivery) == Some(&reserved.generation)))
     {
         // Bind and BeginDeliveryInput check this Delivery's persisted reservation
         // before input, including when COMMIT could not be acknowledged here.
@@ -1067,6 +1243,8 @@ pub(super) async fn create_task_with_authority(
         offer.destination_team_name = projection
             .name()
             .map_or_else(String::new, |name| name.as_str().to_owned());
+        #[cfg(test)]
+        workers.pause_after_recovery_commit().await;
         offer.short_reference = lifecycle
             .task_delivery_reference(&run, &TaskId(id.clone()), member, &destination)
             .await
@@ -2643,7 +2821,7 @@ id = 'lead'
             // Use a different Storage to keep the fixture's writer cache out of the read path.
             let storage = Arc::new(Storage::connect(&url).await.unwrap());
             let lifecycle = RunLifecycle::new(Arc::clone(&storage));
-            let ((), raw_reads) = count_run_event_reads(async {
+            let ((), raw_reads) = count_run_event_reads(Box::pin(async {
                 if prepare_first {
                     let (placement, prep) = count_cold_snapshot_replays(
                         storage.read_member_placement_snapshot(&run, &member),
@@ -2704,7 +2882,7 @@ id = 'lead'
                 assert!(!seating.seating_plan_revision.is_empty());
                 assert_eq!(seating.seats[0].role_id, role.0);
                 assert_eq!(view_replay, (0, 0));
-            })
+            }))
             .await;
             assert_eq!(raw_reads, (0, 0));
         }

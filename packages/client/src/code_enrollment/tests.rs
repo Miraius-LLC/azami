@@ -1,9 +1,8 @@
 use axum::{Router, body::Bytes, routing::post};
 use azami_protocol::azami::v1::{
-    CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC, CODE_ENROLLMENT_SERVICE_DECIDE_SPEC,
-    CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC, CODE_ENROLLMENT_SERVICE_START_SPEC,
-    HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeResponse, PreviewCodeEnrollmentResponse,
-    StartCodeEnrollmentResponse, StartedCodeEnrollment, handshake_response,
+    CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC, CODE_ENROLLMENT_SERVICE_START_SPEC,
+    HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeResponse, StartCodeEnrollmentResponse,
+    StartedCodeEnrollment, handshake_response,
 };
 use buffa::Message;
 use http::HeaderMap;
@@ -132,7 +131,7 @@ async fn worker_enrollment_requires_inspection_before_dispatch() {
 }
 
 #[tokio::test]
-async fn short_code_roles_keep_operator_and_candidate_proofs_on_their_own_calls() {
+async fn short_code_keeps_candidate_proofs_off_start() {
     let pending = CodeEnrollmentAttempt {
         attempt_id: "attempt".into(),
         origin: ORIGIN.into(),
@@ -171,53 +170,6 @@ async fn short_code_roles_keep_operator_and_candidate_proofs_on_their_own_calls(
                                 code: Some("CODE-FIXTURE".into()),
                                 verification_phrase: Some("phrase fixture".into()),
                                 ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        })
-                    }
-                }
-            }),
-        )
-        .route(
-            CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC.procedure,
-            post({
-                let attempt = pending.clone();
-                move |headers: HeaderMap, body: Bytes| {
-                    let attempt = attempt.clone();
-                    async move {
-                        assert_eq!(headers[AUTHORIZATION], "Bearer operator-fixture");
-                        let req = PreviewCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
-                        assert_eq!(req.code, "CODE-FIXTURE");
-                        protobuf(&PreviewCodeEnrollmentResponse {
-                            outcome: CodeEnrollmentPreview {
-                                approval_handle: "handle".into(),
-                                attempt: attempt.into(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        })
-                    }
-                }
-            }),
-        )
-        .route(
-            CODE_ENROLLMENT_SERVICE_DECIDE_SPEC.procedure,
-            post({
-                let attempt = pending.clone();
-                move |headers: HeaderMap, body: Bytes| {
-                    let attempt = attempt.clone();
-                    async move {
-                        assert_eq!(headers[AUTHORIZATION], "Bearer operator-fixture");
-                        let req = DecideCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
-                        assert_eq!(req.approval_handle, "handle");
-                        assert_eq!(req.decision, Decision::Approve);
-                        assert_eq!(req.verification_phrase.as_deref(), Some("phrase fixture"));
-                        protobuf(&CodeEnrollmentResponse {
-                            outcome: CodeEnrollmentAttempt {
-                                state: State::Approved.into(),
-                                ..attempt
                             }
                             .into(),
                             ..Default::default()
@@ -291,33 +243,6 @@ async fn short_code_roles_keep_operator_and_candidate_proofs_on_their_own_calls(
     let debug = format!("{started:?}");
     assert!(!debug.contains("CODE-FIXTURE"));
     assert!(!debug.contains("phrase fixture"));
-
-    let preview = client
-        .preview(
-            &SecretString::from("operator-fixture"),
-            PreviewCodeEnrollmentRequest {
-                code: "CODE-FIXTURE".into(),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(preview.approval_handle, "handle");
-    assert_eq!(preview.attempt.as_option(), Some(&pending));
-
-    let approved = client
-        .decide(
-            &SecretString::from("operator-fixture"),
-            DecideCodeEnrollmentRequest {
-                approval_handle: preview.approval_handle,
-                decision: Decision::Approve.into(),
-                verification_phrase: Some("phrase fixture".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(approved.state, State::Approved);
 
     let refusal = client
         .complete(CompleteCodeEnrollmentRequest {
@@ -407,15 +332,10 @@ async fn missing_or_unknown_write_outcomes_require_reconciliation() {
             outcome: attempt.map(Into::into),
             ..Default::default()
         };
-        let decide_reply = reply.clone();
         let router = handshake(CODE_ENROLLMENT_CAPABILITY)
             .route(
                 CODE_ENROLLMENT_SERVICE_START_SPEC.procedure,
                 post(move || async move { protobuf(&start_reply) }),
-            )
-            .route(
-                CODE_ENROLLMENT_SERVICE_DECIDE_SPEC.procedure,
-                post(move || async move { protobuf(&decide_reply) }),
             )
             .route(
                 CODE_ENROLLMENT_SERVICE_COMPLETE_SPEC.procedure,
@@ -423,14 +343,9 @@ async fn missing_or_unknown_write_outcomes_require_reconciliation() {
             );
         let server = TestServer::start(router).await;
         let client = client(&server);
-        let operator = SecretString::from("operator-fixture");
         let errors = [
             client
                 .start(StartCodeEnrollmentRequest::default(), None)
-                .await
-                .unwrap_err(),
-            client
-                .decide(&operator, DecideCodeEnrollmentRequest::default())
                 .await
                 .unwrap_err(),
             client

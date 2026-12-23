@@ -323,7 +323,7 @@ async fn owned_cutover_waits_for_old_workers_and_exits_on_upgrade_required() {
     );
     let outcome = tokio::time::timeout(
         Duration::from_secs(3),
-        crate::diagnostics::with_sink(move |_, line| diagnostic.send(line).unwrap(), run),
+        crate::diagnostics::with_sink(move |_, line| diagnostic.send(line).unwrap(), Box::pin(run)),
     )
     .await
     .unwrap();
@@ -489,6 +489,7 @@ async fn reconnect_replays_the_worker_receipt_without_calling_the_delivery_handl
         },
         async || pending().await,
     );
+    let run = Box::pin(run);
     let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
         tokio::join!(run, async { server.await.unwrap() })
     })
@@ -540,6 +541,7 @@ async fn stopping_precedes_successful_or_failed_receipt_drain() {
                 None => pending().await,
             },
         );
+        let run = Box::pin(run);
         let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(run, async { server.await.unwrap() })
         })
@@ -663,6 +665,7 @@ async fn a_stalled_early_probe_yields_to_the_regular_retry() {
         |worker| nodes.lock().unwrap().push(worker.node_id().to_owned()),
         async |_, _| panic!("the reconnect fixture has no work"),
     );
+    let run = Box::pin(run);
     let (result, ()) = tokio::time::timeout_at(deadline, async {
         tokio::join!(run, async { server.await.unwrap() })
     })
@@ -702,6 +705,7 @@ async fn a_denied_early_probe_recovers_the_same_task_on_the_regular_retry() {
             Ok(())
         },
     );
+    let run = Box::pin(run);
     let (result, ()) = tokio::time::timeout_at(deadline, async {
         tokio::join!(run, async { server.await.unwrap() })
     })
@@ -735,6 +739,7 @@ async fn the_regular_retry_still_reports_authentication_rejected() {
         |_| {},
         async |_, _| panic!("the reconnect fixture has no work"),
     );
+    let run = Box::pin(run);
     let (result, ()) = tokio::time::timeout_at(deadline, async {
         tokio::join!(run, async { server.await.unwrap() })
     })

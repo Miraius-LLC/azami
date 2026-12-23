@@ -54,6 +54,7 @@ const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
 const REBOUND_MESSAGE: &str = "Fixture Message for the rebound Codex window.";
 const REOPEN_MESSAGE: &str = "Fixture Message for the reopened Codex window.";
+#[cfg(feature = "bundled-herdr")]
 const REOPEN_REPLY: &str = "The reopened Codex window replied from its Member seat.";
 const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";
@@ -215,8 +216,9 @@ struct Launch {
 impl Launch {
     async fn wait_output(&mut self, expected: &str) {
         let mut output = Vec::new();
+        let deadline = Instant::now() + TIMEOUT;
         until(expected, async || {
-            output.extend(self.terminal.read_output());
+            self.terminal.read_output(&mut output, deadline);
             let display = String::from_utf8_lossy(&output);
             assert!(self.process.0.try_wait().unwrap().is_none(), "{display}");
             display.contains(expected).then_some(())
@@ -438,7 +440,12 @@ supports_websockets = false
                 quote(&done)
             ),
         );
-        launch.terminal.read_output();
+        assert!(
+            launch
+                .terminal
+                .read_output(&mut Vec::new(), Instant::now() + TIMEOUT),
+            "PTY output did not drain before {name}"
+        );
         launch.terminal.send(format!("{marker}\r").as_bytes());
         let status = until(name, async || {
             fs::read_to_string(&done).ok().filter(|s| !s.is_empty())
@@ -537,7 +544,7 @@ impl HerdrFixture {
             "--lang",
             "en",
             "agent",
-            "run",
+            "create",
             "codex",
         ];
         command.extend_from_slice(args);
@@ -629,7 +636,7 @@ fn fixture_terminal_entry() {
         rustix::process::ioctl_tiocsctty(io::stdin()).unwrap();
         let error = Command::new(binary)
             .env_remove("AZAMI_TEST_PTY_BINARY")
-            .args(["--lang", "en", "agent", "run", "codex"])
+            .args(["--lang", "en", "agent", "create", "codex"])
             .exec();
         panic!("Could not exec the isolated Azami launcher: {error}");
     }
@@ -731,7 +738,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             fs::read_to_string(root.path().join("server.log")).unwrap()
         );
         fixture
-            .cli(&["server", "check-ready", "--config", settings], None)
+            .cli(&["server", "show", "--config", settings], None)
             .await
             .status
             .success()
@@ -947,7 +954,6 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                 "create",
                 "--team",
                 TEAM,
-                "--member",
                 "reviewer",
                 "--summary",
                 SUMMARY,
@@ -1011,9 +1017,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .step(
                 reviewer,
                 "REPORT",
-                &[
-                    "task", "write", "--team", TEAM, "--task", TASK, "--kind", "result",
-                ],
+                &["task", "write", "--team", TEAM, TASK, "--kind", "result"],
                 Some("The sum is 4."),
             )
             .await;
@@ -1125,27 +1129,11 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         })
         .await;
 
-        let preview = fixture
-            .step(
-                &mut lead,
-                "REBIND-PREVIEW",
-                &["member", "rebind", "reviewer", "--team", TEAM],
-                None,
-            )
-            .await;
-        let target = preview["result"]["candidates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|candidate| candidate["target_id"] == replacement)
-            .expect("the owned successor is available for rebind")["target"]
-            .as_str()
-            .unwrap();
         fixture
             .step(
                 &mut lead,
                 "REBIND",
-                &["member", "rebind", "reviewer", target, "--team", TEAM],
+                &["member", "move", "reviewer", &replacement, "--team", TEAM],
                 None,
             )
             .await;

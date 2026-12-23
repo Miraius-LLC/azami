@@ -23,13 +23,13 @@ After finishing current work, stop that Worker yourself with Ctrl+C. Then
 install with the same socket (replace this example with your recorded value):
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker install
-azami worker status
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add SERVER
+azami node show
 ```
 
 The installer detects an existing receipt lock and never stops a foreground
 Worker. If you used only the documented default selection, plain
-`azami worker install` preserves that selection.
+`azami node add SERVER` preserves that selection.
 
 Install shows the executable, configuration, working directory, and selected
 Herdr socket before saving the service. Selection uses, in order,
@@ -41,7 +41,7 @@ explicit endpoint never falls back to another session. No socket flag is
 needed. A deployment file uses the existing placement:
 
 ```sh
-azami worker --config /absolute/path/worker.toml install
+azami node add SERVER --config /absolute/path/worker.toml
 ```
 
 Relative sockets in that file remain relative to its directory. Relative
@@ -55,7 +55,7 @@ Install preserves the invoked executable entry, including a Homebrew
 symlink. To choose a different executable explicitly:
 
 ```sh
-azami worker install --executable /opt/homebrew/opt/azami/bin/azami
+azami node add SERVER --executable /opt/homebrew/opt/azami/bin/azami
 ```
 
 A source build can instead select the absolute path to `target/debug/azami`.
@@ -81,9 +81,9 @@ Use matching server, Worker, and CLI builds. To restart the service on the
 same build, verify the selected executable before restarting:
 
 ```sh
-azami worker status
+azami node show
 azami worker restart
-azami worker status
+azami node show
 ```
 
 To switch development builds, follow the
@@ -155,7 +155,7 @@ paths and its private service-state path. Enrollment stays in the existing
 protected credential store.
 
 ```sh
-azami worker uninstall
+azami node delete
 ```
 
 Uninstall gracefully stops the owned Worker and moves its LaunchAgent and
@@ -167,31 +167,29 @@ reports the recovery directory; no automatic cleanup removes its contents.
 Creation also refuses to replace a file that appeared while Herdr was being
 verified. Interrupted operations retain their recovery evidence.
 
-Enrollment, receipts, configuration, logs and the small build record remain.
+The selected local credential and origin are cleared after service removal.
+Receipts, configuration, logs and the small build record remain.
 Repeating uninstall is safe. OS logout/shutdown can impose its own deadline;
 the CLI's no-force-kill guarantee does not control power loss or OS termination.
 A service created by an earlier unreleased definition format must be
 uninstalled with that build before installing this one; edited or obsolete
 definitions are never silently adopted. In particular, a definition that starts
 `azami worker` must be removed with the previous binary before switching to
-`azami worker start`. If the binary was already replaced, `worker status`
+`azami worker start`. If the binary was already replaced, `node show`
 reports a definition conflict and directs you to use the previous binary
-for `worker uninstall`, then the new binary for `worker install`. Do not
+for `node delete`, then the new binary for `node add SERVER`. Do not
 edit the owned plist or manifest to bypass the check.
 
 ## Return to a foreground Worker
 
-Before uninstalling, record the saved socket, config and runtime context
-from status. Keep that socket value for the foreground invocation, then run:
+Record the saved socket, config and runtime context from `azami node show`.
+Stop the managed process while preserving its enrollment:
 
 ```sh
-azami worker uninstall
-azami worker status
+azami worker stop
+azami node show
 ```
 
-Confirm `Installed: false`, `Worker status: not_loaded` and `pid: -` (JSON:
-`installed: false`, `loaded: false`, `pid: null`). If uninstall reports a
-stop timeout or conflict, resolve it first; do not start a second Worker.
 Once the managed process is confirmed stopped, use the same HOME and
 XDG runtime context in the intended Herdr session:
 
@@ -201,12 +199,13 @@ AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
 
 Keep that terminal open and use Ctrl+C to stop it. If the service used a
 nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
-No re-enrollment or hook reinstall is needed.
+Stop the foreground Worker before logging out or restarting the managed
+Worker. The login definition and enrollment remain available.
 
 ## Receipt during a Worker outage
 
 If a Worker exits with status 14 after the Server connection drops during
-a Receipt report, run `azami worker status` and restart the same
+a Receipt report, run `azami node show` and restart the same
 installed Worker with `azami worker restart`. Inspect the original
 Delivery's Receipt before deciding how to proceed. Do not send its input
 again. A managed Claude launcher can remain running through this Worker
@@ -219,7 +218,7 @@ Paths and PIDs below are illustrative. `--lang ja` selects Japanese;
 preview goes to stderr and the final result goes to stdout.
 
 ```text
-$ azami --lang en worker install
+$ azami --lang en node add SERVER
 Worker login service plan:
   executable: /absolute/bin/azami
   Herdr: /absolute/herdr.sock (HERDR_SOCKET_PATH)
@@ -236,7 +235,7 @@ Starts after login. Does not respawn after a crash.
 Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
 Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
 tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
-Next: azami worker status; azami worker restart
+Next: azami node show; azami worker restart
 ```
 
 A repeat install shows the same preview and status, omits the new-verification
@@ -258,10 +257,9 @@ Worker status: not_loaded (pid: -)
 Installed: false; Enabled at login: false
 Selected build: unknown
 Running build: unknown
-No login service is installed. Enrollment and logs are retained.
 Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
 tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
-Next: azami worker install
+Next: azami node add SERVER
 ```
 
 <a id="manual-loginreboot-acceptance"></a>
@@ -276,7 +274,7 @@ verification requires a real macOS login session.
    `azami --version`, then install with the recorded
    `AZAMI_WORKER_PROVIDER_SOCKET` as shown above. Check the
    displayed executable and socket match your installation.
-2. Run `azami worker status`. Record the selected and running versions,
+2. Run `azami node show`. Record the selected and running versions,
    PID, saved socket and log command. Run install again and confirm the PID
    is unchanged. Check the normal Formation workflow still works.
 3. Reboot the Mac yourself, log in, and run status without starting a

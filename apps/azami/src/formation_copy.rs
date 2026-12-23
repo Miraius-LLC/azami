@@ -331,7 +331,7 @@ mod tests {
         notice.report = false;
         for locale in ["en", "ja"] {
             let rendered = for_server(locale, FormationNoticeCopy::NonDelivery(&notice)).unwrap();
-            assert!(rendered.contains("azami message list --sent"), "{rendered}");
+            assert!(rendered.contains("azami message list"), "{rendered}");
         }
         notice.issue = Some(DeliveryIssue::BodyExpired);
         notice.input_unknown = false;

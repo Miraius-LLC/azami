@@ -123,7 +123,7 @@ pub(super) fn draw(
     let render_review = |height, width| review(popup, &t, height, width);
     let current = popup.team.as_ref();
     let focused = popup.panes.get(popup.draft.focus);
-    let operator = (popup.tab == Tab::Settings).then(|| popup.operator_client());
+    let node = (popup.tab == Tab::Settings).then(|| popup.node_client());
     let settings = popup.settings.as_ref().ok();
     let formation = popup.draft.formation.as_ref();
     let planned_role = |pane: &super::Pane| {
@@ -197,8 +197,8 @@ pub(super) fn draw(
             endpoint: settings.and_then(|settings| settings.endpoint.as_deref()),
             endpoint_source: settings.and_then(|settings| settings.endpoint_source.as_deref()),
             language_source: settings.and_then(|settings| settings.language_source.as_deref()),
-            operator_available: operator.is_some_and(Result::is_ok),
-            diagnostic: operator.and_then(|operator| operator.as_ref().err().copied()),
+            node_registered: node.is_some_and(Result::is_ok),
+            diagnostic: node.and_then(|node| node.as_ref().err().copied()),
         },
         draft: view::Draft {
             focus: popup.draft.focus,

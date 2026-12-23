@@ -27,6 +27,8 @@ pub(crate) struct TokenHashes {
 pub(crate) enum ConfigurationIssue {
     #[error("Remove the retired setting {0} from the Server TOML. Use approval codes to enroll.")]
     RetiredSetting(&'static str),
+    #[error(transparent)]
+    RetiredTlsCa(#[from] azami_config::RetiredServerTlsCa),
     #[error("Unset the retired environment variable {0}. Use approval codes to enroll.")]
     RetiredEnvironment(&'static str),
     #[error("Configure both tls_cert and tls_key (or AZAMI_TLS_CERT and AZAMI_TLS_KEY).")]
@@ -66,7 +68,6 @@ pub struct Config {
     pub(crate) require_postgres: bool,
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
-    tls_ca: Option<PathBuf>,
     pub(crate) issues: Vec<ConfigurationIssue>,
     pub(crate) enrollment_configured: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -197,7 +198,22 @@ impl Config {
             Path::new(SYSTEM_CONFIG_PATH),
             user.as_deref(),
             explicit_path.as_deref(),
-        )?;
+        )
+        .map_err(|error| {
+            if error
+                .get_ref()
+                .is_some_and(|source| source.is::<azami_config::RetiredServerTlsCa>())
+            {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    ServerConfigurationError(vec![ConfigurationIssue::RetiredTlsCa(
+                        azami_config::RetiredServerTlsCa,
+                    )]),
+                )
+            } else {
+                error
+            }
+        })?;
         let mut config = Self::resolve_settings(file, listen, bind_address, env_value)?;
         config.deployment_file = explicit_path;
         Ok(config)
@@ -246,11 +262,6 @@ impl Config {
     #[must_use]
     pub fn database_url_from_environment(&self) -> bool {
         self.database_url_from_environment
-    }
-
-    /// Public CA file selected for provisioning Workers.
-    pub fn tls_ca(&self) -> Option<&Path> {
-        self.tls_ca.as_deref()
     }
 
     #[cfg(test)]
@@ -375,7 +386,6 @@ impl Config {
             require_postgres,
             database_url,
             tls,
-            tls_ca: file.tls_ca,
             issues,
             enrollment_configured,
             #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -205,7 +205,7 @@ pub fn message_reply_command(
         return None;
     }
     Some(format!(
-        "azami message write member --member-id={} --team={}",
+        "azami message write member id={} --team={}",
         shell_word(source_member),
         shell_word(recipient_team),
     ))

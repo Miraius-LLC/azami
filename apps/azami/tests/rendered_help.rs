@@ -56,21 +56,8 @@ fn task_wait_help_covers_direct_delivery_and_explicit_resume() {
 }
 
 #[test]
-fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
-    for (language, export, import, legacy_pairing) in [
-        (
-            "en",
-            "Omit the path.",
-            "Trust export file received",
-            "single-use registration string (pairing input)",
-        ),
-        (
-            "ja",
-            "ホスト名と既定以外のポートまで指定し、パスは付けないでください。",
-            "信頼情報のファイル",
-            "一度だけ使える登録用の文字列（ペアリング入力）",
-        ),
-    ] {
+fn setup_help_shows_node_enrollment_in_both_languages() {
+    for language in ["en", "ja"] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()
             .args(["--lang", language, "help", "setup"])
@@ -78,21 +65,15 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
-        for expected in [
-            "azami login",
-            "azami approve",
-            "azami server trust-export",
-            "azami worker trust-import",
-            "azami worker join SERVER --code",
-            "azami worker forget SERVER",
-            "https://server.example.com:7420",
-            "--with-worker",
-            export,
-            import,
+        assert!(help.contains("azami node add SERVER"), "{language}: {help}");
+        for removed in [
+            "trust-export",
+            "trust-import",
+            "node add trust",
+            "--ca FILE",
         ] {
-            assert!(help.contains(expected), "{language}: missing {expected}");
+            assert!(!help.contains(removed), "{language}: {help}");
         }
-        assert!(!help.contains(legacy_pairing), "{language}: {help}");
     }
 }
 
@@ -101,9 +82,12 @@ fn task_create_command_id_help_explains_reconciliation_only() {
     for (language, explanation) in [
         (
             "en",
-            "Without --team, this only looks up the command and creates no Task.",
+            "Use only the original Command ID to look up a prior write without creating a Task.",
         ),
-        ("ja", "--team を省くと照合だけを行い、Task は作成しません。"),
+        (
+            "ja",
+            "照合だけ行う場合は元の Command ID を指定し、作成用の入力は省いてください。",
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_azami"))
             .env_clear()

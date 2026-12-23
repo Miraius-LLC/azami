@@ -79,24 +79,29 @@ impl Terminal {
     }
 
     pub fn output(&mut self) -> String {
-        String::from_utf8(self.read_output())
-            .unwrap()
-            .replace("\r\n", "\n")
+        let mut bytes = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        assert!(
+            self.read_output(&mut bytes, until),
+            "PTY output did not drain before the deadline"
+        );
+        String::from_utf8(bytes).unwrap().replace("\r\n", "\n")
     }
 
-    pub(super) fn read_output(&mut self) -> Vec<u8> {
-        let mut bytes = Vec::new();
+    pub(super) fn read_output(&mut self, bytes: &mut Vec<u8>, until: Instant) -> bool {
         let mut chunk = [0u8; 4096];
         loop {
             match self.master.read(&mut chunk) {
-                Ok(0) => break,
+                Ok(0) => return true,
                 Ok(size) => bytes.extend_from_slice(&chunk[..size]),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return true,
                 Err(error) => panic!("PTY read failed: {error}"),
             }
+            if Instant::now() >= until {
+                return false;
+            }
         }
-        bytes
     }
 
     pub fn wait_output(&mut self, child: &mut Child, expected: &str) -> String {
@@ -122,14 +127,14 @@ impl Terminal {
         let until = Instant::now() + timeout;
         let mut bytes = Vec::new();
         loop {
-            bytes.extend(self.read_output());
+            self.read_output(&mut bytes, until);
             let output = String::from_utf8_lossy(&bytes);
             if output.contains(expected) {
                 return output.replace("\r\n", "\n");
             }
             if let Some(status) = check_status(child).unwrap() {
                 // The child can print its diagnostic after the read and before exiting.
-                bytes.extend(self.read_output());
+                self.read_output(&mut bytes, until);
                 let output = String::from_utf8_lossy(&bytes);
                 if output.contains(expected) {
                     return output.replace("\r\n", "\n");
@@ -164,13 +169,13 @@ impl Terminal {
 }
 
 pub fn finish(child: Child) -> Output {
-    finish_with(child, || {})
+    finish_with(child, |_| {})
 }
 
-pub(super) fn finish_with(mut child: Child, mut drain: impl FnMut()) -> Output {
+pub(super) fn finish_with(mut child: Child, mut drain: impl FnMut(Instant)) -> Output {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        drain();
+        drain(until);
         if child.try_wait().unwrap().is_some() {
             break;
         }
@@ -181,6 +186,6 @@ pub(super) fn finish_with(mut child: Child, mut drain: impl FnMut()) -> Output {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    drain();
+    drain(until);
     child.wait_with_output().unwrap()
 }

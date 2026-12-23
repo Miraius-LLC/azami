@@ -64,7 +64,7 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
     let bob = RunPrincipal::Operator {
         operator_id: "bob".into(),
     };
-    for principal in [&alice, &lead] {
+    for (principal, expected) in [(&alice, &["a", "c"][..]), (&lead, &["a"][..])] {
         let rows = lifecycle
             .read_team_directory(principal, None)
             .await
@@ -74,16 +74,20 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
             rows.iter()
                 .map(|row| row.team_id.as_str())
                 .collect::<Vec<_>>(),
-            ["a", "c"]
+            expected
         );
         let rows = lifecycle
             .read_team_directory(principal, Some("node-b"))
             .await
             .unwrap()
             .entries;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].team_id, "c");
-        assert_eq!(rows[0].coordinator_node_id.as_deref(), Some("node-b"));
+        if expected.len() == 2 {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].team_id, "c");
+            assert_eq!(rows[0].coordinator_node_id.as_deref(), Some("node-b"));
+        } else {
+            assert!(rows.is_empty());
+        }
         assert!(
             lifecycle
                 .read_team_directory(principal, Some("helper-node"))

@@ -36,7 +36,7 @@ checks SHALL apply.
 
 ### Requirement: Own the lifetime of a dedicated Codex launch
 
-On Unix hosts that support the terminal integration, `azami agent run
+On Unix hosts that support the terminal integration, `azami agent create
 codex` SHALL launch a dedicated local App Server and its foreground TUI.
 The command SHALL use a private listener unique to the launch. It SHALL
 clean up its processes and listener when the TUI exits or either Azami

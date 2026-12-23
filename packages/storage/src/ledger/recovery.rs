@@ -1,7 +1,7 @@
 //! Versioned recovery records and atomic successor reservation.
 
 use super::*;
-use azami_formation::DeliveryRecoveryOutcome;
+use azami_formation::{DeliveryRecoveryOutcome, WindowTaskOrder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -138,6 +138,7 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
 #[derive(Debug, Clone)]
 pub struct DeliveryRecoveryCandidate {
     pub registration_sequence: i64,
+    pub waiting_for_earlier_work: bool,
     pub deferral: Option<azami_formation::DeliveryDeferralReason>,
     pub run: RunId,
     pub team_name: Option<String>,
@@ -148,12 +149,157 @@ pub struct DeliveryRecoveryCandidate {
     pub last_outcome: Option<DeliveryRecoveryOutcome>,
 }
 
+async fn delivery_registration_sequence(
+    connection: LedgerConnection<'_>,
+    delivery: &DeliveryId,
+) -> Result<Option<i64>, LedgerError> {
+    const SQL: &str = "SELECT sequence FROM azami_ledger_events WHERE event_id = $1";
+    match connection {
+        LedgerConnection::Sqlite(c) => {
+            sqlx::query_scalar(SQL)
+                .bind(&delivery.0)
+                .fetch_optional(c)
+                .await
+        }
+        LedgerConnection::Postgres(c) => {
+            sqlx::query_scalar(SQL)
+                .bind(&delivery.0)
+                .fetch_optional(c)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+// Only read the histories of other Teams with a current seat in this window.
+pub(super) async fn other_team_has_earlier_window_task(
+    mut connection: LedgerConnection<'_>,
+    run: &RunId,
+    destination: &SeatBinding,
+    before: Option<&DeliveryId>,
+    check_registration: bool,
+    order: WindowTaskOrder<'_>,
+    histories: &mut HashMap<RunId, Option<Run>>,
+) -> Result<bool, LedgerError> {
+    const SQL: &str = "SELECT gate.active, peers.team_id
+        FROM (SELECT NOT $6 OR EXISTS (
+            SELECT 1 FROM azami_ledger_active_events WHERE event_type = $7 AND schema_version = $8
+        ) AS active) AS gate
+        LEFT JOIN (
+            SELECT DISTINCT seat.team_id FROM azami_delivery_seats AS seat
+            WHERE seat.node_id = $1 AND seat.team_id <> $2
+              AND EXISTS (
+                SELECT 1 FROM azami_ledger_events AS event
+                WHERE event.run_id = seat.team_id
+                  AND (
+                      event.event_type IN ('delivery_capacity_deferred', 'delivery_deferred')
+                      OR ($9 AND event.event_type = $10)
+                  )
+              )
+              AND (
+                (window_id IS NOT NULL AND window_id = $3)
+                OR ((window_id IS NULL OR $3 IS NULL) AND pane_id = $4 AND session_id = $5)
+            )
+        ) AS peers ON TRUE";
+    let rows: Vec<(bool, Option<String>)> = match connection.reborrow() {
+        LedgerConnection::Sqlite(c) => {
+            sqlx::query_as(SQL)
+                .bind(&destination.node_id)
+                .bind(&run.0)
+                .bind(&destination.window_id)
+                .bind(&destination.pane_id)
+                .bind(&destination.session_id)
+                .bind(check_registration)
+                .bind(GatedEventKind::DeliveryRegistered.name())
+                .bind(SCHEMA_VERSION)
+                .bind(!matches!(order, WindowTaskOrder::Capacity))
+                .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
+                .fetch_all(c)
+                .await
+        }
+        LedgerConnection::Postgres(c) => {
+            sqlx::query_as(SQL)
+                .bind(&destination.node_id)
+                .bind(&run.0)
+                .bind(&destination.window_id)
+                .bind(&destination.pane_id)
+                .bind(&destination.session_id)
+                .bind(check_registration)
+                .bind(GatedEventKind::DeliveryRegistered.name())
+                .bind(SCHEMA_VERSION)
+                .bind(!matches!(order, WindowTaskOrder::Capacity))
+                .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
+                .fetch_all(c)
+                .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)?;
+    if !rows.first().is_some_and(|(active, _)| *active) {
+        return Err(LedgerError::EventKindUnavailable);
+    }
+    let teams = rows.into_iter().filter_map(|(_, team)| team);
+    let mut skipped = HashSet::new();
+    let mut before_sequence = None;
+    for team in teams {
+        let Some(projection) = restore_delivery_scan_team(
+            histories,
+            connection.reborrow(),
+            &RunId(team),
+            &mut skipped,
+        )
+        .await?
+        else {
+            continue;
+        };
+        let mut earlier = projection
+            .pending_window_task_roots(destination, order)
+            .peekable();
+        let Some(before) = before else {
+            if earlier.peek().is_some() {
+                return Ok(true);
+            }
+            continue;
+        };
+        for root in earlier {
+            let limit = match before_sequence {
+                Some(sequence) => sequence,
+                None => {
+                    let sequence = delivery_registration_sequence(connection.reborrow(), before)
+                        .await?
+                        .ok_or(LedgerError::InvalidEvent)?;
+                    before_sequence = Some(sequence);
+                    sequence
+                }
+            };
+            if delivery_registration_sequence(connection.reborrow(), root)
+                .await?
+                .is_some_and(|sequence| sequence < limit)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl Storage {
+    /// Look up the existing registration cursor after a Worker reports capacity.
+    pub async fn delivery_registration_sequence(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<Option<i64>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = delivery_registration_sequence(tx.connection(), delivery).await;
+        tx.finish(result).await
+    }
+
     /// Read one bounded page of registration identities, retaining the cursor
     /// even when every identity in that page has already finished.
     pub async fn deferred_delivery_candidates(
         &self,
         node: &str,
+        generation: &str,
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryRecoveryCandidate>), LedgerError> {
@@ -170,20 +316,31 @@ impl Storage {
             for (registration_sequence, run, delivery) in rows {
                 let run = RunId(run);
                 let Some(projection) =
-                    restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
+                    restore_delivery_scan_team(&mut teams, tx.connection(), &run, skipped).await?
                 else { continue };
                 let delivery = DeliveryId(delivery);
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
-                    candidates.push(DeliveryRecoveryCandidate {
+                    let root = projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone();
+                    let mut candidate = DeliveryRecoveryCandidate {
                         registration_sequence,
+                        waiting_for_earlier_work: projection.has_earlier_window_task(
+                            destination, Some(&delivery), WindowTaskOrder::Recovery(generation, order_probe),
+                        ),
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
-                        run, root: projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone(),
+                        run, root,
                         task: projection.task(task).ok_or(LedgerError::InvalidEvent)?.task().clone(),
                         destination: destination.clone(), delivery,
-                    });
+                    };
+                    if !candidate.waiting_for_earlier_work {
+                        candidate.waiting_for_earlier_work = other_team_has_earlier_window_task(
+                            tx.connection(), &candidate.run, &candidate.destination,
+                            Some(&candidate.root), false, WindowTaskOrder::Recovery(generation, order_probe), &mut teams,
+                        ).await?;
+                    }
+                    candidates.push(candidate);
                 }
             }
             Ok((cursor, candidates))
@@ -199,7 +356,8 @@ impl Storage {
         outcome: DeliveryRecoveryOutcome,
         generation: &str,
         credential: (&str, &[u8; 32]),
-        confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
+        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
+        mut confirm_binding: impl FnMut(Option<&DeliveryId>) -> Result<(), LedgerError> + Send,
     ) -> Result<
         (
             Option<DeliveryId>,
@@ -228,10 +386,25 @@ impl Storage {
             // existing fenced recovery path owns an offer lost after commit.
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
+                || projection.has_earlier_window_task(
+                    &candidate.destination,
+                    Some(&candidate.delivery),
+                    WindowTaskOrder::Recovery(generation, order_probe),
+                )
+                || other_team_has_earlier_window_task(
+                    tx.connection(),
+                    &candidate.run,
+                    &candidate.destination,
+                    Some(&candidate.root),
+                    false,
+                    WindowTaskOrder::Recovery(generation, order_probe),
+                    &mut HashMap::new(),
+                )
+                .await?
             {
                 return Ok((None, None));
             }
-            confirm_binding()?;
+            confirm_binding(None)?;
             let now = database_time_ms(&mut tx).await?;
             if projection.delivery_recovery_outcome(&candidate.delivery) != Some(outcome) {
                 let sequence: i64 = match tx.connection() {
@@ -309,6 +482,7 @@ impl Storage {
                 .apply(&event.event)
                 .map_err(LedgerError::DeliveryTransition)?;
             append_worker_event_in_write(&mut tx, &event).await?;
+            confirm_binding(Some(&delivery))?;
             Ok((Some(delivery), None))
         }
         .await;

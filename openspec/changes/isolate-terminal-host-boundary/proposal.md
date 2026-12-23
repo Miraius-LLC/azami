@@ -22,7 +22,7 @@ The staged work can land incrementally before release qualification.
   and their JSON formats during the bundled migration, then remove
   the old command and JSON for the final v0.0.3 release.
 - Use the Herdr-free CLI workflow to assign responsibility. Seating,
-  Task and Message commands, waiting, Results and `azami agent run codex`
+  Task and Message commands, waiting, Results and `azami agent create codex`
   belong to Azami. A Member workflow without Herdr needs verified
   placement and caller evidence before those commands are available,
   including an unseated CLI-owned coordinator that creates the first

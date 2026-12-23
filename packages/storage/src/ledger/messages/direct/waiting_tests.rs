@@ -58,6 +58,7 @@ macro_rules! bind_waiting {
             .bind(0_i64)
             .bind(i32::try_from(NON_DELIVERY_PREFIX.len() + 1).unwrap())
             .bind(CODEX_THREAD_MISSING)
+            .bind(crate::ledger::input_expiry::REASON)
     };
 }
 

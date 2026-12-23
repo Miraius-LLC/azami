@@ -159,10 +159,8 @@ impl Registration for HerdrRegistration {
                 {
                     Some(("enable", ""))
                 }
-                Action::Disable if installed.is_none_or(|plugin| !plugin.enabled) => None,
                 Action::Remove if installed.is_none() => None,
                 Action::Enable => Some(("link", "--enabled")),
-                Action::Disable => Some(("disable", "")),
                 Action::Remove => Some(("unlink", "")),
             };
             if let Some((operation, flag)) = command {
@@ -284,7 +282,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn managed_registration_can_be_disabled_reenabled_and_removed() {
+    async fn managed_registration_respects_external_disablement_and_can_be_removed() {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("herdr");
         let manifest = root.path().join("herdr-plugin.toml");
@@ -304,7 +302,6 @@ case "$1:$2" in
     ;;
   plugin:link) [ "$4" = --enabled ] && printf 'true\n' > "$root/enabled" ;;
   plugin:enable) [ "$3" = azami ] && printf 'true\n' > "$root/enabled" ;;
-  plugin:disable) [ "$3" = azami ] && printf 'false\n' > "$root/enabled" ;;
   plugin:unlink) [ "$3" = azami ] && /bin/rm "$root/enabled" ;;
   *) exit 1 ;;
 esac
@@ -318,8 +315,7 @@ esac
         let enabled = root.path().join("enabled");
         registration.apply(Action::Enable, true).await.unwrap();
         assert_eq!(fs::read_to_string(&enabled).unwrap(), "true\n");
-        registration.apply(Action::Disable, true).await.unwrap();
-        assert_eq!(fs::read_to_string(&enabled).unwrap(), "false\n");
+        fs::write(&enabled, "false\n").unwrap();
         assert!(matches!(
             registration.apply(Action::Enable, false).await.unwrap(),
             Applied::Disabled

@@ -30,7 +30,9 @@ use azami_protocol::{
         WorkerResources, report_observations_request, report_observations_response,
     },
 };
-use azami_storage::{DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage};
+use azami_storage::{
+    DeliveryReoffer, DeliveryReofferReservation, LedgerError, SeatingCommitCheck, Storage,
+};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -113,7 +115,48 @@ pub(crate) struct TaskOfferReservation {
     pub(crate) generation: String,
     destination: SeatBinding,
     revision: BindingRevision,
+    // Retire an interrupted publication before returning its queue permit.
+    publication: Option<TaskPublication>,
     permit: mpsc::OwnedPermit<Delivery>,
+}
+
+/// Keeps the delivery in the subscription's ordering state until it is queued
+/// or the reservation is dropped. It does not own a Ledger lock.
+struct TaskPublication {
+    connections: std::sync::Weak<WorkerConnections>,
+    node: String,
+    generation: String,
+    delivery: Option<DeliveryId>,
+    binding: Arc<SeatBinding>,
+    fence_commit: Option<Arc<AtomicBool>>,
+}
+
+// A canceled attempt may still be unwinding after a new attempt claimed the slot.
+impl Drop for TaskPublication {
+    fn drop(&mut self) {
+        let Some((delivery, connections)) = self.delivery.as_ref().zip(self.connections.upgrade())
+        else {
+            return;
+        };
+        if self
+            .fence_commit
+            .as_ref()
+            .is_some_and(|fence| fence.load(Ordering::Acquire))
+        {
+            // A committed fence can only be recovered by another generation.
+            connections.request_disconnect(&self.node, &self.generation);
+            return;
+        }
+        if let Ok(connection) = current(&mut connections.nodes(), &self.node, &self.generation)
+            && connection
+                .queued_task_windows
+                .get(delivery)
+                .is_some_and(|binding| Arc::ptr_eq(binding, &self.binding))
+        {
+            connection.queued_task_windows.remove(delivery);
+            connection.observations_changed.send_replace(());
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,8 +220,10 @@ struct Connection {
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
-    capacity_reoffer: Option<DeliveryId>,
+    capacity_reoffer: Option<(DeliveryId, SeatBinding)>,
+    queued_task_windows: HashMap<DeliveryId, Arc<SeatBinding>>,
     queued_task_scan_after: Option<i64>,
+    ordered_capacity_waiting: bool,
     worker_capacity: WorkerCapacity,
     resources: WorkerResources,
     capabilities: Vec<String>,
@@ -515,7 +560,9 @@ impl WorkerConnections {
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
             capacity_reoffer: None,
+            queued_task_windows: HashMap::new(),
             queued_task_scan_after: None,
+            ordered_capacity_waiting: false,
             worker_capacity: WorkerCapacity::default(),
             resources,
             capabilities,
@@ -674,6 +721,7 @@ impl WorkerConnections {
             unreadable_teams: HashSet::new(),
             next_scan: Instant::now(),
             in_flight: None,
+            publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
             next_cancellation_scan: Instant::now(),
@@ -707,14 +755,42 @@ impl WorkerConnections {
             .get_mut(node)
             .and_then(|node| node.connection.as_mut())
         {
-            if let Some(after) = first_sequence.map(|sequence| sequence.saturating_sub(1)) {
-                connection.queued_task_scan_after = Some(
-                    connection
-                        .queued_task_scan_after
-                        .map_or(after, |pending| pending.min(after)),
-                );
-            }
+            connection.ordered_capacity_waiting = true;
+            let after = first_sequence.map_or(0, |sequence| sequence.saturating_sub(1));
+            connection.queued_task_scan_after = Some(
+                connection
+                    .queued_task_scan_after
+                    .map_or(after, |pending| pending.min(after)),
+            );
             connection.observations_changed.send_replace(());
+        }
+    }
+
+    fn release_capacity_offer(&self, node: &str, generation: &str, delivery: &DeliveryId) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && connection
+                .capacity_reoffer
+                .as_ref()
+                .is_some_and(|(id, _)| id == delivery)
+        {
+            connection.capacity_reoffer = None;
+        }
+    }
+
+    pub(super) fn remember_worker_capacity_waiter(
+        &self,
+        node: &str,
+        generation: &str,
+        first_sequence: Option<i64>,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation) {
+            connection.ordered_capacity_waiting = true;
+            let after = first_sequence.map_or(0, |sequence| sequence.saturating_sub(1));
+            connection.queued_task_scan_after = Some(
+                connection
+                    .queued_task_scan_after
+                    .map_or(after, |pending| pending.min(after)),
+            );
         }
     }
 
@@ -729,7 +805,10 @@ impl WorkerConnections {
         let Ok(connection) = current(&mut nodes, node, generation) else {
             return;
         };
-        let recovered = connection.capacity_reoffer.as_ref() == Some(delivery);
+        let recovered = connection
+            .capacity_reoffer
+            .as_ref()
+            .is_some_and(|(id, _)| id == delivery);
         if recovered {
             connection.capacity_reoffer = None;
         }
@@ -739,7 +818,7 @@ impl WorkerConnections {
         } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
             connection.worker_capacity = WorkerCapacity::Waiting;
         }
-        if recovered || released {
+        if recovered || released || connection.ordered_capacity_waiting {
             connection.observations_changed.send_replace(());
         }
     }
@@ -928,7 +1007,7 @@ impl WorkerConnections {
     }
 
     #[cfg(test)]
-    async fn pause_after_recovery_commit(&self) {
+    pub(crate) async fn pause_after_recovery_commit(&self) {
         let pause = self.recovery_commit_pause.lock().unwrap().take();
         if let Some((committed, resume)) = pause {
             committed.notify_one();
@@ -964,6 +1043,84 @@ impl WorkerConnections {
                 .store(true, Ordering::Relaxed);
         }
         Ok(active)
+    }
+
+    pub(crate) fn reserve_tracked_task_offer(
+        self: &Arc<Self>,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        previous: Option<&str>,
+        fence_commit: Option<Arc<AtomicBool>>,
+    ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
+        let mut reservation = self.reserve_task_offer(destination, previous)?;
+        let mut publication = self
+            .track_task_publication(delivery, destination, &reservation.generation)
+            .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
+        publication.fence_commit = fence_commit;
+        reservation.publication = Some(publication);
+        Ok(reservation)
+    }
+
+    fn track_task_publication(
+        self: &Arc<Self>,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        generation: &str,
+    ) -> Option<TaskPublication> {
+        let mut nodes = self.nodes();
+        let connection = current(&mut nodes, &destination.node_id, generation).ok()?;
+        let binding = Arc::new(destination.clone());
+        connection
+            .queued_task_windows
+            .insert(delivery.clone(), Arc::clone(&binding));
+        Some(TaskPublication {
+            connections: Arc::downgrade(self),
+            node: destination.node_id.clone(),
+            generation: generation.to_owned(),
+            delivery: Some(delivery.clone()),
+            binding,
+            fence_commit: None,
+        })
+    }
+
+    pub(super) fn finish_task_publication(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &DeliveryId,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && connection.queued_task_windows.remove(delivery).is_some()
+        {
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(crate) fn task_order_probe(
+        &self,
+    ) -> impl Fn(&str, &DeliveryId, &SeatBinding, bool) -> bool + Send + Sync + '_ {
+        |generation, delivery, destination, waiting| {
+            self.task_precedes_in_window(generation, delivery, destination, waiting)
+        }
+    }
+
+    fn task_precedes_in_window(
+        &self,
+        generation: &str,
+        delivery: &DeliveryId,
+        destination: &SeatBinding,
+        needs_reservation: bool,
+    ) -> bool {
+        let mut nodes = self.nodes();
+        let Ok(connection) = current(&mut nodes, &destination.node_id, generation) else {
+            return false;
+        };
+        if !needs_reservation && !connection.queued_task_windows.contains_key(delivery) {
+            return false;
+        }
+        !nodes[&destination.node_id]
+            .projection
+            .task_destination_changed(destination)
     }
 
     pub(crate) fn reserve_task_offer(
@@ -1030,6 +1187,16 @@ impl WorkerConnections {
         {
             return Err(DeliveryDeferralReason::WorkerUnavailable);
         }
+        if connection
+            .capacity_reoffer
+            .as_ref()
+            .is_some_and(|(_, waiting)| {
+                waiting.same_delivery_window(destination)
+                    && !node.projection.task_destination_changed(waiting)
+            })
+        {
+            return Err(DeliveryDeferralReason::WorkerQueueFull);
+        }
         let sender = connection
             .deliveries
             .as_ref()
@@ -1050,6 +1217,7 @@ impl WorkerConnections {
             destination: destination.clone(),
             revision,
             permit,
+            publication: None,
         })
     }
 
@@ -1065,12 +1233,12 @@ impl WorkerConnections {
             generation,
             revision,
             permit,
-            ..
+            mut publication,
         } = reservation;
         let delivery = DeliveryId(offer.delivery_id.clone());
         let reason = {
-            let nodes = self.nodes();
-            let Some(node) = nodes.get(&destination.node_id).filter(|node| {
+            let mut nodes = self.nodes();
+            let Some(node) = nodes.get_mut(&destination.node_id).filter(|node| {
                 node.has_live_connection(Instant::now())
                     && node
                         .connection
@@ -1097,18 +1265,22 @@ impl WorkerConnections {
                     Ok(current) if current == &revision => {
                         offer.owned_binding_revision =
                             owned_offer_revision(&destination, &revision);
-                        if let Some(connection) = node.connection.as_ref() {
-                            offer.action = handoff_action(
-                                &connection.capabilities,
-                                offer.owned_binding_revision.is_some(),
-                            )
-                            .into();
+                        let connection = node.connection.as_mut().expect("live Worker connection");
+                        offer.action = handoff_action(
+                            &connection.capabilities,
+                            offer.owned_binding_revision.is_some(),
+                        )
+                        .into();
+                        if permit.send(offer).is_closed() {
+                            return TaskOfferDispatch::WorkerConnectionEnded;
                         }
-                        return if permit.send(offer).is_closed() {
-                            TaskOfferDispatch::WorkerConnectionEnded
-                        } else {
-                            TaskOfferDispatch::Queued
-                        };
+                        connection
+                            .queued_task_windows
+                            .insert(delivery, Arc::new(destination));
+                        if let Some(publication) = &mut publication {
+                            publication.delivery = None;
+                        }
+                        return TaskOfferDispatch::Queued;
                     }
                     Ok(_) if ExternalSession::classify(&destination.session_id).is_native() => {
                         DeliveryDeferralReason::ObservationUnavailable
@@ -1143,6 +1315,9 @@ impl WorkerConnections {
             .await
         {
             Ok((_, recipient)) => {
+                if let Some(publication) = &mut publication {
+                    publication.fence_commit = None;
+                }
                 if let Some(recipient) = recipient {
                     wake(recipient);
                 }
@@ -1181,18 +1356,13 @@ impl WorkerConnections {
             .clone())
     }
 
-    /// Check the guide capability while the caller holds the create observation guard.
-    pub(crate) fn supports_coordinator_guide(&self, node_id: &str) -> bool {
+    /// Check native recovery support while the caller holds the create observation guard.
+    pub(crate) fn supports_native_recovery(&self, node_id: &str) -> bool {
         self.nodes()
             .get(node_id)
             .and_then(|node| node.connection.as_ref())
             .is_some_and(|connection| {
-                connection.is_live(Instant::now())
-                    && connection.supports_delivery_recovery()
-                    && connection
-                        .capabilities
-                        .iter()
-                        .any(|id| id == azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY)
+                connection.is_live(Instant::now()) && connection.supports_delivery_recovery()
             })
     }
 
@@ -1287,7 +1457,7 @@ impl WorkerConnections {
         }
     }
 
-    pub(super) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+    pub(crate) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
         self.with_active_projection(&binding.node_id, |generation, projection| {
             let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
                 return None;
@@ -1410,8 +1580,27 @@ impl WorkerConnections {
         self.picker_observations_for_node(None)
     }
 
-    pub(super) fn rebind_observations(&self, node: &str) -> Vec<PickerPaneObservation> {
-        self.picker_observations_for_node(Some(node))
+    pub(super) fn current_move_target(&self, node: &str, pane: &str) -> Option<(String, String)> {
+        self.with_active_projection(node, |_, projection| {
+            let PaneView::Current(current) = projection.pane(pane) else {
+                return None;
+            };
+            let observation = &current.observation;
+            let session = if let Some(owned) = observation.owned_codex() {
+                owned.session()
+            } else {
+                observation.session.as_ref()?.session_id.clone()
+            };
+            let binding = SeatBinding {
+                node_id: node.into(),
+                pane_id: pane.into(),
+                session_id: session,
+                window_id: None,
+            };
+            let revision = projection.current_seating_binding_revision(&binding)?;
+            Some((binding.session_id, revision.opaque_token()))
+        })
+        .flatten()
     }
 
     fn picker_observations_for_node(&self, requested: Option<&str>) -> Vec<PickerPaneObservation> {
@@ -1677,6 +1866,56 @@ impl WorkerConnections {
         .flatten()
     }
 
+    pub(crate) fn enrolled_directory_binding(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<(String, String)> {
+        self.with_active_projection(&binding.node_id, |generation, projection| {
+            let revision = projection.current_seating_binding_revision(binding)?;
+            Some((generation.to_owned(), revision.opaque_token()))
+        })
+        .flatten()
+    }
+
+    pub(super) fn check_recovery_target(
+        &self,
+        old: &SeatBinding,
+        replacement: &SeatBinding,
+        revision: &str,
+    ) -> Result<Option<String>, LedgerError> {
+        let source_ended = self.with_active_projection(&old.node_id, |_, projection| {
+            projection.is_current()
+                && !projection.panes().any(|pane| {
+                    let observed = &pane.observation;
+                    observed
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.session_id == old.session_id)
+                        || observed
+                            .owned_codex()
+                            .is_some_and(|launch| launch.session() == old.session_id)
+                        || ((observed.pane_id == old.pane_id
+                            || old
+                                .window_id
+                                .as_ref()
+                                .is_some_and(|window| observed.window_id.as_ref() == Some(window)))
+                            && observed.owned_codex().is_none()
+                            && !observed.can_seat_or_deliver(self.stock_codex_retired()))
+                })
+        });
+        if old == replacement || source_ended != Some(true) {
+            return Err(LedgerError::TargetSessionIneligible);
+        }
+        self.with_active_projection(&replacement.node_id, |_, projection| {
+            projection
+                .current_seating_binding_revision(replacement)
+                .filter(|current| current.opaque_token() == revision)?;
+            Some(unique_seating_window(projection, &replacement.pane_id))
+        })
+        .flatten()
+        .ok_or(LedgerError::TargetSessionIneligible)
+    }
+
     pub(super) fn check_rebind(
         &self,
         old: &SeatBinding,
@@ -1868,7 +2107,7 @@ impl WorkerConnections {
             connection.generation == generation && connection.is_live(Instant::now())
         }) && matches!(node.projection.pane(&binding.pane_id), PaneView::Current(pane)
                 if pane.observation.window_id == binding.window_id
-                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired())
+                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired()) || pane.observation.owned_codex().is_some()
                     && pane.observation.session.as_ref().is_some_and(|current| current.session_id == session))
             && node
                 .projection
@@ -2056,6 +2295,7 @@ impl WorkerConnections {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     pub(crate) fn revoke(&self, node_id: &str) {
         self.nodes().remove(node_id);
     }
@@ -2288,6 +2528,7 @@ struct DeliveryRecovery {
     unreadable_teams: HashSet<RunId>,
     next_scan: Instant,
     in_flight: Option<InFlightReoffer>,
+    publication: Option<Arc<TaskPublication>>,
     deferred: DeferredRecovery,
     cancellation_cursor: i64,
     next_cancellation_scan: Instant,
@@ -2369,7 +2610,14 @@ impl DeliveryRecovery {
                 prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                 continue;
             }
-            self.in_flight = None;
+            if let Some(prior) = self.in_flight.take() {
+                self.publication = None;
+                self.connections.release_capacity_offer(
+                    &self.node,
+                    &self.generation,
+                    &prior.delivery,
+                );
+            }
             if let Some(offer) = self.next_cancellation_offer().await? {
                 return Ok(Some(offer));
             }
@@ -2440,17 +2688,32 @@ impl DeliveryRecovery {
                     .then_some(())
                     .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
                 };
+                let probe = self.connections.task_order_probe();
+                let mut publication = None;
                 let result = self
                     .storage
                     .reserve_delivery_reoffer(
                         &candidate,
                         &self.generation,
                         (&self.credential.0, &self.credential.1),
-                        confirm,
+                        Some(&probe),
+                        || {
+                            confirm()?;
+                            publication = self.connections.track_task_publication(
+                                &candidate.delivery,
+                                destination,
+                                &self.generation,
+                            );
+                            publication
+                                .as_ref()
+                                .map(|_| ())
+                                .ok_or(LedgerError::WorkerDeliveryConnectionExpired)
+                        },
                     )
                     .await;
                 match result {
-                    Ok(Some(task)) => {
+                    Ok(DeliveryReofferReservation::Reserved(task)) => {
+                        self.publication = publication.map(Arc::new);
                         let short_reference = self
                             .lifecycle
                             .task_delivery_reference(
@@ -2521,7 +2784,10 @@ impl DeliveryRecovery {
                         });
                         return Ok(Some(offer));
                     }
-                    Ok(None) => {}
+                    Ok(DeliveryReofferReservation::WaitingForEarlierTask) => {
+                        self.candidates.push_back(candidate);
+                    }
+                    Ok(DeliveryReofferReservation::Obsolete) => {}
                     Err(LedgerError::EventKindUnavailable) => {
                         self.candidates.push_front(candidate);
                         self.gate_retry = Some(RECOVERY_RETRY_INITIAL);
@@ -2588,8 +2854,13 @@ impl Subscription {
                 () = sleep_until(deadline) => return None,
                 offer = direct::receive(&mut self.direct) => return offer,
                 offer = self.receiver.recv() => {
-                    if self.receiver.capacity() == 1 {
-                        self.owner.wake_delivery_recovery(&self.node_id, Some(&self.generation));
+                    if let Some(offer) = &offer
+                        && let Ok(connection) = current(&mut self.owner.nodes(), &self.node_id, &self.generation)
+                    {
+                        let queued = connection.queued_task_windows.remove(&DeliveryId(offer.delivery_id.clone()));
+                        if self.receiver.capacity() == 1 || (queued.is_some() && connection.ordered_capacity_waiting) {
+                            connection.observations_changed.send_replace(());
+                        }
                     }
                     return offer;
                 }
@@ -2644,6 +2915,7 @@ mod tests {
             unreadable_teams: HashSet::new(),
             next_scan: now + Duration::from_secs(2),
             in_flight: None,
+            publication: None,
             deferred: DeferredRecovery::default(),
             cancellation_cursor: 0,
             next_cancellation_scan: now + Duration::from_secs(2),

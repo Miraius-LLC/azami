@@ -5,6 +5,6 @@
 
 ## 2. Implement and verify the local check
 
-- [x] 2.1 Aggregate and classify retired credential, listener, TLS, and enrollment configuration issues without weakening startup. Add `server check-config` with the effective startup flags and reuse the local checks.
+- [x] 2.1 Aggregate and classify retired credential, listener, TLS, and enrollment configuration issues without weakening startup. Add `server show config` with the effective startup flags and reuse the local checks.
 - [x] 2.2 Document staged image and Compose invocations in `docs/operations/server.md`, with the three enrollment keys, the private runtime mount, and the separate live readiness probe.
 - [ ] 2.3 Confirm the focused tests pass after the fix. Run `mise run check` once at default parallelism on mini or dev and report the actual result.

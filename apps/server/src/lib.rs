@@ -459,6 +459,7 @@ async fn disconnect_does_not_cancel_a_delivery_write_between_commit_and_wake() {
 async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTransport) -> ! {
     let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut input_expiries = workers::InputExpirySweep::default();
     loop {
         interval.tick().await;
         let sweep = storage.sweep_messages_dispatching(|senders| {
@@ -476,6 +477,15 @@ async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTran
             Err(_) => tracing::warn!(
                 "Message cleanup reached its deadline; completed expiry stays committed"
             ),
+        }
+        if timeout(
+            REPORT_PURGE_BUDGET,
+            input_expiries.sweep(workers, Instant::now()),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("Delivery input settlement reached its deadline");
         }
     }
 }
@@ -700,23 +710,6 @@ async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
     )
     .await
     .map_err(io::Error::other)
-}
-
-/// Apply pending ledger migrations without starting either listener.
-pub async fn migrate(mut config: Config) -> io::Result<()> {
-    config.reject_configuration_issues()?;
-    let remote = !config.require_postgres
-        && config.database_url.is_none()
-        && config
-            .api_addresses()
-            .await?
-            .iter()
-            .any(|address| !address.ip().is_loopback());
-    let database_url = database_url(&mut config, remote)?;
-    Storage::open_ledger(database_url.expose_secret(), MigrationMode::Explicit)
-        .await
-        .map(|_| ())
-        .map_err(io::Error::other)
 }
 
 /// Validate the startup configuration without binding or opening the Ledger.

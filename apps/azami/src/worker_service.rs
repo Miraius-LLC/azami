@@ -13,7 +13,7 @@ use std::{
 };
 
 use azami_cli::{
-    Failure, Language, ServiceFailure as Error, SuccessReport, WorkerCommand, quote_shell_word,
+    Failure, Language, ServiceFailure as Error, SuccessReport, WorkerAction, quote_shell_word,
     write_json,
 };
 use azami_config::{
@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{managed_worker::InstallOutcome, private_state::ExclusiveFileLock};
 
+mod fixture_manager;
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
 mod restart_request;
@@ -122,6 +123,9 @@ impl Paths {
         format!("gui/{}/{}", self.uid, self.label)
     }
     fn domain(&self) -> String {
+        if self.label == "org.azami.test.worker" && azami_config::TEST_FIXTURES_ENABLED {
+            return format!("fixture/{}", std::process::id());
+        }
         format!("gui/{}", self.uid)
     }
     fn manifest(&self) -> PathBuf {
@@ -224,13 +228,7 @@ impl Manager for Launchctl {
         if !ok {
             return Err(Error::ManagerUnavailable);
         }
-        let prefix = format!("\"{}\" => ", paths.label);
-        Ok(Some(
-            !text
-                .lines()
-                .map(str::trim)
-                .any(|line| line.strip_prefix(&prefix) == Some("true")),
-        ))
+        Ok(launchd_enabled(&text, &paths.label))
     }
     fn action(&self, args: &[String]) -> Result<(), Error> {
         if self.output(args)?.0 {
@@ -238,6 +236,18 @@ impl Manager for Launchctl {
         } else {
             Err(Error::OperationFailed)
         }
+    }
+}
+
+fn launchd_enabled(text: &str, label: &str) -> Option<bool> {
+    let prefix = format!("\"{label}\" => ");
+    match text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&prefix))
+    {
+        Some("disabled") => Some(false),
+        Some("enabled") | None => Some(true),
+        Some(_) => None,
     }
 }
 
@@ -1099,15 +1109,19 @@ fn configured_endpoint(
 }
 
 fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
+    approved_plan(paths, saved).map(|(plan, _)| plan)
+}
+
+fn approved_plan(paths: &Paths, saved: &Plan) -> Result<(Plan, bool), Error> {
     let Some(adapter) = crate::worker_service_adapter() else {
         let mut plan = saved.clone();
         set_adapter(&mut plan, None, "default")?;
-        return Ok(plan);
+        return Ok((plan, false));
     };
     let xdg = saved.environment.get("XDG_CONFIG_HOME").map(Path::new);
     let local = service_config(paths, xdg)?;
     let Some(approval) = local.worker_adapter(adapter.id()) else {
-        return Ok(saved.clone());
+        return Ok((saved.clone(), false));
     };
     let endpoint = approved_endpoint(approval, || {
         if saved.provider_socket.is_some() {
@@ -1136,11 +1150,11 @@ fn desired_plan(paths: &Paths, saved: &Plan) -> Result<Plan, Error> {
         )
     })?;
     if endpoint == saved.provider_socket {
-        return Ok(saved.clone());
+        return Ok((saved.clone(), approval.enabled));
     }
     let mut result = saved.clone();
     set_adapter(&mut result, endpoint, "plugin")?;
-    Ok(result)
+    Ok((result, approval.enabled))
 }
 
 async fn restart_with_approved_adapter(paths: &Paths, manager: &impl Manager) -> Result<(), Error> {
@@ -1705,7 +1719,10 @@ pub(super) struct Status {
     login_required: Option<bool>,
     pub(super) state: String,
     pid: Option<u32>,
-    provider_availability: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_availability: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_observed_at_unix_ms: Option<u64>,
     adapter_settings: Option<AdapterSettings>,
     server_connection: &'static str,
     server_connection_log_events: [&'static str; 2],
@@ -1759,17 +1776,25 @@ async fn status(paths: &Paths, manager: &impl Manager) -> Result<Status, Error> 
     if read_update(paths)?.is_some()
         && let Ok(operation) = lock(paths)
     {
-        return status_locked(paths, manager, &operation).await;
+        return status_locked(paths, manager, &operation, RegistrationView::Status).await;
     }
-    describe_registration(paths, manager, true).await
+    describe_registration(paths, manager, RegistrationView::Status).await
+}
+
+#[derive(Clone, Copy)]
+enum RegistrationView {
+    Status,
+    Action,
+    Inspect,
 }
 
 async fn status_locked(
     paths: &Paths,
     manager: &impl Manager,
     _operation: &ExclusiveFileLock,
+    view: RegistrationView,
 ) -> Result<Status, Error> {
-    let status = describe_registration(paths, manager, true).await?;
+    let status = describe_registration(paths, manager, view).await?;
     if status.adapter_settings == Some(AdapterSettings::Applied) && read_update(paths)?.is_some() {
         fs::remove_file(paths.adapter_update()).map_err(|_| Error::OperationFailed)?;
     }
@@ -1779,7 +1804,7 @@ async fn status_locked(
 async fn describe_registration(
     paths: &Paths,
     manager: &impl Manager,
-    probe_provider: bool,
+    view: RegistrationView,
 ) -> Result<Status, Error> {
     validate_paths(paths)?;
     let update = read_update(paths)?;
@@ -1794,14 +1819,6 @@ async fn describe_registration(
     } else {
         owned(paths, manager)?
     };
-    let provider_availability = match manifest.as_ref().filter(|_| probe_provider) {
-        Some(manifest) => match manifest.plan.provider_socket.as_deref() {
-            Some(endpoint) if provider_available(endpoint).await => "available",
-            Some(_) => "unavailable",
-            None => "absent",
-        },
-        None => "unknown",
-    };
     let linger = if paths.platform == Platform::Linux {
         manager.linger(paths)?
     } else {
@@ -1812,7 +1829,7 @@ async fn describe_registration(
     } else {
         Some(false)
     };
-    let plan = manifest.as_ref().map(Manifest::worker_plan);
+    let mut plan = manifest.as_ref().map(Manifest::worker_plan);
     let codex_executable = match plan.as_ref() {
         Some(plan) => service_codex(paths, plan).await,
         None => None,
@@ -1824,22 +1841,96 @@ async fn describe_registration(
     } else {
         "unavailable"
     };
-    let managed = if let Some(manifest) = &manifest {
+    let mut managed = if let Some(manifest) = &manifest {
         managed_child_status(&manifest.plan, job.as_ref()).await?
     } else {
         None
     };
-    let adapter_settings = manifest.as_ref().map(|manifest| {
+    let (adapter_settings, adapter_enabled) = manifest.as_ref().map_or((None, false), |manifest| {
         let reference = update
             .as_ref()
             .map_or(&manifest.plan, |update| &update.previous.plan);
-        desired_plan(paths, reference).map_or(AdapterSettings::Pending, |desired| {
-            if desired != manifest.plan {
-                return AdapterSettings::Pending;
-            }
+        let Ok((desired, enabled)) = approved_plan(paths, reference) else {
+            return (Some(AdapterSettings::Pending), false);
+        };
+        let settings = if desired == manifest.plan {
             adapter_settings(&desired, managed.as_ref())
-        })
+        } else {
+            AdapterSettings::Pending
+        };
+        (Some(settings), enabled)
     });
+    let endpoint = plan
+        .as_ref()
+        .and_then(|plan| plan.provider_socket.as_deref());
+    let mut provider_observed_at_unix_ms = None;
+    let provider_availability = match view {
+        RegistrationView::Status if adapter_enabled => Some(match endpoint {
+            None => "absent",
+            Some(endpoint) if job.as_ref().and_then(|job| job.pid).is_some() => {
+                match managed
+                    .as_ref()
+                    .and_then(|status| status.adapter_observation.as_ref())
+                    .filter(|observation| observation.endpoint == endpoint)
+                {
+                    Some(observation) => {
+                        provider_observed_at_unix_ms = Some(observation.observed_at_unix_ms);
+                        if observation.available {
+                            "available"
+                        } else {
+                            "unavailable"
+                        }
+                    }
+                    None => "unknown",
+                }
+            }
+            Some(endpoint) => match crate::worker_service_adapter() {
+                Some(adapter) if adapter.responds(endpoint).await => "available",
+                _ => "unavailable",
+            },
+        }),
+        RegistrationView::Status => {
+            if let Some(plan) = &mut plan {
+                plan.provider_socket = None;
+                plan.provider_source.clear();
+                plan.environment.remove(WORKER_PROVIDER_SOCKET_ENV);
+                plan.environment.remove(ADAPTER_DISABLED);
+            }
+            if let Some(managed) = &mut managed {
+                managed.adapter = None;
+                managed.adapter_observation = None;
+            }
+            None
+        }
+        RegistrationView::Action if plan.is_some() && endpoint.is_none() => Some("absent"),
+        RegistrationView::Action | RegistrationView::Inspect => Some("unknown"),
+    };
+    let delivery_version = match view {
+        RegistrationView::Status => managed
+            .as_ref()
+            .and_then(|status| status.delivery_build.as_deref())
+            .filter(|build| identity_text(build))
+            .map(str::to_owned),
+        _ => job
+            .as_ref()
+            .and_then(|job| job.pid)
+            .zip(managed.as_ref())
+            .and_then(|(parent, managed)| delivery_build(paths, parent, managed)),
+    };
+    let selected_version = plan.as_ref().and_then(|plan| {
+        if matches!(view, RegistrationView::Status)
+            && let Some(stamp) = managed.as_ref().and_then(|status| status.selected_image)
+            && Some(stamp) == crate::managed_worker::ImageStamp::read(&plan.executable)
+        {
+            return delivery_version.clone();
+        }
+        selected_build(plan)
+    });
+    if let Some(managed) = &mut managed {
+        managed.adapter_observation = None;
+        managed.delivery_build = None;
+        managed.selected_image = None;
+    }
     Ok(Status {
         component: "worker",
         install_outcome: None,
@@ -1856,16 +1947,12 @@ async fn describe_registration(
         executable_entry: manifest
             .as_ref()
             .map(|manifest| manifest.plan.executable.clone()),
-        selected_build: plan.as_ref().and_then(selected_build),
+        selected_build: selected_version,
         running_build: job
             .as_ref()
             .and_then(|job| job.pid)
             .and_then(|pid| running_build(paths, pid)),
-        delivery_build: job
-            .as_ref()
-            .and_then(|job| job.pid)
-            .zip(managed.as_ref())
-            .and_then(|(parent, managed)| delivery_build(paths, parent, managed)),
+        delivery_build: delivery_version,
         managed,
         startup_mode: "login",
         boot_start: if paths.platform == Platform::Linux {
@@ -1884,13 +1971,14 @@ async fn describe_registration(
             .into(),
         pid: job.and_then(|job| job.pid),
         provider_availability,
+        provider_observed_at_unix_ms,
         adapter_settings,
         server_connection: "unknown",
         server_connection_log_events: ["worker_connection_lost", "worker_reconnected"],
         plan: plan.clone(),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
-            vec!["azami worker install".into()]
+            vec!["azami node add SERVER".into()]
         } else {
             Vec::new()
         },
@@ -1917,13 +2005,13 @@ async fn describe_registration(
         linger_command: (paths.platform == Platform::Linux)
             .then(|| format!("loginctl enable-linger {}", paths.uid)),
         next_commands: if let Some(manifest) = &manifest {
-            let mut commands = vec!["azami worker status".into()];
+            let mut commands = vec!["azami node show".into()];
             if executable_available(&manifest.plan.executable) {
                 commands.push("azami worker restart".into());
             }
             commands
         } else {
-            vec!["azami worker install".into()]
+            vec!["azami node add SERVER".into()]
         },
     })
 }
@@ -2104,7 +2192,7 @@ fn write_identity(paths: &Paths, record: &str) -> Result<(), Error> {
 
 pub(super) async fn run(
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -2120,7 +2208,18 @@ fn service_paths() -> Result<Paths, Failure> {
     if uid == 0 {
         return Err(Failure::Service(Error::ConfigurationInvalid));
     }
-    Ok(Paths::new(home, uid, LABEL.into()))
+    let fixture = fixture_manager::FixtureManager::new(&home).map_err(Failure::Service)?;
+    let label = if fixture.is_some() {
+        "org.azami.test.worker"
+    } else {
+        LABEL
+    };
+    let mut paths = Paths::new(home, uid, label.into());
+    if fixture.is_some() && paths.platform == Platform::Linux {
+        paths.label = "azami-worker-fixture.service".into();
+        paths.plist.set_file_name(&paths.label);
+    }
+    Ok(paths)
 }
 
 pub(super) async fn inspect_setup_state(
@@ -2128,7 +2227,7 @@ pub(super) async fn inspect_setup_state(
     enrolled: bool,
 ) -> Result<(), Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = service_path(std::env::var_os("PATH").as_deref()).map_err(Failure::Service)?;
     if path.is_empty() {
         return Err(Failure::Service(Error::WorkerPathEmpty));
@@ -2229,21 +2328,23 @@ pub(super) async fn setup_adapter_pending() -> bool {
     let Ok(paths) = service_paths() else {
         return false;
     };
-    let manager = systemd::NativeManager(paths.platform);
-    describe_registration(&paths, &manager, false)
+    let Ok(manager) = systemd::NativeManager::new(&paths) else {
+        return false;
+    };
+    describe_registration(&paths, &manager, RegistrationView::Inspect)
         .await
         .is_ok_and(|status| status.adapter_settings == Some(AdapterSettings::Pending))
 }
 
 pub(super) async fn setup_install(discover_adapter: bool) -> Result<Status, Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = std::env::var_os("PATH");
     apply_action_with_adapter(
         &paths,
         &manager,
         None,
-        &WorkerCommand::Install {
+        &WorkerAction::Install {
             executable: None,
             working_directory: None,
         },
@@ -2260,13 +2361,13 @@ pub(super) fn setup_definition() -> Option<PathBuf> {
 
 pub(super) async fn run_with_output(
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     json: bool,
     language: Language,
     write_result: bool,
 ) -> Result<(), Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = std::env::var_os("PATH");
     let result = apply_action(
         &paths,
@@ -2284,11 +2385,18 @@ pub(super) async fn run_with_output(
     Ok(())
 }
 
+pub(crate) async fn remove_for_node() -> Result<Vec<PathBuf>, Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
+    let status = apply_action(&paths, &manager, None, &WorkerAction::Uninstall, None, None).await?;
+    Ok(status.retained_files)
+}
+
 async fn apply_action(
     paths: &Paths,
     manager: &impl Manager,
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     presentation: Option<(bool, Language)>,
     path: Option<&OsStr>,
 ) -> Result<Status, Failure> {
@@ -2299,24 +2407,24 @@ async fn apply_action_with_adapter(
     paths: &Paths,
     manager: &impl Manager,
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     presentation: Option<(bool, Language)>,
     path: Option<&OsStr>,
     discover_adapter: bool,
 ) -> Result<Status, Failure> {
-    if matches!(action, WorkerCommand::Status) {
+    if matches!(action, WorkerAction::Status) {
         return status(paths, manager).await.map_err(Failure::Service);
     }
 
     let operation = lock(paths).map_err(Failure::Service)?;
-    if !matches!(action, WorkerCommand::Restart)
+    if !matches!(action, WorkerAction::Restart)
         && read_update(paths).map_err(Failure::Service)?.is_some()
     {
         return Err(Failure::Service(Error::AdapterRestartRequired));
     }
     let mut retained_files = Vec::new();
     match action {
-        WorkerCommand::Install {
+        WorkerAction::Install {
             executable,
             working_directory,
         } => {
@@ -2442,9 +2550,10 @@ async fn apply_action_with_adapter(
                 if let Some(path) = path_update {
                     save_worker_path(paths, manifest, path).map_err(Failure::Service)?;
                     if has_definition {
-                        let mut result = describe_registration(paths, manager, false)
-                            .await
-                            .map_err(Failure::Service)?;
+                        let mut result =
+                            describe_registration(paths, manager, RegistrationView::Inspect)
+                                .await
+                                .map_err(Failure::Service)?;
                         result.path_updated = true;
                         return Ok(result);
                     }
@@ -2487,22 +2596,33 @@ async fn apply_action_with_adapter(
                 } else {
                     InstallOutcome::Unconfirmed
                 };
-                let mut result = describe_registration(paths, manager, false)
+                let mut result = describe_registration(paths, manager, RegistrationView::Inspect)
                     .await
                     .map_err(Failure::Service)?;
                 result.install_outcome = Some(outcome);
                 return Ok(result);
             }
         }
-        WorkerCommand::Restart => restart_with_approved_adapter(paths, manager)
+        WorkerAction::Stop => {
+            if paths.platform == Platform::Linux {
+                systemd::stop(paths, manager)
+                    .await
+                    .map_err(Failure::Service)?;
+            } else {
+                stop_process(paths, manager, STOP_BUDGET)
+                    .await
+                    .map_err(Failure::Service)?;
+            }
+        }
+        WorkerAction::Restart => restart_with_approved_adapter(paths, manager)
             .await
             .map_err(Failure::Service)?,
-        WorkerCommand::Uninstall => {
+        WorkerAction::Uninstall => {
             retained_files = uninstall(paths, manager).await.map_err(Failure::Service)?;
         }
         _ => return Err(Failure::InvalidArguments),
     }
-    let mut result = status_locked(paths, manager, &operation)
+    let mut result = status_locked(paths, manager, &operation, RegistrationView::Action)
         .await
         .map_err(Failure::Service)?;
     result.retained_files = retained_files;
@@ -2618,15 +2738,35 @@ fn render_status(
     if let Some(plan) = &result.plan {
         writeln!(
             output,
-            "{}: {}\n{}: {} ({})",
+            "{}: {}",
             message("executable"),
-            plan.executable.display(),
+            plan.executable.display()
+        )?;
+    }
+    if let Some(availability) = result.provider_availability {
+        writeln!(
+            output,
+            "{}: {} ({availability})",
             message("adapter"),
-            plan.provider_socket.as_deref().map_or_else(
-                || message("adapter-no-endpoint"),
-                |path| path.display().to_string()
-            ),
-            result.provider_availability
+            result
+                .plan
+                .as_ref()
+                .and_then(|plan| plan.provider_socket.as_deref())
+                .map_or_else(
+                    || message("adapter-no-endpoint"),
+                    |path| path.display().to_string()
+                ),
+        )?;
+    }
+    if let Some(observed_at) = result
+        .provider_observed_at_unix_ms
+        .and_then(|value| i64::try_from(value).ok())
+        .and_then(azami_cli::format_unix_millis)
+    {
+        writeln!(
+            output,
+            "{}: {observed_at}",
+            message("adapter-last-observed")
         )?;
     }
     writeln!(
@@ -2659,7 +2799,7 @@ fn render_status(
             writeln!(output, "{}", message("receipt-intake-fault"))?;
         }
     }
-    if result.provider_availability == "unavailable" {
+    if result.provider_availability == Some("unavailable") {
         writeln!(output, "{}", message("provider-wait"))?;
     }
     if result.pid.is_some() {
@@ -2688,3 +2828,5 @@ mod path_tests;
 
 #[cfg(all(test, feature = "bundled-herdr"))]
 mod adapter_tests;
+#[cfg(all(test, target_os = "macos", feature = "bundled-herdr"))]
+mod status_trial;

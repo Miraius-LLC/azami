@@ -46,7 +46,7 @@ both Workers reconnected after the server was replaced, and the
 coordinator read both Reports. Workers also reconnected in a
 [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
-Use `azami message list --sent` to check whether a Message is waiting, was
+Use `azami message list` to check whether a Message is waiting, was
 handed off, or has evidence of a turn starting. Codex can accept a Message
 into its queue before the conversation starts reading it.
 
@@ -72,7 +72,8 @@ On Windows 11 x64, an enrolled Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 The Worker can [start automatically at sign-in](docs/getting-started.md#start-the-worker-at-sign-in-on-windows).
 A coordinator on Linux or macOS seats the Windows Member. The Member
-lists assigned Tasks and submits Results from the conversation.
+lists assigned Tasks and submits Results from the conversation. A seated
+owned Codex conversation on Windows can also receive Messages.
 Ask Codex to use the `task_list` and `task_result` MCP tools in that conversation.
 Use matching development builds while the Windows release package is being
 qualified.

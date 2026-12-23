@@ -94,7 +94,6 @@ pub struct ServerConfig {
     pub health_port: Option<NonZeroU16>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
-    pub tls_ca: Option<PathBuf>,
 }
 
 /// Resolved credential lifetimes from the server deployment.
@@ -299,7 +298,6 @@ pub struct ServerFileConfig {
     pub database_url: Option<String>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
-    pub tls_ca: Option<PathBuf>,
     pub client_token_sha256: Option<String>,
     pub worker_token_sha256: Option<String>,
     pub enrollment_admin: Option<Box<EnrollmentAdminConfig>>,
@@ -339,7 +337,6 @@ impl ServerFileConfig {
             || self.health_port.is_some()
             || self.tls_cert.is_some()
             || self.tls_key.is_some()
-            || self.tls_ca.is_some()
             || self.database_url.is_some()
             || self.client_token_sha256.is_some()
             || self.worker_token_sha256.is_some()

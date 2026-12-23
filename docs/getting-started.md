@@ -7,9 +7,9 @@
    or [try a local SQLite server](#try-a-local-sqlite-server). In `azami setup`,
    choose the skills and receipt hooks for your agent. Leave the Herdr
    plugin unselected to run without it.
-3. For a managed Worker, run `azami worker status`. If you enrolled as an
-   Operator, run `azami team list --operator` from your Operator terminal to
-   check the Server connection.
+3. For a managed Worker, run `azami node show` and check its connection.
+   From a verified agent window on the Node, run `azami pane list` to
+   check the available panes.
 4. If you are joining an existing Team, ask its coordinator to seat your
    agent. For the first Team in the Herdr walkthrough, follow the seating
    steps below. Once seated, run `azami member show` and `azami task list`
@@ -21,101 +21,71 @@ Codex panes and exchange a Task and Result.
 ## Register with a live approval code
 
 Ask the HTTPS Server administrator for its verified origin, including any
-nondefault port. Arrange for an enrolled Operator to approve Worker access
-or a Server administrator to approve Operator access. If you are replacing
+nondefault port. Arrange for the Server administrator to approve the Node. If you are replacing
 an older deployment, follow the [cutover guide](operations/upgrade-v0-0-3.md).
 
-If the server uses a private CA, the administrator exports its
-[configured public CA](conventions/cli.md#setup-and-remote-access) on the
-server host. Replace the example with the verified HTTPS origin:
+If the Server uses a private CA, obtain the public CA certificate from the
+Server administrator through a trusted channel and add it to the operating
+system’s trusted roots for the account that runs Azami. If the Worker runs
+under a different account or on another machine, make the CA trusted there
+too. Then run `azami node add SERVER` with the verified HTTPS origin.
 
-```sh
-azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
-```
-
-Transfer `azami-trust.json` through a trusted channel. Import it as each
-requesting or approving OS account that needs the private CA:
-
-```sh
-azami worker trust-import azami-trust.json
-```
-
-1. Unset `AZAMI_TOKEN` in the shell where you will register, even if its
-   value is empty. Run `azami setup` in that terminal. Select the Codex
-   skills and receipt hooks and the Worker service,
-   then review and apply.
-   At registration, enter the verified HTTPS origin and choose Worker.
-   Choose Operator and Worker if this account also needs Operator access.
-2. For a Worker-only request, run `azami approve https://server.example:8443`
-   with the saved Operator credential for that exact origin. For a request
-   containing Operator access, ask the Server administrator to run
-   `azami server admin approve --config server.toml` on the Server host.
+1. Unset `AZAMI_TOKEN` if set, then run `azami node add https://server.example:8443`
+   in the account that will run the Worker.
+2. Ask the Server administrator to run
+   `azami server node add --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
-3. If you registered an Operator, run `azami --json config explain` and
-   confirm `result.settings.server_url.value` is the verified HTTPS origin
-   and `result.credential_source` is `keyring` or `protected_file`.
-   Then verify a read with `azami --json team list --operator </dev/null`.
-   Check the Worker service with `azami worker status`, then
+3. The registration command configures the Worker to start at login. Run
+   `azami setup` to install local agent integrations. Check the Worker service with `azami node show`, then
    [start a Team](#start-a-team-with-herdr). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
-Use the standalone command for the same role to start or resume a request.
-With `azami setup --yes`, setup prints these commands instead of starting
-registration.
-
-If input ends during setup, the command stops with a nonzero exit status.
-At a registration prompt, press Ctrl+D on an empty input line to stop.
-Components already installed remain in place. If a component installation
-or preference save already failed, setup returns that failure's exit status.
-
-| Registration | Request command |
-| --- | --- |
-| Worker | `azami worker join https://server.example:8443 --code` |
-| Operator and Worker | `azami login https://server.example:8443 --with-worker` |
-| Operator | `azami login https://server.example:8443` |
+Run the same registration command to resume an interrupted request or
+to verify a saved Node. Plain setup displays that command when it needs
+a registration.
 
 ## Start the Worker at sign-in on Windows
 
 Open a terminal in the Windows account that will run the Worker. Use the
 matching Azami build and enroll that account with the Server. If the Server
-uses a private CA, first [import its trusted export](#register-with-a-live-approval-code).
+uses a private CA, follow [the system trust step](#register-with-a-live-approval-code) first.
 
 ```powershell
-azami worker join https://server.example:8443 --code
-azami worker install
-azami worker status
+azami node add https://server.example:8443
+azami node show
 ```
 
-An Operator approves the enrollment request as described above. If a
+The Server administrator approves the enrollment request as described above. If a
 foreground `azami worker start` is running, stop it with Ctrl+C before
 installing the login task. Install uses the current account and starts the
 Worker at each interactive sign-in. Keep the installed executable at its
 recorded path. The default working directory is your Windows user profile.
 For a separate Worker deployment file, pass its path with
-`azami worker --config <file> install`.
+`azami node add SERVER --config <file>`.
 
 Status shows the Task Scheduler login task state. The Worker PID and
 connection state come from the live Worker in the same Windows logon. When
 checking from SSH, a running task can be visible even if the Worker PID and
-connection cannot be verified. Run `azami worker status` in the interactive
+connection cannot be verified. Run `azami node show` in the interactive
 Windows session and check for `Connected` before asking a coordinator to seat
 a Member.
 
 ```powershell
 azami worker restart
-azami worker uninstall
+azami node delete
 ```
 
-Restart stops the running Worker and starts it again. Uninstall removes login
-startup and keeps enrollment, trust, configuration and logs. The login task
-uses the Server selected at installation. To change that Server, uninstall
-the login task and install it again after enrollment.
+Restart stops the running Worker and starts it again. `azami worker stop`
+stops it while retaining login startup and enrollment. `azami node delete`
+removes login startup and the saved local Node credential. To change the
+Server, delete the local registration and run `azami node add SERVER` for
+the new origin.
 
 ## Try a local SQLite server
 
-Before starting this trial, check `azami worker status` and stop any Worker
+Before starting this trial, check `azami node show` and stop any Worker
 already running under the same OS account.
 
 Use a disposable HTTPS origin and a fresh local profile to keep existing
@@ -156,7 +126,6 @@ health_port = $health_port
 database_url = "sqlite://azami.db?mode=rwc"
 tls_cert = "$PWD/cert.pem"
 tls_key = "$PWD/key.pem"
-tls_ca = "$PWD/ca.pem"
 [enrollment_admin]
 runtime_directory = "$PWD/admin"
 https_origin = "https://localhost:$trial_port"
@@ -171,7 +140,8 @@ TOML
 ### Register and start a Worker
 
 In the requesting terminal, change to `azami-preview`, select an isolated
-configuration and data directory, and import the trial certificate. Use
+configuration and data directory. Trust the trial CA as described in
+[registration](#register-with-a-live-approval-code). Use
 the following environment in every trial terminal, including the approval,
 Herdr and Worker terminals. Keep any previous launch environment for rollback.
 
@@ -182,38 +152,21 @@ export HERDR_SESSION=azami-preview
 export AZAMI_SERVER_URL="$(cat origin)"
 ```
 
-In the requesting terminal, register the Operator.
+In the requesting terminal, register the Node.
 
 ```sh
-azami server check-ready --config server.toml &&
-  azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
-  azami worker trust-import trust.json &&
-  azami login "$AZAMI_SERVER_URL"
+azami server show --config server.toml &&
+  azami node add "$AZAMI_SERVER_URL"
 ```
 
 From a second terminal in the same directory, run
-`azami server admin approve --config server.toml`. Enter the request code,
-review the effects, enter the phrase displayed by the requester, and
-confirm. After the requester finishes, check that the effective origin and
-credential source match this trial before making an authenticated read:
+`azami server node add --config server.toml`. Enter the request code,
+review the effects, and enter the phrase displayed by the requester to
+approve. After registration, run `azami setup` in the requesting terminal.
 
-```sh
-azami --json config explain | jq -e --arg origin "$AZAMI_SERVER_URL/" '
-  .result as $r | $r.settings.server_url.value == $origin and
-  ($r.credential_source == "keyring" or $r.credential_source == "protected_file")
-' &&
-  azami --json team list --operator </dev/null
-```
-
-Now run `azami worker join "$AZAMI_SERVER_URL" --code` in the requesting
-terminal. Export the same configuration, data and origin in the second
-terminal and run `azami approve "$AZAMI_SERVER_URL"` to approve this
-Worker-only request. After registration, run `azami setup` in the requester.
-
-Select the Codex skills and receipt hooks and the Herdr plugin. Leave the
-Worker service unselected for this trial. At the Server URL prompt, type
-`-` and press Enter to skip registration. In a separate trial terminal,
-start `herdr --session "$HERDR_SESSION"` with the same profile environment
+Select the Codex skills and receipt hooks and the Herdr plugin. Registration
+has already set up login startup. Run `azami worker stop` before starting
+the foreground Worker. In a separate trial terminal, start `herdr --session "$HERDR_SESSION"` with the same profile environment
 and leave it open. Then start the Worker in the requesting terminal
 using that Herdr session's socket.
 
@@ -236,7 +189,9 @@ to seat panes, create a Team and send the first Task.
 - Once you accept the Result, run `azami task close TASK_ID --team first-review`
   in `lead`. See [Seated Team commands](seated-run-commands.md) for ongoing work.
 - To end the local trial, press Ctrl+C in the foreground Worker terminal,
-  then in the local server terminal. The Ledger stays in `azami-preview/`.
+  run `azami node delete` in the trial profile to remove its login service
+  and local enrollment, then stop the local Server. The Ledger stays in
+  `azami-preview/`.
 - For a managed Worker, see how to inspect or remove the service in the
   [macOS](worker-service.md) or [Linux](worker-service-linux.md) guide.
 - To move beyond the local trial, see [Server deployment](operations/server.md).

@@ -53,7 +53,9 @@ execution time. The Operator's cohort used 32 active Teams. The
 coordinator's cohort used 33 so that excluding the sender still gave
 32 recipients.
 
-The opt-in probe is `apps/azami/tests/shared_entry_compat/announcement_budget.rs`.
+The opt-in probe in revision `6ef33c3a` is
+`apps/azami/tests/shared_entry_compat/announcement_budget.rs`. Reproduce the
+trial from that revision, which still contains the broadcast command.
 Use a disposable PostgreSQL cluster with
 `log_line_prefix = '%n|%p|%a|'`, `log_min_duration_statement = 0`, and
 `log_parameter_max_length = 0`. Set `AZAMI_TEST_ANNOUNCEMENT_PG_LOG` to

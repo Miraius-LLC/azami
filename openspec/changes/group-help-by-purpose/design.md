@@ -49,15 +49,15 @@ team    Team       create, show, list, close
 member  Members    show, list, add, delete, move
 task    Work       create, list, write, read, wait, close, cancel
 pane    Windows    list
-skills  Guidance   show
+skills  Guidance   read, show
 
 Human setup and maintenance: azami help setup
 Detailed help: azami --help
 Version: -v, --version
 
 For agents
-  Coordinator: azami skills show coordinator
-  Member: azami skills show member
+  Coordinator: azami skills read coordinator
+  Member: azami skills read member
   Seat unknown: azami member show
   Already loaded the relevant skill? You do not need to read it again.
 ```
@@ -71,15 +71,15 @@ team    チーム   create, show, list, close
 member  メンバー show, list, add, delete, move
 task    仕事     create, list, write, read, wait, close, cancel
 pane    窓       list
-skills  案内     show
+skills  案内     read, show
 
 人が入れる・整えるとき: azami help setup
 詳しいヘルプ: azami --help
 版: -v, --version
 
 エージェントの方へ
-  コーディネーター: azami skills show coordinator
-  メンバー: azami skills show member
+  コーディネーター: azami skills read coordinator
+  メンバー: azami skills read member
   席が分からないとき: azami member show
   対応するskillを読み込み済みなら、読み直す必要はありません。
 ```
@@ -93,7 +93,7 @@ team    Team       create, show, list, close
 member  Members    show, list, add, delete, move
 task    Work       create, list, write, read, wait, close, cancel
 pane    Windows    list
-skills  Guidance   show
+skills  Guidance   read, show
 
 Use azami <object> --help for verb descriptions, targets and defaults.
 Human setup and maintenance: azami help setup
@@ -126,11 +126,11 @@ References
   Worker logs: azami worker status shows the platform's log command;
       macOS: ~/Library/Application Support/azami/org.azami.worker; Linux: user journal.
   Environment variables: docs/configuration.md and the shared-config key registry;
-      use azami config explain for effective public settings and sources. Never print tokens.
+      use azami config show for effective public settings and sources. Never print tokens.
 
 For agents
-  Coordinator: azami skills show coordinator
-  Member: azami skills show member
+  Coordinator: azami skills read coordinator
+  Member: azami skills read member
   Seat unknown: azami member show
   Already loaded the relevant skill? You do not need to read it again.
 ```
@@ -144,7 +144,7 @@ team    チーム   create, show, list, close
 member  メンバー show, list, add, delete, move
 task    仕事     create, list, write, read, wait, close, cancel
 pane    窓       list
-skills  案内     show
+skills  案内     read, show
 
 動詞の説明、対象、省略時の動き: azami <物> --help
 人が入れる・整えるとき: azami help setup
@@ -177,11 +177,11 @@ skills  案内     show
   Workerのlog: azami worker statusがOSに合う参照コマンドを表示。
       macOS: ~/Library/Application Support/azami/org.azami.worker。Linux: ユーザーjournal。
   環境変数: docs/configuration.mdとshared-configのkey registry。
-      有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
+      有効な公開設定と出所はazami config showで確認。tokenは表示しない。
 
 エージェントの方へ
-  コーディネーター: azami skills show coordinator
-  メンバー: azami skills show member
+  コーディネーター: azami skills read coordinator
+  メンバー: azami skills read member
   席が分からないとき: azami member show
   対応するskillを読み込み済みなら、読み直す必要はありません。
 ```
@@ -245,7 +245,7 @@ and uses a custom root template; `:48` partitions visible commands using
 `display_order` into Commands and Advanced. Subcommand syntax and options
 come from clap. `docs/conventions/cli.md:11` makes that tree authoritative.
 ADR 0009 separates setup presentation from operational command structure.
-`skills show` already provides role guidance; adding another guide operation
+`skills read` already provides role guidance; adding another guide operation
 would overlap it (`docs/architecture/agent-and-shell-integration.md:202`).
 
 The supplied `.help-trial-input/B.txt`, `Q.txt`, `A.txt` and `results.md` are

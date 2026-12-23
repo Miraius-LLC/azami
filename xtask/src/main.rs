@@ -155,6 +155,13 @@ fn main() -> ExitCode {
                     "-D",
                     "warnings",
                 ])
+                && run(&[
+                    "check",
+                    "--workspace",
+                    "--all-targets",
+                    "--locked",
+                    "--no-default-features",
+                ])
                 && run_workspace_tests(postgres.is_some())
                 && run(&["test", "--doc", "--workspace", "--locked"]);
             if ok {
@@ -303,15 +310,49 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // The macOS Worker status trial requires two release binaries and a disposable LaunchAgent.
+    (
+        "azami::bin/azami",
+        "worker_service::status_trial::paired_worker_status_on_an_isolated_launch_agent",
+    ),
+    // The first Task trial needs native Codex and Herdr in the macOS sandbox with SQLite.
+    (
+        "azami::owned_codex_terminal_round_trip",
+        "dedicated_codex_terminal_receives_the_first_task",
+    ),
+    // The busy-turn Message trial needs a native Codex binary in the macOS sandbox with SQLite.
+    (
+        "azami::owned_codex_terminal_round_trip",
+        "message_reaches_busy_owned_codex_terminal",
+    ),
+    // The terminal round trip uses native Codex in the macOS sandbox with SQLite.
+    (
+        "azami::owned_codex_terminal_round_trip",
+        "owned_codex_terminal_round_trip",
+    ),
+    // The seat recovery matrix requires a disposable controlling terminal and uses SQLite.
+    (
+        "azami::shared_entry_compat",
+        "native_seat_acceptance::native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_replacement",
+    ),
     // The compatibility test launches this server in a child test process.
     (
         "azami::shared_entry_compat",
         "serve_fixture_with_bound_listeners",
     ),
+    // This trial compares independently built Workers against disposable PostgreSQL.
+    (
+        "azami::shared_entry_compat",
+        "measure_codex_queue_capability",
+    ),
     // The burst trial is a manual measurement, separate from its normal assertions.
     (
         "azami-server",
         "workers::tests::capacity::twelve_task_capacity_burst_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::delivery_scan_tests::shared_window_task_creation_read_trial",
     ),
     // These native terminal cases require external PTY fixtures.
     (

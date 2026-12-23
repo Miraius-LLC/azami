@@ -22,15 +22,49 @@ async fn retired_worker_pairing_and_piped_credentials_leave_local_state_untouche
     let origin = format!("https://{}", listener.local_addr().unwrap());
     for (args, exit, code) in [
         (&["worker", "pairing", &origin][..], 2, "invalid_arguments"),
+        (&["worker", "join", &origin][..], 2, "invalid_arguments"),
         (
-            &["worker", "join", &origin][..],
+            &["worker", "trust-import", "fixture.json"][..],
+            2,
+            "invalid_arguments",
+        ),
+        (
+            &["server", "trust-export", &origin][..],
+            2,
+            "invalid_arguments",
+        ),
+        (
+            &["node", "add", &origin, "--ca", "fixture.pem"][..],
+            2,
+            "invalid_arguments",
+        ),
+        (
+            &["login", &origin, "--with-worker"][..],
+            2,
+            "invalid_arguments",
+        ),
+        (&["login", &origin][..], 2, "invalid_arguments"),
+        (
+            &["node", "add", &origin, "--with-worker"][..],
+            2,
+            "invalid_arguments",
+        ),
+        (
+            &["node", "add", &origin, "--yes"][..],
+            2,
+            "invalid_arguments",
+        ),
+        (&["setup", "--replace"][..], 2, "invalid_arguments"),
+        (
+            &["node", "add", &origin][..],
             2,
             "enrollment_terminal_required",
         ),
+        (&["operator", "revoke-self"][..], 2, "invalid_arguments"),
         (
             &["worker", "revoke", &origin, "1234"][..],
-            12,
-            "client_authentication_failed",
+            2,
+            "invalid_arguments",
         ),
     ] {
         let mut child = command(root.path())

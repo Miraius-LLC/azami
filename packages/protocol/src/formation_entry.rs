@@ -30,7 +30,6 @@ pub enum Route {
     TeamRename = 15,
     TeamClose = 16,
     TaskWaitOpen = 17,
-    MemberRebindPreview = 18,
     MemberRebind = 19,
     MemberRestart = 20,
     MessageSent = 21,
@@ -67,7 +66,6 @@ impl Route {
             Self::TeamRename,
             Self::TeamClose,
             Self::TaskWaitOpen,
-            Self::MemberRebindPreview,
             Self::MemberRebind,
             Self::MemberRestart,
             Self::MessageSent,
@@ -119,6 +117,7 @@ pub enum Intent<'a> {
         editable_paths: &'a [String],
         acceptance: &'a [String],
     },
+    TaskCreateLookup,
     TaskWrite {
         task: Option<&'a str>,
         kind: ReportKind,
@@ -156,9 +155,6 @@ pub enum Intent<'a> {
         name: &'a str,
     },
     TeamClose,
-    MemberRebindPreview {
-        member: &'a str,
-    },
     MemberRebind {
         member: &'a str,
         target: &'a str,
@@ -174,7 +170,7 @@ impl<'a> Intent<'a> {
     #[must_use]
     pub const fn route(self) -> Route {
         match self {
-            Self::TaskCreate { .. } => Route::TaskCreate,
+            Self::TaskCreate { .. } | Self::TaskCreateLookup => Route::TaskCreate,
             Self::TaskWrite { .. } => Route::TaskWrite,
             Self::TaskRead { .. } => Route::TaskRead,
             Self::TaskWait { .. } => Route::TaskWait,
@@ -199,7 +195,6 @@ impl<'a> Intent<'a> {
             Self::TaskCancel { .. } => Route::TaskCancel,
             Self::TeamRename { .. } => Route::TeamRename,
             Self::TeamClose => Route::TeamClose,
-            Self::MemberRebindPreview { .. } => Route::MemberRebindPreview,
             Self::MemberRebind { .. } => Route::MemberRebind,
             Self::MemberRestart { .. } => Route::MemberRestart,
         }
@@ -213,9 +208,7 @@ impl<'a> Intent<'a> {
             | Self::MemberRestart {
                 member: recipient, ..
             } => Targets::Recipient(recipient),
-            Self::MemberRebindPreview { member } | Self::MemberRebind { member, .. } => {
-                Targets::Recipient(member)
-            }
+            Self::MemberRebind { member, .. } => Targets::Recipient(member),
             Self::TaskWrite { task, .. } | Self::TaskRead { task, .. } => {
                 Targets::Task(task.filter(|task| !task.is_empty()))
             }
@@ -354,7 +347,7 @@ mod tests {
         assert_eq!(Route::from_code(15), Some(Route::TeamRename));
         assert_eq!(Route::from_code(16), Some(Route::TeamClose));
         assert_eq!(Route::from_code(17), Some(Route::TaskWaitOpen));
-        assert_eq!(Route::from_code(18), Some(Route::MemberRebindPreview));
+        assert_eq!(Route::from_code(18), None);
         assert_eq!(Route::from_code(19), Some(Route::MemberRebind));
         assert_eq!(Route::from_code(20), Some(Route::MemberRestart));
         assert_eq!(Route::from_code(21), Some(Route::MessageSent));
@@ -377,9 +370,8 @@ mod tests {
             CloseAssignmentResponse, EndRunRequest, EndRunResponse, ExecuteFormationEntryRequest,
             ExecuteFormationEntryResponse, FormationEntryRoute, ListActiveTeamsRequest,
             ListActiveTeamsResponse, ListMemberPanesRequest, ListMemberPanesResponse,
-            ManagedRestartStatus, MemberRebindPreview, MemberRebindResult, OpenTaskWait,
-            PreviewMemberRebind, ReadOpenTaskWait, RebindMember, RenameTeamRequest,
-            RenameTeamResponse, RequestManagedRestartRequest,
+            ManagedRestartStatus, MemberRebindResult, OpenTaskWait, ReadOpenTaskWait, RebindMember,
+            RenameTeamRequest, RenameTeamResponse, RequestManagedRestartRequest,
             execute_formation_entry_request::Command, execute_formation_entry_response::Result,
         };
 
@@ -392,7 +384,6 @@ mod tests {
             (15, FormationEntryRoute::TeamRename),
             (16, FormationEntryRoute::TeamClose),
             (17, FormationEntryRoute::TaskWaitOpen),
-            (18, FormationEntryRoute::MemberRebindPreview),
             (19, FormationEntryRoute::MemberRebind),
             (20, FormationEntryRoute::MemberRestart),
             (21, FormationEntryRoute::MessageSent),
@@ -440,11 +431,6 @@ mod tests {
         assert_eq!(response.encode_to_vec(), [0x8a, 0x01, 0]);
         for (tag, command, result) in [
             (
-                0x92,
-                Command::from(PreviewMemberRebind::default()),
-                Result::from(MemberRebindPreview::default()),
-            ),
-            (
                 0x9a,
                 Command::from(RebindMember::default()),
                 Result::from(MemberRebindResult::default()),
@@ -477,15 +463,10 @@ mod tests {
     #[test]
     fn announcement_extensions_keep_their_assigned_wire_tags() {
         use crate::azami::v1::{
-            CoordinatorAnnouncementReceipt, Message, PrepareFormationEntryRequest,
-            PrepareTeamMessage, TeamMessageReceipt, TeamMessageResponse,
-            prepare_team_message::Destination, team_message_response::Result,
+            CoordinatorAnnouncementReceipt, Message, TeamMessageReceipt, TeamMessageResponse,
+            team_message_response::Result,
         };
 
-        let destination = PrepareTeamMessage {
-            destination: Some(Destination::AllCoordinators(true)),
-            ..Default::default()
-        };
         let reply = TeamMessageResponse {
             result: Some(Result::from(CoordinatorAnnouncementReceipt::default())),
             ..Default::default()
@@ -499,15 +480,9 @@ mod tests {
             announcement: true,
             ..Default::default()
         };
-        let preparation = PrepareFormationEntryRequest {
-            operator_message: true,
-            ..Default::default()
-        };
-        assert_eq!(destination.encode_to_vec(), [0x90, 0x01, 1]);
         assert_eq!(reply.encode_to_vec(), [0x9a, 0x01, 0]);
         assert_eq!(receipt.encode_to_vec(), [0xa0, 0x01, 1]);
         assert_eq!(notice.encode_to_vec(), [0xa8, 0x01, 1, 0xb0, 0x01, 1]);
-        assert_eq!(preparation.encode_to_vec(), [0xb8, 0x01, 1]);
     }
 
     #[test]
