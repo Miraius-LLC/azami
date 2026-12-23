@@ -7,6 +7,7 @@ Experiments for the shared client in `packages/client`.
 ## Records
 
 - [Shared Connect client latency](connect-latency.md)
+- [Native root startup on macOS](macos-native-root-startup.md)
 - [Picker observation and seating read](picker-read-contract.md)
 
 ## Raw samples
@@ -25,9 +26,11 @@ Experiments for the shared client in `packages/client`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Measure native root loading in a fresh macOS CLI process | On hold | Native roots added 69.099 ms at the median and 69.626 ms at p95 in the isolated HTTPS read. A native-verification prototype is pending. | [Record](../client/macos-native-root-startup.md) |
 | 2026-12-08 | Latency | Compare the shared Connect client with direct stubs | On hold | The paired median and p95 stayed within loopback A/A variation. | [Record](../client/connect-latency.md#trial-record) |
 
 ## Revisit conditions
 
+- **Measure native root loading in a fresh macOS CLI process** — Repeat the 20 paired HTTPS reads with SecTrust and verify OS-installed CA acceptance and rejection of invalid chains and hostnames. ([Record](../client/macos-native-root-startup.md))
 - **Share type-independent Delivery RPC retry work** — Use matched Linux release and dist Azami builds when source or emitted-code inspection identifies substantial duplicated retry work. Keep the registered size, build-cost, and correctness criteria. ([Record](../client/delivery-reply-monomorphization.md))
 - **Compare the shared Connect client with direct stubs** — Repeat the fixed cold, warm, and recovery workloads under controlled load and compare paired median and p95 against the preregistered A/A p95. ([Record](../client/connect-latency.md#trial-record))
