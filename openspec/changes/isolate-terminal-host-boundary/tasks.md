@@ -1,12 +1,34 @@
 # Tasks
 
 Use the [design](design.md) for the end state and the acceptance
-details. Give each numbered item one owner and one branch. Preserve
-the existing entry points while their replacement is incomplete.
+details. Give each numbered item one owner and one branch. Replace
+each public contract and its callers together.
 Paths indicate the expected ownership of shared edits. Tests listed
 below are implementation acceptance checks.
 
-## Integration order
+## Remaining implementation order
+
+The implementation baseline for this order is `origin/develop` at
+`4b9384db6`. Refresh it before implementation. Keep the landed owned
+Codex restart and rebind behavior in each slice. The checkpoints below
+supersede the original integration sequence for unfinished work.
+
+| Order | Change to land together | Checks before the next slice |
+| --- | --- | --- |
+| 1. Isolate the hook entry | Move the optional host hint lookup behind executable composition. Keep the session-only path and existing deadline. Scope this to the hook and optional dependency. | Build with and without the bundled adapter. Exercise both hook paths and verify that an absent hint still reaches the Worker. |
+| 2. Apply plugin activation at assembly | Wire the approved install/uninstall surface from the CLI cleanup branch into the single registration decision. Gate Unix and Windows I/O before reading host context or selecting an endpoint. Install and uninstall use the existing managed service lifecycle, including the planned-stop path landed at `b7e2d258f`. Update the Worker status response and the direct CLI consumers in the same slice. | With a bundled adapter, a reachable fixture and old settings, verify no host I/O when uninstalled. Exercise install, override selection, uninstall while subscribed, and restart on Unix and Windows. Confirm the current Worker's report and a working native path. |
+| 3. Move Agent checks and prove attempt scoping | Move each remaining Claude or Codex verifier with its caller from the adapter into the Worker. Use raw host evidence and keep verification budgets. Add the late-Receipt cases against the original persisted Bind and admission before changing the target representation. | Run owned and attached launch, hook and reconnect cases. A matching Receipt after target withdrawal settles the original attempt once. Mismatched evidence is rejected on SQLite and PostgreSQL. If a fixture needs the new representation, land it with slice 5. |
+| 4. Finish Picker ownership | Move the remaining controller, terminal settings and private manifest entry as one slice. Keep the scoped methods with authorization, write and Command ID lookup in core. Consume the approved `agent create` and `pane list` changes from the CLI cleanup branch and update their callers, manifests and guidance together. | Run real PTY Picker launch, review, write and outcome lookup. Check that core help excludes the private Picker entry and completion, and native launch with the adapter inactive. |
+| 5. Cut over the typed target contract | Update Worker publication, protocol and generated bindings, Server gates, Ledger, CLI JSON, diagnostics and skills together. Use the verified kind instead of ID syntax. Keep late Receipt authority from slice 3. Delete stock Codex classifier branches with the retired route after automatic Delivery qualification. Remove superseded contracts and readers in the same slice as each replacement. | On fresh SQLite and PostgreSQL, prove native and host-backed targeting, collision and withdrawal, reconnect, and matching and invalid late Receipts. Run bundled and plugin-free CLI/Worker checks with matching builds. |
+| 6. Qualify the release boundary | Turn on the existing workspace vocabulary and build gates after the last slice has cleared the remaining references. Use the existing release procedure with the Server and all Nodes stopped for replacement. | Run the macOS and Windows workspace checks on the exact candidate and both backend suites. Exercise the standalone workflow and the separately enabled plugin workflow. |
+
+Keep tests that exercise a replaced entry with its replacement and
+change the fixtures in the same commit. The CLI cleanup owners land
+the approved command names. This work consumes those changes and
+updates the adapter callers. Each merged slice builds and passes its
+applicable checks with matching components.
+
+## Original integration order
 
 The independent baseline is `origin/develop` at `7969851f`. The owned
 route baseline is `1fe0c4cd` on the automatic Delivery change, plus its
