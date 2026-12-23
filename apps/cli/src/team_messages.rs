@@ -19,31 +19,22 @@ pub enum MessageCommand {
 
 #[derive(Args)]
 pub struct MessageWriteArgs {
-    /// Choose a Team name or ID, coordinator, or member with --member.
+    /// Choose a Team name or ID, coordinator, or member with a recipient.
     #[arg(value_name = "DESTINATION", required_unless_present = "command_id")]
     pub destination: Option<String>,
-    /// Select the recipient by Member ID or Role ID when the destination is member.
+    /// Select a Member or Role after member. Use id=MEMBER_ID for an exact Member ID.
     #[arg(value_name = "MEMBER", requires = "destination")]
     pub member_target: Option<String>,
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
-    /// Select a seated recipient by Member ID or Role ID in your active Team.
-    #[arg(long, value_name = "MEMBER", requires = "destination")]
-    pub member: Option<String>,
-    /// Select a seated recipient by exact Member ID when the destination is member.
-    #[arg(long, value_name = "MEMBER_ID", requires = "destination", conflicts_with_all = ["member", "member_target"])]
-    pub member_id: Option<String>,
     /// Check an earlier write. Use the original Team ID and redirect stdin from the null device.
-    #[arg(short = 'c', long, conflicts_with_all = ["destination", "member", "member_target", "member_id"])]
+    #[arg(short = 'c', long, conflicts_with_all = ["destination", "member_target"])]
     pub command_id: Option<String>,
 }
 
 #[derive(Args)]
 pub struct MessageListArgs {
-    /// List sent Messages.
-    #[arg(long, required = true)]
-    pub sent: bool,
     /// List only Messages still waiting or with an unknown delivery outcome.
     #[arg(long)]
     pub undelivered: bool,
@@ -72,9 +63,13 @@ pub struct MessageReadArgs {
 }
 
 impl MessageWriteArgs {
-    /// The explicit Member destination, from either spelling.
-    pub fn recipient(&self) -> Option<&str> {
-        self.member_target.as_deref().or(self.member.as_deref())
+    /// The explicit Member destination and whether it requires an exact ID.
+    pub fn recipient(&self) -> Option<(&str, bool)> {
+        self.member_target.as_deref().map(|target| {
+            target
+                .strip_prefix("id=")
+                .map_or((target, false), |id| (id, true))
+        })
     }
 }
 
@@ -82,22 +77,15 @@ impl MessageCommand {
     pub(crate) fn validate(&self) -> Result<(), Failure> {
         let (team, next) = match self {
             Self::Write(args) => {
-                let agrees = args
-                    .member_target
-                    .as_ref()
-                    .zip(args.member.as_ref())
-                    .is_none_or(|(target, option)| target == option);
-                let recipient = args.member_id.as_deref().or_else(|| args.recipient());
-                let valid = agrees
-                    && match args.destination.as_deref() {
-                        Some("coordinator") => recipient.is_none(),
-                        Some("member") => recipient.is_some_and(identifier),
-                        Some(team) => recipient.is_none() && team_selector(team),
-                        None => {
-                            args.team.is_some()
-                                && args.command_id.as_deref().is_some_and(identifier)
-                        }
-                    };
+                let recipient = args.recipient();
+                let valid = match args.destination.as_deref() {
+                    Some("coordinator") => recipient.is_none(),
+                    Some("member") => recipient.is_some_and(|(target, _)| identifier(target)),
+                    Some(team) => recipient.is_none() && team_selector(team),
+                    None => {
+                        args.team.is_some() && args.command_id.as_deref().is_some_and(identifier)
+                    }
+                };
                 if !valid {
                     let mut failure = MessageFailure::new(
                         MessageCallError::InvalidInput,
@@ -411,7 +399,7 @@ mod tests {
     fn routes_and_help_use_the_same_command_tree() {
         for args in [
             &["message", "write", "coordinator"][..],
-            &["message", "write", "member", "--member", "test"][..],
+            &["message", "write", "member", "id=test"][..],
             &["message", "write", "member", "test"][..],
             &["message", "read", "1a2b3c4d"][..],
             &["message", "write", "run:target"][..],
@@ -426,11 +414,10 @@ mod tests {
             ][..],
             &["message", "read", "message:fixture"][..],
             &["message", "read", "--page-size", "10"][..],
-            &["message", "list", "--sent"][..],
+            &["message", "list"][..],
             &[
                 "message",
                 "list",
-                "--sent",
                 "--undelivered",
                 "--team",
                 "run:source",
@@ -447,6 +434,7 @@ mod tests {
         }
         for args in [
             &["message", "write", "member"][..],
+            &["message", "write", "member", "id="][..],
             &["message", "write", "member", "first", "--member", "second"][..],
             &["message", "write", "Invalid-Team"][..],
             &["message", "write", "coordinator", "--operator"][..],
@@ -460,8 +448,7 @@ mod tests {
                 "command",
             ][..],
             &["message", "read", "message:fixture", "--page-size", "5"][..],
-            &["message", "list", "--undelivered"][..],
-            &["message", "list", "--sent", "--team", "Invalid-Team"][..],
+            &["message", "list", "--team", "Invalid-Team"][..],
         ] {
             let parsed =
                 crate::Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()));
@@ -472,6 +459,18 @@ mod tests {
                 assert!(command.validate().is_err());
             }
         }
+        assert!(
+            crate::Cli::try_parse_from([
+                "azami",
+                "message",
+                "write",
+                "member",
+                "--member-id",
+                "test"
+            ])
+            .is_err()
+        );
+        assert!(crate::Cli::try_parse_from(["azami", "message", "list", "--sent"]).is_err());
         for language in [Language::English, Language::Japanese] {
             let mut command = crate::help::command(language);
             let help = command

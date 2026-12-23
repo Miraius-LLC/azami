@@ -615,6 +615,15 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
     );
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
     assert!(
+        diagnostic.contains("original registration origin"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("next: azami worker status"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("--replace"), "{diagnostic}");
+    assert!(
         store
             .pending_enrollment(&first.origin)
             .unwrap()

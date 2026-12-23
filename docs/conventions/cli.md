@@ -114,7 +114,7 @@ A following `--touching` or `--help` is never consumed as acceptance text.
 
 A Member seat does not supply Operator credentials. If an Operator command finds
 no local credential, ask the Operator to perform it from their configured terminal;
-`azami config explain` helps inspect local setup. Do not paste credentials into an
+`azami config show` helps inspect local setup. Do not paste credentials into an
 agent conversation. A definitive remote rejection has a separate reason from
 local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
 An unusable local credential is not labeled as a remote rejection.
@@ -127,7 +127,8 @@ failure code and exit, omit binding and credential values, and point to
 `azami member show` or `azami node show`. For reads that support
 `--operator`, a missing pane context or verified empty seat list instead
 offers the explicit Operator form to a terminal configured for that authority.
-For `team show` and `member list`, include an explicit `--team`.
+For `team show` and `member list`, give the Team as a positional argument
+when using Operator authority or when several verified Member seats match.
 For `member show` as Operator, also name a Member other than `self`.
 Use a seated pane to inspect your own seat.
 Check a manually started Worker's
@@ -174,17 +175,16 @@ Ask these three questions in every review of a failure or refusal path:
 | `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
 | `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
 | `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
-| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server migrate --help`. |
+| `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server start --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
 | `source_formation_mismatch` | 5 | No | Inspect the source Team with the supplied `azami team show` command. Supply a Formation file with the source Team's Formation ID. |
 | `ledger_contains_secret` | 2 | No | Remove recognized credential text from the original input. The diagnostic omits the submitted text. |
 | `reserved_member_id` | 2 | No | Choose a different ID for a new Member. See `azami team create --help` or the membership command's help. Existing seats and Role names keep their IDs. |
 | `readiness_check_failed` | 4 | Yes | See `azami server --help` and check the listener and server settings before probing again. |
-| `server_configuration_invalid` | 78 | No | Correct the reported settings and run `azami server check-config` with the candidate executable and the same startup settings. |
-| `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server check-ready` with the same server settings. |
+| `server_configuration_invalid` | 78 | No | Correct the reported settings and run `azami server show config` with the candidate executable and the same startup settings. |
+| `readiness_starting` | 16 | Yes | Wait for `Server listening`, then repeat `azami server show` with the same server settings. |
 | `hook_install_failed`, `hook_uninstall_failed` | 1 | No | Check the indicated provider settings and follow `azami hooks install --help` or `azami hooks uninstall --help`. |
 | `hook_settings_conflict` | 1 | No | Wait for a held settings lock or review settings changed during the edit. Use the supplied hook command help. A diagnostic may report that the other provider was already updated. |
-| `worker_input_empty` | 2 | Yes | Supply the expected input on stdin. The diagnostic links to the corresponding Worker command help. |
 | `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
@@ -192,7 +192,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami node add --help` to keep the existing identity or `azami setup --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
-| `invalid_configuration` | 78 | No | Use `azami config explain` and correct the source named in the diagnostic. |
+| `invalid_configuration` | 78 | No | Use `azami config show` and correct the source named in the diagnostic. |
 | `worker_credential_save_failed` | 78 | No | The server enrolled the reported Node and consumed the pairing input. Repair local credential storage, then have the Operator revoke that Node before issuing fresh input. |
 | `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami node add SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
@@ -227,29 +227,23 @@ and Member reports.
 
 | Client or Team code | Exit status | Retry safe | Next action |
 | --- | ---: | --- | --- |
-| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show --team` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
+| `client_deadline_exceeded`, `client_unavailable` | 7, 8 respectively | Only when the CLI can repeat the original operation | Use the supplied retry command when `retry_safe` is true. For a start or seating write with no confirmed result, `retry_safe` is false and the CLI supplies `azami team show` with the affected Team ID. For a connection or picker read failure, follow the command-specific help or configuration guidance supplied with the diagnostic. |
 | `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
-| `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config explain` to inspect the resolved origin and settings. |
-| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config explain`. For Member connection enrollment guidance, see `azami setup --help`. |
+| `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config show` to inspect the resolved origin and settings. |
+| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config show`. For Member connection enrollment guidance, see `azami setup --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
-| `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config explain`. |
-| `team_actor_required` | 6 | No | Check the configured server with `azami config explain` and use an actor authorized for the Team. |
-| `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config explain`. |
-| `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server check-ready` and verify that the Ledger supports the required event. |
-| `ledger_command_conflict` | 5 | No | Use the supplied `azami team show --team` command to inspect the requested Team before deciding what to do next. |
-| `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Team coordinator can record it with `azami team abandon-input`. |
+| `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config show`. |
+| `team_actor_required` | 6 | No | Check the configured server with `azami config show` and use an actor authorized for the Team. |
+| `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config show`. |
+| `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server show` and verify that the Ledger supports the required event. |
+| `ledger_command_conflict` | 5 | No | Use the supplied `azami team show` command to inspect the requested Team before deciding what to do next. |
+| `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Server records it and notifies the original sender. |
 | `delivery_input_lease_active` | 5 | Yes, after expiry | Wait for the lease and grace period to expire, then repeat the same command. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
-From the coordinator's verified seat, use
-`azami team abandon-input --team <TEAM-ID> --delivery <DELIVERY> --reason <REASON> --command-id <COMMAND>`
-to record an unknown input outcome after the server's admission lease and
-grace period expire. The owning Operator can add `--operator`. The reason
-belongs to this invocation. Use
-`azami team close --operator --team <TEAM> --command-id <COMMAND>` separately when the Team meets its closure
-conditions. If the abandonment response is lost, inspect the affected Team
-with the supplied `azami team show --team` command before deciding what to do.
+The Server settles unknown Delivery input on its existing maintenance pass.
+Use the supplied `azami team show` command to check the recorded outcome.
 An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the approximate remaining wait in
 seconds and JSON reports the deadline as `abandon_after_unix_ms`.
@@ -259,17 +253,15 @@ Result is recorded and the input lease and grace period have expired, close
 records any unresolved Delivery input as unknown and closes the Task in one
 write. An active lease advises retrying the same close after expiry. Without a
 current Result, the existing `delivery_input_unresolved` guidance identifies
-the blocking Delivery when available and explains coordinator recovery.
+the blocking Delivery when available and explains automatic settlement.
 
 The Team Operator or current coordinator can cancel an open Task
 without a Result Report. The Operator runs
 `azami task cancel <TASK> --operator --team <TEAM> --reason <REASON> --command-id <COMMAND>`.
 The current coordinator omits `--operator` and uses its verified pane. Cancellation
 records the reason, preserves existing Reports and Delivery evidence, and
-rejects later Reports. If the command returns `delivery_input_unresolved`, the
-coordinator or owning Operator uses the Delivery ID in the diagnostic to record the unknown input
-outcome through `azami team abandon-input` after the lease and grace period
-expire. Then the Operator or coordinator can cancel the Task.
+rejects later Reports. If the command returns `delivery_input_unresolved`, check the Delivery ID in Team status. The coordinator or Operator can cancel
+after the Server settles the input.
 
 Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.
@@ -306,7 +298,7 @@ sequence.
 includes the visible count. Use `azami team close` once all Tasks are
 terminal and all admitted Delivery inputs are resolved. After the Team ends,
 the Team Operator can read the latest cancellation and its reason with
-`azami team show --operator --team <TEAM>`.
+`azami team show --operator <TEAM>`.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
@@ -335,7 +327,7 @@ abandonment uses `coordinator_reported_unknown_outcome` or
 original explanation appears separately as `detail`. The existing Operator
 and Member read permissions determine which notices appear.
 
-When the native capability is unclear, read `azami team show --team <team> --json`
+When the native capability is unclear, read `azami team show <team> --json`
 and find the affected Delivery. For `no_eligible_native_route`, use
 `azami pane list --json` to locate the target node and pane and check its
 `freshness` and `binding_revision`. On the Worker host, verify that the
@@ -434,13 +426,13 @@ existing CLI failure contract still applies to Azami commands.
 
 The [shared configuration requirements](../../openspec/changes/add-shared-config/specs/shared-config/spec.md)
 define setting sources, precedence, and diagnostics.
-`azami config explain` reports each effective public value and its source
+`azami config show` reports each effective public value and its source
 for the local invocation. Use `--json` for stable keys and source
 identifiers under `result`. The default display language source identifies
 `os_locale` or `english_fallback`. If a configuration source is invalid
 or unreadable, the command reports `invalid_configuration` on standard
 error and exits with status 78. Correct the source in the diagnostic and
-rerun `azami config explain`.
+rerun `azami config show`.
 See [explicit server deployment files](../../openspec/changes/add-shared-config/design.md#select-the-server-deployment-file-explicitly)
 for deployment files and listener overrides.
 
@@ -590,7 +582,7 @@ positional/flag inputs agree, conflicting ones fail before mutation.
 `--machine` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Member list is
 same-Team only. `member show coordinator` reads the current seat.
-From a seated pane, `member list --team TEAM` lists each Message recipient's
+From a seated pane, `member list TEAM` lists each Message recipient's
 Member ID, Role ID, and current window label when available. The JSON retains
 `message_recipient_ids` and adds `message_recipients` with `member_id`,
 `role_id` and `window_label`.
@@ -611,9 +603,7 @@ Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
 file is not supported. Open Task holders and unresolved Delivery inputs retain
 existing protections. See [membership operations](../seated-run-commands.md).
 
-`team abandon-input` requires an explicit immutable Team ID, a Delivery ID or
-registered eight-digit hexadecimal reference via `--delivery`, a reason, and a
-Command ID. Task cancel also requires `--reason`.
+Task cancel requires `--reason`.
 
 After a confirmed Task write, `task create` succeeds even if Delivery is
 deferred or unconfirmed. Check the supplied `azami team show` command for
@@ -657,11 +647,11 @@ For example, use `azami message write member lead` when the coordinator's
 Role is `lead`. A current exact Member ID takes precedence over a matching
 Role ID. A vacant or ambiguous Role cannot receive a Message. Use the
 recipient list to find the intended Member ID. Use
-`azami message write member --member-id MEMBER_ID` for an exact Member ID.
+`azami message write member id=MEMBER_ID` for an exact Member ID.
 Reply commands use this form so a reply fails if its original sender no
 longer has a seat on the Team. This form requires an updated Server.
 
-Use `azami message list --sent` to see the latest 20 recipients of Messages
+Use `azami message list` to see the latest 20 recipients of Messages
 sent from your current Member seat. An announcement has one row per recipient.
 Each row shows when the delivery last changed and whether it is waiting, handed
 off to the window, started, or unknown. An older delivery may be unconfirmed
@@ -669,10 +659,10 @@ in this list when its input was permitted but the list finds no receipt. The
 body preview is limited to its first 240 bytes and is omitted once the body
 expires.
 
-`azami message list --sent --undelivered` looks across unfinished deliveries,
+`azami message list --undelivered` looks across unfinished deliveries,
 including older ones, and shows how many matching recipients follow the first
 20. It lists recipients with a recorded delivery or notice.
-`azami message list --sent --json` includes the same stages, delivery timestamps
+`azami message list --json` includes the same stages, delivery timestamps
 in Unix milliseconds, and reasons when available. Use `--team TEAM` to choose
 the acting seat when several Teams match.
 

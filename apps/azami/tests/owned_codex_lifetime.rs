@@ -30,7 +30,7 @@ wait "$descendant"
         std::env::join_paths([root.path().to_path_buf(), "/usr/bin".into(), "/bin".into()])
             .unwrap();
     let mut owner = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["--json", "agent", "run", "codex"])
+        .args(["--json", "agent", "create", "codex"])
         .env_clear()
         .env("HOME", root.path())
         .env("PATH", search_path)
@@ -122,7 +122,7 @@ done
 
     let mut terminal = pairing_terminal::Terminal::new();
     let mut owner = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["agent", "run", "codex"])
+        .args(["agent", "create", "codex"])
         .env_clear()
         .env("HOME", root.path())
         .env("PATH", root.path())
@@ -226,7 +226,7 @@ done
     .unwrap();
     let output = fs::File::from(output);
     let mut owner = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["--lang", "en", "agent", "run", "codex"])
+        .args(["--lang", "en", "agent", "create", "codex"])
         .env_clear()
         .env("TERM", "xterm")
         .env("HOME", root.path())

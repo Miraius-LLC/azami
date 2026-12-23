@@ -154,7 +154,7 @@ export AZAMI_SERVER_URL="$(cat origin)"
 In the requesting terminal, register the Node.
 
 ```sh
-azami server check-ready --config server.toml &&
+azami server show --config server.toml &&
   azami node add "$AZAMI_SERVER_URL"
 ```
 

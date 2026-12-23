@@ -748,7 +748,7 @@ async fn compare_real_processes(
         assert!(shown.1.to_string().contains("leader"));
     }
     let current_status = fixture
-        .invoke(current, &["team", "show", "--team", TEAM, "--operator"])
+        .invoke(current, &["team", "show", TEAM, "--operator"])
         .await;
     assert!(current_status.0, "{current_status:?}");
     if release {
@@ -1104,6 +1104,7 @@ impl RpcTrace {
                                 let (label, code) = match status {
                                     503 => ("Service Unavailable", "unavailable"),
                                     504 => ("Gateway Timeout", "deadline_exceeded"),
+                                    501 => ("Not Implemented", "unimplemented"),
                                     403 => ("Forbidden", "permission_denied"),
                                     412 => ("Precondition Failed", "failed_precondition"),
                                     _ => unreachable!("unsupported fixture response"),
@@ -1266,7 +1267,6 @@ const CREATE: &[&str] = &[
     "create",
     "--team",
     TEAM,
-    "--member",
     "reviewer",
     "--summary",
     "Read the fixture",
@@ -1280,7 +1280,6 @@ const WRITE: &[&str] = &[
     "write",
     "--team",
     TEAM,
-    "--task",
     "task:matrix-task",
     "--kind",
     "result",
@@ -1292,7 +1291,6 @@ const READ: &[&str] = &[
     "read",
     "--team",
     TEAM,
-    "--task",
     "task:matrix-task",
     "--page-size",
     "50",
@@ -1892,7 +1890,12 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
         &["member", "show", "coordinator"][..],
         &["member", "show", "self"][..],
     ] {
-        let args = [command, &["--team", "run:other-team"]].concat();
+        let selector: &[&str] = if command[0] == "team" {
+            &["run:other-team"]
+        } else {
+            &["--team", "run:other-team"]
+        };
+        let args = [command, selector].concat();
         for (pane, unseated) in [(REVIEW_PANE, true), (PANE, false)] {
             let (status, report) = fixture.invoke_from(binary, pane, &args, None, false).await;
             let node_lookup = unseated && command.last() != Some(&"self");
@@ -1966,7 +1969,7 @@ async fn postgres_seated_list_parity_and_authority() {
 fn list_commands(team: &str) -> [(&'static str, Vec<&str>); 3] {
     [
         ("team", vec!["team", "list"]),
-        ("member", vec!["member", "list", "--team", team]),
+        ("member", vec!["member", "list", team]),
         ("pane", vec!["pane", "list"]),
     ]
 }
@@ -2097,7 +2100,7 @@ async fn check_seated_lists(database: Option<&str>) {
 
     for args in [
         vec!["team", "list", "--page-token", "invalid"],
-        vec!["member", "list", "--team", "run:unrelated"],
+        vec!["member", "list", "run:unrelated"],
     ] {
         let (exit, value) = fixture.invoke_from(binary, PANE, &args, None, false).await;
         assert!(!exit.success(), "{value}");
@@ -2134,6 +2137,63 @@ async fn check_seated_lists(database: Option<&str>) {
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
+    let pane = operator
+        .read_picker_view(Default::default())
+        .await
+        .unwrap()
+        .panes
+        .into_iter()
+        .find(|entry| entry.pane.pane_id == PANE)
+        .unwrap();
+    let overlapping =
+        operator
+            .start_run(StartRunRequest {
+                team_name: "overlapping-list-fixture".into(),
+                command_id: "overlapping-list-fixture".into(),
+                formation_toml:
+                    "version = 1\nid = 'fixture'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
+                        .into(),
+                initial_seats: vec![SeatAdd {
+                    role_id: "lead".into(),
+                    member_id: "leader".into(),
+                    target: SeatTarget {
+                        node_id: pane.node_id,
+                        pane_id: PANE.into(),
+                        session_id: SESSION.into(),
+                        binding_revision: pane.binding_revision.unwrap(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    for args in [
+        &["member", "list"][..],
+        &["member", "show", "coordinator"],
+        &["team", "show"],
+    ] {
+        let (exit, value) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert!(!exit.success(), "{value}");
+        assert_eq!(value["code"], "member_selection_ambiguous", "{value}");
+        assert!(value.get("result").is_none());
+    }
+    successful_member(&fixture, binary, PANE, &["member", "list", TEAM], None).await;
+    lifecycle
+        .end(
+            &RunCommand {
+                run: &RunId(overlapping.run_id),
+                command_id: "overlapping-list-end",
+                occurred_at: 3,
+            },
+            &RunPrincipal::Operator {
+                operator_id: "operator".into(),
+            },
+        )
+        .await
+        .unwrap();
     let reseat = async |id, changes: &[SeatingChange]| {
         let run = lifecycle.load_run(&team).await.unwrap().unwrap();
         lifecycle
@@ -2330,14 +2390,8 @@ async fn check_recipient_roles(database: Option<&str>) {
     let fixture = Fixture::start_with_reader_lifetime(binary, false, database, true, None).await;
     let herdr = start_fake_herdr_with_reviewer(&fixture.socket, None, "fixture", "named-session");
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
-    let directory = successful_member(
-        &fixture,
-        binary,
-        PANE,
-        &["member", "list", "--team", TEAM],
-        None,
-    )
-    .await;
+    let directory =
+        successful_member(&fixture, binary, PANE, &["member", "list", TEAM], None).await;
     assert_eq!(
         directory["result"]["contexts"][0]["message_recipients"][1],
         serde_json::json!({"member_id":"reviewer","role_id":"review","window_label":"duplicate"}),
@@ -2346,7 +2400,8 @@ async fn check_recipient_roles(database: Option<&str>) {
         (PANE, "review", "reviewer"),
         (REVIEW_PANE, "lead", "leader"),
     ] {
-        for selector in [role, member] {
+        let exact = format!("id={member}");
+        for selector in [role, member, &exact] {
             let value = successful_member(
                 &fixture,
                 binary,
@@ -2358,6 +2413,18 @@ async fn check_recipient_roles(database: Option<&str>) {
             assert_eq!(value["result"]["recipient_team_id"], TEAM, "{value}");
             assert_eq!(value["result"]["recipient_member_id"], member, "{value}");
         }
+        let missing_id = format!("id={role}");
+        let (status, value) = fixture
+            .invoke_from(
+                binary,
+                pane,
+                &["message", "write", "--team", TEAM, "member", &missing_id],
+                Some("An exact Member lookup must not fall back to a Role."),
+                false,
+            )
+            .await;
+        assert_eq!(status.code(), Some(5), "{value}");
+        assert_eq!(value["code"], "message_destination_unavailable", "{value}");
     }
     for (language, heading) in [("en", "Available recipients"), ("ja", "選べる宛先")] {
         let input = fixture.directory.path().join("missing-role-body");
@@ -2435,7 +2502,6 @@ async fn check_recipient_roles(database: Option<&str>) {
     let task_args = [
         "task",
         "create",
-        "--member",
         "review",
         "--summary",
         "Assign by Role",
@@ -2527,14 +2593,7 @@ async fn inspect_message_recipient_baseline(binary: &Path) {
         (PANE, "review", "reviewer"),
         (REVIEW_PANE, "lead", "leader"),
     ] {
-        let list = successful_member(
-            &fixture,
-            binary,
-            pane,
-            &["member", "list", "--team", TEAM],
-            None,
-        )
-        .await;
+        let list = successful_member(&fixture, binary, pane, &["member", "list", TEAM], None).await;
         let list = &list["result"]["contexts"][0];
         assert!(
             list["message_recipient_ids"]
@@ -2571,7 +2630,6 @@ async fn inspect_message_recipient_baseline(binary: &Path) {
                         "create",
                         "--team",
                         TEAM,
-                        "--member",
                         target,
                         "--summary",
                         "Isolated baseline Task",
@@ -2947,9 +3005,7 @@ async fn check_message_send(database: Option<&str>) {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    let destination = [
-        "message", "write", "member", "--member", "reviewer", "--team", TEAM,
-    ];
+    let destination = ["message", "write", "member", "reviewer", "--team", TEAM];
     let (arrived, resume) = trace.pause_execute();
     let mut sending = seated_json_command(&fixture, PANE, &destination)
         .stdin(Stdio::piped())
@@ -2996,14 +3052,7 @@ async fn check_message_send(database: Option<&str>) {
         &fixture,
         binary,
         PANE,
-        &[
-            "task",
-            "close",
-            "--team",
-            TEAM,
-            "--task",
-            "task:matrix-task",
-        ],
+        &["task", "close", "--team", TEAM, "task:matrix-task"],
         None,
     )
     .await;
@@ -3134,7 +3183,6 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
         "add",
         "--team",
         TEAM,
-        "--add",
         "review@successor",
         "--command-id",
         "add-review-once",
@@ -3146,7 +3194,7 @@ async fn unresolved_member_add_supplies_the_exact_repeat_for_an_existing_role() 
     assert_eq!(
         error["retry_same_command"],
         format!(
-            "azami member add --team='{TEAM}' --command-id='add-review-once' --add='review@successor'"
+            "azami member add --team='{TEAM}' --command-id='add-review-once' 'review@successor'"
         ),
     );
     assert_ne!(error["next_commands"][0], error["retry_same_command"]);
@@ -3227,7 +3275,6 @@ async fn previous_cli_accepts_existing_role_commit_without_a_seat_receipt() {
         "--operator",
         "--team",
         TEAM,
-        "--add",
         "review@successor",
         "--command-id",
         id,
@@ -3426,8 +3473,8 @@ async fn task_writes_keep_their_dispatch_and_reconciliation_boundaries() {
             let mut create = CREATE.to_vec();
             *create.last_mut().unwrap() = &id;
             let mut write = WRITE.to_vec();
-            write[5] = &task_id;
-            write[7] = kind;
+            write[4] = &task_id;
+            write[6] = kind;
             *write.last_mut().unwrap() = &write_id;
             let (pane, args, body, command_id) = if kind == "create" {
                 (PANE, create, None, id.as_str())
@@ -3517,7 +3564,6 @@ async fn in_flight_message_notice_deferral_reports_a_removed_destination() {
             "create",
             "--team",
             TEAM,
-            "--member",
             "leader",
             "--summary",
             "Handle the next delivery",
@@ -3609,9 +3655,7 @@ async fn message_notice_session_change_is_visible_to_the_sender() {
         .await
         .expect("Worker publishes the requested fixture session");
     };
-    let args = [
-        "message", "write", "member", "--member", "reviewer", "--team", TEAM,
-    ];
+    let args = ["message", "write", "member", "reviewer", "--team", TEAM];
     std::fs::write(&session_file, "remote-session").unwrap();
     observe("remote-session").await;
     let sent = successful_member(&fixture, binary, PANE, &args, Some(MESSAGE_BODY)).await;
@@ -3803,10 +3847,16 @@ async fn task_completion_samples(
             let id = format!("{operation}-command-{sample}");
             let mut create = CREATE.to_vec();
             *create.last_mut().unwrap() = &seed;
+            if arm == "old" {
+                create.insert(4, "--member");
+            }
             successful_member(&fixture, server, PANE, &create, None).await;
             if operation == "close" {
                 let mut write = WRITE.to_vec();
-                write[5] = &task;
+                write[4] = &task;
+                if arm == "old" {
+                    write.insert(4, "--task");
+                }
                 let report_id = format!("report-{seed}");
                 *write.last_mut().unwrap() = &report_id;
                 successful_member(&fixture, server, REVIEW_PANE, &write, Some(REPORT)).await;
@@ -4158,7 +4208,6 @@ async fn check_explicit_coordinator_messages(database: Option<&str>) {
                     "team",
                     "close",
                     "--operator",
-                    "--team",
                     DESTINATION,
                     "--command-id",
                     "announcement-peer-close",
@@ -4324,7 +4373,7 @@ async fn team_mutations_render_member_context_on_the_terminal() {
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let expected = format!("Member: leader | Team: {TEAM}\n");
     for operation in ["rename", "close"] {
-        let mut args = vec!["team", operation, "--team", TEAM, "--command-id", operation];
+        let mut args = vec!["team", operation, TEAM, "--command-id", operation];
         if operation == "rename" {
             args.extend(["--name", "fixture-renamed"]);
         }
@@ -4361,7 +4410,7 @@ async fn team_mutations_reject_a_transferred_coordinator_before_and_after_prepar
             .unwrap();
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
-        let mut args = vec!["team", operation, "--team", TEAM, "--command-id", operation];
+        let mut args = vec!["team", operation, TEAM, "--command-id", operation];
         if operation == "rename" {
             args.extend(["--name", "fixture-renamed"]);
         }
@@ -4475,7 +4524,11 @@ async fn team_mutation_samples(
             ("close", "FormationService/EndRun"),
         ] {
             let id = format!("team-mutation-{operation}-{sample}");
-            let mut args = vec!["team", operation, "--team", &team.0, "--command-id", &id];
+            let mut args = vec!["team", operation];
+            if arm != "new" {
+                args.push("--team");
+            }
+            args.extend([team.0.as_str(), "--command-id", &id]);
             if operation == "rename" {
                 args.extend(["--name", &name]);
             }
@@ -4540,9 +4593,7 @@ async fn compare_message_sends(baseline: &Path, baseline_url: &str, candidate_ur
         seated_fixture(baseline, Some(baseline_url), None).await;
     let (mut new, mut new_worker, new_herdr) =
         seated_fixture(candidate, Some(candidate_url), None).await;
-    let args = [
-        "message", "write", "member", "--member", "reviewer", "--team", TEAM,
-    ];
+    let args = ["message", "write", "member", "reviewer", "--team", TEAM];
     let mut ids = std::collections::HashSet::new();
     for (phase, pairs) in [("warmup", 1), ("aa", 2), ("ab", 3)] {
         for pair in 0..pairs {
@@ -4675,9 +4726,7 @@ async fn seed_message(fixture: &Fixture, binary: &Path) -> (String, String) {
         fixture,
         binary,
         PANE,
-        &[
-            "message", "write", "member", "--member", "reviewer", "--team", TEAM,
-        ],
+        &["message", "write", "member", "reviewer", "--team", TEAM],
         Some(MESSAGE_BODY),
     )
     .await;
@@ -5043,9 +5092,7 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
         &fixture,
         binary,
         REVIEW_PANE,
-        &[
-            "message", "write", "member", "--member", "leader", "--team", TEAM,
-        ],
+        &["message", "write", "member", "leader", "--team", TEAM],
         Some(MESSAGE_BODY),
     )
     .await;
@@ -5054,9 +5101,7 @@ async fn a_known_session_change_refuses_message_reads_and_lookups_before_searchi
         &fixture,
         binary,
         PANE,
-        &[
-            "message", "write", "member", "--member", "leader", "--team", TEAM,
-        ],
+        &["message", "write", "member", "leader", "--team", TEAM],
         Some(MESSAGE_BODY),
     )
     .await;
@@ -5431,7 +5476,7 @@ async fn worker_display_name_follows_an_existing_seat() {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
-    let show_args = ["team", "show", "--team", TEAM];
+    let show_args = ["team", "show", TEAM];
     let before = successful_member(&fixture, binary, PANE, &show_args, None).await;
     let leader = |value: &serde_json::Value| {
         value["result"]["contexts"][0]["result"]["member_overview"]["members"][0]["seat"].clone()
@@ -5465,7 +5510,7 @@ async fn worker_display_name_follows_an_existing_seat() {
         stop(&mut worker).await;
         if name.is_some() && setting == "display_name = 42" {
             let (ok, json) = fixture
-                .invoke(binary, &["team", "show", "--team", TEAM, "--operator"])
+                .invoke(binary, &["team", "show", TEAM, "--operator"])
                 .await;
             assert!(ok, "{json}");
             assert_eq!(
@@ -5504,7 +5549,6 @@ async fn worker_display_name_follows_an_existing_seat() {
                     "create",
                     "--team",
                     TEAM,
-                    "--member",
                     "reviewer",
                     "--summary",
                     "Read the compatibility fixture",
@@ -5596,7 +5640,6 @@ async fn check_wait_reader_renewal(change_seat: bool) {
             "write",
             "--team",
             TEAM,
-            "--task",
             "task:matrix-task",
             "--kind",
             "progress",
@@ -5893,7 +5936,7 @@ async fn check_wait_replacement(all_open: bool) {
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let cursor = if all_open {
         let mut progress = WRITE.to_vec();
-        progress[7] = "progress";
+        progress[6] = "progress";
         *progress.last_mut().unwrap() = "before-replacement";
         successful_member(
             &fixture,
@@ -6237,8 +6280,8 @@ async fn check_open_task_wait(database: Option<&str>) {
         // The first snapshot was empty and the held read has not subscribed yet.
         successful_member(&fixture, binary, PANE, CREATE, None).await;
         let mut progress = WRITE.to_vec();
-        progress[7] = "progress";
-        progress[9] = "matrix-progress";
+        progress[6] = "progress";
+        progress[8] = "matrix-progress";
         successful_member(
             &fixture,
             binary,
@@ -6346,7 +6389,7 @@ async fn check_open_task_wait(database: Option<&str>) {
     *create.last_mut().unwrap() = "other-task";
     successful_member(&fixture, binary, PANE, &create, None).await;
     let mut report = WRITE.to_vec();
-    report[5] = "task:other-task";
+    report[4] = "task:other-task";
     *report.last_mut().unwrap() = "other-report";
     successful_member(
         &fixture,
@@ -6672,6 +6715,44 @@ async fn exercise_process_matrix(postgres_base: Option<&str>) {
         mismatches.is_empty(),
         "wrong-seat diagnostics differ from the preceding CLI and Server: {mismatches:?}"
     );
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn task_wait_never_opens_a_standalone_reader_after_unimplemented_prepare() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    for args in [
+        &[
+            "task",
+            "wait",
+            "task:matrix-task",
+            "--team",
+            TEAM,
+            "--timeout",
+            "2",
+        ][..],
+        &["task", "wait", "--team", TEAM, "--timeout", "2"],
+    ] {
+        trace.refuse(
+            PREPARE_ENTRY,
+            Refusal {
+                status: 501,
+                message: "fixture Prepare unavailable",
+            },
+            false,
+        );
+        let (status, report) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(status.code(), Some(13), "{report}");
+        assert_eq!(report["code"], "client_protocol_incompatible", "{report}");
+        assert_eq!(trace.take(), [PREPARE_ENTRY]);
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 #[tokio::test]
@@ -8548,9 +8629,7 @@ async fn previous_worker_delivers_messages_across_direct_delivery_upgrade() {
         start_fake_herdr_with_review_session(&fixture.socket, None, "fixture", Some(updates));
     let (mut fixture, mut worker, herdr) = seat_fixture(fixture, &old, herdr).await;
     let worker_pid = worker.id().unwrap();
-    let send = [
-        "message", "write", "member", "--member", "reviewer", "--team", TEAM,
-    ];
+    let send = ["message", "write", "member", "reviewer", "--team", TEAM];
     let received = async |body: &str| {
         timeout(Duration::from_secs(12), async {
             loop {
@@ -8694,7 +8773,7 @@ async fn current_worker_delivers_on_the_previous_server() {
     await_fixture_native_input(&capture, "New Worker on the previous Server").await;
 
     let current = Path::new(CURRENT);
-    let sent_args = ["message", "list", "--sent", "--team", TEAM];
+    let sent_args = ["message", "list", "--team", TEAM];
     let recorded_count = || async {
         let list = successful_member(&fixture, current, PANE, &sent_args, None).await;
         list["messages"].as_array().unwrap().len()
@@ -8706,15 +8785,7 @@ async fn current_worker_delivers_on_the_previous_server() {
         .invoke_from(
             current,
             PANE,
-            &[
-                "message",
-                "write",
-                "member",
-                "--member-id",
-                "reviewer",
-                "--team",
-                TEAM,
-            ],
+            &["message", "write", "member", "id=reviewer", "--team", TEAM],
             Some("Do not downgrade an exact recipient to a selector."),
             false,
         )
@@ -8800,8 +8871,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
             );
         }
         let sender = sent["result"]["source_member_id"].as_str().unwrap();
-        let reply_command =
-            format!("azami message write member --member-id='{sender}' --team='{TEAM}'");
+        let reply_command = format!("azami message write member id='{sender}' --team='{TEAM}'");
         assert!(
             std::fs::read_to_string(&capture)
                 .unwrap()
@@ -8812,7 +8882,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
         let message_id = format!("message:{command}");
         let delivery_id = format!("delivery:{message_id}");
         let notice_id = format!("non-delivery:{delivery_id}");
-        let list = ["message", "list", "--sent", "--team", TEAM];
+        let list = ["message", "list", "--team", TEAM];
         if provider == "codex" && !lose_reply {
             timeout(Duration::from_secs(10), async {
                 loop {
@@ -9045,8 +9115,7 @@ async fn joined_worker_and_server_deliver_to_native_claude_and_codex() {
                     "message",
                     "write",
                     "member",
-                    "--member-id",
-                    sender,
+                    &format!("id={sender}"),
                     "--team",
                     TEAM,
                 ],
@@ -9459,9 +9528,7 @@ async fn busy_codex_window_does_not_delay_a_message_to_another_window() {
         &fixture,
         binary,
         REVIEW_PANE,
-        &[
-            "message", "write", "member", "--member", "leader", "--team", TEAM,
-        ],
+        &["message", "write", "member", "leader", "--team", TEAM],
         Some(independent),
     )
     .await;
@@ -9526,9 +9593,7 @@ async fn send_fixture_direct_message(
         fixture,
         cli,
         PANE,
-        &[
-            "message", "write", "member", "--member", "reviewer", "--team", TEAM,
-        ],
+        &["message", "write", "member", "reviewer", "--team", TEAM],
         Some(body),
     )
     .await
@@ -10155,7 +10220,7 @@ async fn prepare_short_task_hides_another_assignees_full_id() {
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
     let mut create = CREATE.to_vec();
     let command = format!("assign-1234abcd{}", "a".repeat(24));
-    create[5] = "leader";
+    create[4] = "leader";
     *create.last_mut().unwrap() = &command;
     successful_member(&fixture, binary, PANE, &create, None).await;
 
@@ -10257,11 +10322,11 @@ async fn task_read_denial_gives_an_authorized_seat_the_first_page_command() {
     assert_eq!(own["result"]["reports"][0]["body"], REPORT);
 
     let mut create = CREATE.to_vec();
-    create[5] = "leader";
+    create[4] = "leader";
     *create.last_mut().unwrap() = "lead-task-read";
     successful_member(&fixture, binary, PANE, &create, None).await;
     let mut write = WRITE.to_vec();
-    write[5] = "task:lead-task-read";
+    write[4] = "task:lead-task-read";
     *write.last_mut().unwrap() = "lead-result-read";
     successful_member(&fixture, binary, PANE, &write, Some(REPORT)).await;
 
@@ -10645,9 +10710,7 @@ async fn verified_members_can_correspond_after_server_restart_without_worker_obs
         &fixture,
         binary,
         PANE,
-        &[
-            "message", "write", "member", "--team", TEAM, "--member", "reviewer",
-        ],
+        &["message", "write", "member", "--team", TEAM, "reviewer"],
         Some(MESSAGE_BODY),
     )
     .await;
@@ -11526,8 +11589,8 @@ async fn stock_claude_receives_reports_once_with_a_waiting_coordinator() {
     wait_visibility(false).await;
     let progress = format!("fixture progress\n{}", "p".repeat(1100));
     let mut write_progress = WRITE.to_vec();
-    write_progress[7] = "progress";
-    write_progress[9] = "fixture-progress";
+    write_progress[6] = "progress";
+    write_progress[8] = "fixture-progress";
     successful_member(
         &fixture,
         binary,

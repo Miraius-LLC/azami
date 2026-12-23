@@ -2,7 +2,7 @@
 
 ## User workflow
 
-1. Open `azami agent run codex` in a dedicated Herdr pane. Wait for the
+1. Open `azami agent create codex` in a dedicated Herdr pane. Wait for the
    owned conversation to become ready. It already has a thread ID.
 2. From a separate coordinator seat, select the ready pane in Picker and
    assign its Member Role. The coordinator creates a Task normally.

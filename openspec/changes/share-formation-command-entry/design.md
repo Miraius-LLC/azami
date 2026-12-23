@@ -224,7 +224,7 @@ generated values and safe separate checks.
 | `task write`, explicit Task | 4 | 7–9 within the write transaction | 11–13 |
 | `task read`, explicit Task | 8 | 1–2 with a coherent authorized lookup | 9–10 |
 | `task list`, `member show`, seated `team show` | 8 | 1–2 with a coherent authorized view | 9–10 |
-| `team show --operator --team TEAM` | 0 | 1–2 | 1–2 |
+| `team show --operator TEAM` | 0 | 1–2 | 1–2 |
 | `task wait`, first singleton page | 8 | 4 empty / 5 nonempty | 12 / 13 |
 | `task wait`, initialized reader, singleton page | 0 | 4 empty / 5 nonempty | 4 / 5 |
 

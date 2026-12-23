@@ -274,17 +274,16 @@ without waiting for A2 or changing what existing installations do.
     share public registration. 4.4 consumes the same operation
     implementation. Align CLI diagnostic edits with 5.1.
 
-- [ ] **4.4 Implement `azami config plugin enable/disable/remove <id>`.**
+- [ ] **4.4 Implement `azami plugin install <id>` and `azami plugin uninstall <id>`.**
   Use the command family recorded in [ADR 0006](../../../docs/adr/0006-plugins.md#loading-and-activation)
-  and the same apply path as initial setup. Distinguish disablement
-  with retained registration from removal.
+  and the same apply path as initial setup.
   - **Files** `apps/cli/src/lib.rs`, `apps/azami/src/main.rs`,
     `apps/azami/src/setup.rs`, `apps/azami/tests/setup.rs`,
     `locales/en.ftl`, `locales/ja.ftl`.
   - **Needs** 4.3.
   - **Verify** Named operation affects only the selected integration
-    and skill. Disable then general setup preserves disablement.
-    Explicit enable reuses the managed registration; remove and retry
+    and skill. General setup preserves external disablement.
+    Explicit installation reuses the managed registration; uninstall and retry
     preserve edits and unrelated core components. Repeat the mixed
     edited/unchanged agent case from 4.3 and verify that the command
     identifies any unchanged copy still present after the conflict.

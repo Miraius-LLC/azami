@@ -9,12 +9,11 @@ worker-task-delivery =
     合図や返事がないと進められないとき、または Result を送ったときは、ターンを終えてください。合図、返事、次の Task は sleep や見回りをせず、届くのを待ってください。
 
 cli-command-config = 共有設定を確認します。
-cli-command-explain = 有効な公開設定とその出どころを表示します。
+cli-command-config-show = 有効な公開設定とその出どころを表示します。
     対象はローカルの CLI 設定とリポジトリポリシーです。Worker や Member のプロバイダーソケットを調べるには、AZAMI_WORKER_PROVIDER_SOCKET と Worker のデプロイ設定ファイルを確認してください。ソケットの探索順は設定ガイドを参照してください。
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-migrate = サーバーのデータベース設定を使い、未適用の台帳マイグレーションを実行します。
 cli-option-move-pane = azami pane list で確認した、Member と同じ Node にある移動先の窓の ID を指定します。
 cli-option-move-here = 現在の登録済みの窓で司令塔を復旧します。Member ID とチームの不変 ID を指定します。
 cli-option-move-reconcile = 元の Command ID と移動先で結果を照合します。
@@ -119,16 +118,11 @@ cli-task-list-history = 終了済み・取り消し済みの Task も表示す�
 cli-inbox-allowed-paths = 作業可能なパス:
 cli-inbox-acceptance = 受け入れ条件:
 cli-command-status = Team の現在の状態を表示します。
-cli-command-abandon-input = 結果が不明な Delivery の入力を記録します。入力の予約期限と猶予期間の満了後に実行できます。
-cli-option-delivery = Delivery の ID または 8 桁の短い参照を指定します。
-cli-option-reason = 入力の結果が不明なままである理由を記録します。
-cli-option-abandon-input-command-id = コマンド ID を指定します。
-cli-delivery-input-abandoned = Delivery { $id } の入力結果を不明として記録しました（command { $command }）。
 cli-next-delivery-input-retry-in = あと約 { $seconds } 秒待って、同じコマンドを再実行してください。
 cli-next-delivery-input-retry-now = 同じコマンドを再実行できます。
-cli-next-delivery-input-abandon-now = 入力結果がまだ不明なら、下の abandon-input コマンドを実行できます。
-cli-next-delivery-input-abandon-in = 入力結果がまだ不明なら、あと約 { $seconds } 秒待ってから下の abandon-input コマンドを実行してください。
-cli-error-input-blocks-mutation = Delivery の入力結果が未確定です。まず Team の状態で Receipt を確認してください。まだ不明なら、その結果を記録してから元の操作をやり直してください。
+cli-next-delivery-input-abandon-now = Server は次の定期処理で結果を不明として記録できます。
+cli-next-delivery-input-abandon-in = Server はあと約 { $seconds } 秒で結果を不明として記録できるようになります。
+cli-error-input-blocks-mutation = Delivery の入力結果が未確定です。まず Team の状態で Receipt を確認してください。入力の予約期限と猶予期間が終わると Server が結果を不明として記録します。
 cli-receipt-stage = { $stage ->
     [sent] 送信
     [received] 受領
@@ -190,7 +184,7 @@ cli-delivery-pending = Task { $assignment } の Delivery { $delivery } は、{ c
 cli-delivery-pending-guidance =
     対象が Claude Code のペインなら、保留中に元のメッセージ1件だけを承認してください。メッセージが見当たらなければ、承認ダイアログの期限（既定は5分）が切れた可能性があります。
     この Delivery の Receipt を確認してください。応答がないことだけを根拠に再送しないでください。
-    結果が未解決なら、入力の予約期限と猶予期間の満了後に Team のコーディネーターが azami team abandon-input で理由を記録できます。
+    結果が未解決なら、入力の予約期限と猶予期間の満了後に Server が結果を不明として記録します。
     手動で作業を始める前に、対象のペインですでに作業が始まっていないか確認してください。作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で届け先のペインと、そこで開いているエージェントの会話を確認してください。入力を送れなかった理由は Worker のログで確認できます。
@@ -225,10 +219,10 @@ cli-example =
     Herdr と hooks の準備は docs/getting-started.md を参照してください。
 cli-example-task-create =
     使用例:
-      azami task create --team team-id --member member-2 \
+      azami task create --team team-id member-2 \
         --summary "パッチをレビューする" --acceptance "変更した全ファイルを確認する" \
         --acceptance "指摘事項を報告する" --command-id assign-review-1
-cli-example-status = 例: azami team show --team team-id
+cli-example-status = 例: azami team show team-id
 
 picker-new-run = { $formation }を開始
 picker-active-run = { $formation } · { $time }
@@ -242,7 +236,7 @@ cli-error-invalid-task-report-page-token = この Task の続きは読めませ�
 cli-error-invalid-task-command-id = Task のコマンド ID には空白以外の文字が必要です。改行などの制御文字は使えません。
 cli-error-server-failed = サーバーコマンドが失敗しました。ログを確認し、次のコマンドにも同じサーバー設定を使ってください。
 -cli-server-repeat-environment = 元の作業ディレクトリとサーバー環境で実行してください。AZAMI_DATABASE_URL を設定していた場合は元の値が必要です。
--cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server check-ready を実行してもらってください。
+-cli-server-check-ready-location = Operator に、対象サーバーが動いている場所（コンテナならその中）で、サーバーと同じ実効設定・ヘルスポートを使って azami server show を実行してもらってください。
 -cli-ledger-deployment-source = --config または AZAMI_CONFIG で選んだサーバーの配置設定ファイルの database_url と、サーバー環境で上書きする AZAMI_DATABASE_URL を確認してください。
 cli-error-ledger-connect-invalid-configuration = 台帳 URL が無効です。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-network-unreachable = 台帳に接続できません。ネットワークと database_url のホスト・ポートを確認し、同じサーバー設定で再試行してください。 { -cli-ledger-deployment-source } { -cli-server-repeat-environment }
@@ -255,7 +249,7 @@ cli-error-ledger-connect-busy = 台帳が使用中またはロックされてい
 cli-error-ledger-connect-file-inaccessible = SQLite の台帳ファイルを開けません。database_url のファイルパスと、ファイルおよび親ディレクトリの権限を確認してください。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-permission-denied = 台帳へのアクセスが拒否されました。データベースのロール権限、または SQLite ファイルの権限を確認してください。 { -cli-ledger-deployment-source }
 cli-error-ledger-connect-unknown = 台帳への接続に失敗しました。再試行の前に database_url とデータベースサービスを確認してください。 { -cli-ledger-deployment-source }
-cli-error-ledger-migration-required = 台帳に明示的なマイグレーションが必要です。台帳のバックアップを取り、同じサーバー設定でマイグレーションを実行してください。 { -cli-server-repeat-environment }
+cli-error-ledger-migration-required = 台帳にマイグレーションが必要です。台帳のバックアップを取り、同じ設定で Server を起動してください。 { -cli-server-repeat-environment }
 cli-error-ledger-migration-timeout = 起動時の制限時間内に台帳のマイグレーションを終えられませんでした。データベースの稼働を確認し、台帳をロックしている操作があれば終了を待って、同じサーバー設定で元のコマンドを再実行してください。 { -cli-server-repeat-environment }
 cli-error-ledger-migration-budget-insufficient = 台帳のマイグレーション計画の所要時間の上限が、起動の残り時間を超えました。同じサーバー設定で起動をやり直してください。 { -cli-server-repeat-environment }
 cli-error-ledger-generation-incompatible = この Azami の台帳は、このサーバーで開ける版より新しいものです。台帳のマイグレーション履歴に対応するサーバーを使ってください。
@@ -326,10 +320,6 @@ cli-error-client-endpoint-rejected = サーバーの接続先が拒否されま�
 cli-error-client-tls-failed = サーバーとの TLS 接続を検証できませんでした。
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
-cli-error-client-worker-pairing-invalid = 新しい Worker のペアリング入力を使ってください。
-cli-error-client-worker-pairing-expired = Worker のペアリング入力の期限が切れました。Operator に再発行を依頼してください。
-cli-error-client-worker-pairing-revoked = Worker のペアリング入力は失効しています。Operator に再発行を依頼してください。
-cli-error-client-worker-pairing-scope-mismatch = Worker 用に発行されたペアリング入力を使ってください。
 cli-error-client-protocol-incompatible = サーバーとクライアントが互換性のあるプロトコルを選べませんでした。両方のバージョンを確認し、元の導入経路で更新してください。Homebrew の formula を更新するか、配布アーカイブを入れ替えるか、互換性のあるソースのタグから再ビルドしてください。
 cli-error-client-role-addition-unsupported = 接続先の Azami サーバーは Role の追加（formation.role-addition）に対応していません。着席リクエストは送信されませんでした。Operator に Role の追加に対応した版へサーバーを更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
 cli-error-client-server-error-unknown = サーバーが未認識のエラーを返しました。
@@ -353,7 +343,7 @@ cli-error-run-not-found = Team が見つかりません。Team ID とサーバ�
 cli-error-run-actor-required = この Team の操作を許可された資格情報を使用してください。
 cli-error-run-ended = この Team はすでに終了しています。
 cli-error-run-has-open-tasks = Team を終了する前に、未完了の Task に対処してください。
-cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Team のコーディネーターが azami team abandon-input で結果を記録できます。
+cli-error-delivery-input-unresolved = Delivery の入力結果が未確定です。Team の状態で対応する Receipt を確認し、入力結果が確定してからやり直してください。入力の予約期限と猶予期間が終わっても不明なら、Server が結果を不明として記録します。
 cli-error-delivery-input-lease-active = Delivery の入力予約と猶予期間が続いています。窓が見えなくなっても、先に許可を得た Worker がまだ入力できる場合があります。Server が保存済みの予約を初めて確かめた場合は、その時点から予約と猶予の全期間を待ちます。
 cli-error-delivery-input-already-admitted = この Delivery には入力許可がすでに発行されています。
 cli-error-delivery-invalid-transition = Delivery の現在の状態では、この操作を実行できません。
@@ -460,17 +450,9 @@ cli-worker-stopping = Worker を停止しています…
 cli-worker-keep-open = この端末を開いたままにしてください。停止するには Ctrl+C を押してください。
 cli-pane-seating-stale = 観測が古いため、今そのペインに配席できるか確認できません。Worker の接続と対象のペインを確認してから、一覧を更新してください。
 cli-pane-seating-unknown = この観測では、配席できるかどうかとその理由を判断できません。対象のペインを確認してから、一覧を更新してください。
-cli-pairing-node = Node ID
-cli-pairing-input = ペアリング入力
-cli-pairing-next = Worker の端末で実行してください: { $command }
-    入力を求められたら、ペアリング入力だけを貼り付けてください。
-cli-join-prompt = ペアリング入力を貼り付けて Enter を押してください（入力は表示されません）:
 cli-pairing-operator-prompt = Operator トークンを貼り付けて Enter を押してください（入力は表示されません）:
 cli-operator-token-input-cancelled = Operator トークンの入力を取り消しました。要求は送信されていません。
 cli-operator-token-input-failed = Operator トークンを非表示で読み取れなかったか、端末設定を復元できませんでした。要求は送信されていません。端末設定を確認して非表示入力を使うか、アクセスを制限したトークンファイルを標準入力にリダイレクトしてください。
-cli-error-worker-pairing-interrupted = サーバーからの応答を確認する前にペアリングが中断されました。{ -worker-pairing-recovery }
-cli-error-worker-pairing-outcome-unknown = サーバーから Worker のペアリング結果を確認できませんでした。{ -worker-pairing-recovery }
--worker-pairing-recovery = サーバーはペアリング入力を発行済みの可能性があります。入力が画面に表示されなかった場合は、azami worker pairing をもう一度実行して新しい入力を取得してください。受け取っていないペアリング入力はサーバー側で期限切れになります。
 
 cli-error-worker-input-cancelled = Worker のペアリング入力を取り消しました。登録は試みていません。
 cli-error-worker-input-failed = Worker の非表示入力、または端末設定の復元に失敗しました。端末を確認してからやり直してください。登録は試みていません。
@@ -485,7 +467,7 @@ cli-command-list = 配席を決める前に、観測済みのペインを一覧�
 cli-command-server-start = 中央サーバーを起動します。
 cli-command-worker-start = 登録済みの Node Worker を起動します。 [worker].display_name を設定すると、閲覧権限のある席の表示にこの Node の名前が出ます。
 cli-worker-display-name-invalid = Worker の表示名を読み込めませんでした。使用中の Worker 設定の [worker].display_name を確認してください。
-cli-command-check-ready = ループバックの readiness を確認して終了します。
+cli-command-server-show = ローカルで起動準備を確かめるか、起動設定を検証します。
 cli-command-check-config = サーバーを起動せずに起動設定を確認します。
 cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 
@@ -520,25 +502,25 @@ cli-task-wait-last-rejected = 指定した唯一の Task を読み取れませ�
 cli-task-wait-result = 結果
 cli-command-skills = エージェント用のスキルを管理します。
 cli-command-skills-install = 両方の役割の skill を導入・更新します。
-cli-command-skills-status = skill の所有状態と版を確認します。
+cli-command-skills-show = skill の所有状態と版を確認します。
 cli-command-skills-uninstall = 変更されていない所有 skill を削除します。
-cli-command-skills-show = 同梱の役割別ガイドをオフラインで読みます。
+cli-command-skills-read = 同梱の役割別ガイドをオフラインで読みます。
 cli-option-agent = codex または claude を選びます。両方の役割を含みます。
 
 cli-skills-agent-required = 対応するエージェントが見つかりません。--agent codex または --agent claude を指定してください。
 cli-skills-home = HOME に既存の絶対ディレクトリを指定してください。
-cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills show を使ってください。配置は変更していません。
-cli-skills-codex-home = CODEX_HOME が既存のディレクトリを指していません。使う Codex のディレクトリを指定するか、既定の場所を使うなら変数を解除してください。その後、azami skills status で確認してください。
-cli-skills-codex-disabled = Codex の設定で { $skill } が無効です。導入する場合は { $path } を確認してください。本文は azami skills show で読めます。
+cli-skills-layout = 対応していない skills の配置です: { $path }。独立した標準フォルダーか azami skills read を使ってください。配置は変更していません。
+cli-skills-codex-home = CODEX_HOME が既存のディレクトリを指していません。使う Codex のディレクトリを指定するか、既定の場所を使うなら変数を解除してください。その後、azami skills show で確認してください。
+cli-skills-codex-disabled = Codex の設定で { $skill } が無効です。導入する場合は { $path } を確認してください。本文は azami skills read で読めます。
 cli-skills-codex-disabled-status = Codex の設定 { $path } で無効です。Codex に導入する場合は該当する設定を確認してください。
 cli-skills-codex-disabled-skipped = Codex の { $skill } は { $path } で無効に設定されているため、導入を飛ばします。
 cli-skills-codex-config-ignored = { $path } の不正な Codex スキル設定を読み飛ばしました。skills.config の項目を確認してください。
-cli-skills-linked = skills の親がシンボリックリンクです: { $path }。リンク先は変更していません。独立した標準フォルダーか azami skills show を使ってください。
+cli-skills-linked = skills の親がシンボリックリンクです: { $path }。リンク先は変更していません。独立した標準フォルダーか azami skills read を使ってください。
 cli-skills-recovery = 中断した操作または変更されたファイルを保持しました: { $path }。azami skills install を再実行してください。再び拒否された場合は、示されたファイルを保存して退避してから再実行してください。
-cli-skills-duplicate = 同じ名前の skill が重複しています: { $path }。変更していません。標準フォルダーを分けるか azami skills show を使ってください。
+cli-skills-duplicate = 同じ名前の skill が重複しています: { $path }。変更していません。標準フォルダーを分けるか azami skills read を使ってください。
 cli-skills-conflict = 手元の変更・外部ファイル・リンクを保持しました: { $path }。更新する場合は先に保存して退避してください。
 cli-skills-busy = 別の skills 操作が実行中です: { $path }。
-cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills status で確認し、skills install を再実行してください。
+cli-skills-io = 操作を完了できませんでした: { $path }。先の対象は完了している可能性があります。skills show で確認し、skills install を再実行してください。
 cli-skills-choose-role = コーディネーター（チームの調整役）は coordinator、メンバーは member を選んでください。
 cli-skills-scope = 標準の個人フォルダーと現在の workspace を確認しました。将来の workspace は対象外です。
 cli-skills-next = 更新: azami skills install。会話の本文を切り替えるには新しい session で役割を明示して呼び出してください。
@@ -552,18 +534,19 @@ cli-skills-state-incomplete = 前回の操作が未完了
 
 cli-skills-retained = 保持したファイル（スキルとして読み込まれません。手動で削除する前に確認してください）:
 
-cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills show で読んでください。
+cli-skills-cross-device = スキルの配置先は HOME の退避先とは別のファイルシステムです: { $path }。この配置への導入は非対応です。ファイルは保持しています。azami skills read で読んでください。
 
 cli-error-member-selection-no-match = 一致する有効な席がありません。azami member show で自分の席を確認してください。打ち直すときは記録で元の Team ID を確かめ、同じ Team を指定してください。
 cli-error-member-pane-unseated = このペインに有効な Member の席がありません。Member として操作するには、席のあるペインを開いてください。
 cli-error-member-selection-ambiguous = 一致する席が複数あります。azami member show で確認し、目的の Team を --team で指定してください。
 cli-error-member-selection-candidates = 一致する席が複数あります。目的の Team を --team で指定してください。候補には { $candidates } があります。
+cli-error-positional-team-selection-candidates = 一致する席が複数あります。目的の Team を位置引数で指定してください。候補には { $candidates } があります。
 
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = その Role にはすでに席があります。team show で、選択した Team の空いている Role を確認してください。
 cli-error-member-add-role-unknown = 選択した Team にその Role はありません。team show で空いている Role を確認してください。
-cli-error-member-add-mixed-modes = --new-role は Role を新設します。--add と位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
-cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数または --add で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
+cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
+cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
 
 cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
 
@@ -636,9 +619,9 @@ cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state
 
 cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。azami task list --all を確認してください。
 
-cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、--task を指定してください。
-cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、--task を指定してください。
-cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task を --task で指定してください。候補には { $candidates } があります。
+cli-error-task-selection-no-match = 自分が持つ未完了の Task がありません。azami task list で確認し、Task ID を位置引数で指定してください。
+cli-error-task-selection-ambiguous = 自分が持つ未完了の Task が複数あります。azami task list で確認し、Task ID を位置引数で指定してください。
+cli-error-task-selection-candidates = 自分が持つ未完了の Task が複数あります。目的の Task を Task ID を位置引数で指定してください。候補には { $candidates } があります。
 cli-error-task-full-id-required = 短い Task 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami task list --team TEAM --all --json で履歴を開いて完全な Task ID を指定してください。
 
 cli-self-default = 省いたら自分。席が2つ以上なら --team（team list と pane list は例外）。
@@ -659,11 +642,10 @@ cli-command-team-close = 対象を明示し、終了条件を満たした Team �
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
-cli-command-team-abandon-input = 結果が不明な Delivery の入力を、入力の予約期限と猶予期間の満了後に記録します。
 
 cli-command-member-show = 対象を指定せずに azami member show を打つと、自分の席を確認できます。コーディネーターの席を見るには coordinator を指定します。 閲覧できる席には Node ID と、設定済みの Worker 表示名が出ます。
 
-cli-command-member-list = Member を一覧表示します。着席した窓では --team で、その稼働中の Team のメッセージ宛先 ID を確認できます。
+cli-command-member-list = Member を一覧表示します。Team を位置引数で指定すると、その Team のメッセージ宛先 ID を確認できます。
 cli-member-message-recipients = メッセージの宛先（Member | 役 | 窓）
 cli-message-recipient-candidates = 選べる宛先（Member | 役）
 
@@ -696,7 +678,7 @@ cli-command-task-wait =
 cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
 cli-examples-member-add =
     既存の空き Role に配席
-      azami member add --add review@review-pane
+      azami member add review@review-pane
     Role を新設して最初の Member を配席
       azami member add --new-role docs@docs-pane
 
@@ -706,8 +688,8 @@ cli-root-short =
     版: -v, --version
 
     エージェントの方へ
-      コーディネーター（チームの調整役）: azami skills show coordinator
-      メンバー: azami skills show member
+      コーディネーター（チームの調整役）: azami skills read coordinator
+      メンバー: azami skills read member
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
@@ -743,18 +725,18 @@ cli-root-long =
       Workerのlog: azami node showがOSに合う参照コマンドを表示。
           macOS: ~/Library/Application Support/azami/org.azami.worker。Linux: ユーザーjournal。
       環境変数: docs/configuration.mdとshared-configのkey registry。
-          有効な公開設定と出所はazami config explainで確認。tokenは表示しない。
+          有効な公開設定と出所はazami config showで確認。tokenは表示しない。
 
     エージェントの方へ
-      コーディネーター（チームの調整役）: azami skills show coordinator
-      メンバー: azami skills show member
+      コーディネーター（チームの調整役）: azami skills read coordinator
+      メンバー: azami skills read member
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
 cli-agent-footer =
     エージェントの方へ
-      コーディネーター（チームの調整役）: azami skills show coordinator
-      メンバー: azami skills show member
+      コーディネーター（チームの調整役）: azami skills read coordinator
+      メンバー: azami skills read member
       席が分からないとき: azami member show
       対応するskillを読み込み済みなら、読み直す必要はありません。
 
@@ -777,17 +759,17 @@ cli-option-machine = 不変の機械 ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename、close、abandon-input には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
+cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename と close には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
 cli-details-member = 対象と権限: --member は相手を選び、実行する席は選びません。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task =
-    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の --task 省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
+    対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
 
     すでに届いた報告を読み返すには、一覧に出た Task ID を TASK に指定します。
       azami task list --team TEAM
       azami task read TASK --team TEAM
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
-cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
+cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。
 
@@ -855,7 +837,6 @@ cli-hook-settings-absent = { $provider }: 管理対象の受領フックは見�
 cli-command-message = 確認済みの Member の席の間で、非公開のメッセージをやり取りします。
 cli-command-message-write = 最大 16 KiB の UTF-8 本文を標準入力から送るか、以前の書き込みを照合します。
 cli-command-message-list = 自分が送った Message と、記録されている最新の配送状況を表示します。
-cli-option-message-list-sent = 送信済みの Message を一覧表示します。
 cli-option-message-list-undelivered = 配送待ちか、配送の成否が不明な Message だけを表示します。
 cli-command-message-read = 受信メッセージのうち最新の1件を読みます。受信履歴には --history、特定のメッセージには ID を指定します。サーバーが本文を削除した後も、出力は会話履歴や保存ファイルに残ることがあります。
 cli-example-message-write =
@@ -864,14 +845,14 @@ cli-example-message-write =
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
     同じ Team の役名に新しい Message を送る: azami message write member lead --team TEAM < message.txt
-    azami message read に表示された送り主に返信する: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
-    ほかの宛先の役名と Member ID は azami member list --team TEAM で確認できます。
+    azami message read に表示された送り主に返信する: azami message write member id=MEMBER_ID --team TEAM < reply.txt
+    ほかの宛先の役名と Member ID は azami member list TEAM で確認できます。
     送信結果の照合: azami message write --team run:source -c COMMAND </dev/null
 cli-example-message-read =
     席から読む: azami message read 1a2b3c4d
     別 Team への返信は、左側に表示された送信元 Team ID を宛先に指定します。
     azami message write run:original-source < reply.txt
-    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
+    返信先はその Team のコーディネーターです。同じ Team の送り主へ返信するには、表示された送信元 Member ID を使います。azami message write member id=MEMBER_ID --team TEAM < reply.txt
 cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
@@ -886,7 +867,7 @@ cli-message-lookup-with-write-input =
         azami message write DESTINATION --team=TEAM < message.txt
     照合には元の Team と Command ID を使ってください。
         azami message write --team=TEAM --command-id=COMMAND </dev/null
-cli-message-invalid-destination = 宛先には Team 名か Team ID を指定してください。同じ Team の Member へ送るには、member に続けて役名を指定するか、member と --member-id で完全な Member ID を指定します。
+cli-message-invalid-destination = 宛先には Team 名か Team ID を指定してください。同じ Team の Member へ送るには、member に続けて役名を指定するか、member に続けて id=MEMBER_ID で完全な Member ID を指定します。
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
 cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
 cli-message-body-too-large = 本文が 16 KiB を超えています。UTF-8 本文を短くしてから送信してください。
@@ -911,7 +892,7 @@ cli-message-rate = 送信回数の上限に達し、記録されませんでし�
 cli-message-capacity = 容量の上限に達し、記録されませんでした。メンテナンスで容量が空いてから、新たな送信を検討してください。
 cli-message-pending = 結果は未確定です。準備の期限まで最大 { $seconds } 秒です。再度照合してください。
 cli-message-incompatible = サーバーはこの操作に対応していません。クライアントとサーバーの版を確認してください。
-cli-message-exact-recipient-unsupported = 接続先の Azami Server は --member-id に対応していません。Operator に Member ID の完全一致指定に対応した版へ Server を更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
+cli-message-exact-recipient-unsupported = 接続先の Azami Server は Member ID の完全一致指定に対応していません。Operator に Member ID の完全一致指定に対応した版へ Server を更新してもらい、更新後に元のコマンドを実行してください。次のコマンドで手元の CLI のバージョンを確認できます。
 cli-message-lookup-connection = 照合でサーバーの応答を確認できませんでした。書き込みの成否は不明です。
 cli-message-connection = 有効なサーバー応答を確認できませんでした。接続とコマンドのヘルプを確認してください。
 cli-message-recorded = メッセージを記録しました
@@ -958,7 +939,7 @@ cli-message-notice-retrying = 保留中です。Worker が通知を再試行で�
 cli-message-notice-short-binding-changed = 保留（席と不一致）
 cli-message-notice-short-observation-unavailable = 保留（観測なし）
 cli-message-notice-short-retrying = 保留（再試行待ち）
-cli-message-notice-follow-up = 別の手段で連絡するか、相手の Operator に azami team show --operator --team { $team } で席を確認してもらってください。
+cli-message-notice-follow-up = 別の手段で連絡するか、相手の Operator に azami team show --operator { $team } で席を確認してもらってください。
 cli-message-announcement-follow-up = 別の手段で対象の宛先に連絡するか、相手の Operator に席を確認してもらってください。
 cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
 cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
@@ -1050,7 +1031,7 @@ herdr-picker-secret = チーム名か Formation に含まれる資格情報を�
 herdr-picker-empty-teams = この一覧に稼働中のチームはありません。
 herdr-picker-teams-unavailable = チーム一覧を取得できません。
 herdr-picker-settings-readonly = 実効設定 · 読み取り専用
-herdr-picker-settings-error = Azami の設定を読めません。azami config explain で確認してください。
+herdr-picker-settings-error = Azami の設定を読めません。azami config show で確認してください。
 herdr-picker-endpoint = サーバー
 herdr-picker-endpoint-help = サーバーが未設定です。server_url を設定し、開き直してください。
 herdr-picker-source = サーバー設定元
@@ -1068,7 +1049,7 @@ herdr-picker-keyless = コマンドで開く　herdr plugin action invoke azami.
 herdr-picker-binding = キーを割り当てる場合は Herdr で未使用のキーに azami.open を指定してください。
 cli-error-task-close-input-unresolved =
     まだ閉じられません。この Task がメンバーの窓に届いたかを確認できていません。下のコマンドで Receipt を確かめ、記録されていたら同じコマンドをもう一度実行してください。
-    入力の予約期限と猶予期間が終わっても結果が不明なら、Team のコーディネーターは azami team abandon-input --help の手順で記録できます。
+    入力の予約期限と猶予期間が終わっても結果が不明なら、Server が結果を不明として記録します。
 cli-error-task-close-input-active = 結果は届いています。入力の期限と猶予が過ぎたら、同じ task close をもう一度実行してください。
 cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
@@ -1090,10 +1071,10 @@ herdr-picker-create-denied = Worker または窓の権限が無効です。azami
 herdr-picker-create-connection = サーバーに接続できず作成できません。azami node show を確認し、R を押してください。
 herdr-picker-create-refused = 作成が拒否されました。Formation と選んだ窓を見直し、もう一度確認してください。
 herdr-picker-created = チームを作成しました
-herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills show coordinator を読むよう頼んでください。
+herdr-picker-prompt-unconfirmed = 案内が届かなければ、azami skills read coordinator を読むよう頼んでください。
 worker-picker-coordinator-guide =
     登録済み Worker がチーム { $run } を作成しました。あなたはコーディネーターです。
-    まず `azami skills show coordinator` を読んでください。
+    まず `azami skills read coordinator` を読んでください。
 herdr-picker-unknown = チームの作成結果を確認できません
 herdr-picker-unknown-next = 別のチームを作る前に、このチーム ID を確認してください。
 herdr-picker-unknown-help = ↵ 元の結果を確認  q 閉じる
@@ -1124,12 +1105,11 @@ cli-member-rebind-messages = 立て直したコーディネーターの席から
 cli-error-coordinator-recovery-needs-move = 新しい登録済みの窓で司令塔を復旧するには、azami member move --help を参照してください。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
-cli-command-agent-run = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
-cli-option-agent-run-arguments = -- より後の引数を Codex に渡します。
-cli-command-config-plugin = 同梱の連携機能とエージェント用の skill を管理します。
-cli-command-plugin-enable = 指定した連携機能を有効にするか、設定を修復します。
-cli-command-plugin-disable = 指定した連携機能を無効にします。登録は保持します。
-cli-command-plugin-remove = 指定した連携機能の管理対象の登録を削除します。
+cli-command-agent-create = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
+cli-option-agent-create-arguments = -- より後の引数を Codex に渡します。
+cli-command-plugin = 同梱の連携機能とエージェント用の skill を管理します。
+cli-command-plugin-install = 指定した連携機能を有効にするか、設定を修復します。
+cli-command-plugin-uninstall = 指定した連携機能の管理対象の登録を削除します。
 cli-error-agent-launch-failed = Azami が管理するエージェントを起動できませんでした。
 cli-error-managed-restart-pending = この席の再起動が保留中です。新しい仕事を渡す前に結果を照会してください。
 cli-service-managed-restart-reserved = 新しい会話への再起動を予約しました。このコマンドを照会すると進み具合が分かります。
@@ -1142,7 +1122,7 @@ cli-service-managed-restart-no_start = 親プロセスが Claude Code を起動�
 cli-error-managed-child-running = この Member の端末で Claude Code が動いています。作業を保存するか終えてから Claude Code を終了し、再起動を頼んでください。
 cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami node show を確認してください。
 cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結果不明の配送入力があります。Team を確認し、仕事か配送を解決してから再起動してください。
-cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
+cli-details-agent = 対象と権限: agent create は今の端末で Claude Code を起動します。Team の席は不要です。
 cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
 cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
 
@@ -1172,7 +1152,7 @@ cli-error-macos-keychain-save =
        *[other] このセッションからキーリングを利用できるか確認してください。
     } { $registration ->
         [true] その後、同じコマンドで登録を再開してください。
-       *[false] 再試行する前に azami config explain で選ばれる資格情報を確認してください。
+       *[false] 再試行する前に azami config show で選ばれる資格情報を確認してください。
     }
 
 worker-continuation-moved = Azami は { $address } の席を使用中の Claude の会話ブランチに移しました。
@@ -1351,7 +1331,7 @@ herdr-picker-add-role = 新しい役割
 herdr-picker-add-role-invalid = まだ使われていない役割名を入力してください。
 
 formation-notice-created = チーム「{ $team }」を編成しました。あなたの役割は司令塔（{ $coordinator }）です。
-herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config explain を確認し、もう一度配席を確認してください。
+herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config show を確認し、もう一度配席を確認してください。
 formation-notice-added = チーム「{ $team }」に席を追加しました。あなたの役割は司令塔（{ $coordinator }）です。
 formation-notice-idle = 待機中
 formation-notice-working = 作業中
@@ -1360,8 +1340,8 @@ formation-notice-waiting = 会話の開始待ち
 formation-notice-unknown = 状態不明
 formation-notice-window = 窓「{ $window }」
 formation-notice-window-unavailable = 窓名不明
-formation-notice-guide = 司令塔の案内: azami skills show coordinator
-formation-notice-assign = 仕事を頼む: azami task create --team { $team } --member { $member } --summary "変更をレビューする" --acceptance "指摘を Result にまとめる"
+formation-notice-guide = 司令塔の案内: azami skills read coordinator
+formation-notice-assign = 仕事を頼む: azami task create --team { $team } { $member } --summary "変更をレビューする" --acceptance "指摘を Result にまとめる"
 formation-notice-member-joined-team = チーム「{ $team }」に入りました。
 formation-notice-member-joined = チームに入りました。
 formation-notice-member-role = あなたは { $role } です。
@@ -1400,7 +1380,7 @@ formation-delivery-action-codex-awaiting-pickup = 宛先の人に元の Codex �
 formation-delivery-action-wait-for-window = 受け手の窓がつながったら azami が届けます。送り直しは要りません。急ぐ場合は別の手段で連絡してください。
 formation-delivery-action-window = 宛先の人に席を確かめてもらってください。元の配送は待機中です。
 formation-delivery-action-confirm = 送り直さず、宛先の人に届いたか確かめてください。
-formation-delivery-action-message-status = 最新の配送状況は azami message list --sent で確認できます。
+formation-delivery-action-message-status = 最新の配送状況は azami message list で確認できます。
 formation-delivery-action-shorter = 元の便りが届かず、配送の待機も終わったと確かめた場合だけ、短くして送り直してください。
 formation-delivery-action-resolved = その後、元の配送は窓に渡りました。操作は不要です。
 
@@ -1485,13 +1465,13 @@ cli-error-result-seat-binding-changed =
     未記録と確認できたら、{ $retry } を実行し、元と同じ Result 本文を標準入力で渡してください。
     履歴で確認できない場合は、再提出する前に司令塔へ Command ID { $command } の確認を頼んでください。
 
-cli-error-codex-owned-launch-required = 専用ペインで azami agent run codex を起動し、配席画面でそのペインを選んでください。
+cli-error-codex-owned-launch-required = 専用ペインで azami agent create codex を起動し、配席画面でそのペインを選んでください。
 
 cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、{ -node-registration-command } で登録してください。
 
-cli-option-agent-run-team = この Codex の会話で使う Team を ID で選びます。
+cli-option-agent-create-team = この Codex の会話で使う Team を ID で選びます。
 
-cli-option-agent-run-member = 選んだ Team 内の Member を ID で選びます。
+cli-option-agent-create-member = 選んだ Team 内の Member を ID で選びます。
 
 cli-owned-console-waiting = 待機中 | Enter で入力 | Ctrl+D で終了
 

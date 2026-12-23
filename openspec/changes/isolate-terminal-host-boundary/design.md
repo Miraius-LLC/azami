@@ -183,7 +183,7 @@ starts the Worker and observes an empty picker.
 | Write a Message with `message write` | Member writes use `formation_entry::send_message` and Member preparation. Unix Operator announcements take the separate saved-credential path through `operator_message`; that route cannot stand in for Member authority. | Send under the verified Member identity, preserving audience, content and retry checks. Retain the separate Operator command. |
 | Wait with `task wait` | `formation_entry::wait_reader` opens and renews the reader through Member Prepare. Flags and checkpoints cannot supply its missing local proof. | Open or resume a wait with the same deadline, task selection, placement and scope checks. |
 | Return a Result with `task write --kind result` | `dispatch_single_task` prepares the Result using the same local Member binding and sends the original Command ID. Codex's owned MCP can also return a Result after its launch has qualified. | Submit and reconcile the Result under the verified CLI-owned placement. Preserve same-Command-ID recovery and reject writes after loss of authority. |
-| Run `azami agent run codex` | `owned_codex::run` can start its local console and App Server. `owned_mcp::Launch::for_supported_worker` returns no Member launch without `HERDR_PANE_ID`. With a Team selected, `from_environment` returns `NotConnected` and `run` reports an owned Worker verification error. With no selection, the console runs without Member tools. | Launch the conversation in a normal terminal and make it seatable once the core establishes its local proof. An ordinary unseated launch retains its CLI behavior. |
+| Run `azami agent create codex` | `owned_codex::run` can start its local console and App Server. `owned_mcp::Launch::for_supported_worker` returns no Member launch without `HERDR_PANE_ID`. With a Team selected, `from_environment` returns `NotConnected` and `run` reports an owned Worker verification error. With no selection, the console runs without Member tools. | Launch the conversation in a normal terminal and make it seatable once the core establishes its local proof. An ordinary unseated launch retains its CLI behavior. |
 
 ## Decisions
 
@@ -415,18 +415,17 @@ Setup complete.
 
 #### Add or remove a plugin after setup
 
-**Decision (2026-12-20):** use the
+**Decision (2026-12-23):** use the
 [ADR 0006 command family](../../../docs/adr/0006-plugins.md#loading-and-activation)
-for ongoing management. `azami config plugin enable <id>`,
-`azami config plugin disable <id>` and `azami config plugin remove <id>`
+for ongoing management. `azami plugin install <id>` and
+`azami plugin uninstall <id>`
 each apply one action to one integration. `azami setup` remains the
 first-run workflow and uses the same lifecycle implementation.
 
 | Intent | Command | Effect |
 | --- | --- | --- |
-| Add, re-enable or repair the bundled integration | `azami config plugin enable herdr` | Establish or reuse the matching managed registration and install its declared skill. |
-| Temporarily stop the integration | `azami config plugin disable herdr` | Keep the registration and its settings, persist the explicit disabled state, and remove the unchanged installed supplement. |
-| Remove the managed integration | `azami config plugin remove herdr` | Remove the managed registration and unchanged installed supplement. Keep edited files and the bundled package. |
+| Add, re-enable or repair the bundled integration | `azami plugin install herdr` | Establish or reuse the matching managed registration and install its declared skill. |
+| Remove the managed integration | `azami plugin uninstall herdr` | Remove the managed registration and unchanged installed supplement. Keep edited files and the bundled package. |
 
 Core resolves a declared plugin ID and forwards the action through the
 public contract. Setup uses the same implementation and generic
@@ -443,14 +442,14 @@ the retry command, for example:
 Herdr integration: enabled
 Herdr agent skill: could not update the agent's skill directory
 Setup incomplete.
-  Retry: azami config plugin enable herdr
+  Retry: azami plugin install herdr
 ```
 
 Retry the same item against actual state: recognize a matching enabled
 registration and apply the missing bundle using existing ownership
 checks. If removal of a managed registration succeeds but skill cleanup
 fails, report the remaining effect and repeat
-`azami config plugin remove herdr` to finish cleanup. Keep the plugin
+`azami plugin uninstall herdr` to finish cleanup. Keep the plugin
 descriptor available for that operation, even after registration is
 gone. Report edited or unmanaged files as preserved. The Worker, role
 skills and hooks stay outside these plugin actions.
@@ -537,13 +536,13 @@ numbers refer to the two `SKILL.md` files under
 | Coordinator line 17 and Member line 14, Codex `/clear` and Claude forks or `/clear` | Keep the general requirement to reverify the seat after a conversation change. The Claude session-change warning applies to the runtime itself and can stay in provider guidance within the core skill. | The observed Herdr/Codex old-thread behavior, its Delivery consequence and the Herdr-specific `/clear` warning. |
 | Coordinator lines 37 and 39–40, replay after restart and Receipt checks | Keep replay by CLI and the distinction between a Task Report and a Delivery Receipt. Apply the Receipt check when a delivery attempt exists. | Explain a pane-specific delivery problem only where Herdr can contribute evidence. |
 | Coordinator lines 53–54, a normal prompt in a verified foreground Claude continuation can move a seat | Keep rechecking the current seat with `member show` and following qualified recovery commands. Avoid promising automatic movement in a CLI-only environment until that proof is qualified. | The current Herdr-backed foreground continuation behavior and its prerequisites. The core still owns the proof and movement rules. |
-| Coordinator lines 56–59 and 61, rebind and managed Claude restart | Keep validated references, coordinator-only Operator recovery, and the `azami agent run claude` path with its platform, exit, open-Task and unresolved-input conditions. Require the same authorization on either launch path. | Any instructions for locating a replacement pane and the eligibility of a pane opened through the Herdr launcher. |
+| Coordinator lines 56–59 and 61, rebind and managed Claude restart | Keep validated references, coordinator-only Operator recovery, and the `azami agent create claude` path with its platform, exit, open-Task and unresolved-input conditions. Require the same authorization on either launch path. | Any instructions for locating a replacement pane and the eligibility of a pane opened through the Herdr launcher. |
 
 The rest of the Task, Message, wait, retry and evidence instructions
 belong in core. Keep both the explicit-invocation front matter and the
 provider policy that prevents implicit invocation. A rollout audit
 checks the skill body and its metadata together, including what
-`azami skills show` emits. Generic instructions must remain truthful
+`azami skills read` emits. Generic instructions must remain truthful
 while any CLI-only seating feature is still unavailable.
 Refresh unchanged installed core bundles through the existing explicit
 skill update. Keep edited copies under the existing conflict policy
@@ -569,7 +568,7 @@ relative to its verified package root; it cannot choose an agent
 installation path or write into one. Apply the installer only to
 validated paths and names through the existing core ownership checks.
 
-The core `skills show/install/status/uninstall` selection and
+The core `skills read/install/status/uninstall` selection and
 `apps/cli/assets/skill-revisions.txt` cover the core bundles only.
 The generic installer receives the plugin's name and bytes as
 operation data. Its code contains neither the plugin skill name nor
@@ -735,16 +734,16 @@ creation.
 
 | Process | Command or action |
 | --- | --- |
-| Lead terminal | `azami agent run codex` and keep the verified launch foreground. |
-| Reviewer terminal | `azami agent run codex` and keep the verified launch foreground. |
+| Lead terminal | `azami agent create codex` and keep the verified launch foreground. |
+| Reviewer terminal | `azami agent create codex` and keep the verified launch foreground. |
 | Verified unseated reviewer descendant | `azami --json target list`; take `target_id` from the unique `is_self: true` row and pass it to lead as `REVIEWER_TARGET`. |
 | Verified unseated lead descendant | `azami --json target list`; take `LEAD_TARGET` from its own unique `is_self: true` row and verify the separately supplied `REVIEWER_TARGET` is still listed as eligible and vacant. |
 | Same verified unseated lead descendant | `azami team create first-review --formation formation.toml --seat "lead=lead@${LEAD_TARGET}" --seat "reviewer=reviewer@${REVIEWER_TARGET}"` creates the Team, seats its own launch as coordinator and seats the vacant reviewer through the enrolled creation transaction. |
 | Verified lead descendant | `azami member show --team first-review` and verify the coordinator placement. |
 | Verified reviewer descendant | `azami member show --team first-review` and verify the Member placement. |
-| Verified lead descendant | `azami --json task create --team first-review --member reviewer --summary "Return the sum of 2 and 2" --acceptance "The Result gives the sum"` and retain the Task ID. |
+| Verified lead descendant | `azami --json task create --team first-review reviewer --summary "Return the sum of 2 and 2" --acceptance "The Result gives the sum"` and retain the Task ID. |
 | Verified reviewer descendant | `azami --json task list --team first-review` and verify assignment of that Task. |
-| Verified reviewer descendant | `printf '%s\n' 'The sum is 4.' \| azami task write --team first-review --task "$TASK_ID" --kind result` reads the Result from standard input. |
+| Verified reviewer descendant | `printf '%s\n' 'The sum is 4.' \| azami task write --team first-review "$TASK_ID" --kind result` reads the Result from standard input. |
 | Verified lead descendant | `azami task read "$TASK_ID" --team first-review` and verify the Result body. |
 | Verified lead descendant | `azami task close "$TASK_ID" --team first-review` and verify the Task is closed. |
 
@@ -758,7 +757,7 @@ an occupied participant in initial seating. A stale launch, another
 Team or placement, and an MCP attempt to act as coordinator each fail
 without a new Ledger effect.
 Qualify Windows independently before enabling the same CLI authority
-there. For now, `azami agent run claude` can launch and supervise a
+there. For now, `azami agent create claude` can launch and supervise a
 local interactive conversation on supported Unix. Without the adapter
 its managed seat relay cannot prove the terminal context. This design
 keeps it unseated in that environment: no CLI seat, managed seat

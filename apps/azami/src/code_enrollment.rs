@@ -449,7 +449,7 @@ pub(super) fn check_setup_registration(origin: &str) -> std::result::Result<(), 
 #[cfg(any(unix, windows))]
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
-        Error::Local(LocalError::Origin) => "azami config explain",
+        Error::Local(LocalError::Origin) => "azami config show",
         Error::Local(LocalError::WorkerOrigin) => "azami node show",
         _ => "azami setup",
     };

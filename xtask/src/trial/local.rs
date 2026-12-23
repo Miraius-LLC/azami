@@ -397,7 +397,7 @@ impl Trial {
                 return Err(TrialError::Stage("server"));
             }
             let mut cmd = trial.command(binary);
-            cmd.args(["server", "check-ready", "--config"]).arg(&config);
+            cmd.args(["server", "show", "--config"]).arg(&config);
             let (code, _) = trial.call(
                 &mut cmd,
                 "readiness_probe",

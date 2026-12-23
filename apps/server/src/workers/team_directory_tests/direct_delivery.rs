@@ -1638,7 +1638,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             format!("non-delivery:{}", held.delivery_id)
         );
         assert!(notice.message.body.contains(held_reason));
-        assert!(notice.message.body.contains("azami message list --sent"));
+        assert!(notice.message.body.contains("azami message list"));
     }
     assert!(
         tokio::time::timeout(Duration::from_millis(50), old.next())
@@ -1769,7 +1769,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         format!("non-delivery:{}", retry.delivery_id)
     );
     assert!(failure.message.body.contains("could not be confirmed"));
-    assert!(failure.message.body.contains("azami message list --sent"));
+    assert!(failure.message.body.contains("azami message list"));
     assert!(failure.message.body.contains(held_reason));
     assert!(failure.message.body.contains(&retry.delivery_id));
 

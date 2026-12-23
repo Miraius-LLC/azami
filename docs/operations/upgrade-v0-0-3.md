@@ -159,7 +159,7 @@ deployment and origin continues to use its existing credentials.
 
 Install the staged server artifact and the matching Worker and CLI on
 every client host. Update launchers to `server start` and `worker start`
-and probes to `server check-ready`. For a container, keep ENTRYPOINT
+and probes to `server show`. For a container, keep ENTRYPOINT
 `["azami", "server"]` and use CMD `["start", "--bind-address", "0.0.0.0"]`
 unless the deployment supplies its own startup CMD.
 
@@ -214,7 +214,7 @@ Start the matched server and check readiness using the same configuration.
 ```sh
 azami server start --config server-v0.0.3.toml
 # In another terminal on the server host:
-azami server check-ready --config server-v0.0.3.toml
+azami server show --config server-v0.0.3.toml
 ```
 
 For containers, use the staged image and fresh database configuration to
@@ -232,7 +232,7 @@ requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAct
    import trust for its private CA if required. Request the first Client
    enrollment code at that origin. A local administrator on the Server
    approves the request. Complete enrollment and save the Client credential.
-2. Run `azami --json config explain` in the Operator terminal. Confirm
+2. Run `azami --json config show` in the Operator terminal. Confirm
    that `server_url` is the new origin and `credential_source` is
    `keyring` or `protected_file`. Then run `azami team list --operator` to
    verify an authenticated read.
@@ -272,7 +272,7 @@ successful `azami node add SERVER` or `azami node add SERVER`.
 [Configuration precedence](../configuration.md)
 
 Use the intended binary and the actual user, HOME, and XDG context on each
-host. Run `azami config explain` in each CLI context and check the
+host. Run `azami config show` in each CLI context and check the
 `server_url` value and source. For a managed Worker, verify the new
 registration uses the intended shared files and launch environment.
 Confirm the effective Worker destination after startup by matching its

@@ -47,7 +47,9 @@ pub(super) mod rebind;
 pub mod reconnect;
 use enrolled_seats::occupied_panes;
 pub use message_notices::MessageNoticeOffer;
+mod input_expiry;
 mod recovery;
+pub use input_expiry::{DeliveryInputExpiry, InputExpiryOutcome};
 mod report_content;
 pub use recovery::DeliveryRecoveryCandidate;
 pub(crate) mod seating;
@@ -62,8 +64,9 @@ use event_encoding::{
     ADMIN_RECOVERY_REBIND_VERSION, CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION,
     CROSS_PANE_NOTICE_VERSION, DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION,
     FENCED_OFFER_VERSION, NATIVE_BIND_VERSION, OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION,
-    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, UNADMITTED_REBIND_VERSION,
-    event_envelope_version, transition_fields, transition_schema_version,
+    PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION, SERVER_INPUT_ABANDONMENT_VERSION,
+    UNADMITTED_REBIND_VERSION, event_envelope_version, transition_fields,
+    transition_schema_version,
 };
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
@@ -3246,7 +3249,11 @@ async fn append(
     seating_intent: Option<&[u8; 32]>,
 ) -> Result<i64, LedgerError> {
     let transition = &entry.event.transition;
-    if requires_lifecycle_actor(transition) != actor.is_some() {
+    let server_input_expiry =
+        actor.is_none() && matches!(transition, RunTransition::AbandonDeliveryInput { .. });
+    if server_input_expiry {
+        input_expiry::validate_envelope(entry)?;
+    } else if requires_lifecycle_actor(transition) != actor.is_some() {
         return Err(LedgerError::InvalidEvent);
     }
     if let RunTransition::MemberRebound {
@@ -5352,6 +5359,11 @@ impl EventRow {
             {
                 (self.decode_event_facts()?, None, None)
             }
+            SERVER_INPUT_ABANDONMENT_VERSION
+                if self.event_type == GatedEventKind::DeliveryInputAbandoned.name() =>
+            {
+                (self.decode_event_facts()?, None, None)
+            }
             message_notices::CODEX_RETRY_VERSION
                 if self.event_type == GatedEventKind::MessageNoticeRetryScheduled.name() =>
             {
@@ -5478,6 +5490,15 @@ impl EventRow {
                 })
             }
             (None, None, _, _, _) if !requires_lifecycle_actor(&transition) => None,
+            (None, None, None, None, None)
+                if self.schema_version == SERVER_INPUT_ABANDONMENT_VERSION
+                    && matches!(&transition, RunTransition::AbandonDeliveryInput { delivery, reason, .. }
+                        if input_expiry::valid_facts(delivery, reason, &self.event_id, self.causation_id.as_deref())
+                            && self.command_id.is_none() && self.node_id.is_none()
+                            && self.source_at.is_none()) =>
+            {
+                None
+            }
             (Some("operator"), Some(operator_id), None, None, None)
                 if requires_lifecycle_actor(&transition) && !operator_id.is_empty() =>
             {

@@ -229,7 +229,7 @@ prevented creation and what the user can do next in English and Japanese.
 
 - **WHEN** an enrolled picker Worker commits a Team with its original opening session seated as coordinator
 - **THEN** the create command registers one native guide Delivery addressed to that exact seat binding if the current Worker generation supports guides and notice capacity is available
-- **AND** the localized guide identifies the Team by its validated ID, attributes creation to an enrolled Worker, and points to `azami skills show coordinator`
+- **AND** the localized guide identifies the Team by its validated ID, attributes creation to an enrolled Worker, and points to `azami skills read coordinator`
 - **AND** repeating the create command or reading its committed result does not register another guide
 
 #### Scenario: The coordinator session changes before input

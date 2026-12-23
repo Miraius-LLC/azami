@@ -18,11 +18,11 @@ fn run(root: &std::path::Path, args: &[&str]) -> Output {
 fn isolated_cli_lifecycle_and_offline_display() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path();
-    let shown = run(root, &["skills", "show", "member"]);
+    let shown = run(root, &["skills", "read", "member"]);
     assert!(shown.status.success(), "{:?}", shown);
     let body = String::from_utf8(shown.stdout).unwrap();
     assert!(body.contains("azami-member"));
-    let both = run(root, &["--lang", "ja", "skills", "show"]);
+    let both = run(root, &["--lang", "ja", "skills", "read"]);
     assert!(both.status.success(), "{both:?}");
     let both = String::from_utf8(both.stdout).unwrap();
     let (introduction, bodies) = both.split_once('\n').unwrap();
@@ -45,8 +45,8 @@ fn isolated_cli_lifecycle_and_offline_display() {
             let (_, footer) = help.rsplit_once(heading).unwrap();
             assert_eq!(footer.trim().lines().count(), 4, "{footer}");
             for command in [
-                "azami skills show coordinator",
-                "azami skills show member",
+                "azami skills read coordinator",
+                "azami skills read member",
                 "azami member show",
             ] {
                 assert!(footer.contains(command), "{footer}");
@@ -65,11 +65,11 @@ fn isolated_cli_lifecycle_and_offline_display() {
     );
     assert!(!root.join(".codex").exists());
     assert!(!root.join(".claude").exists());
-    let status = run(root, &["--json", "skills", "status"]);
+    let status = run(root, &["--json", "skills", "show"]);
     assert!(status.status.success(), "{status:?}");
     let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(status["result"][1]["state"], "current");
-    let japanese = run(root, &["--lang", "ja", "skills", "status"]);
+    let japanese = run(root, &["--lang", "ja", "skills", "show"]);
     assert!(String::from_utf8_lossy(&japanese.stdout).contains("標準"));
     let p = root.join(".agents/skills/azami-member/SKILL.md");
     fs::write(&p, "local edit").unwrap();
@@ -119,7 +119,7 @@ fn missing_codex_home_explains_how_to_restore_skill_status() {
             .env("PATH", "")
             .current_dir(home.path())
             .args(options)
-            .args(["skills", "status"])
+            .args(["skills", "show"])
             .output()
             .unwrap()
     };
@@ -130,7 +130,7 @@ fn missing_codex_home_explains_how_to_restore_skill_status() {
     assert_eq!(error["retry_safe"], false);
     assert_eq!(
         error["next_commands"],
-        serde_json::json!(["azami skills status"])
+        serde_json::json!(["azami skills show"])
     );
     assert!(
         error["message"]
@@ -166,7 +166,7 @@ fn linked_provider_parent_explains_preservation_and_offline_alternative() {
             assert!(!output.status.success());
             let diagnostic = String::from_utf8(output.stderr).unwrap();
             assert!(diagnostic.contains(needle), "{diagnostic}");
-            assert!(diagnostic.contains("azami skills show"), "{diagnostic}");
+            assert!(diagnostic.contains("azami skills read"), "{diagnostic}");
             assert_eq!(
                 fs::read_to_string(target.join("keep")).unwrap(),
                 "unchanged"

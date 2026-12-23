@@ -625,10 +625,10 @@ pub(super) async fn exercise(
         "{body}"
     );
     assert!(
-        body.contains("azami skills show coordinator") && body.contains("azami task create"),
+        body.contains("azami skills read coordinator") && body.contains("azami task create"),
         "{body}"
     );
-    let skill = from_coordinator(&["skills", "show", "coordinator"])
+    let skill = from_coordinator(&["skills", "read", "coordinator"])
         .await
         .unwrap();
     assert!(skill.status.success(), "{skill:?}");
@@ -1428,7 +1428,6 @@ pub(super) async fn exercise_disband(
             "create",
             "--team",
             team,
-            "--member",
             &member.member_id,
             "--summary",
             "Verify the release",
@@ -1548,7 +1547,6 @@ pub(super) async fn exercise_disband(
             "--json",
             "team",
             "close",
-            "--team",
             team,
             "--command-id",
             "cli-disband",
@@ -1623,7 +1621,6 @@ pub(super) async fn exercise_disband(
             "--json",
             "team",
             "close",
-            "--team",
             team,
             "--command-id",
             "cli-disband",
@@ -1927,7 +1924,6 @@ pub(super) async fn exercise_legacy_language(
         "--operator",
         "--team",
         &team.run_id,
-        "--add",
         "verify@verify desk",
     ]);
     let added = tokio::process::Command::from(command)

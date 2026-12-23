@@ -14,7 +14,7 @@ supported. `team create` creates a separate Team with separate work.
 
 Role addition (Stage B) extends `member add`. Repeat `--new-role ROLE@LABEL`
 once per new Role and its initial seat. Keep one `ROLE@LABEL` pair as the unit of input.
-For example, after `azami member show`, `azami team show --team run:work` and
+For example, after `azami member show`, `azami team show run:work` and
 `azami pane list` identify the acting seat, target Team and ready panes:
 
 ```sh

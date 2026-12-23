@@ -5,7 +5,7 @@
 `Config::resolve` currently returns immediately on the first retired credential
 setting. The non-loopback TLS and authentication guard runs later in
 `serve_inner`. The TOML schema also rejects an incomplete enrollment table
-before startup can report the other missing fields. `server check-ready` reads
+before startup can report the other missing fields. `server show` reads
 the configuration but then calls the loopback health listener. A response from
 the running Server does not validate the candidate's startup settings.
 `server migrate` opens the Ledger.
@@ -30,7 +30,7 @@ configuration requirements for loopback enrollment. Return a non-retryable
 diagnostic via the existing CLI failure formatter, using only field names and
 fixed corrective guidance.
 
-Use `server check-config` because readiness is a live probe. Share the startup
+Use `server show config` because readiness is a live probe. Share the startup
 checks for listener configuration, TLS files, and runtime directory ownership
 and mode. Reuse the directory check from enrollment setup without taking its
 lock or probing by writing a file. The running Server still enforces ownership

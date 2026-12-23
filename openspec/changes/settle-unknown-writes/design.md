@@ -30,7 +30,7 @@ changes, and execution of external input outside this change.
 
 | Write | Recovery |
 | --- | --- |
-| `member add --add`, `member add --new-role` | Exact add-only request, with fixed resolved seats and revision. |
+| `member add ROLE@LABEL`, `member add --new-role` | Exact add-only request, with fixed resolved seats and revision. |
 | Prepared `task create`, `task close`, `task cancel`, and `task write` (Progress and Result) | Existing recorded lookup where available, followed by at most one prepared replay. |
 | `message write`, including broadcasts | Current server-issued ID protocol. A sealed preparation can only be queried. |
 | `team create` | Existing start replay and picker recovery. |

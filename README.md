@@ -46,7 +46,7 @@ both Workers reconnected after the server was replaced, and the
 coordinator read both Reports. Workers also reconnected in a
 [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
-Use `azami message list --sent` to check whether a Message is waiting, was
+Use `azami message list` to check whether a Message is waiting, was
 handed off, or has evidence of a turn starting. Codex can accept a Message
 into its queue before the conversation starts reading it.
 

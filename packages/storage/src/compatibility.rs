@@ -23,6 +23,11 @@ use crate::MigrationFailure;
 // agreement gates the new Event; it requires no database migration.
 // Member recovery gates the placement and cross-binding Delivery Events
 // independently of schema migrations. Earlier Events retain their meaning.
+// Server input settlement adds reader-gated delivery_input_abandoned v2
+// without a database migration. v1 remains readable with its original
+// Member or Operator attribution. v2 has no human actor and links to
+// the admission it settles. Older readers block activation and cannot
+// reopen the ledger once v2 is active.
 // Keep PostgreSQL's pre-cutover fresh-plan bound for admission of the baseline.
 pub(super) const POSTGRES_BASELINE_BOUND: Duration = Duration::from_millis(7_675);
 

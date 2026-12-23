@@ -49,7 +49,7 @@ async function check() {
   const restart = Bun.spawnSync(["docker", "restart", "--timeout", "12", container], { timeout: 20_000 });
   if (restart.exitCode !== 0) throw new Error("Server restart failed");
   for (let attempt = 0; ; attempt++) {
-    if ((await run(["server", "check-ready", "--config", config])).exit === 0) break;
+    if ((await run(["server", "show", "--config", config])).exit === 0) break;
     if (attempt === 30) throw new Error("Server did not become ready after restart");
     await Bun.sleep(1_000);
   }

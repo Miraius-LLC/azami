@@ -25,22 +25,17 @@ use crate::{Failure, SuccessReport, write_json};
 #[derive(Subcommand)]
 pub enum ConfigCommand {
     /// Show effective public settings and their sources.
-    Explain,
-    /// Manage one bundled integration and its agent skill.
-    Plugin {
-        #[command(subcommand)]
-        action: PluginCommand,
-    },
+    Show,
 }
 
 #[derive(Subcommand)]
 pub enum PluginCommand {
     /// Enable or repair the named integration.
-    Enable { id: String },
-    /// Disable the named integration and retain its registration.
-    Disable { id: String },
+    #[command(aliases = ["add", "update"])]
+    Install { id: String },
     /// Remove the named integration's managed registration.
-    Remove { id: String },
+    #[command(alias = "remove")]
+    Uninstall { id: String },
 }
 
 /// Shared configuration files used by CLI processes.
@@ -126,6 +121,7 @@ pub fn formation_communication_tag(
 pub fn explain_config(
     json: bool,
     language_option: Option<OsString>,
+    codex_socket: Option<&Path>,
     mut output: impl Write,
 ) -> Result<(), Failure> {
     Failure::reject_legacy_operator_token()?;
@@ -165,6 +161,30 @@ pub fn explain_config(
     let language = resolve_native_language_with_source(None, None, preference);
     let mut explanation = settings.explain();
     explain_language(&mut explanation, language);
+    for agent in [crate::skills::Agent::Claude, crate::skills::Agent::Codex] {
+        use crate::hook_settings::{provider_hook_status, provider_path};
+        let path = provider_path(agent);
+        let status = path.as_deref().map_or("unavailable", |path| {
+            provider_hook_status(agent, path, codex_socket)
+        });
+        explanation.settings.insert(
+            format!("hooks.{}.user_settings", agent.name()).into(),
+            ExplainedSetting {
+                value: PublicValue::Text(status.into()),
+                source: ExplainedSource {
+                    kind: if path.is_some() {
+                        SourceKind::File
+                    } else {
+                        SourceKind::Default
+                    },
+                    identifier: None,
+                    path: path
+                        .map(|path| diagnostic_path(&path).to_string_lossy().into_owned().into()),
+                    layer: Some("user"),
+                },
+            },
+        );
+    }
     if let Some(server) = &settings.server_url {
         let target = CredentialTarget::new(server.value.as_str(), CredentialScope::Worker)
             .map_err(invalid_config)?;
