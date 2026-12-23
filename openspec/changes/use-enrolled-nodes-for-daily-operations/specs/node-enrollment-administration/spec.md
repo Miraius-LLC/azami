@@ -75,10 +75,10 @@ SHALL keep their requester-only proof and origin checks.
 - **WHEN** a remote peer calls the former `Preview`, `Decide`, `ApprovalStatus`, or `CancelByOperator` RPC, a remote revocation route, or the Client self-identification endpoint
 - **THEN** the address has no registered operation and the Ledger records no effect
 
-#### Scenario: An approval from before the authority cutover is still incomplete
+#### Scenario: An obsolete approval record is presented
 
 - **WHEN** a requester presents an unfinished enrollment previously approved by a remote Client
-- **THEN** that request grants no credential and a fresh request requires local administrator approval
+- **THEN** the registry rejects the obsolete record without activating a credential, and a fresh request requires local administrator approval
 - **AND** an already active Node can use its saved credential
 
 ### Requirement: Retire cross-Team announcements

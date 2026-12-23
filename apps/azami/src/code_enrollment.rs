@@ -139,18 +139,15 @@ pub(crate) fn lock_operator_store(
         .map_err(|error| Error::from(error).failure(next.to_owned()))
 }
 
-fn registry_client(server: &str, budget: u64, needs_worker: bool) -> Result<CodeEnrollmentClient> {
+fn registry_client(server: &str, budget: u64) -> Result<CodeEnrollmentClient> {
     let client = CodeEnrollmentClient::new(server, budget)?;
-    let client = if cfg!(windows) && needs_worker {
-        client.with_worker_inspection()
-    } else {
-        client
-    };
+    #[cfg(windows)]
+    let client = client.with_worker_inspection();
     Ok(client)
 }
 
 fn canonical_hint(server: &str) -> Option<String> {
-    let target = CredentialTarget::new(server, CredentialScope::Client).ok()?;
+    let target = CredentialTarget::new(server, CredentialScope::Worker).ok()?;
     Some(target.origin().origin().ascii_serialization())
 }
 
@@ -205,7 +202,7 @@ pub(crate) async fn register_node(
         require_terminal(json)?;
         let slot = store.lock_pending_enrollment(origin)?;
         let saved = load_pending(&slot)?;
-        let client = registry_client(server, paths.budget, scopes.worker())?;
+        let client = registry_client(server, paths.budget)?;
         #[cfg(windows)]
         client.check_capabilities().await?;
         let mut pending = match saved {

@@ -206,6 +206,7 @@ struct Candidate {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Record {
     nonce: Digest,
     phrase_digest: Digest,
@@ -214,9 +215,6 @@ struct Record {
     replacement: Option<String>,
     predecessor: Option<Digest>,
     authority: Option<Digest>,
-    // Retained attempts can name a retired approver. They cannot activate a credential.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    approved_by_client: Option<String>,
     next_poll_at: i64,
     poll_interval: i64,
 }
@@ -587,7 +585,6 @@ impl Operation<'_, '_> {
                     replacement: start.replacement,
                     predecessor,
                     authority: None,
-                    approved_by_client: None,
                     next_poll_at: self.now + POLL_INTERVAL,
                     poll_interval: POLL_INTERVAL,
                 },
@@ -814,7 +811,6 @@ impl Operation<'_, '_> {
             .as_ref()
             .map(|digest| digest.as_slice())
             != self.control.authority.as_deref()
-            || row.record.approved_by_client.is_some()
         {
             row.state = State::Cancelled;
             db::close(self.tx, &row).await?;
