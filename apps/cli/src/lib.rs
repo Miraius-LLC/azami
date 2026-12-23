@@ -1005,11 +1005,8 @@ mod tests {
             vec!["azami", "member", "add", "builder@a", "reviewer@b"],
             vec!["azami", "member", "delete", "member-2", "member-3"],
             vec![
-                "azami",
-                "member",
-                "move",
-                "reviewer=member-2",
-                "builder=member-3",
+                "azami", "member", "move", "member-2", "member-3", "--role", "reviewer", "--role",
+                "builder",
             ],
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
@@ -1992,7 +1989,6 @@ mod noun_command_tests {
                 "--bind-address",
                 "0.0.0.0",
             ],
-            vec!["server", "show", "trust", "https://example.test"],
             vec!["worker", "start", "--config", "with spaces.toml"],
             vec!["node", "add", "https://example.test"],
             vec!["node", "update", "https://example.test"],
@@ -2025,6 +2021,7 @@ mod noun_command_tests {
             vec!["server", "check-ready"],
             vec!["server", "check-config"],
             vec!["server", "trust-export", "https://example.test"],
+            vec!["server", "show", "trust", "https://example.test"],
             vec!["server", "--listen", "127.0.0.1:7420"],
             vec!["worker"],
             vec!["install", "hooks"],
