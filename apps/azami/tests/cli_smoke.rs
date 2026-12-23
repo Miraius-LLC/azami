@@ -3716,10 +3716,8 @@ mod worker_connection {
         }
 
         #[cfg(unix)]
-        fn worker_client(&self) -> Client {
-            let origin =
-                azami_config::load_worker_origin(&self.directory.0.join("xdg/azami/worker-origin"))
-                    .unwrap();
+        fn worker_client(&self, origin_path: &std::path::Path) -> Client {
+            let origin = azami_config::load_worker_origin(origin_path).unwrap();
             assert_eq!(origin, self.origin);
             let store = azami_config::CredentialStore::new(
                 Some(self.directory.0.join("data/azami/credentials")),
@@ -4454,11 +4452,8 @@ mod worker_connection {
         store
             .save_enrollment(&target, Ok(enrolled.credential.clone()))
             .unwrap();
-        azami_config::save_worker_origin(
-            &fixture.directory.0.join("xdg/azami/worker-origin"),
-            &fixture.origin,
-        )
-        .unwrap();
+        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        azami_config::save_worker_origin(&origin_path, &fixture.origin).unwrap();
         if popup.is_none() {
             let mut explain = fixture.directory.azami();
             let output = explain
@@ -4475,7 +4470,7 @@ mod worker_connection {
             );
             assert_eq!(explanation["result"]["credential_source"], "protected_file");
         }
-        let worker_client = fixture.worker_client();
+        let worker_client = fixture.worker_client(&origin_path);
         let worker = if popup.is_some() {
             let client = worker_client.clone().with_delivery_offers();
             let client = if localized_pending || disband {
@@ -12500,7 +12495,17 @@ mod worker_connection {
         let runtime = tempfile::tempdir_in("/tmp").unwrap();
         let server = fixture.start().await;
         let enrollment = fixture.enroll_worker().await;
-        let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+        // Put the service definition inside the fixture home. A target directory
+        // can live below a shared root such as /var/tmp.
+        let config_home = fixture.directory.0.join("home/.config");
+        let origin_path = config_home.join("azami/worker-origin");
+        let recover = || {
+            let mut command = fixture.directory.azami();
+            command
+                .env("XDG_CONFIG_HOME", &config_home)
+                .env("XDG_RUNTIME_DIR", runtime.path());
+            command
+        };
         let target = azami_config::CredentialTarget::new(
             &fixture.origin,
             azami_config::CredentialScope::Worker,
@@ -12524,11 +12529,8 @@ mod worker_connection {
             ),
             (&["--json"][..], String::new()),
         ] {
-            let mut recover = fixture.directory.azami();
-            recover
-                .env("XDG_RUNTIME_DIR", runtime.path())
-                .args(options)
-                .args(["node", "add", &fixture.origin]);
+            let mut recover = recover();
+            recover.args(options).args(["node", "add", &fixture.origin]);
             let restored = tokio::task::spawn_blocking(move || recover.output().unwrap())
                 .await
                 .unwrap();
@@ -12572,7 +12574,7 @@ mod worker_connection {
         assert!(!journal.contains("gui/"));
         assert_eq!(
             fixture
-                .worker_client()
+                .worker_client(&origin_path)
                 .connect_worker(report())
                 .await
                 .unwrap()
@@ -12589,10 +12591,8 @@ mod worker_connection {
                 .unwrap()
         );
         std::fs::remove_file(&origin_path).unwrap();
-        let mut recover = fixture.directory.azami();
-        recover
-            .env("XDG_RUNTIME_DIR", runtime.path())
-            .args(["node", "add", &fixture.origin]);
+        let mut recover = recover();
+        recover.args(["node", "add", &fixture.origin]);
         let rejected = tokio::task::spawn_blocking(move || recover.output().unwrap())
             .await
             .unwrap();

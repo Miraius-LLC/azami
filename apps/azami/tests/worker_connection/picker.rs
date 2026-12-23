@@ -1811,7 +1811,8 @@ pub(super) async fn exercise_legacy_language(
     worker: &ConnectedWorker,
 ) {
     use azami_client::{SeatAdd, SeatTarget, StartRunRequest};
-    let cli = fixture.worker_client();
+    let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
+    let cli = fixture.worker_client(&origin_path);
     let formation = std::fs::read_to_string(fixture.directory.0.join("formation.toml")).unwrap();
     let source = azami_cli::enrolled_create_source(
         ("lead-pane", r#"["fixture","codex","lead-session"]"#),
