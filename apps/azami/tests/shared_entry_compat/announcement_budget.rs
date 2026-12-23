@@ -35,7 +35,7 @@ pub(super) async fn measure(database: &str, log: &Path) {
             .unwrap(),
     );
     start_team(&operator, &pane, "budget-01").await;
-    samples(&fixture, log, "typical", 2, &[false, true]).await;
+    samples(&fixture, log, "typical", 2).await;
     for index in 2..32 {
         start_team(&operator, &pane, &format!("budget-{index:02}")).await;
     }
@@ -77,12 +77,11 @@ pub(super) async fn measure(database: &str, log: &Path) {
             sleep(Duration::from_millis(10)).await;
         }
     });
-    samples(&fixture, log, "maximum", 32, &[true]).await;
     start_team(&operator, &pane, "budget-32").await;
     for entry in 0..256 {
         append_task(&storage, "run:budget-32", "peer", entry).await;
     }
-    samples(&fixture, log, "maximum", 33, &[false]).await;
+    samples(&fixture, log, "maximum", 33).await;
     ordinary.abort();
     let _ = ordinary.await;
     stop(&mut worker).await;
@@ -154,47 +153,31 @@ async fn append_task(storage: &Storage, team: &str, member: &str, index: usize) 
     .unwrap();
 }
 
-async fn samples(
-    fixture: &Fixture,
-    log: &Path,
-    cohort: &str,
-    recipients: usize,
-    authorities: &[bool],
-) {
+async fn samples(fixture: &Fixture, log: &Path, cohort: &str, recipients: usize) {
     let trace = fixture.trace.as_ref().unwrap();
     for index in 0..4 {
-        for &operator in authorities {
-            let expected = recipients - usize::from(!operator);
-            let authority = if operator { "operator" } else { "coordinator" };
-            let scope = if operator {
-                vec!["--operator"]
-            } else {
-                vec!["--team", TEAM]
-            };
-            let mut args = vec!["message", "write", "--all"];
-            args.extend_from_slice(&scope);
-            let sample = capture(fixture, trace, log, &args, Some(TEXT), operator).await;
-            assert_eq!(sample.0["result"]["recorded"], expected);
-            let id = sample.0["result"]["command_id"].as_str().unwrap();
-            let mut lookup = vec!["message", "write", "--command-id", id];
-            lookup.extend_from_slice(&scope);
-            let receipt = capture(fixture, trace, log, &lookup, None, operator).await;
-            let endpoints = |result: &serde_json::Value| -> Vec<_> {
-                result["result"]["recipients"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|row| (row["team_id"].clone(), row["member_id"].clone()))
-                    .collect()
-            };
-            assert_eq!(endpoints(&receipt.0), endpoints(&sample.0));
-            for (action, (_, statements, writer_ms, wire_bytes, ordinary)) in
-                [("send", sample), ("lookup", receipt)]
-            {
-                println!(
-                    "ANNOUNCEMENT_BUDGET,{cohort},{authority},{index},{expected},{action},{statements},{writer_ms},{wire_bytes},{ordinary}"
-                );
-            }
+        let expected = recipients - 1;
+        let args = ["message", "write", "--all", "--team", TEAM];
+        let sample = capture(fixture, trace, log, &args, Some(TEXT)).await;
+        assert_eq!(sample.0["result"]["recorded"], expected);
+        let id = sample.0["result"]["command_id"].as_str().unwrap();
+        let lookup = ["message", "write", "--command-id", id, "--team", TEAM];
+        let receipt = capture(fixture, trace, log, &lookup, None).await;
+        let endpoints = |result: &serde_json::Value| -> Vec<_> {
+            result["result"]["recipients"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| (row["team_id"].clone(), row["member_id"].clone()))
+                .collect()
+        };
+        assert_eq!(endpoints(&receipt.0), endpoints(&sample.0));
+        for (action, (_, statements, writer_ms, wire_bytes, ordinary)) in
+            [("send", sample), ("lookup", receipt)]
+        {
+            println!(
+                "ANNOUNCEMENT_BUDGET,{cohort},coordinator,{index},{expected},{action},{statements},{writer_ms},{wire_bytes},{ordinary}"
+            );
         }
     }
 }
@@ -205,7 +188,6 @@ async fn capture(
     log: &Path,
     args: &[&str],
     body: Option<&str>,
-    operator: bool,
 ) -> (serde_json::Value, usize, u64, usize, usize) {
     trace.take();
     trace.take_requests();
@@ -216,7 +198,7 @@ async fn capture(
     let mut reader = fs::File::open(log).unwrap();
     reader.seek(SeekFrom::End(0)).unwrap();
     let (status, result) = fixture
-        .invoke_from(Path::new(CURRENT), PANE, args, body, operator)
+        .invoke_from(Path::new(CURRENT), PANE, args, body, false)
         .await;
     trace
         .measure_responses

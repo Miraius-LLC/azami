@@ -143,8 +143,7 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             || (!writes && !message_write && !request.command_id.is_empty())
             || (message_write
                 && !request.command_id.is_empty()
-                && (!valid_id(&request.command_id)
-                    || (request.team_id.is_empty() && !request.operator_message)))
+                && (!valid_id(&request.command_id) || request.team_id.is_empty()))
             || message_write != request.message_write.as_option().is_some()
             || (request.reconcile_only && (!reconcilable || request.team_name.is_some()))
         {
@@ -244,39 +243,23 @@ pub(super) struct FormationPreparations {
     capacity: usize,
     write_slots: Arc<tokio::sync::Semaphore>,
     issuer: Option<HeaderValue>,
-    proofs: HashMap<[u8; 32], (PendingEntry<Proof>, Weak<tokio::sync::OwnedSemaphorePermit>)>,
+    proofs: HashMap<[u8; 32], (PendingEntry, Weak<tokio::sync::OwnedSemaphorePermit>)>,
     readers: HashMap<[u8; 32], PendingEntry>,
 }
 
-struct PendingEntry<T = PreparedEntry> {
-    scope: T,
+struct PendingEntry {
+    scope: PreparedEntry,
     expires_at: Instant,
 }
 
-enum Proof {
-    Member(PreparedEntry),
-    Operator(OperatorEntry),
-}
-
-impl Proof {
+impl PreparedEntry {
     fn starts_delivery(&self) -> bool {
-        let scope = match self {
-            Self::Member(prepared) => &prepared.request,
-            Self::Operator(prepared) => &prepared.request,
-        };
-        !scope.reconcile_only
+        !self.request.reconcile_only
             && matches!(
-                scope.route,
+                self.request.route,
                 Route::TaskCreate | Route::TaskWrite | Route::MessageWrite
             )
     }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct OperatorEntry {
-    pub(super) request: RequestedEntry,
-    pub(super) operator: String,
-    pub(super) origin: String,
 }
 
 impl Default for FormationPreparations {
@@ -303,15 +286,6 @@ impl FormationPreparations {
     pub(super) fn issue(
         &mut self,
         scope: PreparedEntry,
-        now: Instant,
-        credential_lifetime: Duration,
-    ) -> Result<SecretString, EntryError> {
-        self.issue_proof(Proof::Member(scope), now, credential_lifetime)
-    }
-
-    fn issue_proof(
-        &mut self,
-        scope: Proof,
         now: Instant,
         credential_lifetime: Duration,
     ) -> Result<SecretString, EntryError> {
@@ -393,10 +367,7 @@ impl FormationPreparations {
 
     pub(super) fn inspect(&self, token: &str, now: Instant) -> Option<PreparedEntry> {
         let (pending, _) = self.proofs.get(&token_digest(token))?;
-        let Proof::Member(scope) = &pending.scope else {
-            return None;
-        };
-        (now < pending.expires_at).then(|| scope.clone())
+        (now < pending.expires_at).then(|| pending.scope.clone())
     }
 
     pub(super) fn consume(
@@ -405,24 +376,11 @@ impl FormationPreparations {
         current: &PreparedEntry,
         now: Instant,
     ) -> Result<(), EntryError> {
-        self.consume_matching(
-            token,
-            now,
-            |scope| matches!(scope, Proof::Member(scope) if scope.same_scope(current)),
-        )
-    }
-
-    fn consume_matching(
-        &mut self,
-        token: &str,
-        now: Instant,
-        matches: impl FnOnce(&Proof) -> bool,
-    ) -> Result<(), EntryError> {
         let Entry::Occupied(entry) = self.proofs.entry(token_digest(token)) else {
             return Err(EntryError::Rejected);
         };
         let (prepared, _) = entry.get();
-        if now >= prepared.expires_at || !matches(&prepared.scope) {
+        if now >= prepared.expires_at || !prepared.scope.same_scope(current) {
             return Err(EntryError::Rejected);
         }
         entry.remove();
@@ -735,22 +693,6 @@ impl WorkerTransport {
         rejection
     }
 
-    pub(super) fn consume_operator_entry_proof(
-        &self,
-        scope: &OperatorEntry,
-        token: &str,
-    ) -> Result<(), LedgerError> {
-        self.formation_preparations
-            .lock()
-            .expect("Formation preparation mutex")
-            .consume_matching(
-                token,
-                Instant::now(),
-                |current| matches!(current, Proof::Operator(current) if current == scope),
-            )
-            .map_err(|_| LedgerError::SeatBindingChanged)
-    }
-
     pub(super) async fn prepare_formation_entry<'a>(
         &'a self,
         ctx: RequestContext,
@@ -845,42 +787,6 @@ impl WorkerTransport {
             .and_then(|value| value.to_str().ok())
             .filter(|token| looks_like_formation_proof(token))
             .ok_or_else(|| EntryError::Rejected.rpc_error())?;
-        let operator_scope = {
-            let preparations = self
-                .formation_preparations
-                .lock()
-                .expect("Formation preparation mutex");
-            preparations
-                .proofs
-                .get(&token_digest(token))
-                .and_then(|(stored, _)| {
-                    let Proof::Operator(scope) = &stored.scope else {
-                        return None;
-                    };
-                    Some((stored.expires_at, scope.clone()))
-                })
-        };
-        if let Some((expires_at, pending)) = operator_scope {
-            let Ok(RunPrincipal::Operator { operator_id }) = self.operator_for_context(&ctx).await
-            else {
-                return Err(self.formation_proof_rejection());
-            };
-            if Instant::now() >= expires_at
-                || pending.operator != operator_id
-                || pending.origin != origin
-            {
-                return Err(self.formation_proof_rejection());
-            }
-            let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
-            let message = self
-                .execute_operator_message(command, &pending, token, admission)
-                .await?;
-            let result = WireResult::Message(Box::new(message));
-            return Response::ok(ExecuteFormationEntryResponse {
-                result: Some(result),
-                ..Default::default()
-            });
-        }
         let pending = self
             .formation_preparations
             .lock()

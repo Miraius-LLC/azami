@@ -28,9 +28,6 @@ pub struct MessageWriteArgs {
     /// Send to the active coordinators.
     #[arg(long, visible_alias = "all", conflicts_with_all = ["destination", "member", "member_target", "member_id", "command_id"])]
     pub all_coordinators: bool,
-    /// Use the Operator credential.
-    #[arg(long, conflicts_with_all = ["team", "destination", "member", "member_target", "member_id"])]
-    pub operator: bool,
     /// Choose the acting Team by name or ID.
     #[arg(long, value_name = "TEAM")]
     pub team: Option<String>,
@@ -101,7 +98,7 @@ impl MessageCommand {
                         Some(team) => recipient.is_none() && team_selector(team),
                         None => {
                             args.all_coordinators
-                                || (args.team.is_some() || args.operator)
+                                || args.team.is_some()
                                     && args.command_id.as_deref().is_some_and(identifier)
                         }
                     };
@@ -288,15 +285,7 @@ impl MessageFailure {
             self.error,
             Error::AudienceLimit | Error::AnnouncementResponseTooLarge
         ) {
-            render(
-                language,
-                if self.next.ends_with("--operator") {
-                    "cli-message-announcement-relay"
-                } else {
-                    "cli-message-announcement-individual"
-                },
-                &[],
-            )
+            render(language, "cli-message-announcement-individual", &[])
         } else {
             String::new()
         };
@@ -499,7 +488,7 @@ mod tests {
             assert!(help.contains("</dev/null"));
             assert!(help.contains("16 KiB"));
             assert!(help.contains("azami message write --all < notice.txt"));
-            assert!(help.contains("--operator"));
+            assert!(!help.contains("--operator"));
             assert!(!help.contains("review-1"));
             assert!(help.contains("team_id"));
             assert!(help.contains("message write run:target"));

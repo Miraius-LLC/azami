@@ -872,7 +872,7 @@ cli-example-message-write =
     位置引数に宛先 Team の名前か ID を指定します。--team は自分の送信元 Team を選びます。
     送信: azami message write target < message.txt
     保存した宛先や、名前が coordinator または member の Team には Team ID を使います。azami message write run:target < message.txt
-    自分以外の全コーディネーターへ: azami message write --all < notice.txt（Operator は --operator を足すと全員に送れます）。
+    自分以外の全コーディネーターへ: azami message write --all < notice.txt。
     同じ Team の役名に新しい Message を送る: azami message write member lead --team TEAM < message.txt
     azami message read に表示された送り主に返信する: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
     ほかの宛先の役名と Member ID は azami member list --team TEAM で確認できます。
@@ -913,7 +913,7 @@ cli-message-unknown = サーバーが記録したか確認できませんでし�
 cli-message-unavailable-outcome = 元の結果を確認できませんでした。すでに記録された可能性があります。再送するか決める前に、権限のある連絡手段で宛先に確認してください。
 cli-message-not-recorded = 記録されていません。送り直してください。
 cli-message-not-found = この Member は指定のメッセージを利用できません。確認済みの席で受信箱を読んでください。
-cli-message-lookup-full-id-required = 短い参照から送信記録を特定できません。送信結果にある完全な Command ID を使い、元の Team または Operator モードを指定してください。
+cli-message-lookup-full-id-required = 短い参照から送信記録を特定できません。送信結果にある完全な Command ID を使い、元の Team を指定してください。
 cli-message-full-id-required = 短い Message 参照を使えません。元の Team を選び直し（分からなければ送り主に確認し）、azami message read --team TEAM --history --json で受信一覧を開いてください。必要なら次のページに進み、完全な Message ID を指定してください。
 cli-message-page-invalid = このページトークンは現在の受信箱で使えません。最初のページから読み直してください。
 cli-message-rate-after = 送信回数の上限に達し、記録されませんでした。新たに送るか判断する前に、少なくとも { $seconds } 秒待ってください。
@@ -1113,7 +1113,6 @@ cli-message-announcement-recorded = メッセージを { $count } 件記録し�
 cli-message-announcement-skipped-unseated = 司令塔の席が無いので送らなかった Team: { $teams }
 cli-message-announcement-no-separate-notice = Message 記録済み。個別通知なし（この Team で読めます）。
 cli-message-operator = Operator
-cli-message-announcement-relay = コーディネーターに中継を頼んでください。
 cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
 worker-team-message-operator = Operator
 worker-team-announcement = お知らせ · { $address }

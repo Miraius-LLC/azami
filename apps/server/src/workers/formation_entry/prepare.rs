@@ -86,8 +86,7 @@ impl WorkerTransport {
         scope.cli_owned = request.owned_actor.as_option().is_none()
             && request.pane_id.starts_with("tty:")
             && ExternalSession::classify(&request.session_id).is_owned_codex()
-            && !request.owned_generation.is_empty()
-            && !request.operator_message;
+            && !request.owned_generation.is_empty();
         if !scope.cli_owned
             && (!ExternalSession::classify(&request.session_id).is_native()
                 || request.owned_actor.as_option().is_some()
@@ -96,9 +95,6 @@ impl WorkerTransport {
             return self
                 .prepare_owned_scope(ctx, request, scope, placement_only)
                 .await;
-        }
-        if request.operator_message {
-            return self.prepare_operator_scope(ctx, request, scope).await;
         }
         let team_name = request
             .team_name
@@ -511,7 +507,6 @@ impl WorkerTransport {
             || (!selecting && (actor.team_id.is_empty() || actor.member_id.is_empty()))
             || scope.team.as_deref().unwrap_or_default() != actor.team_id
             || request.team_name.is_some()
-            || request.operator_message
             || scope.reconcile_only
             || (placement_only && scope.route != Route::TaskList)
         {
@@ -656,89 +651,5 @@ impl WorkerTransport {
                 ..Default::default()
             },
         )
-    }
-
-    async fn prepare_operator_scope(
-        &self,
-        ctx: &RequestContext,
-        request: PrepareFormationEntryRequest,
-        scope: RequestedEntry,
-    ) -> Result<Response<PrepareFormationEntryResponse>, ConnectError> {
-        use crate::workers::team_messages::message_error;
-        use azami_protocol::azami::v1::prepare_team_message::Destination;
-
-        let (origin, _) = request_credential(ctx)?;
-        let Ok(RunPrincipal::Operator { operator_id }) = self.operator_for_context(ctx).await
-        else {
-            return Err(ConnectError::unauthenticated(
-                "Operator credential required",
-            ));
-        };
-        let invalid = || EntryError::InvalidScope.rpc_error();
-        if request.team_name.is_some()
-            || !request.pane_id.is_empty()
-            || !request.session_id.is_empty()
-            || scope.team.is_some()
-            || !matches!(scope.route, Route::MessageRead | Route::MessageWrite)
-        {
-            return Err(invalid());
-        }
-        let issue = |command_id: Option<String>| {
-            let mut scope = scope.clone();
-            scope.command_id = command_id.clone();
-            let mut registry = self
-                .formation_preparations
-                .lock()
-                .expect("Formation preparation mutex");
-            let proof = registry
-                .issue_proof(
-                    Proof::Operator(OperatorEntry {
-                        request: scope,
-                        operator: operator_id.clone(),
-                        origin: origin.to_owned(),
-                    }),
-                    Instant::now(),
-                    self.lifetimes.member_credential(),
-                )
-                .map_err(EntryError::rpc_error)?;
-            preparation_response(
-                proof,
-                registry.issuer.clone(),
-                PrepareFormationEntryResponse {
-                    message_command_id: command_id.unwrap_or_default(),
-                    ..Default::default()
-                },
-            )
-        };
-        let Some(message) = request.message_write.into_option() else {
-            return issue(None);
-        };
-        if !matches!(
-            (&scope.command_id, message.destination),
-            (None, Some(Destination::AllCoordinators(true))) | (Some(_), None)
-        ) {
-            return Err(invalid());
-        }
-        let body = message
-            .body_sha256
-            .as_slice()
-            .try_into()
-            .map_err(|_| invalid())?;
-        if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
-            return Err(invalid());
-        }
-        self.storage
-            .prepare_operator_announcement(
-                &operator_id,
-                scope.command_id.as_deref(),
-                body,
-                azami_storage::messages::AnnouncementAudience {
-                    response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
-                    seat_absent: &|binding| self.announcement_seat_absent(binding),
-                },
-                |id| issue(Some(id)),
-            )
-            .await
-            .map_err(message_error)?
     }
 }

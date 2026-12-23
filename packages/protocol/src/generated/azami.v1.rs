@@ -29451,8 +29451,6 @@ pub struct PrepareFormationEntryRequest {
     >,
     /// Field 13: `owned_generation`
     pub owned_generation: ::buffa::alloc::string::String,
-    /// Field 23: `operator_message`
-    pub operator_message: bool,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -29472,7 +29470,6 @@ impl ::core::fmt::Debug for PrepareFormationEntryRequest {
             .field("message_write", &self.message_write)
             .field("owned_actor", &self.owned_actor)
             .field("owned_generation", &self.owned_generation)
-            .field("operator_message", &self.operator_message)
             .finish()
     }
 }
@@ -29570,9 +29567,6 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                 += 1u64
                     + ::buffa::types::string_encoded_len(&self.owned_generation) as u64;
         }
-        if self.operator_message {
-            size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
-        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -29634,9 +29628,6 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         }
         if !self.owned_generation.is_empty() {
             ::buffa::types::put_string_field(13u32, &self.owned_generation, buf);
-        }
-        if self.operator_message {
-            ::buffa::types::put_bool_field(23u32, self.operator_message, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -29761,13 +29752,6 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.owned_generation, buf)?;
             }
-            23u32 => {
-                ::buffa::encoding::check_wire_type(
-                    tag,
-                    ::buffa::encoding::WireType::Varint,
-                )?;
-                self.operator_message = ::buffa::types::decode_bool(buf)?;
-            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -29789,7 +29773,6 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         self.message_write = ::buffa::MessageField::none();
         self.owned_actor = ::buffa::MessageField::none();
         self.owned_generation.clear();
-        self.operator_message = false;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -88233,8 +88216,6 @@ pub mod __buffa {
             >,
             /// Field 13: `owned_generation`
             pub owned_generation: &'a str,
-            /// Field 23: `operator_message`
-            pub operator_message: bool,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PrepareFormationEntryRequestView<'a> {
@@ -88395,13 +88376,6 @@ pub mod __buffa {
                         )?;
                         view.owned_generation = ::buffa::types::borrow_str(&mut cur)?;
                     }
-                    23u32 => {
-                        ::buffa::encoding::check_wire_type(
-                            tag,
-                            ::buffa::encoding::WireType::Varint,
-                        )?;
-                        view.operator_message = ::buffa::types::decode_bool(&mut cur)?;
-                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -88471,7 +88445,6 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     owned_generation: self.owned_generation.to_string(),
-                    operator_message: self.operator_message,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -88556,9 +88529,6 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.owned_generation)
                                 as u64;
                 }
-                if self.operator_message {
-                    size += 2u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
-                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -88625,9 +88595,6 @@ pub mod __buffa {
                 }
                 if !self.owned_generation.is_empty() {
                     ::buffa::types::put_string_field(13u32, &self.owned_generation, buf);
-                }
-                if self.operator_message {
-                    ::buffa::types::put_bool_field(23u32, self.operator_message, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -88810,11 +88777,6 @@ pub mod __buffa {
             #[must_use]
             pub fn owned_generation(&self) -> &'_ str {
                 self.0.reborrow().owned_generation
-            }
-            /// Field 23: `operator_message`
-            #[must_use]
-            pub fn operator_message(&self) -> bool {
-                self.0.reborrow().operator_message
             }
         }
         impl ::core::convert::From<

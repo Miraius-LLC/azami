@@ -41,6 +41,7 @@ impl Sender {
 #[derive(Clone, Copy)]
 pub enum AnnouncementScope<'a> {
     Member(MessageScope<'a>),
+    #[cfg(any(test, feature = "test-fixtures"))]
     Operator(&'a str),
 }
 
@@ -52,6 +53,7 @@ impl AnnouncementScope<'_> {
                 let owner = coordinator_owner(&team, &actor.role)?.to_owned();
                 Ok((Sender::Member(actor), owner))
             }
+            #[cfg(any(test, feature = "test-fixtures"))]
             Self::Operator(operator) => {
                 Ok((Sender::Operator(operator.to_owned()), operator.to_owned()))
             }
@@ -376,6 +378,7 @@ impl Storage {
     ///
     /// # Errors
     /// A failed reservation or failed proof issuance records no preparation.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn prepare_operator_announcement<T: Send, E: Send>(
         &self,
         operator: &str,
@@ -403,6 +406,7 @@ impl Storage {
     ///
     /// # Errors
     /// Returns a storage failure without writing.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn lookup_operator_announcement(
         &self,
         operator: &str,
@@ -648,6 +652,7 @@ async fn write(
                 Some(scope.binding.node_id.clone()),
                 None,
             ),
+            #[cfg(any(test, feature = "test-fixtures"))]
             (AnnouncementScope::Operator(_), Sender::Operator(operator)) => (
                 endpoint.team.clone(),
                 RunTransition::RecordOperatorMessage {

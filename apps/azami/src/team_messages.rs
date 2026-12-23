@@ -72,9 +72,6 @@ pub(super) async fn run(
     #[cfg(unix)]
     {
         let args = match command {
-            MessageCommand::Write(args) if args.operator => {
-                return operator_message(args.command_id, body, json, language).await;
-            }
             MessageCommand::Write(args) if args.command_id.is_none() => args,
             MessageCommand::Write(args) => {
                 let command_id = args.command_id.expect("lookup mode requires a Command ID");
@@ -435,79 +432,6 @@ async fn message_recipient_candidates(
 }
 
 #[cfg(unix)]
-async fn operator_message(
-    command: Option<String>,
-    body: Option<String>,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    use azami_client::formation_entry::Intent;
-    use formation_entry::MessageSender;
-    let client = configured_operator_client().map_err(Failure::for_operator)?;
-    let deadline = client
-        .formation_entry_deadline()
-        .map_err(|error| Failure::OperatorConnection(error).for_operator())?;
-    let mut sender = MessageSender::Operator(&client);
-    let lookup_only = command.is_some();
-    let (id, outcome) = if let Some(id) = command {
-        let outcome = sender.lookup(&id, deadline).await;
-        (id, outcome)
-    } else {
-        let body = body.ok_or(Failure::InvalidArguments)?.into_bytes();
-        let digest: [u8; 32] = Sha256::digest(&body).into();
-        let mut skipped = Vec::new();
-        let proof = MessageSender::prepare_operator(
-            &client,
-            Intent::MessageWrite(digest),
-            None,
-            Some(PrepareTeamMessage {
-                destination: Some(Destination::AllCoordinators(true)),
-                body_sha256: digest.to_vec(),
-                ..Default::default()
-            }),
-            deadline,
-            |ids| skipped = ids,
-        )
-        .await
-        .map_err(|error| match error {
-            MessageCallError::EmptyAudience => empty_announcement(skipped, true),
-            _ => write_failure(error, "azami team list --operator", false, None).for_operator(),
-        })?;
-        let id = proof.scope.message_command_id.clone();
-        let outcome = sender.send(proof, &id, digest, body, deadline).await;
-        (id, outcome)
-    };
-    let recovery = |id: &str| {
-        format!(
-            "azami message write --operator -c {} </dev/null",
-            quote_shell_word(id)
-        )
-    };
-    let next = recovery(&id);
-    match outcome.map_err(|error| {
-        if lookup_only {
-            lookup_failure(error, &next)
-        } else {
-            write_failure(error, "azami team list --operator", false, Some(&next))
-        }
-        .for_operator()
-    })? {
-        WireResult::Announcement(receipt) => {
-            let canonical = announcement_lookup_id(&receipt, &id).map_err(Failure::for_operator)?;
-            write_announcement(&receipt, json, language, canonical, recovery(canonical))
-        }
-        WireResult::Pending(pending) => Err(lookup_failure(
-            MessageCallError::Pending {
-                remaining_ms: pending.remaining_ms,
-            },
-            &next,
-        )
-        .for_operator()),
-        _ => Err(message_failure(MessageCallError::Unknown, next).for_operator()),
-    }
-}
-
-#[cfg(unix)]
 async fn shared_read(
     action: Action,
     team: Option<&str>,
@@ -613,17 +537,12 @@ fn write_failure(
 }
 
 #[cfg(unix)]
-pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>, operator: bool) -> Failure {
+pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>) -> Failure {
     Failure::Message(Box::new(MessageFailure {
         command_id: None,
         prepare_timed_out: false,
         error: MessageCallError::EmptyAudience,
-        next: if operator {
-            "azami team list --operator"
-        } else {
-            "azami team list"
-        }
-        .into(),
+        next: "azami team list".into(),
         lookup: false,
         team_address: false,
         invalid_destination: None,

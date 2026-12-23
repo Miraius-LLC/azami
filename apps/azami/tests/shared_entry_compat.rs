@@ -4033,33 +4033,23 @@ async fn check_announcement_entry(database: Option<&str>) {
         );
     }
     let trace = fixture.trace.as_ref().unwrap();
-    for (is_operator, expected) in [(false, vec![DESTINATION]), (true, vec![DESTINATION, TEAM])] {
-        let mut args = vec!["message", "write", "--all"];
-        if is_operator {
-            args.push("--operator");
-        } else {
-            args.extend(["--team", TEAM]);
-        }
+    let args = ["message", "write", "--all", "--team", TEAM];
+    {
         trace.take();
         trace.take_requests();
         let (status, result) = fixture
-            .invoke_from(binary, PANE, &args, Some(TEXT), is_operator)
+            .invoke_from(binary, PANE, &args, Some(TEXT), false)
             .await;
         assert!(status.success(), "{result}");
         let counts = trace.take_requests();
         assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
         assert_eq!(counts, (1, 2));
         println!(
-            "ANNOUNCEMENT_ENTRY,{},{},{},{}",
+            "ANNOUNCEMENT_ENTRY,{},coordinator,{},{}",
             if database.is_some() {
                 "postgres"
             } else {
                 "sqlite"
-            },
-            if is_operator {
-                "operator"
-            } else {
-                "coordinator"
             },
             counts.0,
             counts.1
@@ -4070,17 +4060,12 @@ async fn check_announcement_entry(database: Option<&str>) {
             .iter()
             .map(|row| row["team_id"].as_str().unwrap())
             .collect();
-        assert_eq!(teams, expected);
+        assert_eq!(teams, [DESTINATION]);
         assert_eq!(result["recorded"], teams.len());
         let id = result["command_id"].as_str().unwrap();
-        let mut lookup = vec!["message", "write", "--command-id", id];
-        if is_operator {
-            lookup.push("--operator");
-        } else {
-            lookup.extend(["--team", TEAM]);
-        }
+        let lookup = ["message", "write", "--command-id", id, "--team", TEAM];
         let (status, receipt) = fixture
-            .invoke_from(binary, PANE, &lookup, None, is_operator)
+            .invoke_from(binary, PANE, &lookup, None, false)
             .await;
         assert!(status.success(), "{receipt}");
         assert_eq!(receipt["result"]["recorded"], teams.len());
@@ -4095,7 +4080,29 @@ async fn check_announcement_entry(database: Option<&str>) {
         .await;
         assert_eq!(value["result"]["messages"][0]["body"], TEXT);
     }
-    let args = ["message", "write", "--all", "--operator"];
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let before = history(&storage).await;
+    trace.take();
+    let (status, rejected) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "--all", "--operator"],
+            Some(TEXT),
+            true,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{rejected}");
+    assert_eq!(rejected["code"], "invalid_arguments");
+    assert!(trace.take().is_empty());
+    assert_eq!(history(&storage).await, before);
+    assert!(matches!(
+        legacy_operator_announcement(&fixture.origin, TEXT.as_bytes()).await,
+        400 | 401 | 403
+    ));
+    assert_eq!(history(&storage).await, before);
     for (fault, calls) in [
         (RpcFault::Interrupted, 6),
         (RpcFault::LostCommittedReply, 4),
@@ -4103,22 +4110,22 @@ async fn check_announcement_entry(database: Option<&str>) {
         trace.take();
         trace.refuse_after(EXECUTE_ENTRY, fault, false, 0);
         let (status, result) = fixture
-            .invoke_from(binary, PANE, &args, Some(TEXT), true)
+            .invoke_from(binary, PANE, &args, Some(TEXT), false)
             .await;
         assert!(status.success(), "{result}");
-        assert_eq!(result["result"]["recorded"], 2);
+        assert_eq!(result["result"]["recorded"], 1);
         assert_eq!(trace.take().len(), calls, "{result}");
     }
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 0);
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 1);
     let (status, result) = fixture
-        .invoke_from(binary, PANE, &args, Some(TEXT), true)
+        .invoke_from(binary, PANE, &args, Some(TEXT), false)
         .await;
     assert!(!status.success(), "{result}");
     assert_eq!(result["code"], "client_outcome_unknown");
     let next = result["next_commands"][0].as_str().unwrap();
     let id = next
-        .strip_prefix("azami message write --operator -c '")
+        .strip_prefix("azami message write --team='run:entry-compat' -c '")
         .and_then(|command| command.strip_suffix("' </dev/null"))
         .expect("the unknown outcome must preserve the original Command ID");
     assert!(id.starts_with("message-write-"));
@@ -4127,9 +4134,9 @@ async fn check_announcement_entry(database: Option<&str>) {
         .invoke_from(
             binary,
             PANE,
-            &["message", "write", "--operator", "--command-id", id],
+            &["message", "write", "--team", TEAM, "--command-id", id],
             None,
-            true,
+            false,
         )
         .await;
     assert!(!status.success(), "{lookup}");
@@ -4158,13 +4165,7 @@ async fn check_announcement_entry(database: Option<&str>) {
     };
     std::fs::write(&changed, "replacement-review-session").unwrap();
     observe_review("replacement-review-session").await;
-    let (status, sent) = fixture
-        .invoke_from(binary, PANE, &args, Some(TEXT), true)
-        .await;
-    assert!(status.success(), "{sent}");
-    assert_eq!(sent["result"]["recorded"], 1, "{sent}");
     let skipped = serde_json::json!([DESTINATION]);
-    assert_eq!(sent["result"]["skipped_unseated_teams"], skipped);
     let (status, refused) = fixture
         .invoke_from(
             binary,
@@ -4188,24 +4189,8 @@ async fn check_announcement_entry(database: Option<&str>) {
     assert_eq!(explicit["result"]["recipient_team_id"], DESTINATION);
     std::fs::remove_file(&changed).unwrap();
     observe_review(REVIEW_SESSION).await;
-    let id = sent["result"]["command_id"].as_str().unwrap();
-    let (status, lookup) = fixture
-        .invoke_from(
-            binary,
-            PANE,
-            &["message", "write", "--operator", "--command-id", id],
-            None,
-            true,
-        )
-        .await;
-    assert!(status.success(), "{lookup}");
-    assert_eq!(lookup["result"]["skipped_unseated_teams"], skipped);
-
     // Let the real Server seal a refused preparation before losing its reply.
     // Closing a pinned recipient after Prepare gives a deterministic refusal.
-    let storage = azami_storage::Storage::connect(&fixture.database_url)
-        .await
-        .unwrap();
     let count_messages = async || {
         let mut count = 0;
         for team in [TEAM, DESTINATION] {
@@ -4258,7 +4243,7 @@ async fn check_announcement_entry(database: Option<&str>) {
         resume.send(()).unwrap();
     };
     let ((status, result), ()) = tokio::join!(
-        fixture.invoke_from(binary, PANE, &args, Some(TEXT), true),
+        fixture.invoke_from(binary, PANE, &args, Some(TEXT), false),
         close,
     );
     assert!(!status.success(), "{result}");
@@ -4291,12 +4276,13 @@ async fn check_announcement_entry(database: Option<&str>) {
             &[
                 "message",
                 "write",
-                "--operator",
+                "--team",
+                TEAM,
                 "--command-id",
                 &original_id,
             ],
             None,
-            true,
+            false,
         )
         .await;
     assert_eq!(status.code(), Some(5), "{lookup}");
@@ -4327,6 +4313,43 @@ mod stock_claude;
 #[cfg(target_os = "macos")]
 #[path = "shared_entry_compat/native_seat_acceptance.rs"]
 mod native_seat_acceptance;
+
+async fn legacy_operator_announcement(origin: &str, body: &[u8]) -> u16 {
+    use azami_client::team_messages::{PrepareTeamMessage, prepare_team_message::Destination};
+    use buffa::Message as _;
+    use sha2::{Digest as _, Sha256};
+
+    let digest: [u8; 32] = Sha256::digest(body).into();
+    let intent = Intent::MessageWrite(digest);
+    let mut bytes = PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        payload_digest: intent.payload_digest().to_vec(),
+        message_write: PrepareTeamMessage {
+            destination: Some(Destination::AllCoordinators(true)),
+            body_sha256: digest.to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    // The former operator_message field was bool tag 23.
+    bytes.extend([0xb8, 0x01, 1]);
+    let address = origin.strip_prefix("http://").unwrap();
+    timeout(Duration::from_secs(4), async {
+        let stream = TcpStream::connect(address).await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let header = format!(
+            "POST /azami.v1.{PREPARE_ENTRY} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {OPERATOR}\r\nContent-Type: application/proto\r\nConnect-Protocol-Version: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()
+        );
+        stream.write_all(header.as_bytes()).await.unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        let mut status = String::new();
+        stream.read_line(&mut status).await.unwrap();
+        status.split_whitespace().nth(1).unwrap().parse().unwrap()
+    }).await.expect("response to the retired announcement request")
+}
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]

@@ -872,7 +872,7 @@ cli-example-message-write =
     Pass the recipient Team name or ID as the positional argument. --team selects your own source Team.
     Send: azami message write target < message.txt
     Use a Team ID for a saved address or a Team named coordinator or member: azami message write run:target < message.txt
-    All coordinators except yourself: azami message write --all < notice.txt (add --operator to include every coordinator).
+    All coordinators except yourself: azami message write --all < notice.txt.
     Send a new Message to a Role on the same Team: azami message write member lead --team TEAM < message.txt
     Reply to the sender shown by azami message read: azami message write member --member-id MEMBER_ID --team TEAM < reply.txt
     Use azami member list --team TEAM to find other recipient Roles and Member IDs.
@@ -913,7 +913,7 @@ cli-message-unknown = The server did not confirm whether the Message was recorde
 cli-message-unavailable-outcome = The original outcome could not be verified. A commit is still possible. Confirm with the intended recipient through an authorized channel before deciding whether to send again.
 cli-message-not-recorded = The Message was not recorded. Send it again.
 cli-message-not-found = The requested Message is unavailable to this Member. Read the mailbox for the verified seat.
-cli-message-lookup-full-id-required = The short reference cannot identify a recorded send. Use the full Command ID from the send result with the original Team or Operator mode.
+cli-message-lookup-full-id-required = The short reference cannot identify a recorded send. Use the full Command ID from the send result with the original Team.
 cli-message-full-id-required = The short Message reference is unavailable. Select the original Team or ask the sender which Team to use. Open azami message read --team TEAM --history --json. Follow the page token if needed and use the full Message ID.
 cli-message-page-invalid = This page token cannot be used for the current mailbox. Start again from the first page.
 cli-message-rate-after = The write rate limit was reached before recording. Wait at least { $seconds } seconds before deciding whether to send again.
@@ -1113,7 +1113,6 @@ cli-message-announcement-recorded = Messages recorded: { $count }
 cli-message-announcement-skipped-unseated = Teams skipped because no coordinator was seated: { $teams }
 cli-message-announcement-no-separate-notice = Message recorded. No separate notice. Read it in this Team.
 cli-message-operator = Operator
-cli-message-announcement-relay = Ask a coordinator to relay it.
 cli-message-announcement-individual = Send to individual Teams after checking the list.
 worker-team-message-operator = Operator
 worker-team-announcement = Announcement · { $address }

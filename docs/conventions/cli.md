@@ -677,16 +677,15 @@ in Unix milliseconds, and reasons when available. Use `--team TEAM` to choose
 the acting seat when several Teams match.
 
 Use `azami message write --all` to notify the other active coordinators
-under the same Operator. The audience excludes all coordinator seats
+with the same recorded Team owner. The audience excludes all coordinator seats
 bound to your current session in the same pane. `--all` is short for
 `--all-coordinators`.
-With `--operator`, the audience includes all eligible coordinators
-owned by that Operator. The receipt reports the recorded count and each
+The receipt reports the recorded count and each
 recipient's notice state. Include a reply address in the body if needed.
 
 If a write's outcome is uncertain, run the supplied lookup command with the
 original Command ID and standard input redirected from `/dev/null`. A lookup
 reports the recorded or pending outcome without resubmitting the body.
 For a recorded send, the original sender may also pass the eight-digit
-reference with `-c`, keeping the original Team or explicit Operator mode.
+reference with `-c`, keeping the original Team.
 The lookup returns the full Command ID.

@@ -24,10 +24,7 @@ use azami_storage::{
 };
 use sha2::{Digest as _, Sha256};
 
-use super::{
-    formation_entry::{OperatorEntry, PreparedEntry},
-    *,
-};
+use super::{formation_entry::PreparedEntry, *};
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
@@ -157,65 +154,6 @@ impl WorkerTransport {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
                 }
-                self.finish_message_delivery(receipt, admission).await?
-            }
-            _ => return Err(invalid_input()),
-        };
-        Ok(TeamMessageResponse {
-            result: Some(result),
-            ..Default::default()
-        })
-    }
-
-    pub(super) async fn execute_operator_message(
-        &self,
-        command: Command,
-        proof: &OperatorEntry,
-        token: &str,
-        admission: Option<&crate::AdmittedRequest>,
-    ) -> Result<TeamMessageResponse, ConnectError> {
-        use azami_protocol::formation_entry::Route;
-
-        let consume = || self.consume_operator_entry_proof(proof, token);
-        let result = match command {
-            Command::ReadMessage(request) if proof.request.route == Route::MessageRead => {
-                if proof.request.payload_digest != Intent::MessageRead(&request).payload_digest() {
-                    return Err(invalid_input());
-                }
-                let Some(Action::Lookup(lookup)) = request.action else {
-                    return Err(invalid_input());
-                };
-                if !identifier(&lookup.command_id) {
-                    return Err(invalid_input());
-                }
-                let outcome = self
-                    .storage
-                    .lookup_operator_announcement(&proof.operator, &lookup.command_id)
-                    .await;
-                consume().map_err(|error| message_error(error.into()))?;
-                self.wire_outcome(outcome.map_err(message_error)?)?
-            }
-            Command::SubmitMessage(request) if proof.request.route == Route::MessageWrite => {
-                validate_submit(&request, proof.request.command_id.as_deref(), |intent| {
-                    (proof.request.payload_digest == intent.payload_digest())
-                        .then_some(())
-                        .ok_or_else(invalid_input)
-                })?;
-                let legacy = |binding: &azami_formation::SeatBinding| {
-                    self.connections
-                        .uses_legacy_message_notice(&binding.node_id)
-                };
-                let receipt = self
-                    .storage
-                    .submit_direct_announcement(
-                        AnnouncementScope::Operator(&proof.operator),
-                        &request.command_id,
-                        &request.body,
-                        consume,
-                        &legacy,
-                    )
-                    .await
-                    .map(MessageOutcome::Announcement);
                 self.finish_message_delivery(receipt, admission).await?
             }
             _ => return Err(invalid_input()),

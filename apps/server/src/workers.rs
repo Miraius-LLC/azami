@@ -361,20 +361,6 @@ impl WorkerTransport {
         }
     }
 
-    async fn operator_for_context(
-        &self,
-        ctx: &RequestContext,
-    ) -> Result<RunPrincipal, MemberAuthFailure> {
-        match crate::bearer_principal(self.hashes, ctx.headers()) {
-            Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
-            Ok(_) => Err(MemberAuthFailure::Rejected),
-            Err(_) => {
-                self.enrolled_operator(ctx.headers(), ctx.extensions())
-                    .await
-            }
-        }
-    }
-
     pub(crate) async fn context_principal(
         &self,
         headers: &HeaderMap,
