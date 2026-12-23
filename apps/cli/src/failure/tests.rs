@@ -858,8 +858,10 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
             assert!(!report.retry_safe);
             assert_eq!(
                 report.retry_same_command,
-                Some("azami team close --team=run:fixture --command-id=close:fixture --operator")
+                Some("azami team close run:fixture --command-id=close:fixture --operator")
             );
+            let retry = report.retry_same_command.unwrap();
+            assert!(crate::Cli::try_parse_from(retry.split_whitespace()).is_ok());
         }
     }
 }
