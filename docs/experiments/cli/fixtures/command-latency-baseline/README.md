@@ -1,0 +1,59 @@
+# Reproduce the installed CLI latency baseline
+
+Start from [the experiment record](../../command-latency-baseline.md).
+Use an absolute path to the installed CLI. The live run requires the
+same authorized Member seat, an existing Result and a Task with no
+Report. Publish only time, status and generic case names. The raw TSV
+columns contain case, sample index, process exit value and wall
+nanoseconds. Sample zero is the first invocation in that case.
+A summary row is partitioned by exit value and includes the first time,
+warm sample count, p50, nearest-rank p95, min–max, and
+the medians of samples 1–10 and 11–20.
+For the two foreground startup cases, 0 denotes classification
+as ready before the eight-second fixture bound. The readiness
+observer samples at 15 ms intervals and terminates the owned
+child after the timestamp.
+
+```sh
+fixture="$PWD/docs/experiments/cli/fixtures/command-latency-baseline"
+cli=$(command -v azami)
+run-heavy-check -- sh "$fixture/run-live.sh" "$cli" "$TEAM" "$REPORTED_TASK" "$PENDING_TASK" "$RESULTS/live"
+run-heavy-check -- sh "$fixture/run-local.sh" "$cli" "$RESULTS/local"
+```
+
+The local runner creates isolated HOME and XDG paths. Set RESULTS
+to a dedicated absolute directory and preserve only the sanitized TSV.
+The scratch folders contain the generated test CA and test homes.
+The stub in the fixture's PATH answers only the Herdr plugin commands.
+Its failures remain in the evidence with their actual exit statuses.
+
+Use the source commit reported by `azami --version` for a disposable
+source checkout. The overlay only touches existing Rust test files.
+The production executable comes from the explicit CLI path. The
+Server code is the pinned source, built in the optimized test profile.
+
+```sh
+git worktree add --detach "$RESULTS/source" "$PRODUCT_COMMIT"
+(
+    cd "$RESULTS/source"
+    sh "$fixture/instrument-fixture.sh"
+    run-heavy-check -- cargo test --locked --release -p azami --test cli_smoke \
+        --no-run --message-format=json
+) > "$RESULTS/build.jsonl"
+probe=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="cli_smoke" and .executable!=null) | .executable' "$RESULTS/build.jsonl")
+run-heavy-check -- sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/formation"
+run-heavy-check -- env AZAMI_LATENCY_MODE=supplement sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/supplement"
+run-heavy-check -- env AZAMI_LATENCY_MODE=tls sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/tls"
+run-heavy-check -- env AZAMI_LATENCY_MODE=services sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/services"
+```
+
+The Docker context must support a disposable local PostgreSQL 19
+container on loopback. Each run stops only its own container.
+Files ending in `.private` contain test diagnostic output with
+setup arguments. Publish the sanitized TSV.
+
+Run `sh "$fixture/summarize.sh" FILE.tsv` on each raw result independently.
+The corresponding headings in the [combined summary](evidence/summary.tsv)
+give the cohort. Check the [coverage matrix](coverage.tsv) against the
+new help inventory each time. Keep new, retired, refused and unmeasured
+paths distinct when comparing release changes.
