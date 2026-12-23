@@ -321,6 +321,10 @@ recorded the receipt and then observed one End. It also verified
 that the original receipt stayed confirmed after disconnect.
 The unrelated-Node test used a named Team, asserted that the
 advance notice had been recorded and verified the unconfirmed Role.
+A follow-up narrowed this check to generations that advertise direct
+delivery. A live generation-only Worker with no observations or
+subscription is covered by a regression test. The timing cohorts
+below compare disconnected, subscribed, and reconnecting Workers.
 
 ### PostgreSQL 19 reproduction
 

@@ -17,6 +17,15 @@ use sha2::Sha256;
 
 #[tokio::test]
 async fn closure_does_not_wait_for_a_subscription_on_another_node() {
+    assert_closure_skips_unreachable_recipient(false).await;
+}
+
+#[tokio::test]
+async fn closure_does_not_wait_for_a_generation_only_recipient() {
+    assert_closure_skips_unreachable_recipient(true).await;
+}
+
+async fn assert_closure_skips_unreachable_recipient(generation_only: bool) {
     Fixture::sqlite(async |fixture| {
         fixture.seed("a", "owner").await;
         let transport = &fixture.transport;
@@ -39,16 +48,31 @@ async fn closure_does_not_wait_for_a_subscription_on_another_node() {
         transport
             .connections
             .request_disconnect("node", "generation");
-        transport.connections.connect(
-            "other-node",
-            "other-generation",
-            WorkerResources::default(),
-            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
-        );
-        let _other = transport
-            .connections
-            .subscribe("other-node", "other-generation")
-            .unwrap();
+        let _other = if generation_only {
+            transport.connections.connect(
+                "node",
+                "generation-only",
+                WorkerResources::default(),
+                vec![azami_protocol::WORKER_GENERATION_ONLY_CAPABILITY.into()],
+            );
+            None
+        } else {
+            transport.connections.connect(
+                "other-node",
+                "other-generation",
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                ],
+            );
+            Some(
+                transport
+                    .connections
+                    .subscribe("other-node", "other-generation")
+                    .unwrap(),
+            )
+        };
         let command = azami_application::RunCommand {
             run: &team,
             command_id: "close-without-recipient-subscription",
@@ -81,7 +105,7 @@ async fn closure_does_not_wait_for_a_subscription_on_another_node() {
             ),
         )
         .await
-        .expect("notice handoff did not wait for the other Node");
+        .expect("notice handoff waited without a direct-capable recipient");
         assert_eq!(unconfirmed, ["lead"]);
         transport
             .lifecycle

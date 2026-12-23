@@ -152,11 +152,11 @@ impl WorkerTransport {
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
         let notice = format!("team-close:advance:{command}");
-        // A replacement generation can complete Handshake before opening its
-        // delivery subscription. Keep its chance to receive the notice.
+        // A direct-capable replacement can handshake before subscribing.
+        // Give it the existing chance to receive the notice.
         if !self
             .connections
-            .has_live_recipient_connection(recipients.iter().map(|seat| seat.node_id.as_str()))
+            .has_live_direct_recipient(recipients.iter().map(|seat| seat.node_id.as_str()))
         {
             self.remove_confirmed_closure_notices(&notice, &mut recipients)
                 .await;
