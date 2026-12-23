@@ -4161,6 +4161,7 @@ impl SeatingConnection<'_> {
 }
 
 /// The CLI selections that will be resolved after the verified seating preview.
+#[derive(Clone)]
 pub struct MemberSeating {
     pub command_id: String,
     pub intent: Vec<u8>,
@@ -4214,6 +4215,11 @@ impl RunSubcommand {
 }
 
 impl MemberSeating {
+    /// Additions can look up a committed result after the response is lost.
+    pub fn can_reconcile(&self) -> bool {
+        !self.add.is_empty()
+    }
+
     /// Resolve the original selections and publish the same seating result as the Operator path.
     pub async fn execute(
         self,

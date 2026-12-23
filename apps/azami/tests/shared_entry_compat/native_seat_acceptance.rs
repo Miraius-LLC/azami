@@ -362,7 +362,6 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
     let (foreground, observations) = tokio::sync::watch::channel(process.clone());
     let herdr = start_fake_herdr_with_reviewer_and_process(
         &fixture.socket,
-        None,
         "fixture",
         REVIEW_SESSION,
         Some(observations),

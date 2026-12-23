@@ -977,13 +977,14 @@ pub(super) async fn dispatch_team_mutation(
         return Ok(false);
     }
     if let Some(seating) = action.member_seating(&selector)? {
+        let deadline = deadline().await?;
         let prepared = prepare_entry(
             &selector,
             Intent::MemberSeating(&seating.intent),
             Some(&seating.command_id),
             false,
             binding,
-            deadline().await?,
+            deadline,
             EntryPreparation {
                 seating_lookup: seating.lookup.then(|| seating.intent.clone()),
                 ..Default::default()
@@ -998,10 +999,47 @@ pub(super) async fn dispatch_team_mutation(
             ));
         }
         let mut output = Vec::new();
-        seating
+        let original = prepared.scope.actors.clone();
+        let result = seating
+            .clone()
             .execute(selected.clone(), prepared, &mut output, json, language)
-            .await
-            .map_err(|error| error.for_member(&selected))?;
+            .await;
+        if let Err(error) = result {
+            if !seating.can_reconcile() || error.report().code != "client_outcome_unknown" {
+                return Err(error.for_member(&selected));
+            }
+            let recovered = prepare_entry(
+                &selected,
+                Intent::MemberSeating(&seating.intent),
+                Some(&seating.command_id),
+                false,
+                binding,
+                deadline,
+                EntryPreparation {
+                    seating_lookup: Some(seating.intent.clone()),
+                    ..Default::default()
+                },
+            )
+            .await;
+            let Ok(Some(recovered)) = recovered else {
+                return Err(error.for_member(&selected));
+            };
+            if !same_seats(&original, &recovered.scope.actors)
+                || recovered
+                    .scope
+                    .seating_view
+                    .as_option()
+                    .and_then(|view| view.committed_seating_run_id.as_deref())
+                    != Some(selected.run.as_str())
+            {
+                return Err(error.for_member(&selected));
+            }
+            output.clear();
+            seating
+                .execute(selected.clone(), recovered, &mut output, json, language)
+                .await
+                .map_err(|_| error.for_member(&selected))?;
+        }
         publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)?;
         return Ok(true);
     }
