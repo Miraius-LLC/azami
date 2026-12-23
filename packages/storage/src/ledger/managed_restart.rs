@@ -394,7 +394,13 @@ impl Storage {
                 None,
             )
             .await?;
-            if !matches!(proposed, CommandAppend::Recorded(_, false)) {
+            if !matches!(
+                proposed,
+                CommandAppend::Recorded {
+                    replayed: false,
+                    ..
+                }
+            ) {
                 return Err(LedgerError::CommandConflict);
             }
             set_phase(&mut tx, &mut saved, "seated").await?;

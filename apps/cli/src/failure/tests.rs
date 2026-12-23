@@ -427,6 +427,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
                 parsed.err().unwrap().kind(),
                 clap::error::ErrorKind::InvalidSubcommand
             );
+        } else if next.ends_with(" --help") {
+            assert!(matches!(
+                parsed,
+                Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp
+            ));
         } else {
             parsed.unwrap();
         }

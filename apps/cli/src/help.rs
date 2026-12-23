@@ -444,8 +444,9 @@ mod tests {
         for (path, expected) in [
             (
                 "message list",
-                &["最新の配送状況", "自分が送った Message", "配送の成否が不明"][..],
+                &["送信と配送状況", "JSON は messages", "配送の成否が不明"][..],
             ),
+            ("message read", &["--history", "JSON は result.messages"]),
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
             ("node add", &["承認コード"]),

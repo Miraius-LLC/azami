@@ -1576,16 +1576,19 @@ pub(super) async fn submit_report_with_authority(
         }
         None => {
             lifecycle
-                .report_with_body(&command, &principal, &task, id.clone(), kind, &request.body)
+                .report_with_notification(
+                    &command,
+                    &principal,
+                    &task,
+                    id.clone(),
+                    kind,
+                    &request.body,
+                )
                 .await
         }
     };
     let (projection, commit_unknown, notification_waiting) = match outcome {
-        Ok(outcome) => (
-            outcome.projection,
-            false,
-            outcome.report_notification_waiting,
-        ),
+        Ok((result, notification_waiting)) => (result.projection, false, notification_waiting),
         Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
             (*projection, true, None)
         }

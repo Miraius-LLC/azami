@@ -470,12 +470,14 @@ pub struct LedgerCommandResult {
     pub projection: Run,
     /// A separate reservation attempt after reconciling a recorded Task could not be confirmed.
     pub delivery_reoffer_error: Option<LedgerError>,
-    /// Whether the fresh Report commit also registered a waiting notification.
-    pub report_notification_waiting: Option<bool>,
 }
 
 enum CommandAppend {
-    Recorded(LedgerCommandResult, bool),
+    Recorded {
+        result: LedgerCommandResult,
+        replayed: bool,
+        report_notification_waiting: Option<bool>,
+    },
     TaskReplay {
         recorded: LedgerCommandResult,
         reoffer: Result<bool, LedgerError>,
@@ -969,11 +971,29 @@ impl Storage {
         expected: &SeatBinding,
         body: &str,
     ) -> Result<LedgerCommandResult, LedgerError> {
+        self.append_member_report_with_notification(entry, expected, body, None)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// Record a Report and return whether this commit registered a notification.
+    /// The notification value is absent on replay.
+    ///
+    /// # Errors
+    /// Returns an invalid Report, admission, or Ledger failure.
+    pub async fn append_member_report_with_notification(
+        &self,
+        entry: &NewLedgerEvent,
+        expected: &SeatBinding,
+        body: &str,
+        admission: Option<MemberWriteAdmission<'_>>,
+    ) -> Result<(LedgerCommandResult, Option<bool>), LedgerError> {
         if !matches!(entry.event.transition, RunTransition::RecordReport { .. }) {
             return Err(LedgerError::InvalidCommand);
         }
         let content = ReportContent::new(entry, body)?;
-        self.write_command(
+        append_command_with_notification(
+            self,
             std::slice::from_ref(entry),
             CommandWrite::BoundMember {
                 expected,
@@ -981,6 +1001,9 @@ impl Storage {
                 reserve_delivery: None,
                 close_lease: None,
             },
+            || Ok(()),
+            admission,
+            None,
         )
         .await
     }
@@ -1617,7 +1640,9 @@ impl Storage {
                 (Some(guard), coordinator_guide)
             };
             match appended {
-                CommandAppend::Recorded(result, replayed) => {
+                CommandAppend::Recorded {
+                    result, replayed, ..
+                } => {
                     if !replayed && let Some(render) = notice {
                         messages::try_formation_notices(
                             &mut transaction,
@@ -3903,6 +3928,26 @@ async fn append_command_with_admission(
     admission: Option<MemberWriteAdmission<'_>>,
     confirm_seating_commit: Option<SeatingCommitCheck<'_>>,
 ) -> Result<LedgerCommandResult, LedgerError> {
+    append_command_with_notification(
+        storage,
+        entries,
+        write,
+        confirm_connection,
+        admission,
+        confirm_seating_commit,
+    )
+    .await
+    .map(|(result, _)| result)
+}
+
+async fn append_command_with_notification(
+    storage: &Storage,
+    entries: &[NewLedgerEvent],
+    write: CommandWrite<'_>,
+    confirm_connection: impl FnOnce() -> Result<(), LedgerError> + Send,
+    admission: Option<MemberWriteAdmission<'_>>,
+    confirm_seating_commit: Option<SeatingCommitCheck<'_>>,
+) -> Result<(LedgerCommandResult, Option<bool>), LedgerError> {
     if entries.iter().any(|entry| {
         matches!(
             entry.event.transition,
@@ -4006,11 +4051,25 @@ async fn append_command_with_admission(
             }
         }
         if let Some(check) = confirm_seating_commit
-            && matches!(result, CommandAppend::Recorded(_, false))
+            && matches!(
+                result,
+                CommandAppend::Recorded {
+                    replayed: false,
+                    ..
+                }
+            )
         {
             seating_guard = Some(check.await?);
         }
-        if let (Some(render), CommandAppend::Recorded(recorded, false)) = (notice, &result) {
+        if let (
+            Some(render),
+            CommandAppend::Recorded {
+                result: recorded,
+                replayed: false,
+                ..
+            },
+        ) = (notice, &result)
+        {
             messages::try_formation_notices(
                 &mut transaction,
                 command,
@@ -4044,7 +4103,11 @@ async fn append_command_with_admission(
             Ok(CommandAppend::TaskReplay {
                 reoffer: Ok(true), ..
             }) => true,
-            Ok(CommandAppend::Recorded(result, false)) => result
+            Ok(CommandAppend::Recorded {
+                result,
+                replayed: false,
+                ..
+            }) => result
                 .projection
                 .fenced_delivery_generation(&DeliveryId(format!("delivery:{command}")))
                 .is_some(),
@@ -4070,9 +4133,13 @@ async fn append_command_with_admission(
             if let Some(admission) = admission {
                 (admission.record_outcome)(MemberWriteOutcome::Replayed);
             }
-            return Ok(recorded);
+            return Ok((recorded, None));
         }
-        Ok(CommandAppend::Recorded(result, replayed)) => Ok((result, replayed)),
+        Ok(CommandAppend::Recorded {
+            result,
+            replayed,
+            report_notification_waiting,
+        }) => Ok(((result, report_notification_waiting), replayed)),
         Err(error) => Err(error),
     };
     if let Some(admission) = admission {
@@ -4093,7 +4160,7 @@ async fn append_command_with_admission(
             completion
         };
         let (result, status) = match (wakes_delivery, outcome, completion) {
-            (true, Ok((result, _)), Err(_)) => (
+            (true, Ok(((result, _), _)), Err(_)) => (
                 Err(LedgerError::DeliveryCommitUnknown(Box::new(
                     result.projection,
                 ))),
@@ -4111,13 +4178,13 @@ async fn append_command_with_admission(
         prepared_completion(outcome, completion).0
     } else {
         match outcome {
-            Ok((result, _)) if wakes_delivery => {
+            Ok((outcome, _)) if wakes_delivery => {
                 if transaction.0.complete(true).await.is_err() {
                     return Err(LedgerError::DeliveryCommitUnknown(Box::new(
-                        result.projection,
+                        outcome.0.projection,
                     )));
                 }
-                Ok(result)
+                Ok(outcome)
             }
             other => transaction.finish(other.map(|(result, _)| result)).await,
         }
@@ -4417,7 +4484,11 @@ async fn append_in_transaction(
                 reoffer,
             });
         }
-        return Ok(CommandAppend::Recorded(replay, true));
+        return Ok(CommandAppend::Recorded {
+            result: replay,
+            replayed: true,
+            report_notification_waiting: None,
+        });
     }
 
     // A matching retry of a legacy SQLite report can contain NUL. New bodies
@@ -4634,15 +4705,15 @@ async fn append_in_transaction(
         messages::direct::retarget_coordinator_deliveries(transaction, &projection).await?;
     }
     record_command_range(transaction.connection(), command, run, &sequences).await?;
-    Ok(CommandAppend::Recorded(
-        LedgerCommandResult {
+    Ok(CommandAppend::Recorded {
+        result: LedgerCommandResult {
             sequences,
             projection,
             delivery_reoffer_error: None,
-            report_notification_waiting,
         },
-        false,
-    ))
+        replayed: false,
+        report_notification_waiting,
+    })
 }
 
 async fn record_command_range(
@@ -5200,7 +5271,6 @@ async fn role_add_retry(
         sequences: recorded.iter().map(|row| row.sequence).collect(),
         projection,
         delivery_reoffer_error: None,
-        report_notification_waiting: None,
     })
 }
 
@@ -5258,7 +5328,6 @@ async fn replay_result(
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
             delivery_reoffer_error: None,
-            report_notification_waiting: None,
         });
     }
     if recorded[0].seating_intent_digest.is_some() {
@@ -5286,7 +5355,6 @@ async fn replay_result(
             sequences: recorded.iter().map(|r| r.sequence).collect(),
             projection,
             delivery_reoffer_error: None,
-            report_notification_waiting: None,
         });
     }
     if write.reserves_delivery() && recorded.len() > 1 {
@@ -5354,7 +5422,6 @@ async fn replay_result(
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
             delivery_reoffer_error: None,
-            report_notification_waiting: None,
         });
     }
     let matches = if is_seating_event(&entries[0].event.transition) {
@@ -5383,7 +5450,6 @@ async fn replay_result(
         sequences,
         projection,
         delivery_reoffer_error: None,
-        report_notification_waiting: None,
     })
 }
 

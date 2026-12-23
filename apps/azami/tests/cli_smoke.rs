@@ -880,15 +880,17 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
                 assert!(text.contains("azami team show team-id"), "{text}");
             }
             if command == "task list" {
-                let status = if lang == "ja" {
-                    "「結果提出済み」は、Result が届いていて Task がまだ閉じていない"
+                let history = if lang == "ja" {
+                    ["終了・取り消しと配送の履歴", "task_id の重複を除いて"]
                 } else {
-                    "Result submitted means a Result has arrived and the Task is still open."
+                    [
+                        "closed and canceled Tasks and Delivery history",
+                        "Count distinct task_id values",
+                    ]
                 };
-                assert!(
-                    text.contains(status) && text.contains("--all") && text.contains("--json"),
-                    "{text}"
-                );
+                for item in history.into_iter().chain(["--all", "--json"]) {
+                    assert!(text.contains(item), "{text}");
+                }
             }
             for raw in ["--pane", "--session", "--binding-revision"] {
                 assert!(!text.contains(raw), "{text}");
@@ -9114,15 +9116,22 @@ mod worker_connection {
             let denied = invoke("review-pane", &without_seat, None).await.unwrap();
             assert!(!denied.status.success(), "{denied:?}");
             let diagnostic: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
-            assert_ne!(diagnostic["code"], "target_member_not_seated");
+            assert_eq!(diagnostic["code"], "team_actor_required");
+            assert!(!diagnostic["message"].as_str().unwrap().contains(" | "));
             let refused = invoke("lead-pane", &without_seat, None).await.unwrap();
             assert_eq!(refused.status.code(), Some(5), "{refused:?}");
             let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
-            assert_eq!(diagnostic["code"], "target_member_not_seated");
+            assert_eq!(diagnostic["code"], "message_destination_unavailable");
             assert_eq!(diagnostic["retry_safe"], false);
+            assert!(
+                diagnostic["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Available recipients")
+            );
             assert_eq!(
                 diagnostic["next_commands"],
-                serde_json::json!([format!("azami team show '{run}'")])
+                serde_json::json!([format!("azami member list '{run}'")])
             );
             assert_eq!(source_history().await, before);
         }
