@@ -179,13 +179,16 @@ For the local trial, use the foreground Worker with the trial CA.
 
 ## Create a Team and finish a Task
 
-On Linux or macOS, use a Codex CLI that is already authenticated. In a
-terminal in the working directory, run `azami agent create codex` for the
-lead. Ask it to run `azami --json pane list` and record the ready window
-ID. Open a second terminal in the same directory, launch the reviewer
-the same way, and list the windows again to find the new ready ID. If
-you use Herdr, follow its [pane setup](../plugins/herdr/README.md#seat-the-panes)
-and use the exact labels shown there instead.
+On Linux or macOS, use a Codex CLI that is already authenticated. Open a
+terminal in the working directory and run `azami agent create codex` for
+the lead. In that conversation, ask Codex to run `azami --json pane list`.
+Record the `pane_id` for the lead in `result.panes` when its seating status
+is `ready`. Open a second terminal in the same directory and run
+`azami agent create codex` for the reviewer. Run the same list command
+again in the lead conversation and record the new ready `pane_id` for
+the reviewer. If you use Herdr, follow its
+[pane setup](../plugins/herdr/README.md#seat-the-panes) and use the verified
+pane labels in the Team command below.
 
 Save this as `formation.toml` in the working directory:
 
