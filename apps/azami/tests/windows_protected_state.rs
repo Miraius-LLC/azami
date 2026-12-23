@@ -60,6 +60,8 @@ async fn plugin_uninstall_preserves_registration_until_manual_worker_exits() {
     let config = root.join(".config/azami/config.toml");
     let installed = "version = 1\n[plugins.herdr.worker]\nenabled = true\n";
     fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::create_dir(root.join(".codex")).unwrap();
+    fs::create_dir(root.join(".claude")).unwrap();
     fs::write(&config, installed).unwrap();
 
     let mut holder = Command::new(std::env::current_exe().unwrap());
