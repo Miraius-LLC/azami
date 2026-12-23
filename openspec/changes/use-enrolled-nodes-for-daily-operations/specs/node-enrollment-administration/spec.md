@@ -83,12 +83,12 @@ delivery evidence.
 #### Scenario: The original coordinator seat cannot be proved
 
 - **WHEN** a caller loses the original seat and continuity cannot be established
-- **THEN** the CLI explains the failed continuity check and directs the caller to `member move --here` when a current replacement window is available
+- **THEN** the CLI explains the failed continuity check and directs the caller to `member move` when a current replacement window is available
 - **AND** the reconnect attempt transfers no placement or delivery authority
 
 ### Requirement: Move a coordinator to the current enrolled window
 
-`member move --here MEMBER --team TEAM` SHALL verify the caller as the
+`member move MEMBER --team TEAM` SHALL verify the caller as the
 current destination, require evidence that the original session has ended,
 and recheck the credential, observations, and original placement at the
 Ledger writer. The move SHALL preserve the Member, Role, work, and delivery
@@ -108,7 +108,7 @@ The move SHALL take one invocation without a preview or confirmation code.
 ### Requirement: Move another Member by pane ID
 
 A seated coordinator SHALL be able to move another Member in one invocation
-using `member move --member MEMBER --pane PANE --team TEAM`. The destination
+using `member move MEMBER PANE --team TEAM`. The destination
 SHALL be a verified pane on the Member's original Node. `bind` and `rebind`
 SHALL use the same command and argument rules.
 
@@ -117,3 +117,17 @@ SHALL use the same command and argument rules.
 - **WHEN** a seated coordinator names another Member and an eligible destination pane
 - **THEN** the Server records the move without issuing a preview or confirmation code
 - **AND** a lookup by the original Command ID and pane is read-only
+
+### Requirement: Move Members between Roles in one batch
+
+`member move MEMBER --role ROLE` SHALL pair each positional Member with
+the corresponding destination Role. Repeated `--role` values SHALL match
+the number of Members. Azami SHALL validate and apply one atomic plan and
+preserve the existing rejection for Members with unfinished Tasks. The
+former `--move` spelling SHALL be rejected.
+
+#### Scenario: Swap two occupied Roles
+
+- **WHEN** a coordinator moves two Members with finished work to each other's Roles
+- **THEN** the Ledger records one seating plan and preserves both Member and conversation identities
+- **AND** a refused entry leaves both Roles unchanged

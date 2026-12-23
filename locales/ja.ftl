@@ -682,7 +682,7 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
-cli-command-member-move = ROLE=MEMBER で Member の役割を移します。未完了の Task があれば役割を移せません。席を復旧するには --member MEMBER --pane PANE を使います。司令塔の席は、移動先の窓で --here MEMBER を指定して復旧します。
+cli-command-member-move = MEMBER [窓] で席を移し、MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
 

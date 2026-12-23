@@ -16,7 +16,7 @@ pub enum MemberCommand {
     /// Remove explicitly selected Members without deleting history.
     Delete(crate::member_commands::Delete),
     /// Move Members to destination Roles or restore a seat in a current pane.
-    #[command(aliases = ["bind", "rebind"])]
+    #[command(visible_aliases = ["bind", "rebind"])]
     Move(crate::member_commands::Move),
     /// Recover your seat after Claude restarts in the same live pane.
     Reconnect(ReconnectArgs),

@@ -2695,12 +2695,17 @@ async fn move_enrolled_coordinator(
     use azami_cli::{CoordinatorRecoveryFailure, quote_shell_word};
 
     let id = args.command_id;
-    let command = format!(
-        "azami member move --here {} --team {} --command-id {}",
+    let move_command = format!(
+        "azami member move {} --team {}",
         quote_shell_word(&args.member),
         quote_shell_word(&args.team),
-        quote_shell_word(&id),
     );
+    let command = format!("{move_command} --command-id {}", quote_shell_word(&id));
+    let retry = if args.reconcile {
+        &command
+    } else {
+        &move_command
+    };
     let failure = |error, next| Failure::CoordinatorRecovery {
         error,
         next,
@@ -2721,24 +2726,21 @@ async fn move_enrolled_coordinator(
             ClientError::DeadlineExceeded
             | ClientError::Unavailable
             | ClientError::OutcomeUnknown
-            | ClientError::ServerErrorUnknown => failure(
-                CoordinatorRecoveryFailure::Unknown,
-                format!("{command} --reconcile"),
-            ),
+            | ClientError::ServerErrorUnknown => {
+                failure(CoordinatorRecoveryFailure::Unknown, command.clone())
+            }
             _ if error.code() == "target_session_ineligible" => {
-                failure(CoordinatorRecoveryFailure::Ineligible, command.clone())
+                failure(CoordinatorRecoveryFailure::Ineligible, retry.clone())
             }
             _ if error.code() == "seat_binding_changed" => {
-                failure(CoordinatorRecoveryFailure::Changed, command.clone())
+                failure(CoordinatorRecoveryFailure::Changed, retry.clone())
             }
             _ => Failure::MemberConnection(error),
         })?;
-    let restored = response.restored.as_option().ok_or_else(|| {
-        failure(
-            CoordinatorRecoveryFailure::Unknown,
-            format!("{command} --reconcile"),
-        )
-    })?;
+    let restored = response
+        .restored
+        .as_option()
+        .ok_or_else(|| failure(CoordinatorRecoveryFailure::Unknown, command.clone()))?;
     let mut output = io::stdout().lock();
     if json {
         write_json(output, &SuccessReport { result: serde_json::json!({

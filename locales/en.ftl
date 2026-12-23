@@ -682,7 +682,7 @@ cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use 
 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
-cli-command-member-move = Move Members between Roles with ROLE=MEMBER. Unfinished Tasks block Role changes. To restore a Member's seat, use --member MEMBER --pane PANE. To restore the coordinator's seat, use --here MEMBER from the new window.
+cli-command-member-move = Move a Member to a pane with MEMBER [PANE], or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
 

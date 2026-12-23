@@ -618,15 +618,6 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
             },
             false,
         ),
-        (
-            "--move",
-            if (object, verb) == ("member", "move") {
-                &["entries", "moves"]
-            } else {
-                &[]
-            },
-            false,
-        ),
     ];
     for &(flag, ids, required) in selectors {
         let supplied: Vec<Vec<_>> = ids
@@ -685,11 +676,14 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Member(member_current::MemberCommand::Delete(args)) => Command::Run {
             action: args.command()?,
         },
-        Command::Member(member_current::MemberCommand::Move(args))
-            if !args.moves_here() && !args.moves_seat() =>
-        {
-            Command::Run {
-                action: args.command()?,
+        Command::Member(member_current::MemberCommand::Move(args)) => {
+            args.validate()?;
+            if args.moves_role() {
+                Command::Run {
+                    action: args.command(),
+                }
+            } else {
+                Command::Member(member_current::MemberCommand::Move(args))
             }
         }
         command => command,
@@ -917,33 +911,67 @@ mod tests {
     }
 
     #[test]
-    fn seat_move_aliases_require_an_explicit_destination() {
+    fn seat_move_aliases_select_the_same_positional_forms() {
         for verb in ["move", "bind", "rebind"] {
-            let cli = Cli::try_parse_from([
-                "azami",
-                "member",
-                verb,
-                "--member",
-                "reviewer",
-                "--pane",
-                "p2",
-                "--team",
-                "run:example",
-            ])
-            .unwrap();
-            let Command::Member(member_current::MemberCommand::Move(args)) =
-                validate_command(cli.command).unwrap()
-            else {
-                panic!("the alias must select the same move command");
-            };
-            let args = args.into_seat().unwrap();
-            assert_eq!(args.member, "reviewer");
-            assert_eq!(args.pane, "p2");
-            assert!(!args.reconcile);
-            assert!(
-                Cli::try_parse_from(["azami", "member", verb, "--member", "reviewer"]).is_err()
-            );
+            for target in [&["reviewer"][..], &["reviewer", "p2"][..]] {
+                let argv = ["azami", "member", verb, "--team", "run:example"]
+                    .into_iter()
+                    .chain(target.iter().copied());
+                let cli = Cli::try_parse_from(argv).unwrap();
+                let Command::Member(member_current::MemberCommand::Move(args)) =
+                    validate_command(cli.command).unwrap()
+                else {
+                    panic!("aliases must resolve to the same move");
+                };
+                if target.len() == 1 {
+                    let args = args.into_here().unwrap();
+                    assert_eq!(args.member, "reviewer");
+                    assert!(!args.reconcile);
+                } else {
+                    let args = args.into_seat().unwrap();
+                    assert_eq!(args.member, "reviewer");
+                    assert_eq!(args.pane, "p2");
+                    assert!(!args.reconcile);
+                }
+            }
         }
+        for tail in [
+            &["--move", "role=reviewer"][..],
+            &["--here", "reviewer"],
+            &["--member", "reviewer", "--pane", "p2"],
+            &["reviewer", "--reconcile"],
+            &["a", "b", "--role", "one"],
+            &["a", "b", "c"],
+        ] {
+            let argv = ["azami", "member", "move"]
+                .into_iter()
+                .chain(tail.iter().copied());
+            let parsed = Cli::try_parse_from(argv)
+                .ok()
+                .and_then(|cli| validate_command(cli.command).ok());
+            assert!(parsed.is_none(), "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn role_move_compiles_one_ordered_batch() {
+        let cli = Cli::try_parse_from([
+            "azami", "member", "move", "first", "second", "--role", "review", "--role", "build",
+        ])
+        .unwrap();
+        let Command::Run {
+            action: RunSubcommand::Seat { reseat, .. },
+        } = validate_command(cli.command).unwrap()
+        else {
+            panic!("Role moves must use a single seating plan");
+        };
+        assert_eq!(
+            reseat,
+            [
+                "review=first".parse().unwrap(),
+                "build=second".parse().unwrap(),
+            ]
+        );
     }
 
     #[test]

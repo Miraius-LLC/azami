@@ -93,10 +93,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         }
         (Some("member"), "add") => Some(("required_member_batch", &["entries", "add", "new_role"])),
         (Some("member"), "delete") => Some(("required_member_batch", &["entries", "member"])),
-        (Some("member"), "move") => Some((
-            "required_member_batch",
-            &["entries", "moves", "here", "member"],
-        )),
         (Some("team"), "close" | "abandon-input") => {
             Some(("required_team_target", &["team_positional", "run"]))
         }

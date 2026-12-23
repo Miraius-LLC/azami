@@ -58,7 +58,7 @@ pub(super) fn window_task_notice(
     const KEY: &str = "formation-notice-member-window-missing";
     let language = tag.and_then(Language::from_locale).unwrap_or_default();
     let command = format!(
-        "azami member move --team {} --member {} --help",
+        "azami member move --team {} {} --help",
         azami_cli::quote_shell_word(&team.0),
         azami_cli::quote_shell_word(&member.0),
     );

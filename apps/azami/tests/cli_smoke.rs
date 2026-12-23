@@ -1012,7 +1012,7 @@ fn executable_localizes_team_help_from_the_command_tree() {
         }
         let delete = help("member", "delete");
         let moving = help("member", "move");
-        assert!(moving.contains("ROLE=MEMBER"), "{moving}");
+        assert!(moving.contains("--role"), "{moving}");
         for text in [&delete, &moving] {
             assert!(text.contains("Task"), "{text}");
         }

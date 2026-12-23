@@ -186,7 +186,7 @@ New commands and JSON use the names in the
 | --- | --- |
 | run start/status/end | `team create NAME` / `team show NAME-OR-ID` / `team close TEAM-ID` |
 | run seat --add | member add ROLE@LABEL |
-| run seat --vacate / --reseat | member delete MEMBER / member move ROLE=MEMBER |
+| run seat --vacate / --reseat | member delete MEMBER / member move MEMBER --role ROLE |
 | member current | member show |
 | report / inbox | task write / task list |
 | task reports (or v0.0.2 assign reports) | task read |

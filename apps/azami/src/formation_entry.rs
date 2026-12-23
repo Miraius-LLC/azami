@@ -2076,7 +2076,7 @@ pub(super) async fn move_member(
     let team = azami_cli::quote_shell_word(&selected.run);
     let member = azami_cli::quote_shell_word(&member_id);
     let inspect = format!(
-        "azami member move --member {member} --pane {} --team {team} --command-id {} --reconcile",
+        "azami member move {member} {} --team {team} --command-id {}",
         azami_cli::quote_shell_word(&args.pane),
         azami_cli::quote_shell_word(command_id)
     );

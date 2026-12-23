@@ -3091,6 +3091,13 @@ impl FromStr for ReseatSelection {
 }
 
 impl ReseatSelection {
+    pub(crate) fn member_to_role(source: String, destination: String) -> Self {
+        Self {
+            source,
+            destination,
+        }
+    }
+
     fn resolve(
         self,
         view: &ReadPickerViewResponse,

@@ -21,7 +21,7 @@ credential can also approve or revoke a Worker remotely.
   `worker join`.
 - Keep approval, revocation, and reset on the protected Server
   administration entry point. Use enrolled Node authority for
-  `member move --here` from the destination window.
+  `member move` from the destination window.
   Preserve the seated coordinator’s `--all` and retire the public Operator
   announcement and rebind.
 - **BREAKING** Ship Server, Worker, and CLI together. Remove the Operator
