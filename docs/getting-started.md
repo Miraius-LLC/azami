@@ -11,12 +11,8 @@
    From a verified agent window on the Node, run `azami pane list` to
    check the available panes.
 4. If you are joining an existing Team, ask its coordinator to seat your
-   agent. For the first Team in the Herdr walkthrough, follow the seating
-   steps below. Once seated, run `azami member show` and `azami task list`
-   from the agent pane.
-
-Use the [Herdr plugin walkthrough](../plugins/herdr/README.md) to seat two
-Codex panes and exchange a Task and Result.
+   agent. To create your first Team yourself, follow
+   [Create a Team and finish a Task](#create-a-team-and-finish-a-task).
 
 ## Register with a live approval code
 
@@ -38,7 +34,7 @@ too. Then run `azami node add SERVER` with the verified HTTPS origin.
    verification phrase from the requesting terminal's live screen.
 3. The registration command configures the Worker to start at login. Run
    `azami setup` to install local agent integrations. Check the Worker service with `azami node show`, then
-   [start a Team](#start-a-team-with-herdr). Check the
+   [start a Team](#create-a-team-and-finish-a-task). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
 
@@ -85,8 +81,9 @@ the new origin.
 
 ## Try a local SQLite server
 
-Before starting this trial, check `azami node show` and stop any Worker
-already running under the same OS account.
+Use a disposable Linux or macOS user account or VM. Registration configures
+a login service for that OS account, even with an isolated configuration
+directory. Check `azami node show` before starting.
 
 Use a disposable HTTPS origin and a fresh local profile to keep existing
 Client, Worker, and pending enrollment state separate. On Linux or macOS,
@@ -107,7 +104,7 @@ localhost certificate, then leave the Server running in this terminal.
   umask 077
   : "${trial_port:?Choose a new API port}" "${health_port:?Choose a separate health port}"
   mkdir azami-preview
-  cd azami-preview
+  cd -P azami-preview
   mkdir admin
   printf 'https://localhost:%s\n' "$trial_port" > origin
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=Azami-local-CA \
@@ -140,13 +137,15 @@ TOML
 ### Register and start a Worker
 
 In the requesting terminal, change to `azami-preview`, select an isolated
-configuration and data directory. Trust the trial CA as described in
-[registration](#register-with-a-live-approval-code). Use
-the following environment in every trial terminal, including the approval,
+configuration and data directory. Use the trial CA for these processes with
+`SSL_CERT_FILE`. This leaves the OS trust store alone. Enrollment requires
+HTTPS even when the Server listens on loopback. Use the following environment in every trial terminal, including the approval,
 Herdr and Worker terminals. Keep any previous launch environment for rollback.
 
 ```sh
-unset AZAMI_TOKEN HERDR_SOCKET_PATH
+cd -P /path/to/azami-preview
+unset AZAMI_TOKEN HERDR_SOCKET_PATH SSL_CERT_DIR
+export SSL_CERT_FILE="$PWD/ca.pem"
 export XDG_CONFIG_HOME="$PWD/config" XDG_DATA_HOME="$PWD/data"
 export HERDR_SESSION=azami-preview
 export AZAMI_SERVER_URL="$(cat origin)"
@@ -164,37 +163,78 @@ From a second terminal in the same directory, run
 review the effects, and enter the phrase displayed by the requester to
 approve. After registration, run `azami setup` in the requesting terminal.
 
-Select the Codex skills and receipt hooks and the Herdr plugin. Registration
-has already set up login startup. Run `azami worker stop` before starting
-the foreground Worker. In a separate trial terminal, start `herdr --session "$HERDR_SESSION"` with the same profile environment
-and leave it open. Then start the Worker in the requesting terminal
-using that Herdr session's socket.
+Select the skills and hooks for your agent. Stop the managed Worker before
+starting the foreground Worker, which inherits the trial CA:
 
 ```sh
-herdr_socket=$(herdr status server --json | jq -er 'select(.running) | .socket') &&
-  AZAMI_WORKER_PROVIDER_SOCKET="$herdr_socket" azami worker start
+azami worker stop
+azami worker start
 ```
 
-When it reports `Worker connected and running.`, open a new terminal in
-`azami-preview` for the remaining steps. Apply the trial environment there
-as well so the workspace commands reach the same Herdr session.
+Leave it running. Carry the same profile and trust variables into the
+agent terminals. If registration reports a TLS error, compare the URL in
+`origin` with the certificate's hostname and check that `SSL_CERT_FILE`
+points to this trial's `ca.pem`. The login service uses the OS trust store.
+For the local trial, use the foreground Worker with the trial CA.
 
-## Start a Team with Herdr
+## Create a Team and finish a Task
 
-Follow the [Herdr walkthrough](../plugins/herdr/README.md#seat-the-panes)
-to seat panes, create a Team and send the first Task.
+On Linux or macOS, use a Codex CLI that is already authenticated. In a
+terminal in the working directory, run `azami agent create codex` for the
+lead. Ask it to run `azami --json pane list` and record the ready window
+ID. Open a second terminal in the same directory, launch the reviewer
+the same way, and list the windows again to find the new ready ID. If
+you use Herdr, follow its [pane setup](../plugins/herdr/README.md#seat-the-panes)
+and use the exact labels shown there instead.
 
-## After the first Task
+Save this as `formation.toml` in the working directory:
 
-- Once you accept the Result, run `azami task close TASK_ID --team first-review`
-  in `lead`. See [Seated Team commands](seated-run-commands.md) for ongoing work.
-- To end the local trial, press Ctrl+C in the foreground Worker terminal,
-  run `azami node delete` in the trial profile to remove its login service
-  and local enrollment, then stop the local Server. The Ledger stays in
-  `azami-preview/`.
-- For a managed Worker, see how to inspect or remove the service in the
-  [macOS](worker-service.md) or [Linux](worker-service-linux.md) guide.
-- To move beyond the local trial, see [Server deployment](operations/server.md).
+```toml
+version = 1
+id = "two-seat-review"
+coordinator = "lead"
+
+[[roles]]
+id = "lead"
+
+[[roles]]
+id = "reviewer"
+```
+
+Substitute the two verified IDs or unique labels for `LEAD_WINDOW` and
+`REVIEWER_WINDOW`.
+Ask the lead agent to run this from its verified, unseated window:
+
+```sh
+azami team create first-review --formation formation.toml \
+  --seat 'lead=lead@LEAD_WINDOW' --seat 'reviewer=reviewer@REVIEWER_WINDOW'
+azami --json task create reviewer --team first-review \
+  --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.'
+```
+
+Keep the `result.task_id` from the second command. If the Task does not
+arrive automatically, have the reviewer run `azami task list --team first-review`
+or use the Task list tool in an owned Codex conversation. In the reviewer
+seat, write the Result, replacing `TASK_ID` with the returned ID:
+
+```sh
+printf '%s\n' '2 + 2 = 4.' | azami task write TASK_ID --team first-review --kind result
+```
+
+In an owned Codex conversation, the reviewer can submit the same Result
+with the Task Result tool. From the lead seat, read the Result and close
+the Task once it meets the acceptance criterion:
+
+```sh
+azami task read TASK_ID --team first-review
+azami task close TASK_ID --team first-review
+```
+
+For a local trial, exit the agent sessions, stop the foreground Worker
+with Ctrl+C, run `azami node delete` in the trial account, and stop the
+local Server. The Ledger stays in `azami-preview/`. For ongoing work, see
+[Seated Team commands](seated-run-commands.md) and
+[Server deployment](operations/server.md).
 
 ## Install Azami
 

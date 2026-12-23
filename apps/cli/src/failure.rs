@@ -829,7 +829,8 @@ impl Failure {
                     vec![detail.help.as_str(), next_command]
                 }
                 Self::MemberConnection(ClientError::MemberBinding(
-                    MemberBindingFailure::ObservationUnavailable(_),
+                    MemberBindingFailure::NoPaneContext
+                    | MemberBindingFailure::ObservationUnavailable(_),
                 )) => vec![next_command],
                 Self::MemberConnection(ClientError::MemberBinding(_))
                 | Self::MemberPreparationTimedOut { .. } => {
@@ -1469,7 +1470,7 @@ fn member_binding_guidance(
         Stage::NoPaneContext => (
             Reason::MemberPaneContextMissing,
             "cli-member-no-pane",
-            "azami help team",
+            "azami member show --help",
         ),
         Stage::ObservationMissing => (
             Reason::MemberObservationUnavailable,

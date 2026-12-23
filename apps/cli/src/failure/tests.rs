@@ -302,7 +302,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_pane_context_missing",
             "client_member_credential_rejected",
             15,
-            "azami help team",
+            "azami member show --help",
             "move to your seated agent pane before trying again",
             "着席済みのエージェントの窓に移ってから",
         ),
@@ -440,7 +440,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
                 "exit_code": exit,
                 "retry_safe": retry_safe,
                 "message": diagnostic.message,
-                "next_commands": if retry_safe { vec![next] } else { vec![next, "azami worker --help"] },
+                "next_commands": if retry_safe || reason == "member_pane_context_missing" { vec![next] } else { vec![next, "azami worker --help"] },
                 "diagnostic": { "reason": reason },
             })
         );
