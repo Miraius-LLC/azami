@@ -282,6 +282,8 @@ cli-error-readiness-ledger-probe-failed = 台帳の準備状態を確認する�
 cli-error-readiness-draining = サーバーは終了処理中です。
 cli-error-readiness-listener-unreachable = 準備状態の確認先に接続できませんでした。対象サーバーの環境とヘルスポートを確認してください。
 cli-service-readiness-ready = サーバーは準備完了です。
+cli-service-server-configuration-valid = サーバー設定は有効です。
+cli-error-server-configuration-invalid = サーバーを起動する前に設定を修正してください。
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
@@ -503,6 +505,7 @@ cli-command-server-start = 中央サーバーを起動します。
 cli-command-worker-start = 登録済みの Node Worker を起動します。 [worker].display_name を設定すると、閲覧権限のある席の表示にこの Node の名前が出ます。
 cli-worker-display-name-invalid = Worker の表示名を読み込めませんでした。使用中の Worker 設定の [worker].display_name を確認してください。
 cli-command-check-ready = ループバックの readiness を確認して終了します。
+cli-command-check-config = サーバーを起動せずに起動設定を確認します。
 cli-command-install-hooks = Claude Code と Codex に Delivery の Receipt を記録するフックをインストールします。
 
 cli-command-create = Member に範囲を決めた Task を割り当てます。

@@ -291,6 +291,10 @@ pub enum Failure {
     InvalidConfiguration {
         diagnostic: String,
     },
+    ServerConfiguration {
+        diagnostic: String,
+        check_command: String,
+    },
     ServerFailed,
     LedgerUnavailable {
         cause: &'static str,
@@ -1494,7 +1498,9 @@ impl Failure {
                 );
                 format!("{message} {reason}")
             }
-            Self::InvalidConfiguration { diagnostic } | Self::AgentLaunch { diagnostic } => {
+            Self::InvalidConfiguration { diagnostic }
+            | Self::ServerConfiguration { diagnostic, .. }
+            | Self::AgentLaunch { diagnostic } => {
                 format!("{message} {diagnostic}")
             }
             Self::ReportRetry { .. } => {

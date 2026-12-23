@@ -282,6 +282,8 @@ cli-error-readiness-ledger-probe-failed = The Ledger readiness query failed.
 cli-error-readiness-draining = The server is draining.
 cli-error-readiness-listener-unreachable = The readiness listener could not be reached. Check the target server environment and health port.
 cli-service-readiness-ready = Server ready.
+cli-service-server-configuration-valid = Server configuration is valid.
+cli-error-server-configuration-invalid = Fix the Server configuration before starting it.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
@@ -503,6 +505,7 @@ cli-command-server-start = Start the central server.
 cli-command-worker-start = Start the enrolled Node Worker. The optional [worker].display_name setting labels this Node in authorized seat views.
 cli-worker-display-name-invalid = Worker display name ignored. Check [worker].display_name in the selected Worker configuration.
 cli-command-check-ready = Check the loopback readiness endpoint and exit.
+cli-command-check-config = Validate startup settings without starting the server.
 cli-command-install-hooks = Install delivery receipt hooks for Claude Code and Codex.
 
 cli-command-create = Give a Member a bounded Task.

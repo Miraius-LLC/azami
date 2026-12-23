@@ -309,6 +309,15 @@ pub enum ServerCommand {
         #[arg(long, conflicts_with = "listen")]
         bind_address: Option<IpAddr>,
     },
+    /// Validate startup settings without starting the server.
+    CheckConfig {
+        /// Override the configured API listener address.
+        #[arg(long)]
+        listen: Option<String>,
+        /// Override the bind address while preserving the configured port.
+        #[arg(long, conflicts_with = "listen")]
+        bind_address: Option<IpAddr>,
+    },
     /// Check the loopback readiness endpoint and exit.
     CheckReady,
     /// Export the deployment's public CA and exact HTTPS origin.
