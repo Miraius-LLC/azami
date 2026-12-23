@@ -3495,14 +3495,12 @@ type InputLeaseCheck<'a> = &'a (dyn Fn(i64, i64, i64) -> Result<(), LedgerError>
 type CloseLeaseCheck<'a> =
     &'a (dyn Fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError> + Sync);
 
+type ReserveTaskOffer<'a> = dyn FnMut(&SeatBinding, Option<&str>) -> Result<(String, bool), DeliveryDeferralReason>
+    + Send
+    + 'a;
+
 struct DeliveryReservation<'a> {
-    reserve: &'a mut (
-                dyn FnMut(
-        &SeatBinding,
-        Option<&str>,
-    ) -> Result<(String, bool), DeliveryDeferralReason>
-                    + Send
-            ),
+    reserve: &'a mut ReserveTaskOffer<'a>,
     order_probe: Option<azami_formation::WindowTaskProbe<'a>>,
 }
 
