@@ -115,7 +115,7 @@ fails or exceeds its startup budget.
 | Current | Proposed | Reason |
 | --- | --- | --- |
 | `worker start` | `worker start` (approved exception) | Run the enrolled Worker in the foreground using its existing credential. |
-| No Worker CLI stop | `worker stop` (approved spelling) | Stop the process while retaining enrollment and service registration. The implementation scope of a new stop entry remains to be confirmed. |
+| No Worker CLI stop | `worker stop` (approved spelling; new command requires approval) | Stop the process while retaining enrollment and service registration. |
 | `worker install` | `worker add` (approved) | Register the login service or bring it up to the selected executable version. Repeating the command restarts an existing Worker only when the executable has changed. Keep executable and working-directory selections and platform availability. |
 | `worker restart` | `worker restart` (approved exception) | Explicitly cycle the existing managed process while retaining the service and Node. Separately, repeating `worker add` applies an executable change. |
 | `worker uninstall` | `worker delete service` | Remove the login service while retaining enrollment and logs. |
@@ -165,7 +165,7 @@ commands together. Keep the existing wire and Ledger identities.
 | `config plugin remove ID` | `plugin delete ID` | Remove the managed integration registration. |
 | `config plugin disable ID` | Retire the standalone verb; consider `plugin delete ID --keep-registration` only if the retained inactive registration is needed | Disable currently leaves a registered integration inactive. Delete removes the registration. A distinct mode preserves the old effect if it is needed. |
 | `hooks install`, `hooks uninstall` | `hooks add`, `hooks delete` | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
-| No dedicated hook inspection | `hooks show` | Inspect installed hook entries and ownership without changing settings. |
+| No dedicated hook inspection | `hooks show` (new command proposed) | Inspect installed hook entries and ownership without changing settings. |
 | `skills install`, `skills uninstall` | `skills add`, `skills delete` | Add or remove owned skill registrations, preserving user edits. |
 | `skills status` | `skills show` | Inspect installation metadata. |
 | `skills show ROLE` | `skills read ROLE` | Read the bundled role guidance offline. |

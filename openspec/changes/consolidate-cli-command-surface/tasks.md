@@ -6,6 +6,8 @@
 ## 2. Consolidate the parser and current call sites
 
 Wait for the naming review before implementing any new or renamed command.
+Obtain explicit approval before adding a command or subcommand. Approved
+renames and consolidations of existing commands follow the agreed table.
 Review the service, enrollment, and seat naming tables with their owning
 changes and confirm the specialized process and setup exceptions.
 Use Node terminology for enrollment, status, withdrawal, and the pane
