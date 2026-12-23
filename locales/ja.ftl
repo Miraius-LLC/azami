@@ -1572,7 +1572,7 @@ cli-error-reconnect-source-unknown = 元の会話に対応するすべての起�
 
 cli-error-reconnect-missing-history = Worker に元の起動の観測が残っていません。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
 
-cli-error-reconnect-different-herdr = 元と現在の Herdr が同じ稼働中のインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+cli-error-reconnect-different-terminal = 元と現在の端末ホストが同じインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
 
 cli-error-reconnect-no-placement = この窓で指定に合う席を一つに絞れませんでした。Team ID を確認してください。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に rebind を頼んでください。
 

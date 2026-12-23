@@ -98,7 +98,7 @@ impl WorkerTransport {
                 Some(ExitEvidence::Ended) => SourceState::Ended,
                 Some(ExitEvidence::Alive) => SourceState::Alive,
                 Some(ExitEvidence::Unknown) => SourceState::Unknown,
-                Some(ExitEvidence::DifferentHerdr) => SourceState::DifferentHerdr,
+                Some(ExitEvidence::DifferentTerminal) => SourceState::DifferentTerminal,
                 _ => return Err(invalid()),
             };
             if !bounded(&source.session_id)
@@ -180,7 +180,7 @@ fn outcome(result: ReconnectOutcome) -> ReconnectMemberSeatResponse {
         ReconnectOutcome::Source(state) => response(match state {
             SourceState::Ended | SourceState::Unknown => Outcome::SourceUnknown,
             SourceState::Alive => Outcome::SourceAlive,
-            SourceState::DifferentHerdr => Outcome::DifferentHerdr,
+            SourceState::DifferentTerminal => Outcome::DifferentTerminal,
         }),
     }
 }

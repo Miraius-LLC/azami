@@ -10402,7 +10402,7 @@ pub mod reconnect_member_seat_request {
         EXIT_EVIDENCE_ENDED = 1i32,
         EXIT_EVIDENCE_ALIVE = 2i32,
         EXIT_EVIDENCE_UNKNOWN = 3i32,
-        EXIT_EVIDENCE_DIFFERENT_HERDR = 4i32,
+        EXIT_EVIDENCE_DIFFERENT_TERMINAL = 4i32,
     }
     impl ExitEvidence {
         ///Idiomatic alias for [`Self::EXIT_EVIDENCE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -10417,9 +10417,9 @@ pub mod reconnect_member_seat_request {
         ///Idiomatic alias for [`Self::EXIT_EVIDENCE_UNKNOWN`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
         pub const Unknown: Self = Self::EXIT_EVIDENCE_UNKNOWN;
-        ///Idiomatic alias for [`Self::EXIT_EVIDENCE_DIFFERENT_HERDR`]; `Debug` prints the variant name.
+        ///Idiomatic alias for [`Self::EXIT_EVIDENCE_DIFFERENT_TERMINAL`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
-        pub const DifferentHerdr: Self = Self::EXIT_EVIDENCE_DIFFERENT_HERDR;
+        pub const DifferentTerminal: Self = Self::EXIT_EVIDENCE_DIFFERENT_TERMINAL;
     }
     impl ::core::default::Default for ExitEvidence {
         fn default() -> Self {
@@ -10433,7 +10433,9 @@ pub mod reconnect_member_seat_request {
                 1i32 => ::core::option::Option::Some(Self::EXIT_EVIDENCE_ENDED),
                 2i32 => ::core::option::Option::Some(Self::EXIT_EVIDENCE_ALIVE),
                 3i32 => ::core::option::Option::Some(Self::EXIT_EVIDENCE_UNKNOWN),
-                4i32 => ::core::option::Option::Some(Self::EXIT_EVIDENCE_DIFFERENT_HERDR),
+                4i32 => {
+                    ::core::option::Option::Some(Self::EXIT_EVIDENCE_DIFFERENT_TERMINAL)
+                }
                 _ => ::core::option::Option::None,
             }
         }
@@ -10446,7 +10448,9 @@ pub mod reconnect_member_seat_request {
                 Self::EXIT_EVIDENCE_ENDED => "EXIT_EVIDENCE_ENDED",
                 Self::EXIT_EVIDENCE_ALIVE => "EXIT_EVIDENCE_ALIVE",
                 Self::EXIT_EVIDENCE_UNKNOWN => "EXIT_EVIDENCE_UNKNOWN",
-                Self::EXIT_EVIDENCE_DIFFERENT_HERDR => "EXIT_EVIDENCE_DIFFERENT_HERDR",
+                Self::EXIT_EVIDENCE_DIFFERENT_TERMINAL => {
+                    "EXIT_EVIDENCE_DIFFERENT_TERMINAL"
+                }
             }
         }
         fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
@@ -10463,8 +10467,8 @@ pub mod reconnect_member_seat_request {
                 "EXIT_EVIDENCE_UNKNOWN" => {
                     ::core::option::Option::Some(Self::EXIT_EVIDENCE_UNKNOWN)
                 }
-                "EXIT_EVIDENCE_DIFFERENT_HERDR" => {
-                    ::core::option::Option::Some(Self::EXIT_EVIDENCE_DIFFERENT_HERDR)
+                "EXIT_EVIDENCE_DIFFERENT_TERMINAL" => {
+                    ::core::option::Option::Some(Self::EXIT_EVIDENCE_DIFFERENT_TERMINAL)
                 }
                 _ => ::core::option::Option::None,
             }
@@ -10475,7 +10479,7 @@ pub mod reconnect_member_seat_request {
                 Self::EXIT_EVIDENCE_ENDED,
                 Self::EXIT_EVIDENCE_ALIVE,
                 Self::EXIT_EVIDENCE_UNKNOWN,
-                Self::EXIT_EVIDENCE_DIFFERENT_HERDR,
+                Self::EXIT_EVIDENCE_DIFFERENT_TERMINAL,
             ]
         }
     }
@@ -10786,7 +10790,7 @@ pub mod reconnect_member_seat_response {
         OUTCOME_MISSING_HISTORY = 4i32,
         OUTCOME_SOURCE_ALIVE = 5i32,
         OUTCOME_SOURCE_UNKNOWN = 6i32,
-        OUTCOME_DIFFERENT_HERDR = 7i32,
+        OUTCOME_DIFFERENT_TERMINAL = 7i32,
         OUTCOME_DESTINATION_PENDING = 8i32,
         OUTCOME_CANNOT_CONFIRM = 9i32,
     }
@@ -10812,9 +10816,9 @@ pub mod reconnect_member_seat_response {
         ///Idiomatic alias for [`Self::OUTCOME_SOURCE_UNKNOWN`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
         pub const SourceUnknown: Self = Self::OUTCOME_SOURCE_UNKNOWN;
-        ///Idiomatic alias for [`Self::OUTCOME_DIFFERENT_HERDR`]; `Debug` prints the variant name.
+        ///Idiomatic alias for [`Self::OUTCOME_DIFFERENT_TERMINAL`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
-        pub const DifferentHerdr: Self = Self::OUTCOME_DIFFERENT_HERDR;
+        pub const DifferentTerminal: Self = Self::OUTCOME_DIFFERENT_TERMINAL;
         ///Idiomatic alias for [`Self::OUTCOME_DESTINATION_PENDING`]; `Debug` prints the variant name.
         #[allow(non_upper_case_globals)]
         pub const DestinationPending: Self = Self::OUTCOME_DESTINATION_PENDING;
@@ -10837,7 +10841,7 @@ pub mod reconnect_member_seat_response {
                 4i32 => ::core::option::Option::Some(Self::OUTCOME_MISSING_HISTORY),
                 5i32 => ::core::option::Option::Some(Self::OUTCOME_SOURCE_ALIVE),
                 6i32 => ::core::option::Option::Some(Self::OUTCOME_SOURCE_UNKNOWN),
-                7i32 => ::core::option::Option::Some(Self::OUTCOME_DIFFERENT_HERDR),
+                7i32 => ::core::option::Option::Some(Self::OUTCOME_DIFFERENT_TERMINAL),
                 8i32 => ::core::option::Option::Some(Self::OUTCOME_DESTINATION_PENDING),
                 9i32 => ::core::option::Option::Some(Self::OUTCOME_CANNOT_CONFIRM),
                 _ => ::core::option::Option::None,
@@ -10855,7 +10859,7 @@ pub mod reconnect_member_seat_response {
                 Self::OUTCOME_MISSING_HISTORY => "OUTCOME_MISSING_HISTORY",
                 Self::OUTCOME_SOURCE_ALIVE => "OUTCOME_SOURCE_ALIVE",
                 Self::OUTCOME_SOURCE_UNKNOWN => "OUTCOME_SOURCE_UNKNOWN",
-                Self::OUTCOME_DIFFERENT_HERDR => "OUTCOME_DIFFERENT_HERDR",
+                Self::OUTCOME_DIFFERENT_TERMINAL => "OUTCOME_DIFFERENT_TERMINAL",
                 Self::OUTCOME_DESTINATION_PENDING => "OUTCOME_DESTINATION_PENDING",
                 Self::OUTCOME_CANNOT_CONFIRM => "OUTCOME_CANNOT_CONFIRM",
             }
@@ -10881,8 +10885,8 @@ pub mod reconnect_member_seat_response {
                 "OUTCOME_SOURCE_UNKNOWN" => {
                     ::core::option::Option::Some(Self::OUTCOME_SOURCE_UNKNOWN)
                 }
-                "OUTCOME_DIFFERENT_HERDR" => {
-                    ::core::option::Option::Some(Self::OUTCOME_DIFFERENT_HERDR)
+                "OUTCOME_DIFFERENT_TERMINAL" => {
+                    ::core::option::Option::Some(Self::OUTCOME_DIFFERENT_TERMINAL)
                 }
                 "OUTCOME_DESTINATION_PENDING" => {
                     ::core::option::Option::Some(Self::OUTCOME_DESTINATION_PENDING)
@@ -10902,7 +10906,7 @@ pub mod reconnect_member_seat_response {
                 Self::OUTCOME_MISSING_HISTORY,
                 Self::OUTCOME_SOURCE_ALIVE,
                 Self::OUTCOME_SOURCE_UNKNOWN,
-                Self::OUTCOME_DIFFERENT_HERDR,
+                Self::OUTCOME_DIFFERENT_TERMINAL,
                 Self::OUTCOME_DESTINATION_PENDING,
                 Self::OUTCOME_CANNOT_CONFIRM,
             ]

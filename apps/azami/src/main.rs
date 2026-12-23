@@ -1243,7 +1243,7 @@ command_id: {}
         Reply::SourceAlive => (Reason::SourceAlive, retry()),
         Reply::SourceUnknown => (Reason::SourceUnknown, manual()),
         Reply::MissingHistory => (Reason::MissingHistory, manual()),
-        Reply::DifferentTerminal => (Reason::DifferentHerdr, manual()),
+        Reply::DifferentTerminal => (Reason::DifferentTerminal, manual()),
         Reply::Ambiguous { teams } if teams.len() > 1 => (
             Reason::Ambiguous,
             teams

@@ -1576,7 +1576,7 @@ cli-error-reconnect-source-unknown = The Worker could not confirm that every old
 
 cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to restore a Member, or the owning Operator to recover the coordinator.
 
-cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
+cli-error-reconnect-different-terminal = The original and current terminal host instances could not be matched. Ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
 
 cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID. Ask the current coordinator to rebind a Member seat, or the owning Operator to rebind the coordinator seat.
 

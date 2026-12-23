@@ -56,18 +56,12 @@ impl Request {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
-    Moved {
-        team: String,
-        member: String,
-    },
-    Ambiguous {
-        teams: Vec<String>,
-    },
+    Moved { team: String, member: String },
+    Ambiguous { teams: Vec<String> },
     NoPlacement,
     MissingHistory,
     SourceAlive,
     SourceUnknown,
-    #[serde(rename = "different_herdr")]
     DifferentTerminal,
     DestinationPending,
     CannotConfirm,
@@ -132,7 +126,6 @@ pub struct VerifiedReconnect {
     binding: String,
     native_session: String,
     claude: (u32, NonZeroU64),
-    #[serde(rename = "herdr")]
     terminal: (u32, u32, NonZeroU64),
     sources: Vec<(String, i32)>,
 }
@@ -181,7 +174,7 @@ impl VerifiedReconnect {
                         ReconnectSource::Ended => ExitEvidence::Ended,
                         ReconnectSource::Alive => ExitEvidence::Alive,
                         ReconnectSource::Unknown => ExitEvidence::Unknown,
-                        ReconnectSource::DifferentTerminal => ExitEvidence::DifferentHerdr,
+                        ReconnectSource::DifferentTerminal => ExitEvidence::DifferentTerminal,
                     };
                     (binding.0, state as i32)
                 })
@@ -261,7 +254,7 @@ impl VerifiedReconnect {
             Some(Outcome::MissingHistory) => Reply::MissingHistory,
             Some(Outcome::SourceAlive) => Reply::SourceAlive,
             Some(Outcome::SourceUnknown) => Reply::SourceUnknown,
-            Some(Outcome::DifferentHerdr) => Reply::DifferentTerminal,
+            Some(Outcome::DifferentTerminal) => Reply::DifferentTerminal,
             Some(Outcome::DestinationPending) => Reply::DestinationPending,
             _ => Reply::CannotConfirm,
         }
@@ -275,7 +268,7 @@ mod tests {
 
     #[test]
     fn different_terminal_reply_preserves_its_ipc_status() {
-        let original = r#"{"status":"different_herdr"}"#;
+        let original = r#"{"status":"different_terminal"}"#;
         let reply = serde_json::from_str::<Reply>(original).unwrap();
         assert!(matches!(reply, Reply::DifferentTerminal));
         assert_eq!(serde_json::to_string(&reply).unwrap(), original);
@@ -283,11 +276,11 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn reconnect_evidence_preserves_the_legacy_terminal_tuple() {
+    fn reconnect_evidence_round_trips_the_terminal_incarnation() {
         let original = serde_json::json!({
             "command": "resume", "generation": "worker", "team": null, "lookup": false,
             "pane": "pane", "binding": "binding", "native_session": "session",
-            "claude": [1, 2], "herdr": [3, 4, 5], "sources": [],
+            "claude": [1, 2], "terminal": [3, 4, 5], "sources": [],
         });
         let proof = serde_json::from_value::<VerifiedReconnect>(original.clone()).unwrap();
         assert_eq!(proof.terminal, (3, 4, NonZeroU64::new(5).unwrap()));
