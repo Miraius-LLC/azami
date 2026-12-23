@@ -209,9 +209,6 @@ pub enum Command {
     },
     #[command(name = HOOK_RECEIPT_COMMAND, hide = true)]
     HookReceipt,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[command(hide = true)]
-    HerdrPickerPopup,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -426,6 +423,32 @@ pub struct ParsedInvocation {
 pub fn parse() -> ParsedInvocation {
     let args: Vec<_> = std::env::args_os().collect();
     parse_invocation(args)
+}
+
+/// Resolve presentation for a private executable entry that accepts no positional arguments.
+pub fn private_invocation(name: &OsStr) -> Option<(Language, bool, Result<(), Failure>)> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let (preference, args) = leading_language(&args);
+    let (leading_json, args) = match args {
+        [flag, rest @ ..] if flag == "--json" => (true, rest),
+        _ => (false, args),
+    };
+    let [command, flags @ ..] = args else {
+        return None;
+    };
+    if command != name {
+        return None;
+    }
+    let language = presentation::language(preference.as_ref().ok().copied().flatten());
+    let trailing_json = matches!(flags, [flag] if flag == "--json");
+    let options = preference.and_then(|_| {
+        if flags.is_empty() || (trailing_json && !leading_json) {
+            Ok(())
+        } else {
+            Err(Failure::InvalidArguments)
+        }
+    });
+    Some((language, leading_json || trailing_json, options))
 }
 
 /// The endpoint selected for the private receipt hook.

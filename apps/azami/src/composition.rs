@@ -55,3 +55,24 @@ fn active_terminal_endpoint() -> Option<std::path::PathBuf> {
 pub(super) async fn terminal_pane() -> Option<(std::path::PathBuf, azami_plugin::TargetId)> {
     azami_plugin_herdr::current_unix_pane(active_terminal_endpoint()?).await
 }
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) fn run_terminal_popup() -> Option<std::process::ExitCode> {
+    let name = std::ffi::OsStr::new(azami_plugin_herdr::picker::POPUP_ENTRY);
+    let (language, json, options) = azami_cli::private_invocation(name)?;
+    let result = options.and_then(|()| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(azami_cli::Failure::OutputFailed)?
+            .block_on(super::herdr_picker::run(language, json))
+    });
+    Some(
+        result
+            .map_or_else(|error| super::report_failure(error, json, language), |()| 0)
+            .into(),
+    )
+}

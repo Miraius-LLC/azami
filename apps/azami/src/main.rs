@@ -126,6 +126,13 @@ fn main() -> ExitCode {
         run_hook_receipt(_hook, composition::hook_target);
         return ExitCode::SUCCESS;
     }
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    if let Some(code) = composition::run_terminal_popup() {
+        return code;
+    }
     ExitCode::from(run_parsed(azami_cli::parse()))
 }
 
@@ -448,17 +455,20 @@ async fn run_invocation(
         Err(failure) => {
             #[cfg(unix)]
             let failure = team_messages::complete_invalid_destination(failure).await;
-            let report = if invocation.json {
-                let report = failure.report();
-                let _ = write_json(io::stderr().lock(), &report);
-                report
-            } else {
-                let report = failure.terminal_report(invocation.language);
-                let _ = writeln!(io::stderr().lock(), "{report}");
-                report
-            };
-            report.exit_code
+            report_failure(failure, invocation.json, invocation.language)
         }
+    }
+}
+
+fn report_failure(failure: Failure, json: bool, language: Language) -> u8 {
+    if json {
+        let report = failure.report();
+        let _ = write_json(io::stderr().lock(), &report);
+        report.exit_code
+    } else {
+        let report = failure.terminal_report(language);
+        let _ = writeln!(io::stderr().lock(), "{report}");
+        report.exit_code
     }
 }
 
@@ -1808,16 +1818,6 @@ async fn run_command(
             )
         }
         Command::HookReceipt => Ok(()),
-        #[cfg(all(
-            feature = "bundled-herdr",
-            any(target_os = "macos", target_os = "linux")
-        ))]
-        Command::HerdrPickerPopup => herdr_picker::run(language, json).await,
-        #[cfg(all(
-            not(feature = "bundled-herdr"),
-            any(target_os = "macos", target_os = "linux")
-        ))]
-        Command::HerdrPickerPopup => Err(Failure::InvalidArguments),
     }
 }
 
