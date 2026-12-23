@@ -433,6 +433,53 @@ mod tests {
     use super::*;
     use crate::hook_receipts::ReceiptPayload;
 
+    #[test]
+    fn verified_new_node_opens_its_own_receipt_queue_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let old = ReceiptChild {
+            origin: "https://example.test:8443".into(),
+            node: "old-node".into(),
+            instance: "old-child".into(),
+            generation: "old-generation".into(),
+        };
+        let new = ReceiptChild {
+            node: "new-node".into(),
+            instance: "new-child".into(),
+            generation: "new-generation".into(),
+            ..old.clone()
+        };
+        let open =
+            || ReceiptHost::new(ReceiptStore::open(root.path(), &old.origin).unwrap()).unwrap();
+        let host = open();
+        host.attach_with_pid(old.clone(), Some(101)).unwrap();
+        let receipt = serde_json::from_value::<ReceiptPayload>(serde_json::json!({
+            "command_id": "hook-turn-started:old-delivery",
+            "delivery_id": "old-delivery",
+            "native_session": "old-session",
+            "token_digest": vec![1; 32],
+        }))
+        .unwrap()
+        .into_request();
+        host.save(receipt.clone()).unwrap();
+        assert!(matches!(
+            host.attach_with_pid(new.clone(), Some(102)),
+            Err(ReceiptHostError::StaleChild)
+        ));
+        drop(host);
+
+        let host = open();
+        host.attach_with_pid(new.clone(), Some(102)).unwrap();
+        host.check_intake().unwrap();
+        assert!(host.claim(&new).unwrap().is_none());
+        assert!(matches!(
+            host.claim(&old),
+            Err(ReceiptHostError::StaleChild)
+        ));
+        host.detach(&new);
+        host.attach_with_pid(old.clone(), Some(103)).unwrap();
+        assert_eq!(host.claim(&old).unwrap().unwrap().request(), &receipt);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn retained_receipt_backs_off_without_blocking_later_receipts() {
         let root = tempfile::tempdir().unwrap();
