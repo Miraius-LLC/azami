@@ -42,7 +42,7 @@ inconclusive inspections leave the window alone.
 ## Moving existing launches
 
 A rollout can record the original verified thread ID and schedule
-`azami agent run codex -- resume THREAD` at the next ordinary shell launch
+`azami agent create codex -- resume THREAD` at the next ordinary shell launch
 in the same terminal. Start only after the original process has exited
 and the shell is ready for a managed launch. Keep the original thread ID
 and use the existing seat operation if the terminal identity changed.

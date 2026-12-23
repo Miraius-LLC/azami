@@ -230,7 +230,9 @@ impl Failure {
                 formation_write_help(subcommand),
                 5,
             ),
-            Self::AgentLaunch { .. } => ("agent_launch_failed", false, "azami agent run --help", 1),
+            Self::AgentLaunch { .. } => {
+                ("agent_launch_failed", false, "azami agent create --help", 1)
+            }
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
                 ("invalid_configuration", false, "azami config explain", 78)
             }

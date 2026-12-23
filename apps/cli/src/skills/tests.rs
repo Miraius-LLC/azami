@@ -961,10 +961,10 @@ fn all_bundled_commands_parse_after_task_cutover() {
             .as_slice()
         {
             ["member", "restart", ..] if !unix_agents => Some(ErrorKind::InvalidSubcommand),
-            ["agent", "run", ..] if !unix_agents && !cfg!(windows) => {
+            ["agent", "create", ..] if !unix_agents && !cfg!(windows) => {
                 Some(ErrorKind::InvalidSubcommand)
             }
-            ["agent", "run", "claude", ..] if cfg!(windows) => Some(ErrorKind::InvalidValue),
+            ["agent", "create", "claude", ..] if cfg!(windows) => Some(ErrorKind::InvalidValue),
             _ => None,
         };
         if let Some(expected) = expected_error {

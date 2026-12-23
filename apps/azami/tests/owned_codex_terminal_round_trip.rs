@@ -501,7 +501,7 @@ impl HerdrFixture {
             "--lang",
             "en",
             "agent",
-            "run",
+            "create",
             "codex",
         ];
         command.extend_from_slice(args);
@@ -582,7 +582,7 @@ fn fixture_terminal_entry() {
         rustix::process::ioctl_tiocsctty(io::stdin()).unwrap();
         let error = Command::new(binary)
             .env_remove("AZAMI_TEST_PTY_BINARY")
-            .args(["--lang", "en", "agent", "run", "codex"])
+            .args(["--lang", "en", "agent", "create", "codex"])
             .exec();
         panic!("Could not exec the isolated Azami launcher: {error}");
     }

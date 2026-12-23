@@ -64,8 +64,8 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 Use a dedicated Herdr pane with a connected, enrolled Worker. On Linux
 and macOS, select the owned conversation with
-`azami agent run codex --team TEAM-ID`. On Windows, run
-`azami agent run codex`. On Windows 11 x64, start the Worker with
+`azami agent create codex --team TEAM-ID`. On Windows, run
+`azami agent create codex`. On Windows 11 x64, start the Worker with
 `azami worker start` as a standard user in a separate pane in the same Herdr
 session. When the pane reports that the conversation is ready, use the
 Formation picker from a separate coordinator seat on Linux or macOS to
@@ -80,7 +80,7 @@ record a turn-start Receipt. Windows continues to use the manual tools. See
 the [automatic Delivery qualification](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
 
 If the pane has more than one Member placement, launch it with
-`azami agent run codex --team TEAM-ID --member MEMBER-ID` and seat that
+`azami agent create codex --team TEAM-ID --member MEMBER-ID` and seat that
 launch. The first successful selection fixes the placement until you exit.
 A restarted conversation needs a fresh seating selection.
 
@@ -111,7 +111,7 @@ publishes Linux and macOS archives.
 3. Run `azami worker start` in that pane and leave it running. To restart it,
    run the same command with the saved enrollment.
 4. In a dedicated pane in the same Windows Herdr session, run
-   `azami agent run codex`. On Linux or macOS, prepare a vacant agent window
+   `azami agent create codex`. On Linux or macOS, prepare a vacant agent window
    for the coordinator on an enrolled Worker with the Herdr picker enabled.
    Once the Windows conversation is ready, follow
    [Create a Team from Picker](#create-a-team-from-picker) from that
@@ -363,8 +363,8 @@ foreground attachment before using a prompt.
 
 ## Start Codex with a dedicated App Server
 
-On macOS or Linux, run `azami agent run codex` in a Herdr pane.
-Use `azami agent run codex -- resume THREAD_ID` to reopen a conversation
+On macOS or Linux, run `azami agent create codex` in a Herdr pane.
+Use `azami agent create codex -- resume THREAD_ID` to reopen a conversation
 in any foreground terminal.
 Azami starts a private listener and closes it with the terminal session.
 Herdr is optional for launch. Azami currently uses Herdr observation to
@@ -374,7 +374,7 @@ If an external `SIGSTOP` leaves Codex's display or input modes active, run
 
 ## Start a fresh Claude Code conversation in the same terminal
 
-Start the terminal with `azami agent run claude`, or use the Azami Herdr
+Start the terminal with `azami agent create claude`, or use the Azami Herdr
 plugin's **Open managed Claude Code** action. Claude Code uses the current
 directory and its normal settings and saved history.
 

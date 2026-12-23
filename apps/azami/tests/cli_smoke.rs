@@ -13548,7 +13548,7 @@ fn managed_claude_rejects_json_before_accessing_the_terminal() {
     let output = ServerConfigFixture::new("managed-claude-json")
         .azami()
         .process_group(0)
-        .args(["--json", "agent", "run", "claude"])
+        .args(["--json", "agent", "create", "claude"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");

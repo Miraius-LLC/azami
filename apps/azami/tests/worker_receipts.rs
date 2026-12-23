@@ -680,7 +680,7 @@ done
             "-q",
             "-e",
             "-c",
-            r#"exec "$FIXTURE_AZAMI" --lang en agent run codex"#,
+            r#"exec "$FIXTURE_AZAMI" --lang en agent create codex"#,
             "/dev/null",
         ])
         .current_dir(root)

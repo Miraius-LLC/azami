@@ -214,7 +214,7 @@ pub enum Command {
 #[derive(Subcommand)]
 pub enum AgentCommand {
     /// Launch an interactive agent under Azami in this terminal.
-    Run {
+    Create {
         runtime: ManagedAgentRuntime,
         /// Select the Team by ID for the owned Codex conversation.
         #[arg(long, value_name = "TEAM-ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
@@ -747,7 +747,7 @@ mod tests {
         let command = Cli::try_parse_from([
             "azami",
             "agent",
-            "run",
+            "create",
             "codex",
             "--team",
             "run:fixture",
@@ -759,7 +759,7 @@ mod tests {
         assert!(matches!(
             command,
             Command::Agent {
-                action: AgentCommand::Run {
+                action: AgentCommand::Create {
                     runtime: ManagedAgentRuntime::Codex,
                     team: Some(team),
                     member: Some(member),
@@ -768,9 +768,10 @@ mod tests {
             } if team == "run:fixture" && member == "member-2"
         ));
         assert!(
-            Cli::try_parse_from(["azami", "agent", "run", "codex", "--member", "member-2",])
+            Cli::try_parse_from(["azami", "agent", "create", "codex", "--member", "member-2",])
                 .is_err()
         );
+        assert!(Cli::try_parse_from(["azami", "agent", "run", "codex"]).is_err());
     }
 
     #[test]

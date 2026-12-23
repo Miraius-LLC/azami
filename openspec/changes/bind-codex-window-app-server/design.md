@@ -41,7 +41,7 @@ the verified window, and preserve the current seat authority.
 
 ## Foreground launch command
 
-Use `azami agent run codex -- <arguments>` in a foreground terminal. The
+Use `azami agent create codex -- <arguments>` in a foreground terminal. The
 outer Azami process gives the terminal to a private guardian process
 group. The guardian starts the App Server and TUI as siblings and watches
 the parent's control stream itself. The launcher waits for guardian

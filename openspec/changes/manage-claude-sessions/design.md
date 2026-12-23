@@ -31,7 +31,7 @@ process, resume, Codex, and compact.
 
 ### 1. Run the same parent in every host
 
-Use `azami agent run claude` as the opt-in local launcher. It owns one
+Use `azami agent create claude` as the opt-in local launcher. It owns one
 child at a time, waits on that child, and provides its controlling TTY and
 foreground job control. It preserves the user's cwd and normal Claude
 configuration. The child takes the foreground while running; the parent

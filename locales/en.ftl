@@ -1128,8 +1128,8 @@ cli-option-rebind-operator = Recover the coordinator as the Operator who owns th
 cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
 
 cli-command-agent = Launch an interactive agent in this terminal.
-cli-command-agent-run = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
-cli-option-agent-run-arguments = Pass arguments following -- to Codex.
+cli-command-agent-create = Launch Claude Code or Codex under Azami in this terminal. Codex uses a private App Server for this launch.
+cli-option-agent-create-arguments = Pass arguments following -- to Codex.
 cli-command-config-plugin = Manage a bundled integration and its agent skill.
 cli-command-plugin-enable = Enable or repair the named integration.
 cli-command-plugin-disable = Disable the named integration and retain its registration.
@@ -1146,7 +1146,7 @@ cli-service-managed-restart-no_start = The parent confirmed that Claude Code did
 cli-error-managed-child-running = Claude Code is still running in this Member's terminal. Save or finish your work, exit Claude Code, then request a fresh restart.
 cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami worker status.
 cli-error-managed-restart-work-unresolved = This seat has open work or unresolved Delivery input. Check the Team and settle the work or Delivery before restarting.
-cli-details-agent = Targets and authority: agent run starts Claude Code in your current terminal without requiring a Team seat.
+cli-details-agent = Targets and authority: agent create starts Claude Code in your current terminal without requiring a Team seat.
 cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
 
@@ -1501,13 +1501,13 @@ cli-error-result-seat-binding-changed =
     If you confirm it is absent, run { $retry } with the original Result body on standard input.
     If you cannot confirm the outcome from history, ask the coordinator to check Command ID { $command } before resubmitting.
 
-cli-error-codex-owned-launch-required = Start Codex with azami agent run codex in a dedicated pane and select that pane in the picker.
+cli-error-codex-owned-launch-required = Start Codex with azami agent create codex in a dedicated pane and select that pane in the picker.
 
 cli-legacy-operator-token-configured = Unset AZAMI_TOKEN, then use the saved account or run azami login to enroll.
 
-cli-option-agent-run-team = Choose the Team by ID for this Codex conversation.
+cli-option-agent-create-team = Choose the Team by ID for this Codex conversation.
 
-cli-option-agent-run-member = Choose the Member by ID within the selected Team.
+cli-option-agent-create-member = Choose the Member by ID within the selected Team.
 
 cli-owned-console-waiting = Waiting | Enter to type | Ctrl+D to exit
 

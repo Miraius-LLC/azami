@@ -1128,8 +1128,8 @@ cli-option-rebind-operator = チームを所有する Operator としてコー�
 cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
-cli-command-agent-run = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
-cli-option-agent-run-arguments = -- より後の引数を Codex に渡します。
+cli-command-agent-create = この端末で Azami の管理下に Claude Code または Codex を起動します。Codex はこの起動専用の App Server を使います。
+cli-option-agent-create-arguments = -- より後の引数を Codex に渡します。
 cli-command-config-plugin = 同梱の連携機能とエージェント用の skill を管理します。
 cli-command-plugin-enable = 指定した連携機能を有効にするか、設定を修復します。
 cli-command-plugin-disable = 指定した連携機能を無効にします。登録は保持します。
@@ -1146,7 +1146,7 @@ cli-service-managed-restart-no_start = 親プロセスが Claude Code を起動�
 cli-error-managed-child-running = この Member の端末で Claude Code が動いています。作業を保存するか終えてから Claude Code を終了し、再起動を頼んでください。
 cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami worker status を確認してください。
 cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結果不明の配送入力があります。Team を確認し、仕事か配送を解決してから再起動してください。
-cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
+cli-details-agent = 対象と権限: agent create は今の端末で Claude Code を起動します。Team の席は不要です。
 cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
 cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
 
@@ -1497,13 +1497,13 @@ cli-error-result-seat-binding-changed =
     未記録と確認できたら、{ $retry } を実行し、元と同じ Result 本文を標準入力で渡してください。
     履歴で確認できない場合は、再提出する前に司令塔へ Command ID { $command } の確認を頼んでください。
 
-cli-error-codex-owned-launch-required = 専用ペインで azami agent run codex を起動し、配席画面でそのペインを選んでください。
+cli-error-codex-owned-launch-required = 専用ペインで azami agent create codex を起動し、配席画面でそのペインを選んでください。
 
 cli-legacy-operator-token-configured = AZAMI_TOKEN を unset し、保存済みのアカウントを使うか、azami login で登録してください。
 
-cli-option-agent-run-team = この Codex の会話で使う Team を ID で選びます。
+cli-option-agent-create-team = この Codex の会話で使う Team を ID で選びます。
 
-cli-option-agent-run-member = 選んだ Team 内の Member を ID で選びます。
+cli-option-agent-create-member = 選んだ Team 内の Member を ID で選びます。
 
 cli-owned-console-waiting = 待機中 | Enter で入力 | Ctrl+D で終了
 

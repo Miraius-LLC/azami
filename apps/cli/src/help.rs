@@ -36,7 +36,7 @@ const OBJECTS: &[(&str, &[&str])] = &[
     ("message", &["write", "read", "list"]),
     ("pane", &["list"]),
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    ("agent", &["run"]),
+    ("agent", &["create"]),
     ("skills", &["read", "show"]),
 ];
 
@@ -70,7 +70,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (Some("team" | "member" | "task" | "message"), _) => {
             format!("cli-command-{}-{name}", parent.unwrap())
         }
-        (Some("agent"), "run") => "cli-command-agent-run".to_owned(),
+        (Some("agent"), "create") => "cli-command-agent-create".to_owned(),
         (Some("skills" | "operator" | "plugin"), _) => {
             format!("cli-command-{}-{name}", parent.unwrap())
         }
@@ -274,10 +274,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             {
                 "message-member"
             }
-            _ if parent == Some("agent") && name == "run" && id == "team" => "agent-run-team",
-            _ if parent == Some("agent") && name == "run" && id == "member" => "agent-run-member",
-            _ if parent == Some("agent") && name == "run" && id == "arguments" => {
-                "agent-run-arguments"
+            _ if parent == Some("agent") && name == "create" && id == "team" => "agent-create-team",
+            _ if parent == Some("agent") && name == "create" && id == "member" => {
+                "agent-create-member"
+            }
+            _ if parent == Some("agent") && name == "create" && id == "arguments" => {
+                "agent-create-arguments"
             }
             _ if parent == Some("task") && name == "wait" && id == "after" => "task-wait-after",
             _ if parent == Some("task") && name == "wait" && id == "timeout" => "task-wait-timeout",
