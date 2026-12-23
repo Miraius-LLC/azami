@@ -86,7 +86,7 @@ fn config_show_reports_hook_status_and_source_without_changes() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "bundled-herdr"))]
 fn install_herdr_fixture(package: &Path) -> (PathBuf, PathBuf) {
     let executable = package.join("bin/azami");
     fs::create_dir_all(executable.parent().unwrap()).unwrap();

@@ -155,6 +155,13 @@ fn main() -> ExitCode {
                     "-D",
                     "warnings",
                 ])
+                && run(&[
+                    "check",
+                    "--workspace",
+                    "--all-targets",
+                    "--locked",
+                    "--no-default-features",
+                ])
                 && run_workspace_tests(postgres.is_some())
                 && run(&["test", "--doc", "--workspace", "--locked"]);
             if ok {
