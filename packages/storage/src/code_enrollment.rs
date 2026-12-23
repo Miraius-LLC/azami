@@ -405,7 +405,7 @@ impl Storage {
             db::revoke_client(&mut tx, origin, id).await
         }
         .await;
-        tx.finish(result).await
+        self.confirm_enrollment_write(tx, result).await
     }
 
     /// Resolve the exact enrolled credential rather than the shared Operator principal.
@@ -423,28 +423,6 @@ impl Storage {
         id: &str,
     ) -> Result<ClientStatus, LedgerError> {
         db::client_status(self, origin, id).await
-    }
-
-    pub async fn revoke_own_enrolled_client(
-        &self,
-        origin: &str,
-        expected_id: &str,
-        digest: &Digest,
-    ) -> Result<bool, LedgerError> {
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            if db::control(&mut tx).await?.recovery != 0
-                || db::active_client_id(&mut tx, origin, digest)
-                    .await?
-                    .as_deref()
-                    != Some(expected_id)
-            {
-                return Ok(false);
-            }
-            db::revoke_client(&mut tx, origin, expected_id).await
-        }
-        .await;
-        self.confirm_enrollment_write(tx, result).await
     }
 
     pub async fn authenticate_enrolled_client(

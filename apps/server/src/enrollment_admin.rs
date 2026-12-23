@@ -778,10 +778,13 @@ mod tests {
             ));
             storage.lose_next_prepared_commit_acknowledgement();
             assert!(matches!(
-                storage
-                    .revoke_own_enrolled_client(origin, id, &candidate)
-                    .await,
-                Err(LedgerError::CommitUnknown)
+                selected
+                    .request(Request::RevokeClient {
+                        credential_id: id.clone()
+                    })
+                    .await
+                    .unwrap(),
+                Response::OutcomeUnknown
             ));
             assert!(
                 !storage

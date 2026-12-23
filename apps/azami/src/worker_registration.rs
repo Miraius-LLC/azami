@@ -6,12 +6,12 @@ use std::{fs::File, path::Path};
 use std::fs::{self, OpenOptions};
 #[cfg(unix)]
 use std::{
-    io::{self, IsTerminal as _, Write as _},
+    io::{self, Write as _},
     os::unix::fs::OpenOptionsExt as _,
 };
 
 use azami_cli::Failure;
-use azami_client::{Client, ClientError, Credential};
+use azami_client::Client;
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget};
 
 pub(crate) fn forget(server: &str) -> Result<String, Failure> {
@@ -30,39 +30,6 @@ pub(crate) fn forget(server: &str) -> Result<String, Failure> {
         .forget_worker(&origin)
         .map_err(|_| Failure::WorkerCredentialStore)?;
     Ok(origin)
-}
-
-pub(crate) async fn revoke(origin: &str, node: &str, deadline_ms: u64) -> Result<(), Failure> {
-    let target = CredentialTarget::new(origin, CredentialScope::Client)
-        .map_err(super::worker_config_failure)?;
-    let token = CredentialStore::from_environment()
-        .resolve(&target)
-        .map_err(super::worker_config_failure)?
-        .ok_or(Failure::MissingOperatorCredential)?
-        .secret;
-    let client = super::worker_trust::client(origin, deadline_ms, Credential::Client(token))?;
-    if !Client::is_worker_node_id(node) {
-        return Err(Failure::InvalidWorkerNodeId);
-    }
-    let revoke = async {
-        client
-            .revoke_worker(node)
-            .await
-            .map_err(|error| match error {
-                ClientError::OutcomeUnknown => Failure::WorkerRevocationOutcomeUnknown,
-                other => super::worker_failure(other),
-            })
-    };
-    #[cfg(unix)]
-    if io::stdin().is_terminal() {
-        let mut cancellation = Cancellation::new()?;
-        return tokio::select! {
-            biased;
-            () = cancellation.cancelled() => Err(Failure::WorkerRevocationInterrupted),
-            result = revoke => result,
-        };
-    }
-    revoke.await
 }
 
 #[cfg(windows)]

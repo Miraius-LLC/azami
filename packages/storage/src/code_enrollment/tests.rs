@@ -324,7 +324,7 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
 
     assert!(
         storage
-            .revoke_worker_as_client(node, "https://other.example", &CLIENT)
+            .revoke_worker_as_bootstrap(node, "https://other.example", &OPERATOR)
             .await
             .is_err()
     );
@@ -336,7 +336,7 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
         .unwrap();
     assert!(matches!(
         storage
-            .revoke_worker_as_client(OTHER_NODE, ORIGIN, &CLIENT)
+            .revoke_worker_as_bootstrap(OTHER_NODE, ORIGIN, &OPERATOR)
             .await,
         Err(LedgerError::RunActorRequired)
     ));
@@ -350,13 +350,13 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
     );
     assert!(
         storage
-            .revoke_worker_as_client(node, ORIGIN, &CLIENT)
+            .revoke_worker_as_bootstrap(node, ORIGIN, &OPERATOR)
             .await
             .unwrap()
     );
     assert!(
         !storage
-            .revoke_worker_as_client(node, ORIGIN, &CLIENT)
+            .revoke_worker_as_bootstrap(node, ORIGIN, &OPERATOR)
             .await
             .unwrap()
     );
@@ -384,31 +384,31 @@ async fn check_enrolled_scope(storage: &Storage, current_id: &str) {
     );
     assert!(
         !storage
-            .revoke_own_enrolled_client(ORIGIN, "other", &CLIENT)
+            .revoke_enrolled_client(ORIGIN, "other", &OPERATOR)
             .await
             .unwrap()
     );
     assert!(
         !storage
-            .revoke_own_enrolled_client("https://other.example", current_id, &CLIENT)
+            .revoke_enrolled_client("https://other.example", current_id, &OPERATOR)
             .await
             .unwrap()
     );
     assert!(
         !storage
-            .revoke_own_enrolled_client(ORIGIN, current_id, &OPERATOR)
+            .revoke_enrolled_client(ORIGIN, current_id, &CLIENT)
             .await
             .unwrap()
     );
     assert!(
         storage
-            .revoke_own_enrolled_client(ORIGIN, current_id, &CLIENT)
+            .revoke_enrolled_client(ORIGIN, current_id, &OPERATOR)
             .await
             .unwrap()
     );
     assert!(
         !storage
-            .revoke_own_enrolled_client(ORIGIN, current_id, &CLIENT)
+            .revoke_enrolled_client(ORIGIN, current_id, &OPERATOR)
             .await
             .unwrap()
     );

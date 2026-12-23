@@ -2005,7 +2005,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .enrolled_client_id()
+                .connect()
                 .await
                 .is_err_and(ClientError::retry_safe)
         );

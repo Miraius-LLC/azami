@@ -14,7 +14,6 @@ cli-command-explain = 有効な公開設定とその出どころを表示しま�
     ユーザーまたはシステムの設定で client.unary_deadline_ms を指定すると、unary 呼び出しの期限を変更できます。既定は再送可能な呼び出しが 30 秒、それ以外が 10 秒です。
 cli-command-server = 中央サーバーを起動します。
 cli-command-worker = 登録済みの Worker を起動します。
-cli-command-revoke = Operator として Worker の登録を失効させます。
 cli-command-trust-export = サーバーの CA 証明書と HTTPS オリジン（方式、ホスト名、ポート）を書き出します。
 cli-option-trust-export-origin = Worker と Operator が使う HTTPS オリジン（例: https://server.example.com:7420）。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
 cli-command-trust-import = 信頼できる書き出しファイルから CA 証明書とサーバーの HTTPS オリジン（方式、ホスト名、ポート）を取り込みます。
@@ -486,10 +485,7 @@ cli-error-worker-input-failed = Worker の非表示入力、または端末設�
 
 cli-error-worker-enrollment-interrupted = Worker の登録待ちを中断しました。{ -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = サーバーから Worker の登録結果を確認できませんでした。{ -worker-enrollment-recovery }
--worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami worker recover SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami worker revoke SERVER NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
-cli-error-worker-revocation-interrupted = Worker の登録取り消しの応答待ちを中断しました。{ -worker-revocation-recovery }
-cli-error-worker-revocation-outcome-unknown = サーバーから Worker の登録取り消しの結果を確認できませんでした。{ -worker-revocation-recovery }
--worker-revocation-recovery = サーバーでは取り消しが完了した可能性があります。元のサーバーと Node ID を確認し、同じサーバーと Node ID を指定して azami worker revoke をもう一度実行してください。同じ Node を取り消し直しても安全です。
+-worker-enrollment-recovery = サーバーでは登録が完了した可能性があります。新しい資格情報は保存していません。ペアリング入力は使い回さないでください。以前の資格情報があれば azami worker recover SERVER で確認できます。この操作で確認できるのは保存済みの資格情報だけです。登録をやり直す場合は、Operator にペアリング出力の Node ID を azami server admin revoke-worker NODE で取り消してから、新しいペアリング入力を発行するよう依頼してください。
 
 cli-heading-advanced = 詳細設定
 cli-command-pane = 観測されたペインを確認します。
@@ -821,7 +817,6 @@ cli-error-worker-replacement-required = 置き換える前に Task を片づけ�
 cli-join-confirm-replacement = 既存の登録を置き換えますか。続けるには yes と入力して Enter を押してください。登録を保つには Enter だけを押してください（入力は表示されません）。
 cli-join-replacement-completed = Worker の登録を保存しました。既存の Task と席を片づけた後、以前の Node の取り消しを Operator に依頼してください。
 cli-join-revoke-old-node = 以前のサーバーに対して { $command } を実行し、Operator のトークンを標準入力で渡してください。
-cli-join-revoke-unknown-node = { $origin } の以前の Node を確認し、azami worker revoke SERVER NODE を実行して Operator のトークンを標準入力で渡してください。
 cli-error-worker-enrollment-busy = 別の登録または復旧が進行中です。完了してからやり直してください。
 cli-option-replace = 既存の Worker 登録を明示的に置き換えます。
 cli-error-worker-input-empty = 入力が空です。コマンドのヘルプに従い、ペアリング入力または Operator トークンを標準入力に渡してください。
@@ -829,11 +824,9 @@ cli-error-worker-stdin-unreadable = Worker の入力を標準入力から読み�
 cli-error-worker-input-encoding = 標準入力の Worker 入力が正しい UTF-8 ではありません。元のペアリング入力または Operator トークンをコピーし直し、最初の行だけを渡してください。
 cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。
 cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
-cli-error-worker-node-id = Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
 cli-worker-recovered = Worker の登録を確認し、サーバーのアドレス { $origin } を保存しました。
 cli-worker-forgotten = { $origin } の手元の Worker 資格情報を消去しました。新しい Node を登録するには、次を実行してください。
-cli-worker-revoked = { $origin } に Worker Node { $node } の有効な登録はありません。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
 
@@ -1539,10 +1532,6 @@ cli-owned-console-draft-kept = 入力を保持しました。
 cli-owned-console-draft-waiting = 送信待ちの文があります。この下書きは入力欄に残っています。
 
 cli-setup-review-continue = ↑/↓ スクロール  Enter 次へ  Backspace 編集  Esc 中止
-
-cli-error-client-self-revocation-unknown = サーバーがこの Client 資格を失効させた可能性があります。サーバーの管理者にローカル管理コマンドでの照合を依頼してください。
-
-cli-client-self-revoked = Client 資格を失効しました
 
 cli-service-member-reconnect-recorded = Member の席を引き継ぎました。
 

@@ -14,7 +14,6 @@ cli-command-explain = Show effective public settings and their sources.
     Set client.unary_deadline_ms in the user or system configuration to override the unary deadline. Defaults are 30 seconds for replayable calls and 10 seconds for other calls.
 cli-command-server = Start the central server.
 cli-command-worker = Start the enrolled Node Worker.
-cli-command-revoke = Revoke a Worker registration as an Operator.
 cli-command-trust-export = Export the server's CA certificate and HTTPS origin (scheme, host, and port).
 cli-option-trust-export-origin = HTTPS origin used by the Worker and Operator. Specify the scheme and host, and include any nondefault port, for example https://server.example.com:7420. Omit the path.
 cli-command-trust-import = Import the CA certificate and server address from a trusted export file. The address includes the HTTPS scheme, host, and port.
@@ -486,10 +485,7 @@ cli-error-worker-input-failed = Could not read hidden Worker pairing input or re
 
 cli-error-worker-enrollment-interrupted = The wait for Worker enrollment was interrupted. { -worker-enrollment-recovery }
 cli-error-worker-enrollment-outcome-unknown = The server did not confirm the result of Worker enrollment. { -worker-enrollment-recovery }
--worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami worker revoke SERVER NODE, then issue fresh pairing input.
-cli-error-worker-revocation-interrupted = The wait for Worker revocation was interrupted. { -worker-revocation-recovery }
-cli-error-worker-revocation-outcome-unknown = The server did not confirm the result of Worker revocation. { -worker-revocation-recovery }
--worker-revocation-recovery = The server may have revoked the Node. Verify the original server and Node ID, then run azami worker revoke again with that same server and Node ID. Revoking the same Node twice is safe.
+-worker-enrollment-recovery = Enrollment may have completed on the server. No new credential was saved. Do not reuse the pairing input. Verify any previously saved credential with azami worker recover SERVER. This only checks that saved credential. Before attempting enrollment again, ask the Operator to revoke the Node ID from the pairing output with azami server admin revoke-worker NODE, then issue fresh pairing input.
 
 cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
@@ -821,7 +817,6 @@ cli-error-worker-replacement-required = Settle Tasks and remove or move seats as
 cli-join-confirm-replacement = Replace the existing enrollment? Type yes and press Enter to continue, or press Enter to keep it (input is hidden).
 cli-join-replacement-completed = Worker enrollment saved. After settling existing work and seats, ask the Operator to revoke the previous Node.
 cli-join-revoke-old-node = On the previous server, run { $command } with the Operator token on standard input.
-cli-join-revoke-unknown-node = Identify the previous Node on { $origin }, then run azami worker revoke SERVER NODE with the Operator token on standard input.
 cli-error-worker-enrollment-busy = Another local enrollment or recovery is in progress. Wait for it to finish before trying again.
 cli-option-replace = Explicitly replace an existing local Worker enrollment.
 cli-error-worker-input-empty = The input is empty. Supply the pairing input or Operator token on standard input as described in the command help.
@@ -829,11 +824,9 @@ cli-error-worker-stdin-unreadable = Could not read the Worker input from standar
 cli-error-worker-input-encoding = The Worker input on standard input is not valid UTF-8. Copy the original pairing input or Operator token again and supply only its first line.
 cli-error-worker-input-too-long = The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.
 cli-error-worker-pairing-terminal = Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.
-cli-error-worker-node-id = The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.
 cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-worker-recovered = Verified the Worker enrollment and saved server origin { $origin }.
 cli-worker-forgotten = The local Worker credential for { $origin } is cleared. To register a new Node, run:
-cli-worker-revoked = No active Worker registration remains for Node { $node } on { $origin }.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
 
@@ -1543,10 +1536,6 @@ cli-owned-console-draft-kept = Draft kept.
 cli-owned-console-draft-waiting = Another prompt is waiting. This draft is still open.
 
 cli-setup-review-continue = ↑/↓ Scroll   Enter Continue   Backspace Edit   Esc Cancel
-
-cli-error-client-self-revocation-unknown = The server may have revoked this Client credential. Ask the server administrator to inspect the credential through the local administration command.
-
-cli-client-self-revoked = Revoked Client credential
 
 cli-service-member-reconnect-recorded = Member seat restored.
 

@@ -190,7 +190,6 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
 | `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify the saved credential with `azami worker recover SERVER` before starting a new join. |
-| `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Verify the original server and Node ID before repeating revocation for that same Node. See `azami worker revoke --help`. |
 | `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami login --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
@@ -466,10 +465,8 @@ credential at the same origin, use `azami login SERVER --replace`.
 An interrupted approval-code registration resumes with its original
 command. Keep its local pending state when the completion result is unknown.
 
-An enrolled Operator can revoke a Worker at the Operator's saved HTTPS
-origin with `azami worker revoke SERVER NODE`. Following an unconfirmed
-response, verify the original origin and Node before repeating the
-revocation for that same Node.
+A Server administrator revokes a Node locally with
+`azami server admin revoke-worker NODE --config server.toml`.
 
 ## Installation and updates
 

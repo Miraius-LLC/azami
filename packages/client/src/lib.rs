@@ -88,7 +88,7 @@ use connectrpc::{
     ConnectError, ErrorCode,
     client::{BoxFuture, CallOptions, ClientBody, ClientConfig, ClientTransport, ServerStream},
 };
-use http::{HeaderValue, Method, Request, Response, StatusCode, Uri, header::AUTHORIZATION};
+use http::{HeaderValue, Request, Response, Uri, header::AUTHORIZATION};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
@@ -1821,14 +1821,6 @@ impl ManagedLaunchChannel {
     }
 }
 
-fn valid_enrolled_client_id(id: &str) -> bool {
-    id.strip_prefix("credential:").is_some_and(is_hex_id)
-}
-
-fn is_hex_id(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 impl Client {
     /// Open a channel using the saved Worker credential without owning the delivery subscription.
     pub async fn managed_launch_channel(&self) -> Result<ManagedLaunchChannel, ClientError> {
@@ -1912,95 +1904,6 @@ impl Client {
             self.handshake(&client, &bearer, deadline, None).await
         })
         .await
-    }
-
-    /// Check the Node ID syntax accepted by the Worker revocation endpoint.
-    pub fn is_worker_node_id(node_id: &str) -> bool {
-        is_hex_id(node_id.strip_prefix("node:").unwrap_or(node_id))
-    }
-
-    /// Revoke the issued credential for this Node.
-    pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
-        if !Self::is_worker_node_id(node_id) {
-            return Err(ClientError::InvalidConfiguration);
-        }
-        let response = self
-            .worker_management(Method::DELETE, &format!("/worker/registrations/{node_id}"))
-            .await?;
-        if response.status() != StatusCode::NO_CONTENT {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(())
-    }
-
-    /// Resolve the Client ID for the presented enrolled credential.
-    pub async fn enrolled_client_id(&self) -> Result<String, ClientError> {
-        let response = self
-            .worker_management(Method::GET, "/enrollment/client-self")
-            .await?;
-        if response.status() != StatusCode::OK {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        response
-            .headers()
-            .get("azami-client-id")
-            .and_then(|value| value.to_str().ok())
-            .filter(|id| valid_enrolled_client_id(id))
-            .map(str::to_owned)
-            .ok_or(ClientError::ProtocolIncompatible)
-    }
-
-    /// Revoke only the live Client credential presented on this call.
-    pub async fn revoke_own_client(&self, id: &str) -> Result<(), ClientError> {
-        if !valid_enrolled_client_id(id) {
-            return Err(ClientError::InvalidConfiguration);
-        }
-        let response = self
-            .worker_management(Method::DELETE, &format!("/enrollment/clients/{id}"))
-            .await?;
-        if response.status() != StatusCode::NO_CONTENT {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        Ok(())
-    }
-
-    async fn worker_management(
-        &self,
-        method: Method,
-        path: &str,
-    ) -> Result<Response<ObservedBody>, ClientError> {
-        let (transport, _, bearer) = self.prepare()?;
-        let mut target = self.origin.clone().into_parts();
-        target.path_and_query = Some(
-            path.parse()
-                .map_err(|_| ClientError::InvalidConfiguration)?,
-        );
-        let target = Uri::from_parts(target).map_err(|_| ClientError::InvalidConfiguration)?;
-        let request = Request::builder()
-            .method(method)
-            .uri(target)
-            .header(AUTHORIZATION, bearer)
-            .body(ClientBody::default())
-            .map_err(|_| ClientError::InvalidConfiguration)?;
-        let response = timeout_at(deadline_after(self.unary_budget)?, transport.send(request))
-            .await
-            .map_err(|_| ClientError::OutcomeUnknown)?
-            .map_err(|error| {
-                let unsent = connect_failed_before_dispatch(&error);
-                let failure = self.classify_rpc_error(error);
-                if failure.retry_safe() && !unsent {
-                    ClientError::OutcomeUnknown
-                } else {
-                    failure
-                }
-            })?;
-        match response.status() {
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                Err(ClientError::RemoteAuthenticationRejected)
-            }
-            StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
-            _ => Ok(response),
-        }
     }
 
     /// Inspect the old enrollment without connecting a Worker generation.

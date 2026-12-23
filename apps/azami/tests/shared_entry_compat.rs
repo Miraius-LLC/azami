@@ -1811,7 +1811,14 @@ async fn rejected_member_exchange_reprepares_only_the_original_seat() {
                     .iter()
                     .find(|pane| pane.pane.pane_id == PANE)
                     .unwrap();
-                operator.revoke_worker(&pane.node_id).await.unwrap();
+                assert!(
+                    azami_storage::Storage::connect(&fixture.database_url)
+                        .await
+                        .unwrap()
+                        .revoke_worker_registration(&pane.node_id)
+                        .await
+                        .unwrap()
+                );
                 (
                     12,
                     Some("client_authentication_failed"),

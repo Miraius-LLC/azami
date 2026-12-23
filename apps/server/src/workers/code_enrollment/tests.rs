@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use axum::Router;
+
 use azami_config::ServerCredentialLifetimes;
 use azami_protocol::{
     CODE_ENROLLMENT_CAPABILITY,
@@ -147,6 +149,23 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             .unwrap();
         assert_eq!(reply.status(), reqwest::StatusCode::NOT_FOUND, "{method}");
     }
+    for (method, path) in [
+        (reqwest::Method::DELETE, "/worker/registrations/node:local"),
+        (
+            reqwest::Method::DELETE,
+            "/enrollment/clients/fixture-client",
+        ),
+        (reqwest::Method::GET, "/enrollment/client-self"),
+    ] {
+        let reply = http
+            .request(method, format!("{tls_origin}{path}"))
+            .bearer_auth(operator)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+    }
+
     let origin = tls_origin.replacen("http://", "https://", 1);
     let local = |request| {
         storage.code_enrollment(
@@ -283,24 +302,13 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             vec![],
         );
     }
-    let invoke = |node: &str, bearer: &str| {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            axum::http::header::AUTHORIZATION,
-            format!("Bearer {bearer}").parse().unwrap(),
-        );
-        super::super::revoke_worker(
-            axum::extract::State(Arc::clone(&revoke_context)),
-            axum::Extension(RequestOrigin(origin.clone())),
-            headers,
-            axum::extract::Path(node.to_owned()),
-        )
-    };
-    for (node, bearer) in [(local_node, operator), (foreign, candidate)] {
-        assert_eq!(
-            invoke(node, bearer).await.unwrap_err().code,
-            connectrpc::ErrorCode::PermissionDenied,
-        );
+    for (node, presenter) in [(local_node, digest(candidate)), (foreign, authority)] {
+        assert!(matches!(
+            revoke_context
+                .revoke_worker_locally(&origin, node, &presenter)
+                .await,
+            Err(LedgerError::RunActorRequired)
+        ));
     }
     assert_eq!(
         storage
@@ -314,12 +322,18 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
         .connections
         .renew(foreign, generation)
         .unwrap();
-    for _ in 0..2 {
-        assert_eq!(
-            invoke(local_node, candidate).await.unwrap(),
-            axum::http::StatusCode::NO_CONTENT
-        );
-    }
+    assert!(
+        revoke_context
+            .revoke_worker_locally(&origin, local_node, &authority)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !revoke_context
+            .revoke_worker_locally(&origin, local_node, &authority)
+            .await
+            .unwrap()
+    );
     assert!(
         revoke_context
             .connections
@@ -327,21 +341,6 @@ async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
             .is_err()
     );
     let id = started.attempt.effects[0].credential_id.clone().unwrap();
-    let mut bearer = axum::http::HeaderMap::new();
-    bearer.insert(
-        axum::http::header::AUTHORIZATION,
-        format!("Bearer {operator}").parse().unwrap(),
-    );
-    assert!(
-        revoke_client(
-            State(revoke_context),
-            Path(id.clone()),
-            axum::Extension(RequestOrigin(origin.clone())),
-            bearer,
-        )
-        .await
-        .is_err()
-    );
     assert_eq!(
         storage.enrolled_client_status(&origin, &id).await.unwrap(),
         registry::ClientStatus::Active

@@ -254,22 +254,22 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
         ),
         (
             Failure::WorkerStdinUnreadable {
-                next_command: "azami worker revoke --help",
+                next_command: "azami server admin revoke-worker --help",
             },
             "invalid_configuration",
             false,
-            "azami worker revoke --help",
+            "azami server admin revoke-worker --help",
             78,
             "Could not read the Worker input from standard input. Check that the input file or pipe is readable and try again.",
             "Worker の入力を標準入力から読み取れませんでした。入力元のファイルやパイプを読み取れるか確認し、やり直してください。",
         ),
         (
             Failure::WorkerInputEncoding {
-                next_command: "azami worker revoke --help",
+                next_command: "azami server admin revoke-worker --help",
             },
             "invalid_configuration",
             false,
-            "azami worker revoke --help",
+            "azami server admin revoke-worker --help",
             78,
             "The Worker input on standard input is not valid UTF-8. Copy the original pairing input or Operator token again and supply only its first line.",
             "標準入力の Worker 入力が正しい UTF-8 ではありません。元のペアリング入力または Operator トークンをコピーし直し、最初の行だけを渡してください。",
@@ -284,15 +284,6 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             12,
             "The first line of Worker input exceeds the 4 KiB limit. Supply only the pairing input or Operator token on standard input.",
             "Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。",
-        ),
-        (
-            Failure::InvalidWorkerNodeId,
-            "invalid_configuration",
-            false,
-            "azami worker revoke --help",
-            78,
-            "The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.",
-            "Node ID は空にできず、16 進数字だけを使えます。ペアリングの出力か Worker の状態表示にある Node ID を使ってください。",
         ),
         (
             Failure::WorkerCredentialStore,
@@ -642,7 +633,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::WorkerInputCancelled,
         Failure::WorkerEnrollmentInterrupted,
         Failure::WorkerEnrollmentOutcomeUnknown,
-        Failure::WorkerRevocationOutcomeUnknown,
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
@@ -806,12 +796,19 @@ fn unconfirmed_enrollment_requires_recovery_before_another_attempt() {
             assert!(!report.retry_safe);
             assert_eq!(
                 report.next_commands,
-                ["azami worker revoke --help", "azami worker recover --help"]
+                [
+                    "azami server admin revoke-worker --help",
+                    "azami worker recover --help"
+                ]
             );
             assert!(report.message.contains(may_be_enrolled));
             assert!(report.message.contains(no_reuse));
             assert!(report.message.contains("azami worker recover SERVER"));
-            assert!(report.message.contains("azami worker revoke SERVER NODE"));
+            assert!(
+                report
+                    .message
+                    .contains("azami server admin revoke-worker NODE")
+            );
         }
     }
 }
@@ -1090,12 +1087,12 @@ fn confirmed_enrollment_save_failures_report_node_and_recovery_in_both_languages
         (
             Failure::WorkerEnrollmentCredentialSaveFailed {
                 node_id: "node-example".into(),
-                revoke_command: "azami worker revoke SERVER NODE".into(),
+                revoke_command: "azami server admin revoke-worker NODE".into(),
             },
             "worker_credential_save_failed",
             "could not save its new Worker credential",
             "資格情報を保存できません",
-            "azami worker revoke SERVER NODE",
+            "azami server admin revoke-worker NODE",
         ),
         (
             Failure::WorkerEnrollmentOriginSaveFailed {

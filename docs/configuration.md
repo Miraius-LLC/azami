@@ -140,7 +140,8 @@ If a Keychain save fails, read the reported operation and OSStatus. Restore
 access to the Keychain or Secret Service and resume the same enrollment.
 
 `azami operator forget` removes the saved Client for the effective origin.
-Use `azami operator revoke-self` to revoke that Client on the Server.
+A Server administrator can revoke a Client on the Server with
+`azami server admin revoke-client CREDENTIAL_ID --config server.toml`.
 Forgetting does not revoke it.
 
 Workers have their own saved credentials from

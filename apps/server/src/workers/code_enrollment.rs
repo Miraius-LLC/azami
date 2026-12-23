@@ -2,11 +2,7 @@
 
 use std::{net::SocketAddr, sync::Arc};
 
-use axum::{
-    Router,
-    extract::{ConnectInfo, Path, State},
-    routing::delete,
-};
+use axum::extract::ConnectInfo;
 use azami_protocol::azami::v1::{
     CodeEnrollmentAttempt, CodeEnrollmentEffect, CodeEnrollmentProofRequest,
     CodeEnrollmentRejection, CodeEnrollmentResponse, CodeEnrollmentService,
@@ -26,21 +22,11 @@ use connectrpc::{
 };
 use sha2::{Digest as _, Sha256};
 
-use super::{RequestOrigin, WorkerConnections, WorkerTransport, digest, registry_unavailable};
+use super::{RequestOrigin, WorkerConnections, WorkerTransport, digest};
 
 type Result<T> = std::result::Result<T, registry::Refusal>;
 
 impl WorkerTransport {
-    pub(super) fn enrollment_management(self: Arc<Self>) -> Router {
-        Router::new()
-            .route("/enrollment/clients/{credential}", delete(revoke_client))
-            .route(
-                "/enrollment/client-self",
-                axum::routing::get(identify_client),
-            )
-            .with_state(self)
-    }
-
     fn code_context(&self, ctx: &RequestContext) -> Result<CodeContext> {
         let key = self
             .code_enrollment_key
@@ -133,73 +119,6 @@ impl CodeContext {
             Err(_) => Ok(Err(registry::Refusal::RegistryUnavailable)),
         }
     }
-}
-
-async fn revoke_client(
-    State(transport): State<Arc<WorkerTransport>>,
-    Path(id): Path<String>,
-    axum::Extension(origin): axum::Extension<RequestOrigin>,
-    headers: axum::http::HeaderMap,
-) -> std::result::Result<axum::http::StatusCode, ConnectError> {
-    let credential = self_credential(&transport, &origin, &headers)?;
-    let changed = transport
-        .storage
-        .revoke_own_enrolled_client(&origin.0, &id, &credential)
-        .await
-        .map_err(|error| match error {
-            LedgerError::CommitUnknown => {
-                ConnectError::unavailable("Revocation outcome is unknown")
-            }
-            _ => registry_unavailable(),
-        })?;
-    if changed {
-        Ok(axum::http::StatusCode::NO_CONTENT)
-    } else {
-        Err(ConnectError::permission_denied(
-            "Client self-revocation requires its current credential",
-        ))
-    }
-}
-
-fn self_credential(
-    transport: &WorkerTransport,
-    origin: &RequestOrigin,
-    headers: &axum::http::HeaderMap,
-) -> std::result::Result<CredentialDigest, ConnectError> {
-    if transport.enrollment_origin.as_deref() != Some(origin.0.as_str()) {
-        return Err(ConnectError::permission_denied(
-            "Client origin does not match the deployment",
-        ));
-    }
-    transport
-        .enrolled_client_bearer(headers)
-        .ok_or_else(|| ConnectError::permission_denied("An enrolled Client credential is required"))
-}
-
-async fn identify_client(
-    State(transport): State<Arc<WorkerTransport>>,
-    axum::Extension(origin): axum::Extension<RequestOrigin>,
-    headers: axum::http::HeaderMap,
-) -> std::result::Result<axum::http::HeaderMap, ConnectError> {
-    let credential = self_credential(&transport, &origin, &headers)?;
-    let id = transport
-        .storage
-        .enrolled_client_id(&origin.0, &credential)
-        .await
-        .map_err(|_| registry_unavailable())?
-        .ok_or_else(|| {
-            ConnectError::permission_denied("An enrolled Client credential is required")
-        })?;
-    let mut response = axum::http::HeaderMap::new();
-    response.insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
-    response.insert(
-        "azami-client-id",
-        id.parse().map_err(|_| registry_unavailable())?,
-    );
-    Ok(response)
 }
 
 fn https_origin(ctx: &RequestContext) -> Result<&str> {

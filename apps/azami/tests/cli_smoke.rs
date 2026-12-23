@@ -551,10 +551,7 @@ fn executable_and_server_help_are_available() {
     for (args, entries) in [
         (&["help", "setup"][..], &["config", "server", "worker"][..]),
         (&["--version"][..], &["azami"][..]),
-        (
-            &["worker", "--help"][..],
-            &["start", "recover", "revoke"][..],
-        ),
+        (&["worker", "--help"][..], &["start", "recover"][..]),
         (
             &["server", "--help"][..],
             &["start", "check-ready", "--config", "migrate"][..],
@@ -2836,7 +2833,7 @@ fn worker_commands_reject_invalid_origins_before_connecting() {
             );
             assert!(!diagnostic.contains("private-value"), "{diagnostic}");
         };
-        assert_rejected(&["worker", "revoke", origin, "abcd"]);
+        assert_rejected(&["worker", "recover", origin]);
     }
     #[cfg(unix)]
     for origin in [
@@ -4046,7 +4043,7 @@ mod worker_connection {
     }
 
     // Forward one loopback HTTP request per connection. For the armed route,
-    // wait for the real server's status line and drop the response to the CLI.
+    // Wait for the real server's status line before releasing the response.
     #[cfg(unix)]
     mod response_loss {
         use std::{
@@ -4061,14 +4058,11 @@ mod worker_connection {
             task::JoinHandle,
         };
 
-        enum Intervention {
-            Drop(oneshot::Sender<String>),
-            Hold {
-                arrived: oneshot::Sender<()>,
-                forward: oneshot::Receiver<()>,
-                responded: oneshot::Sender<String>,
-                return_response: oneshot::Receiver<()>,
-            },
+        struct Intervention {
+            arrived: oneshot::Sender<()>,
+            forward: oneshot::Receiver<()>,
+            responded: oneshot::Sender<String>,
+            return_response: oneshot::Receiver<()>,
         }
 
         pub(super) struct HeldRequest {
@@ -4111,12 +4105,6 @@ mod worker_connection {
                 }
             }
 
-            pub(super) fn drop_next(&self, route: String) -> oneshot::Receiver<String> {
-                let (send, receive) = oneshot::channel();
-                self.arm(route, Intervention::Drop(send));
-                receive
-            }
-
             pub(super) fn hold_next(&self, route: String) -> HeldRequest {
                 let (arrived, arrived_signal) = oneshot::channel();
                 let (forward_signal, forward) = oneshot::channel();
@@ -4124,7 +4112,7 @@ mod worker_connection {
                 let (return_signal, return_response) = oneshot::channel();
                 self.arm(
                     route,
-                    Intervention::Hold {
+                    Intervention {
                         arrived,
                         forward,
                         responded,
@@ -4200,8 +4188,7 @@ mod worker_connection {
             }
             request.extend_from_slice(b"Connection: close\r\n\r\n");
             let response = match intervention {
-                Some(Intervention::Drop(responded)) => Some((responded, None)),
-                Some(Intervention::Hold {
+                Some(Intervention {
                     arrived,
                     forward,
                     responded,
@@ -4209,7 +4196,7 @@ mod worker_connection {
                 }) => {
                     let _ = arrived.send(());
                     forward.await.map_err(io::Error::other)?;
-                    Some((responded, Some(return_response)))
+                    Some((responded, return_response))
                 }
                 None => None,
             };
@@ -4220,80 +4207,12 @@ mod worker_connection {
                 let mut status = String::new();
                 server.read_line(&mut status).await?;
                 let _ = responded.send(status.clone());
-                let Some(return_response) = return_response else {
-                    return front.get_mut().shutdown().await;
-                };
                 return_response.await.map_err(io::Error::other)?;
                 front.get_mut().write_all(status.as_bytes()).await?;
             }
             tokio::io::copy(&mut server, front.get_mut()).await?;
             front.get_mut().shutdown().await
         }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn worker_revoke_reconciles_a_lost_response_with_the_saved_operator() {
-        use std::process::Stdio;
-
-        let fixture = ServerFixture::new("worker-revocation-response-loss");
-        let server = fixture.start().await;
-        let proxy =
-            response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address()).await;
-        let origin = &proxy.origin;
-        let enrolled = fixture.enroll_worker().await;
-        let _saved =
-            super::fixture_operator::FixtureOperator::save(&fixture.directory.0, origin, OPERATOR);
-        let node_id = enrolled.node_id.as_str();
-        let invoke = || {
-            let mut command = tokio::process::Command::from(fixture.directory.azami());
-            async move {
-                let mut child = command
-                    .args([
-                        "--lang", "en", "--json", "worker", "revoke", origin, node_id,
-                    ])
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .kill_on_drop(true)
-                    .spawn()
-                    .unwrap();
-                let stdin = child.stdin.take().unwrap();
-                let output = timeout(Duration::from_secs(10), child.wait_with_output())
-                    .await
-                    .expect("revocation should never wait for stdin")
-                    .unwrap();
-                drop(stdin);
-                output
-            }
-        };
-        let drop_response = proxy.drop_next(format!(
-            "DELETE /worker/registrations/{} ",
-            enrolled.node_id
-        ));
-        let output = invoke().await;
-        assert_eq!(output.status.code(), Some(9), "{output:?}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(!stderr.contains(OPERATOR));
-        let diagnostic: serde_json::Value = serde_json::from_str(&stderr).unwrap();
-        assert_eq!(diagnostic["code"], "client_outcome_unknown");
-        assert_eq!(diagnostic["retry_safe"], false);
-        assert_eq!(diagnostic["next_commands"][0], "azami worker revoke --help");
-        assert!(
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains("Revoking the same Node twice is safe")
-        );
-        assert!(drop_response.await.unwrap().starts_with("HTTP/1.1 204"));
-        let output = invoke().await;
-        assert!(output.status.success(), "{output:?}");
-        let client = Client::new(origin, 4_000, Credential::Worker(enrolled.credential)).unwrap();
-        assert_eq!(
-            client.connect_worker(report()).await.err(),
-            Some(ClientError::RemoteAuthenticationRejected)
-        );
-        server.abort();
     }
 
     #[tokio::test]
@@ -5044,12 +4963,6 @@ mod worker_connection {
                     command_id: "forbidden-rename".into(),
                     ..Default::default()
                 })
-                .await
-                .is_err()
-        );
-        assert!(
-            worker_client
-                .revoke_worker(&enrolled.node_id)
                 .await
                 .is_err()
         );
@@ -12685,8 +12598,6 @@ mod worker_connection {
     async fn worker_recovers_origin(database_url: Option<&str>) {
         let fixture = ServerFixture::with_database_url("worker-recover-origin", database_url);
         let server = fixture.start().await;
-        let operator =
-            Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
         let enrollment = fixture.enroll_worker().await;
         let origin_path = fixture.directory.0.join("xdg/azami/worker-origin");
         let target = azami_config::CredentialTarget::new(
@@ -12743,7 +12654,14 @@ mod worker_connection {
             enrollment.node_id,
         );
 
-        operator.revoke_worker(&enrollment.node_id).await.unwrap();
+        assert!(
+            azami_storage::Storage::connect(&fixture.database_url)
+                .await
+                .unwrap()
+                .revoke_worker_registration(&enrollment.node_id)
+                .await
+                .unwrap()
+        );
         std::fs::remove_file(&origin_path).unwrap();
         let mut recover = fixture.directory.azami();
         recover.args(["worker", "recover", &fixture.origin]);

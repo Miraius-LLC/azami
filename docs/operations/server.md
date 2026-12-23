@@ -670,14 +670,12 @@ administration command inside that container. Publish only the regular
 HTTPS API. The Server fails before Ready if the private endpoint cannot
 be established.
 
-An enrolled Operator can run `azami operator revoke-self` to revoke the
-selected Client credential. If dispatch succeeded but the response could
-not be confirmed, retain the reported HTTPS origin and Client credential
-ID. The Server administrator runs
-`azami server admin client-status ORIGIN CREDENTIAL_ID --config server.toml`
-under the same Server account. The result gives the current active,
-revoked, or unknown status. Use `azami server admin revoke-client` to
-revoke another Client by its ID.
+Run `azami server admin revoke-worker NODE --config server.toml` for a
+Node, or `azami server admin revoke-client CREDENTIAL_ID --config server.toml`
+for a Client. If a Client revocation response is lost, check the original
+HTTPS origin and Client credential ID with
+`azami server admin client-status ORIGIN CREDENTIAL_ID --config server.toml`.
+The status is active, revoked, or unknown.
 
 ### Enrollment after Server replacement or restore
 

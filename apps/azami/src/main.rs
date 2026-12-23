@@ -321,9 +321,7 @@ async fn run_invocation(
                 | Command::Task(_)
                 | Command::Message(_)
                 | Command::Worker {
-                    action: WorkerCommand::Forget { .. }
-                        | WorkerCommand::Revoke { .. }
-                        | WorkerCommand::TrustImport { .. },
+                    action: WorkerCommand::Forget { .. } | WorkerCommand::TrustImport { .. },
                     ..
                 }
                 | Command::Hooks { .. }
@@ -1510,9 +1508,9 @@ async fn run_command(
         Command::Login { server, replace } => {
             code_enrollment::login(&server, replace, json, language).await
         }
-        Command::Operator { action } => {
-            manage_operator_credential(action, json, language, output).await
-        }
+        Command::Operator {
+            action: OperatorCommand::Forget,
+        } => manage_operator_credential(json, language, output),
         Command::Run {
             action:
                 azami_cli::RunSubcommand::Status {
@@ -2862,57 +2860,11 @@ fn configured_operator_client() -> Result<Client, Failure> {
     operator_client(&settings, &CredentialStore::from_environment())
 }
 
-async fn revoke_own_client(
-    mut output: impl Write,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let client = configured_operator_client()?;
-    let origin = azami_config::canonical_worker_origin(&client.origin().to_string())
-        .ok_or(Failure::MissingFormationServerOrigin)?;
-    let id = client
-        .enrolled_client_id()
-        .await
-        .map_err(Failure::OperatorConnection)?;
-    if let Err(error) = client.revoke_own_client(&id).await {
-        return Err(match error {
-            ClientError::OutcomeUnknown => Failure::ClientSelfRevocationUnknown {
-                inspect: format!(
-                    "azami server admin client-status {} {} --config SERVER_CONFIG",
-                    azami_cli::quote_shell_word(&origin),
-                    azami_cli::quote_shell_word(&id),
-                ),
-                origin,
-                credential_id: id,
-            },
-            _ => Failure::OperatorConnection(error),
-        });
-    }
-    if json {
-        write_json(
-            output,
-            &SuccessReport {
-                result: serde_json::json!({
-                    "origin": origin, "credential_id": id, "status": "revoked",
-                }),
-            },
-        )
-    } else {
-        let message = azami_cli::service_message(language, "cli-client-self-revoked");
-        writeln!(output, "{message} {origin} {id}")
-    }
-    .map_err(Failure::OutputFailed)
-}
-
-async fn manage_operator_credential(
-    action: OperatorCommand,
+fn manage_operator_credential(
     json: bool,
     language: Language,
     mut output: impl Write,
 ) -> Result<(), Failure> {
-    if matches!(action, OperatorCommand::RevokeSelf) {
-        return revoke_own_client(output, json, language).await;
-    }
     Failure::require_local_protected_state("azami operator forget --help")?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
@@ -3597,9 +3549,7 @@ async fn run_worker(
     }
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
-        if origin_path.is_none()
-            && !(cfg!(windows) && matches!(action, WorkerCommand::Revoke { .. }))
-        {
+        if origin_path.is_none() {
             return Err(worker_failure(ClientError::InvalidConfiguration));
         }
         Ok((origin_path, xdg, home))
@@ -3614,7 +3564,7 @@ async fn run_worker(
     let socket_environment = std::env::var_os(WORKER_PROVIDER_SOCKET_ENV);
     let invocation = Invocation {
         server_url: match &action {
-            WorkerCommand::Recover { server } | WorkerCommand::Revoke { server, .. } => {
+            WorkerCommand::Recover { server } => {
                 // Preserve the client policy for the original CLI spelling.
                 Client::validate_endpoint(server).map_err(worker_failure)?;
                 Some(server.clone())
@@ -3683,15 +3633,6 @@ async fn run_worker(
                     .map_err(Failure::OutputFailed)?;
             }
             Ok(())
-        }
-        WorkerCommand::Revoke { node, .. } => {
-            let server = explicit_origin()?;
-            #[cfg(not(unix))]
-            worker_trust::load(server.as_str())?;
-            worker_registration::revoke(server.as_str(), &node, unary_deadline_ms).await?;
-            let origin = server.origin().ascii_serialization();
-            azami_cli::write_worker_revocation(io::stdout().lock(), json, language, &node, &origin)
-                .map_err(Failure::OutputFailed)
         }
         #[cfg(windows)]
         WorkerCommand::Start => {

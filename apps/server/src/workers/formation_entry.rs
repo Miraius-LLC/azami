@@ -2829,18 +2829,14 @@ mod tests {
                 worker: None,
             },
         );
-        let operator = [119; 32];
-        azami_storage::test_fixtures::seed_enrolled_client(
-            &storage,
-            "revoking-client",
-            NAMED_ORIGIN,
-            &operator,
-        )
-        .await
-        .unwrap();
+        let authority = [119; 32];
+        storage
+            .configure_enrollment_registry(Some(&authority), None, false)
+            .await
+            .unwrap();
         assert!(
             other
-                .revoke_registered_worker(&binding.node_id, NAMED_ORIGIN, &operator)
+                .revoke_worker_locally(NAMED_ORIGIN, &binding.node_id, &authority)
                 .await
                 .unwrap()
         );

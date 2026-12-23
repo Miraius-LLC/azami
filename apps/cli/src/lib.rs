@@ -56,9 +56,7 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_registration::{
-    write_worker_forget, write_worker_recovery, write_worker_revocation,
-};
+pub use worker_registration::{write_worker_forget, write_worker_recovery};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -238,8 +236,6 @@ pub enum ManagedAgentRuntime {
 pub enum OperatorCommand {
     /// Remove the saved Operator credential for the configured server.
     Forget,
-    /// Revoke the enrolled credential selected for this invocation.
-    RevokeSelf,
 }
 
 #[derive(Subcommand)]
@@ -387,8 +383,6 @@ pub enum WorkerCommand {
     Forget { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
-    /// Revoke a Worker using the saved Operator credential for the HTTPS origin.
-    Revoke { server: String, node: String },
 }
 
 /// The presentation language and command selected for one invocation.

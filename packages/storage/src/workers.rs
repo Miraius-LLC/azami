@@ -188,20 +188,9 @@ impl Storage {
         &self,
         node_id: &str,
     ) -> Result<bool, WorkerRegistryError> {
-        self.revoke_worker(node_id, None, None, None)
+        self.revoke_worker(node_id, None, None)
             .await
             .map_err(|_| WorkerRegistryError)
-    }
-
-    /// Revoke an origin-bound Worker using the exact enrolled Client.
-    pub async fn revoke_worker_as_client(
-        &self,
-        node_id: &str,
-        origin: &str,
-        credential: &[u8; 32],
-    ) -> Result<bool, LedgerError> {
-        self.revoke_worker(node_id, Some(origin), None, Some(credential))
-            .await
     }
 
     /// Revoke a Worker at the deployment origin under local bootstrap authority.
@@ -211,7 +200,7 @@ impl Storage {
         origin: &str,
         authority: &[u8; 32],
     ) -> Result<bool, LedgerError> {
-        self.revoke_worker(node_id, Some(origin), Some(authority), None)
+        self.revoke_worker(node_id, Some(origin), Some(authority))
             .await
     }
 
@@ -220,21 +209,11 @@ impl Storage {
         node_id: &str,
         origin: Option<&str>,
         bootstrap: Option<&[u8; 32]>,
-        client: Option<&[u8; 32]>,
     ) -> Result<bool, LedgerError> {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if let Some(authority) = bootstrap {
                 require_bootstrap_worker_authority(&mut transaction, authority).await?;
-            }
-            if let Some(credential) = client {
-                let origin = origin.ok_or(LedgerError::RunActorRequired)?;
-                use crate::code_enrollment::db;
-                if db::control(&mut transaction).await?.recovery != 0
-                    || db::active_client_id(&mut transaction, origin, credential).await?.is_none()
-                {
-                    return Err(LedgerError::RunActorRequired);
-                }
             }
             if let Some(origin) = origin {
                 let recorded = query_worker_connection!(transaction.connection(), |connection| {

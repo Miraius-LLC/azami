@@ -356,9 +356,6 @@ pub enum Failure {
     OperatorTokenInputFailed {
         next_command: &'static str,
     },
-    WorkerRevocationInterrupted,
-    WorkerRevocationOutcomeUnknown,
-    InvalidWorkerNodeId,
     WorkerInputCancelled,
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
@@ -471,11 +468,6 @@ pub enum Failure {
         inspect_command: Option<String>,
     },
     OperatorConnection(ClientError),
-    ClientSelfRevocationUnknown {
-        origin: String,
-        credential_id: String,
-        inspect: String,
-    },
     MemberConnection(ClientError),
     MemberPreparationTimedOut {
         deadline: std::time::Instant,
@@ -970,14 +962,8 @@ impl Failure {
                 Self::OperatorCredentialForget(status) => Some(*status),
                 _ => None,
             },
-            origin: match self {
-                Self::ClientSelfRevocationUnknown { origin, .. } => Some(origin),
-                _ => None,
-            },
-            credential_id: match self {
-                Self::ClientSelfRevocationUnknown { credential_id, .. } => Some(credential_id),
-                _ => None,
-            },
+            origin: None,
+            credential_id: None,
             command_id: match self {
                 Self::Reconnect { command, .. } => Some(command),
                 _ => None,
@@ -1099,9 +1085,6 @@ impl Failure {
             Self::WorkerEnrollmentOutcomeUnknown => {
                 "cli-error-worker-enrollment-outcome-unknown".to_owned()
             }
-            Self::WorkerRevocationOutcomeUnknown => {
-                "cli-error-worker-revocation-outcome-unknown".to_owned()
-            }
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
@@ -1122,7 +1105,6 @@ impl Failure {
             Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
             Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
             Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
-            Self::InvalidWorkerNodeId => "cli-error-worker-node-id".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
             Self::MissingFormationServerOrigin => {

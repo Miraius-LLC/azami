@@ -257,7 +257,7 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         .unwrap();
     assert!(!denied.status.success());
     let candidate = "fixture-enrolled-operator-bearer";
-    activate_enrollment(
+    let active_client = activate_enrollment(
         &client,
         &server,
         "registered-operator-team-list",
@@ -324,13 +324,15 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         Some(ClientError::RemoteAuthenticationRejected)
     );
     success(
-        cli()
+        azami(&home)
             .args([
-                "worker",
-                "revoke",
-                origin,
+                "server",
+                "admin",
+                "revoke-worker",
                 worker.effects[0].node_id.as_deref().unwrap(),
+                "--config",
             ])
+            .arg(&server.config)
             .output()
             .await
             .unwrap(),
@@ -339,14 +341,16 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         enrolled.member_credential_exchange().await.err(),
         Some(ClientError::RemoteAuthenticationRejected)
     );
-    let revoked = success(
-        cli()
-            .args(["operator", "revoke-self"])
+    // Inspect the locally approved Client by its immutable credential ID.
+    let id = active_client.effects[0].credential_id.as_deref().unwrap();
+    success(
+        azami(&home)
+            .args(["server", "admin", "revoke-client", id, "--config"])
+            .arg(&server.config)
             .output()
             .await
             .unwrap(),
     );
-    let id = revoked["result"]["credential_id"].as_str().unwrap();
     let status = success(
         azami(&home)
             .args(["server", "admin", "client-status", origin, id, "--config"])

@@ -29,10 +29,11 @@ async fn retired_worker_pairing_and_piped_credentials_leave_local_state_untouche
             "invalid_arguments",
         ),
         (&["login", &origin][..], 2, "enrollment_terminal_required"),
+        (&["operator", "revoke-self"][..], 2, "invalid_arguments"),
         (
             &["worker", "revoke", &origin, "1234"][..],
-            12,
-            "client_authentication_failed",
+            2,
+            "invalid_arguments",
         ),
     ] {
         let mut child = command(root.path())

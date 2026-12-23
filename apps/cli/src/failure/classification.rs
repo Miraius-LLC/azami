@@ -367,13 +367,13 @@ impl Failure {
             Self::WorkerEnrollmentInterrupted => (
                 "worker_enrollment_interrupted",
                 false,
-                "azami worker revoke --help",
+                "azami server admin revoke-worker --help",
                 130,
             ),
             Self::WorkerEnrollmentOutcomeUnknown => client_classification(
                 ClientError::OutcomeUnknown,
                 None,
-                |_| "azami worker revoke --help",
+                |_| "azami server admin revoke-worker --help",
             ),
             Self::WorkerEnrollmentBusy => {
                 ("worker_enrollment_busy", true, "azami login --help", 75)
@@ -394,22 +394,6 @@ impl Failure {
             Self::OperatorTokenInputFailed { next_command } => {
                 ("worker_input_failed", true, *next_command, 74)
             }
-            Self::WorkerRevocationInterrupted => (
-                "worker_revocation_interrupted",
-                false,
-                "azami worker revoke --help",
-                130,
-            ),
-            Self::WorkerRevocationOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker revoke --help",
-            ),
-            Self::InvalidWorkerNodeId => client_classification(
-                ClientError::InvalidConfiguration,
-                None,
-                |_| "azami worker revoke --help",
-            ),
             Self::WorkerInputCancelled => {
                 ("worker_input_cancelled", true, "azami login --help", 130)
             }
@@ -502,12 +486,6 @@ impl Failure {
                 };
                 (code, false, "azami operator forget", 78)
             }
-            Self::ClientSelfRevocationUnknown { inspect, .. } => (
-                "client_self_revocation_unknown",
-                false,
-                inspect.as_str(),
-                ClientError::OutcomeUnknown.exit_code(),
-            ),
             Self::OperatorConnection(error) => {
                 client_classification(*error, None, |action| match action {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
