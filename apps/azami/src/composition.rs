@@ -64,7 +64,8 @@ pub(super) fn run_terminal_popup() -> Option<std::process::ExitCode> {
     let name = std::ffi::OsStr::new(azami_plugin_herdr::picker::POPUP_ENTRY);
     let (language, json, options) = azami_cli::private_invocation(name)?;
     let result = options.and_then(|()| {
-        tokio::runtime::Builder::new_current_thread()
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
             .enable_all()
             .build()
             .map_err(azami_cli::Failure::OutputFailed)?
