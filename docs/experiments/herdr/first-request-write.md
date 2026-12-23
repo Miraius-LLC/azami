@@ -4,10 +4,37 @@ topic = "herdr"
 trial_kind = "latency"
 title = "Write the first Herdr API request before yielding"
 status = "Adopted"
-reason = "With a matched caller pause, first-write ordering reduced snapshots over 50 ms from 100 of 100 to zero. Unperturbed timings stayed within A/A variation."
+reason = "The live CLI crossover reduced invocations at or above 100 ms from 107 of 300 to zero across five commands. All invocations exited successfully."
 +++
 
 # First API request write
+
+## Whole-command results
+
+The live CLI crossover is the primary adoption evidence. The baseline
+was the deployed `8fbcc3d63` binary and the candidate was a release build
+of that revision with `631c14bbe` applied. Both used the same running
+Azami Server and Herdr 0.9.5 on an Apple Silicon Mac with one-minute load
+around 4. Each sample started a new CLI process with the same command and
+inputs. The runner alternated pair order and recorded process wall time
+through exit. The Message command listed sent, undelivered Messages.
+
+| Command | Before p50 / p95 (ms) | After p50 / p95 (ms) | At or above 100 ms, before / after |
+| --- | ---: | ---: | ---: |
+| Member show | 35.5 / 154.1 | 27.8 / 36.3 | 25 / 0 |
+| Task list | 24.5 / 150.8 | 21.8 / 36.5 | 18 / 0 |
+| Task read | 37.1 / 150.5 | 29.9 / 39.6 | 26 / 0 |
+| Message list | 20.4 / 242.5 | 18.6 / 32.5 | 19 / 0 |
+| Pane list | 16.0 / 128.5 | 15.4 / 17.8 | 19 / 0 |
+
+The coordinator reported exit 0 for all 600 timed invocations, with
+60 samples per arm for each command. The runner reported the 31st and
+58th sorted samples as p50 and p95. The published table preserves that
+convention. These aggregates describe this deployment and workload.
+The per-invocation series and an A/A run are unavailable for this
+crossover. The timing-only runner and its private inputs are retained
+by the maintainers. Its SHA-256 is
+`96ecc3b4a268fb63826e3bd76c897e23498dd44398708b27179df7855748d9da`.
 
 ## Preregistration
 
@@ -81,8 +108,9 @@ paired gap in the five before/before pairs on the matching request.
 
 The initial current-thread run also had zero samples over 50 ms in every
 arm. Its p95 range across the three methods was 0.105–0.529 ms before
-and 0.102–0.522 ms after. The unperturbed differences were within A/A
-variation. Full Member, Task, and Message CLI operations were unmeasured.
+and 0.102–0.522 ms after. The unperturbed socket-level differences were
+within A/A variation. The whole-command crossover above captures the
+effect with a fresh process for each invocation.
 
 | Snapshot control | Samples | Median (ms) | p95 (ms) | Over 50 ms |
 | --- | ---: | ---: | ---: | ---: |
@@ -102,7 +130,9 @@ the connected stream to Tokio. Continue any remaining bytes on the
 same stream. The path handles snapshots, availability checks, receipt
 matching, subscriptions, pane and foreground reads, and seating
 prompts. Default endpoint selection also shares socket creation and
-connect, and probes presence without a request.
+connect. Connection setup stays nonblocking because on Linux a full
+Unix accept queue can park a blocking connect inside the kernel, beyond
+the Tokio deadline. [Linux Unix socket implementation](https://github.com/torvalds/linux/blob/v6.12/net/unix/af_unix.c#L1517-L1533)
 
 Herdr's Windows path reports a pending read when the named pipe contains
 zero bytes and enters the same polling wait. Azami verifies the pipe's
@@ -114,10 +144,13 @@ Windows retains that ordering. Windows timing was unmeasured.
 
 ## Revisit conditions
 
-When the minimum supported Herdr version no longer sleeps on an empty
-first read, repeat the same paired read-only snapshots with the matched
-pause. Reconsider the fast path once both variants have zero requests
-over 50 ms and median and p95 stay within A/A variation.
+When the minimum supported Herdr version handles an empty first read
+without the poll-interval delay, repeat the fresh-process CLI comparison.
+Reconsider the fast path once both variants stay below 100 ms and their
+median and p95 stay within measured A/A variation. For Windows, revisit
+when the verified pipe can attempt the first write immediately after
+peer authentication. Preserve peer verification before any bytes leave
+the process and measure the end-to-end Windows commands.
 
 ## Originals
 

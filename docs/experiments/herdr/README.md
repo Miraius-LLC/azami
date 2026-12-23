@@ -16,7 +16,7 @@ Experiments for the host provider in `plugins/herdr`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Latency | Write the first Herdr API request before yielding | Adopted | With a matched caller pause, first-write ordering reduced snapshots over 50 ms from 100 of 100 to zero. Unperturbed timings stayed within A/A variation. | [Record](../herdr/first-request-write.md) |
+| 2026-12-24 | Latency | Write the first Herdr API request before yielding | Adopted | The live CLI crossover reduced invocations at or above 100 ms from 107 of 300 to zero across five commands. All invocations exited successfully. | [Record](../herdr/first-request-write.md) |
 | 2026-12-21 | Latency | Wake Herdr observation after a Claude session start | Adopted | Bounded single-pane reads reduced median publication latency from 4,937.405 ms to 73.454 ms in the matched real-Herdr probe. | [Record](../herdr/pane-creation-notice-gap.md#claude-session-start-signals) |
 | 2026-12-15 | Latency | Choose a Herdr observation snapshot cadence | Adopted | Both 30-pane cohorts fit the five-second cadence thresholds. | [Record](../herdr/observation-snapshot-cadence.md) |
 
