@@ -70,6 +70,12 @@ is outside that count. A dash marks an unmeasured count.
 | Unknown | Diagnosis | Shared Linux first-output diagnosis | On hold | The profiled cost and the elapsed-time gap have different boundaries. The fixture does not isolate a removable cost. | [Record](../cli/startup/cli-runtime-startup.md#trial-linux-profile) |
 | Unknown | Latency | Initial CLI and loopback survey | On hold | The elapsed result was inside A/A variation. The Worker did not renew its lease, and the growing Assignment workload varied with run order. | [Record](../decisions/cli-runtime-startup.md#trial-initial-loopback) |
 
+## In progress
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Measure previously unmeasured CLI cutover commands | In progress | Fresh PostgreSQL 19 startup reached Ready in 53.2 ms p50 and 59.5 ms p95. Remaining isolated cohorts await a gap between workspace jobs. | [Record](../cli/startup/cli-cutover-coverage.md) |
+
 ## Stopped
 
 | Date | Category | Title | Decision | Reason | Details |

@@ -13,6 +13,11 @@
 | `azami setup --help` | Local | 6.166 / 7.739 | 0 | 0 |
 | `azami setup` (noninteractive) | Local | 47.957 / 65.879 | — | — |
 
+## CLI cutover coverage
+
+[Cutover command timings](cli-cutover-coverage.md) record the pinned
+release, PostgreSQL startup baseline and isolated command qualification.
+
 ## PostgreSQL exchange baseline
 
 [PostgreSQL round trips by CLI command](../postgres-command-round-trips.md#results)

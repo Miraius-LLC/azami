@@ -1,0 +1,22 @@
+case	index	exit	ns	load1	load5	load15	reason
+server-start-fresh-postgres	0	0	56065625	8.42	16.81	17.17	-
+server-start-fresh-postgres	1	0	53181584	8.42	16.81	17.17	-
+server-start-fresh-postgres	2	0	52745500	8.42	16.81	17.17	-
+server-start-fresh-postgres	3	0	53155500	8.42	16.81	17.17	-
+server-start-fresh-postgres	4	0	54314917	8.42	16.81	17.17	-
+server-start-fresh-postgres	5	0	56736416	8.42	16.81	17.17	-
+server-start-fresh-postgres	6	0	58597167	8.42	16.81	17.17	-
+server-start-fresh-postgres	7	0	60247625	8.42	16.81	17.17	-
+server-start-fresh-postgres	8	0	59492750	8.42	16.81	17.17	-
+server-start-fresh-postgres	9	0	52878708	8.42	16.81	17.17	-
+server-start-fresh-postgres	10	0	52973250	8.42	16.81	17.17	-
+server-start-fresh-postgres	11	0	48720834	8.42	16.81	17.17	-
+server-start-fresh-postgres	12	0	53919375	8.42	16.81	17.17	-
+server-start-fresh-postgres	13	0	54419500	8.42	16.81	17.17	-
+server-start-fresh-postgres	14	0	52408791	8.42	16.81	17.17	-
+server-start-fresh-postgres	15	0	53213333	8.42	16.81	17.17	-
+server-start-fresh-postgres	16	0	50465792	8.42	16.81	17.17	-
+server-start-fresh-postgres	17	0	55062542	8.42	16.81	17.17	-
+server-start-fresh-postgres	18	0	51457084	8.42	16.81	17.17	-
+server-start-fresh-postgres	19	0	52255875	8.42	16.81	17.17	-
+server-start-fresh-postgres	20	0	50953875	8.42	16.81	17.17
