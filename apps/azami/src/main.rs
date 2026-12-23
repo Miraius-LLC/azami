@@ -2341,9 +2341,15 @@ fn relabel_target_inventory(
         .ok_or(Failure::InvalidArguments)?
         .remove("panes");
     let targets = panes.as_array_mut().ok_or(Failure::InvalidArguments)?;
-    // The legacy formatters derive readiness from the current observation
-    // and the caller's eligibility, including the Operator's binding revision.
-    targets.retain(|pane| pane["seating"]["status"] == "ready");
+    targets.retain(|pane| {
+        pane["freshness"] == "current"
+            && (pane["seating"]["status"] == "ready"
+                // The Server can issue a seating revision for a verified
+                // empty window, before any conversation is running in it.
+                || pane["binding_revision"]
+                    .as_str()
+                    .is_some_and(|revision| !revision.is_empty()))
+    });
     for pane in targets {
         let id = pane["pane_id"].take();
         pane.as_object_mut()
@@ -2386,6 +2392,7 @@ fn target_inventory_filters_ineligible_operator_and_member_panes() {
 
     let operator = json!({"actor":{"mode":"operator"},"result":{"panes":[
         {"pane_id":"eligible","label":"ready window","freshness":"current","binding_revision":"revision","seating":{"status":"ready"}},
+        {"pane_id":"empty","freshness":"current","binding_revision":"empty-window-revision","seating":{"status":"unknown"}},
         {"pane_id":"expired","freshness":"stale","binding_revision":null,"seating":{"status":"stale"}},
         {"pane_id":"no-revision","freshness":"current","binding_revision":null,"seating":{"status":"unknown"}}
     ]}});
@@ -2394,21 +2401,35 @@ fn target_inventory_filters_ineligible_operator_and_member_panes() {
         {"pane_id":"expired","freshness":"stale","eligible":false,"seating":{"status":"stale"}},
         {"pane_id":"occupied","freshness":"current","eligible":false,"seating":{"status":"unknown"}}
     ]}}]}});
-    for (input, path) in [
-        (operator, "/result/targets"),
-        (member, "/result/contexts/0/result/targets"),
+    for (input, path, expected_ids, expected_output) in [
+        (
+            operator,
+            "/result/targets",
+            &["eligible", "empty"][..],
+            "eligible\tready window\nempty\n",
+        ),
+        (
+            member,
+            "/result/contexts/0/result/targets",
+            &["eligible"][..],
+            "eligible\tready window\n",
+        ),
     ] {
         let mut output = Vec::new();
         write_eligible_target_inventory(input.clone(), &mut output, false).unwrap();
-        assert_eq!(output, b"eligible\tready window\n");
+        assert_eq!(output, expected_output.as_bytes());
         output.clear();
         write_eligible_target_inventory(input, &mut output, true).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        let [target] = value.pointer(path).unwrap().as_array().unwrap().as_slice() else {
-            panic!("Expected only the eligible target: {value}");
-        };
-        assert_eq!(target["target_id"], "eligible");
-        assert!(target.get("pane_id").is_none());
+        let targets = value.pointer(path).unwrap().as_array().unwrap();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|target| target["target_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected_ids
+        );
+        assert!(targets.iter().all(|target| target.get("pane_id").is_none()));
     }
 }
 
