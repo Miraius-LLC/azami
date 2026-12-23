@@ -1045,9 +1045,13 @@ pub(super) async fn create_task_with_authority(
         );
     }
     let offer_uncertain = commit_unknown || reoffer_error == Some(LedgerError::CommitUnknown);
+    // A retry may reserve queue space before the Ledger checks its place in order.
+    // Use that slot only after recording the fence or when COMMIT is uncertain.
     let dispatch = if let Some((reserved, destination)) = reservation
         && projection.delivery_is_pending(&delivery)
-        && (reoffer_error.is_none() || offer_uncertain)
+        && (offer_uncertain
+            || (reoffer_error.is_none()
+                && projection.fenced_delivery_generation(&delivery) == Some(&reserved.generation)))
     {
         // Bind and BeginDeliveryInput check this Delivery's persisted reservation
         // before input, including when COMMIT could not be acknowledged here.

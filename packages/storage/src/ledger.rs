@@ -4242,7 +4242,7 @@ async fn append_in_transaction(
                 expected,
             )?;
         }
-        let replay = replay_result(
+        let mut replay = replay_result(
             transaction,
             command,
             entries,
@@ -4257,8 +4257,15 @@ async fn append_in_transaction(
             ..
         } = write
         {
-            let reoffer =
-                reoffer_unadmitted_delivery(transaction, first, command, expected, reserve).await;
+            let reoffer = reoffer_unadmitted_delivery(
+                transaction,
+                first,
+                command,
+                expected,
+                reserve,
+                &mut replay.projection,
+            )
+            .await;
             return Ok(CommandAppend::TaskReplay {
                 recorded: replay,
                 reoffer,
@@ -4835,6 +4842,7 @@ async fn reoffer_unadmitted_delivery(
     command: &str,
     caller: &SeatBinding,
     reserve: DeliveryReservation<'_>,
+    recorded_projection: &mut Run,
 ) -> Result<bool, LedgerError> {
     let mut projection = load_reoffer_run(transaction, &original.event.run).await?;
     let delivery = DeliveryId(format!("delivery:{command}"));
@@ -4865,23 +4873,6 @@ async fn reoffer_unadmitted_delivery(
         Err(LedgerError::EventKindUnavailable) => return Ok(false),
         Err(error) => return Err(error),
     }
-    if projection.has_earlier_window_task(
-        destination,
-        Some(&delivery),
-        azami_formation::WindowTaskOrder::Replay,
-    ) || recovery::other_team_has_earlier_window_task(
-        transaction.connection(),
-        projection.id(),
-        destination,
-        projection.delivery_root(&delivery),
-        false,
-        azami_formation::WindowTaskOrder::Replay,
-        &mut HashMap::new(),
-    )
-    .await?
-    {
-        return Ok(false);
-    }
     let Ok((generation, fenced)) = reserve(destination, Some(previous)) else {
         return Ok(false);
     };
@@ -4889,6 +4880,21 @@ async fn reoffer_unadmitted_delivery(
         return Err(LedgerError::DeliveryTransition(
             TransitionError::DeliveryOfferGenerationMismatch,
         ));
+    }
+    let order = azami_formation::WindowTaskOrder::Recovery(&generation);
+    if projection.has_earlier_window_task(destination, Some(&delivery), order)
+        || recovery::other_team_has_earlier_window_task(
+            transaction.connection(),
+            projection.id(),
+            destination,
+            projection.delivery_root(&delivery),
+            false,
+            order,
+            &mut HashMap::new(),
+        )
+        .await?
+    {
+        return Ok(false);
     }
     let node = destination.node_id.clone();
     let previous = previous.to_owned();
@@ -4901,6 +4907,7 @@ async fn reoffer_unadmitted_delivery(
         previous,
     )
     .await?;
+    *recorded_projection = projection;
     Ok(true)
 }
 

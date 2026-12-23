@@ -43,8 +43,6 @@ pub enum WindowTaskOrder<'a> {
     Capacity,
     /// Recovery also waits for older reservations eligible in this generation.
     Recovery(&'a str),
-    /// A command replay checks old reservations before choosing a generation.
-    Replay,
 }
 
 impl Run {
@@ -224,9 +222,7 @@ impl Run {
                 WindowTaskOrder::Recovery(generation) => {
                     self.delivery_reoffer_target_for(head, generation).is_some()
                 }
-                WindowTaskOrder::Capacity | WindowTaskOrder::Replay => {
-                    self.delivery_reoffer_target(head).is_some()
-                }
+                WindowTaskOrder::Capacity => self.delivery_reoffer_target(head).is_some(),
             };
             if reserved && !matches!(order, WindowTaskOrder::Capacity) {
                 return self.delivery_root(head);

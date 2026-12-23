@@ -545,6 +545,37 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
             )
             .unwrap()
     };
+    let record_task = async |run: &RunId, command: &str, prior: Option<&str>, generation: &str| {
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run,
+                    command_id: command,
+                    occurred_at: 2,
+                },
+                &RunPrincipal::Member {
+                    placement_event: None,
+                    run: run.clone(),
+                    member: member.clone(),
+                    role: role.clone(),
+                    binding: binding.clone(),
+                },
+                Task {
+                    id: TaskId(format!("assignment:{command}")),
+                    member: member.clone(),
+                    summary: command.into(),
+                    touching: vec![],
+                    acceptance: vec!["Deliver once".into()],
+                },
+                |_, previous| {
+                    assert_eq!(previous, prior);
+                    Ok((generation.into(), true))
+                },
+            )
+            .await
+            .unwrap()
+    };
     let old = connect("old");
     let tasks = [("team-z", "first"), ("team-a", "second")];
     for (team, command) in tasks {
@@ -571,35 +602,7 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
             },
             |_| true,
         ).await.unwrap();
-        let write = transport
-            .lifecycle
-            .create_task_with_fenced_delivery(
-                &RunCommand {
-                    run: &run,
-                    command_id: command,
-                    occurred_at: 2,
-                },
-                &RunPrincipal::Member {
-                    placement_event: None,
-                    run: run.clone(),
-                    member: member.clone(),
-                    role: role.clone(),
-                    binding: binding.clone(),
-                },
-                Task {
-                    id: TaskId(format!("assignment:{command}")),
-                    member: member.clone(),
-                    summary: command.into(),
-                    touching: vec![],
-                    acceptance: vec!["Deliver once".into()],
-                },
-                |_, previous| {
-                    assert!(previous.is_none());
-                    Ok(("old".into(), true))
-                },
-            )
-            .await
-            .unwrap();
+        let write = record_task(&run, command, None, "old").await;
         assert_eq!(
             write
                 .projection
@@ -610,6 +613,20 @@ async fn reconnect_preserves_reserved_task_registration_order(url: &str) {
 
     drop(old);
     let mut replacement = connect("replacement");
+    // Retrying the second create before the stream starts cannot move its fence.
+    let retried = record_task(
+        &RunId("team-a".into()),
+        "second",
+        Some("old"),
+        "replacement",
+    )
+    .await;
+    assert_eq!(
+        retried
+            .projection
+            .fenced_delivery_generation(&DeliveryId("delivery:second".into())),
+        Some("old")
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     for (team, command) in tasks {
         let delivery = DeliveryId(format!("delivery:{command}"));
