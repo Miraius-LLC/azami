@@ -4,8 +4,8 @@ topic = "client"
 trial_kind = "latency"
 title = "Measure native root loading in a fresh macOS CLI process"
 status = "On hold"
-reason = "Native roots added 69.099 ms at the median and 69.626 ms at p95 in the isolated HTTPS read. A native-verification prototype is pending."
-revisit_when = "Repeat the 20 paired HTTPS reads with SecTrust and verify OS-installed CA acceptance and rejection of invalid chains and hostnames."
+reason = "The SecTrust prototype cut the isolated HTTPS median by 67.257 ms and p95 by 67.745 ms versus native root enumeration. OS-installed private-CA qualification is pending."
+revisit_when = "Verify OS-installed CA acceptance and rejection of invalid chains, names and expiration, then repeat the 20-trio HTTPS comparison on a production candidate."
 +++
 
 # Native root startup on macOS
@@ -118,3 +118,46 @@ end-to-end result meets the existing certificate-validation contract.
 Test an OS-installed private CA, an untrusted CA, a mismatched DNS name
 or IP, and an expired leaf. Measure the whole command to detect cost
 moved from initialization to TLS verification.
+
+## SecTrust follow-up
+
+On the same date, build a benchmark-only overlay on
+`f3f388595005642c857b78d3cf40741b488d0435` in the release profile.
+Use `rustls-platform-verifier 0.7.1` for the third arm. Pass the
+identical synthetic private CA in memory using
+`Verifier::new_with_extra_roots`. The verifier validates the presented
+chain and peer name through the Apple Security framework and keeps the
+Rustls handshake signature checks. The other two arms retain their
+original root sources. The experiment leaves system trust settings in
+place and uses the same fixture Server and CLI binary throughout.
+
+Warm each arm once, compare identical JSON output, and run six bundled
+A/A pairs before 20 serial trios. Cycle the six orders of the three arms
+so each root source runs in different positions. An unrelated root
+provided to the SecTrust arm must cause the real CLI read to fail.
+The shared check queue was idle at entry. The one-minute load was 4.10
+before and after on the same 18-CPU, macOS 27.3 machine.
+
+| HTTPS root source | Successful samples | Median (ms) | p95 (ms) | Min–max (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Native root enumeration | 20 | 76.272 | 77.289 | 75.607–78.224 |
+| Bundled roots | 20 | 8.123 | 8.623 | 7.600–8.714 |
+| SecTrust | 20 | 9.015 | 9.544 | 8.655–9.718 |
+
+All 72 timed commands exited 0 and returned identical JSON.
+The A/A absolute paired gap was 0.198 ms at the median and 0.454 ms at
+p95. SecTrust saved 67.257 ms at the cohort median and 67.745 ms at p95
+relative to native enumeration. The median saving within each trio was
+67.194 ms. SecTrust took 0.892 ms more than bundled roots at the median
+and 0.921 ms more at p95. The unrelated-CA check failed with
+`client_tls_failed`, CLI exit 11. The fixture exited 0.
+
+The timing supports trying direct platform verification in the macOS
+HTTPS client. The proof covers an in-memory fixture CA and a rejected
+unrelated CA. Qualification still requires a private CA installed in
+the OS trust store, mismatched names, expired leaves, and the existing
+explicit-root paths. The benchmark overlay was removed after the trial.
+
+- [Three-arm HTTPS samples](macos-native-root-startup-sectrust.tsv) · SHA-256 `4630150a4e2c46f5cf3ca544a8cb99e967e0709766351c3d5aa797a502466c16`
+- Benchmark release CLI SHA-256 `4477bc5177319d7f5468c1e1dd6ad72e2edfc34caefec7ab529a95dc5874a6d4`
+- Overlay archive SHA-256 `ceee3071699ba4a26e6076609f7282283f0beae07cee5cd36193c8e54137f040`
