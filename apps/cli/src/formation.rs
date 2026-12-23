@@ -3153,7 +3153,7 @@ pub enum RunSubcommand {
 pub async fn list_panes(
     client: &Client,
     output: impl Write,
-    machine: Option<&str>,
+    node: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -3165,14 +3165,13 @@ pub async fn list_panes(
             retry_command: Some(format!(
                 "{} --operator{}",
                 pane_list_command(json, false),
-                machine
-                    .map(|id| format!(" --machine={}", quote_shell_word(id)))
+                node.map(|id| format!(" --node={}", quote_shell_word(id)))
                     .unwrap_or_default()
             )),
             inspect_command: Some(pane_list_command(false, true)),
         })?;
-    if let Some(machine) = machine {
-        view.panes.retain(|pane| pane.node_id == machine);
+    if let Some(node) = node {
+        view.panes.retain(|pane| pane.node_id == node);
     }
     write_observed_panes(output, &view, json, language)
 }
@@ -3181,7 +3180,7 @@ pub async fn list_panes(
 pub fn write_member_panes(
     view: &azami_client::ListMemberPanesResponse,
     mut output: impl Write,
-    machine: Option<&str>,
+    node: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -3197,7 +3196,7 @@ pub fn write_member_panes(
     let panes: Vec<_> = view
         .panes
         .iter()
-        .filter(|pane| machine.is_none_or(|machine| pane.node_id == machine))
+        .filter(|pane| node.is_none_or(|node| pane.node_id == node))
         .map(|pane| {
             let mut seating =
                 Seating::from_member(pane, if json { Language::English } else { language });

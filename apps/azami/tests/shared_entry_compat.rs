@@ -2349,6 +2349,48 @@ async fn check_seated_lists(database: Option<&str>) {
     let directory = successful_member(&fixture, binary, PANE, &["team", "list"], None).await;
     assert_eq!(directory["result"]["teams"].as_array().unwrap().len(), 1);
     assert_eq!(directory["result"]["teams"][0]["team_id"], NEXT);
+    let other_node = format!(
+        "node:{}",
+        if pane.node_id.ends_with('a') {
+            "b".repeat(32)
+        } else {
+            "a".repeat(32)
+        }
+    );
+    for (node, matches) in [(pane.node_id.as_str(), true), (other_node.as_str(), false)] {
+        let teams = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["team", "list", "--node", node],
+            None,
+        )
+        .await;
+        let teams = teams["result"]["teams"].as_array().unwrap();
+        if matches {
+            assert_eq!(teams.len(), 1);
+            assert_eq!(teams[0]["team_id"], NEXT);
+        } else {
+            assert!(teams.is_empty());
+        }
+        let panes = successful_member(
+            &fixture,
+            binary,
+            PANE,
+            &["pane", "list", "--node", node],
+            None,
+        )
+        .await;
+        let panes = panes["result"]["contexts"][0]["result"]["panes"]
+            .as_array()
+            .unwrap();
+        if matches {
+            assert!(panes.iter().any(|row| row["pane_id"] == PANE));
+            assert!(panes.iter().all(|row| row["node_id"] == node));
+        } else {
+            assert!(panes.is_empty());
+        }
+    }
     let proofs = prepared_lists(&fixture.origin, &saved_worker.secret, PANE, SESSION, NEXT).await;
     assert!(
         store

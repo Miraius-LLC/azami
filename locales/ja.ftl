@@ -755,7 +755,7 @@ cli-option-move-entry = ROLE=MEMBER の形で Member を移動先の Role に移
 cli-error-reserved-member-id = Member ID の self と coordinator は大文字と小文字にかかわらず予約されています。別の ID を指定してください。
 
 cli-option-operator = Operator の権限を明示して実行します。
-cli-option-machine = 不変の機械 ID で絞り込みます。
+cli-option-node = 不変の Node ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
@@ -768,7 +768,7 @@ cli-details-task =
       azami task list --team TEAM
       azami task read TASK --team TEAM
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
-cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
+cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--node で Node ID を選べます。管理者として見るには --operator を使います。
 cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。
