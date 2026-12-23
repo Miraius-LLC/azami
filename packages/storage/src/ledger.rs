@@ -470,6 +470,8 @@ pub struct LedgerCommandResult {
     pub projection: Run,
     /// A separate reservation attempt after reconciling a recorded Task could not be confirmed.
     pub delivery_reoffer_error: Option<LedgerError>,
+    /// Whether the fresh Report commit also registered a waiting notification.
+    pub report_notification_waiting: Option<bool>,
 }
 
 enum CommandAppend {
@@ -4561,6 +4563,7 @@ async fn append_in_transaction(
         entries.iter().collect()
     };
     let mut sequences = Vec::with_capacity(ordered_entries.len());
+    let mut report_notification_waiting = None;
     for entry in ordered_entries
         .into_iter()
         .chain(delivery_events.iter().flatten())
@@ -4584,12 +4587,20 @@ async fn append_in_transaction(
             content
                 .insert_in_connection(transaction.connection(), sequence)
                 .await?;
-            if let RunTransition::RecordReport { report, .. } = &entry.event.transition
-                && let Some(coordinator) =
-                    projection.occupant(&projection.start_facts().definition.coordinator)
-            {
-                messages::direct::register_report(transaction, run, coordinator, report, sequence)
+            if let RunTransition::RecordReport { report, .. } = &entry.event.transition {
+                let coordinator =
+                    projection.occupant(&projection.start_facts().definition.coordinator);
+                if let Some(coordinator) = coordinator {
+                    messages::direct::register_report(
+                        transaction,
+                        run,
+                        coordinator,
+                        report,
+                        sequence,
+                    )
                     .await?;
+                }
+                report_notification_waiting = Some(coordinator.is_some());
             }
         }
         sequences.push(sequence);
@@ -4627,6 +4638,7 @@ async fn append_in_transaction(
             sequences,
             projection,
             delivery_reoffer_error: None,
+            report_notification_waiting,
         },
         false,
     ))
@@ -5187,6 +5199,7 @@ async fn role_add_retry(
         sequences: recorded.iter().map(|row| row.sequence).collect(),
         projection,
         delivery_reoffer_error: None,
+        report_notification_waiting: None,
     })
 }
 
@@ -5244,6 +5257,7 @@ async fn replay_result(
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
             delivery_reoffer_error: None,
+            report_notification_waiting: None,
         });
     }
     if recorded[0].seating_intent_digest.is_some() {
@@ -5271,6 +5285,7 @@ async fn replay_result(
             sequences: recorded.iter().map(|r| r.sequence).collect(),
             projection,
             delivery_reoffer_error: None,
+            report_notification_waiting: None,
         });
     }
     if write.reserves_delivery() && recorded.len() > 1 {
@@ -5338,6 +5353,7 @@ async fn replay_result(
             sequences: recorded.iter().map(|row| row.sequence).collect(),
             projection,
             delivery_reoffer_error: None,
+            report_notification_waiting: None,
         });
     }
     let matches = if is_seating_event(&entries[0].event.transition) {
@@ -5366,6 +5382,7 @@ async fn replay_result(
         sequences,
         projection,
         delivery_reoffer_error: None,
+        report_notification_waiting: None,
     })
 }
 

@@ -1670,7 +1670,8 @@ impl ReportArgs {
         })?;
         write_task_report_result(
             output,
-            result.report_id,
+            result,
+            kind,
             id,
             &self.actor.run,
             &self.task,
@@ -1681,8 +1682,9 @@ impl ReportArgs {
 
 /// Render an acknowledged Report and retain its inspection context.
 pub fn write_task_report_result(
-    output: impl Write,
-    report_id: String,
+    mut output: impl Write,
+    result: SubmitReportResponse,
+    kind: ReportKind,
     command_id: String,
     team: &str,
     task: &str,
@@ -1690,7 +1692,7 @@ pub fn write_task_report_result(
 ) -> Result<RecordedWrite, Failure> {
     let recorded = RecordedWrite {
         summary_key: "cli-reported",
-        recorded_id: report_id,
+        recorded_id: result.report_id,
         command_id,
         inspect: format!(
             "azami task read {} --team={} --history",
@@ -1698,15 +1700,54 @@ pub fn write_task_report_result(
             quote_shell_word(team)
         ),
     };
-    write_recorded_command_result(
-        output,
-        ("report_id", "cli-reported"),
-        &recorded.recorded_id,
-        &recorded.command_id,
-        json,
-        language,
-    )
-    .map_err(|failure| recorded.output_failure(failure))?;
+    let outcome = if kind != ReportKind::Result {
+        write_recorded_command_result(
+            &mut output,
+            ("report_id", "cli-reported"),
+            &recorded.recorded_id,
+            &recorded.command_id,
+            json,
+            language,
+        )
+    } else {
+        let (stage, label) = match result.notification_waiting {
+            Some(true) => ("waiting", "cli-report-notification-waiting"),
+            Some(false) => ("deferred", "cli-report-notification-deferred"),
+            None => ("not_confirmed", "cli-report-notification-not-confirmed"),
+        };
+        let inspect = result.notification_waiting.is_none();
+        if json {
+            let mut result = serde_json::json!({
+                "report_id": recorded.recorded_id,
+                "command_id": recorded.command_id,
+                "delivery_stage": stage,
+            });
+            if inspect {
+                result["next_commands"] = serde_json::json!([recorded.inspect]);
+            }
+            write_json(&mut output, &SuccessReport { result }).map_err(Failure::OutputFailed)
+        } else {
+            write_recorded_command_result(
+                &mut output,
+                ("report_id", "cli-reported"),
+                &recorded.recorded_id,
+                &recorded.command_id,
+                false,
+                language,
+            )
+            .and_then(|()| {
+                let label =
+                    render_run_message(language, label, &[]).unwrap_or_else(|| stage.into());
+                writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
+                if inspect {
+                    writeln!(output, "next: {}", recorded.inspect)
+                        .map_err(Failure::OutputFailed)?;
+                }
+                Ok(())
+            })
+        }
+    };
+    outcome.map_err(|failure| recorded.output_failure(failure))?;
     Ok(recorded)
 }
 

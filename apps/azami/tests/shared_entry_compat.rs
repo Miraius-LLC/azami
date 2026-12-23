@@ -2541,6 +2541,82 @@ async fn check_recipient_roles(database: Option<&str>) {
         )
         .await;
     assert!(!status.success());
+    let trace = fixture.trace.as_ref().unwrap();
+    for selector in [None, Some(TEAM), Some("entry-compat")] {
+        trace.take();
+        let mut args = vec![
+            "task",
+            "create",
+            "missing-role",
+            "--summary",
+            "Assign by Role",
+            "--acceptance",
+            "Finish the fixture task",
+            "--command-id",
+            "unavailable-recipient",
+        ];
+        if let Some(team) = selector {
+            args.extend(["--team", team]);
+        }
+        let (status, failure) = fixture.invoke_from(binary, PANE, &args, None, false).await;
+        let paths = trace.take();
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| **path == "WorkerService/PrepareFormationEntry")
+                .count(),
+            1,
+            "{paths:?}"
+        );
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| **path == "WorkerService/ExecuteFormationEntry")
+                .count(),
+            usize::from(selector != Some("entry-compat")),
+            "{paths:?}"
+        );
+        assert!(
+            !paths.contains(&"WorkerService/DiscoverMemberSeats"),
+            "{paths:?}"
+        );
+        assert_eq!(status.code(), Some(5), "{failure}");
+        assert_eq!(
+            failure["code"], "message_destination_unavailable",
+            "{failure}"
+        );
+        assert_eq!(failure["retry_safe"], false, "{failure}");
+        assert_eq!(
+            failure["next_commands"],
+            serde_json::json!([format!("azami member list '{TEAM}'")])
+        );
+        assert!(
+            failure["message"]
+                .as_str()
+                .unwrap()
+                .contains("reviewer | review"),
+            "{failure}"
+        );
+    }
+
+    let (status, failure) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["message", "read", "deadbeef"],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(5), "{failure}");
+    assert_eq!(failure["code"], "message_full_id_required", "{failure}");
+    assert_eq!(
+        failure["next_commands"],
+        serde_json::json!([format!(
+            "azami message read --team='{TEAM}' --history --json"
+        )])
+    );
+
     let task_args = [
         "task",
         "create",
@@ -2559,6 +2635,76 @@ async fn check_recipient_roles(database: Option<&str>) {
     assert!(!status.success());
     let task = successful_member(&fixture, binary, PANE, &scoped, None).await;
     assert_eq!(task["result"]["task_id"], "task:role-recipient-task");
+    trace.take();
+    let written = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &[
+            "task",
+            "write",
+            "task:role-recipient-task",
+            "-k",
+            "result",
+            "--command-id",
+            "role-recipient-report",
+        ],
+        Some("The fixture Result is complete."),
+    )
+    .await;
+    assert_eq!(
+        written["result"]["report_id"],
+        "report:role-recipient-report"
+    );
+    assert_eq!(written["result"]["delivery_stage"], "waiting");
+    assert!(written["result"].get("next_commands").is_none());
+    let paths = trace.take();
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|path| **path == "WorkerService/PrepareFormationEntry")
+            .count(),
+        1,
+        "{paths:?}"
+    );
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|path| **path == "WorkerService/ExecuteFormationEntry")
+            .count(),
+        1,
+        "{paths:?}"
+    );
+    assert!(
+        !paths.contains(&"FormationService/ListAssignmentReports"),
+        "{paths:?}"
+    );
+    let reconciled = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &[
+            "task",
+            "write",
+            "-k",
+            "result",
+            "--command-id",
+            "role-recipient-report",
+        ],
+        Some("The fixture Result is complete."),
+    )
+    .await;
+    assert_eq!(
+        reconciled["result"]["report_id"],
+        written["result"]["report_id"]
+    );
+    assert_eq!(reconciled["result"]["delivery_stage"], "not_confirmed");
+    assert_eq!(
+        reconciled["result"]["next_commands"],
+        serde_json::json!([format!(
+            "azami task read 'task:role-recipient-task' --team='{TEAM}' --history"
+        )])
+    );
     let received = successful_member(
         &fixture,
         binary,

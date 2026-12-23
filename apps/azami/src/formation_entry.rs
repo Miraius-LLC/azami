@@ -234,7 +234,7 @@ async fn prepare_entry(
     deadline: Instant,
     entry: EntryPreparation<'_>,
 ) -> Result<Option<PreparedFormationEntry>, Failure> {
-    use azami_client::formation_entry::Targets;
+    use azami_client::formation_entry::{SelectionCandidates, Targets};
 
     let EntryPreparation { pane, message } = entry;
     let configuration = match pane {
@@ -260,6 +260,7 @@ async fn prepare_entry(
         Targets::Wait(tasks) => tasks.to_vec(),
     };
     let mut candidates = Vec::new();
+    let mut recipient_selection = None;
     let use_name = team_selector_is_name(&actor.run);
     let prepared = client
         .prepare_formation_entry_until_with_candidates(
@@ -286,12 +287,27 @@ async fn prepare_entry(
                 ..Default::default()
             },
             deadline,
-            |ids| candidates = ids,
+            |selection| match selection {
+                SelectionCandidates::Ids(ids) => candidates = ids,
+                SelectionCandidates::Recipients(selection) => recipient_selection = Some(selection),
+            },
         )
         .await
         .map_err(|error| {
             use azami_cli::{member_selection, task_selection};
             match error.code() {
+                "message_destination_unavailable"
+                    if matches!(intent, Intent::TaskCreate { .. }) =>
+                {
+                    if let Some(selection) = recipient_selection {
+                        super::team_messages::task_recipient_failure(
+                            &selection.team_id,
+                            selection.recipients,
+                        )
+                    } else {
+                        super::team_messages::task_recipient_failure(&actor.run, Vec::new())
+                    }
+                }
                 "message_audience_empty" => super::team_messages::empty_announcement(candidates),
                 "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
                 "team_name_ambiguous" => ambiguous_team_ids(candidates),
@@ -1136,6 +1152,7 @@ pub(super) async fn dispatch_single_task(
             let selected = actor(&prepared)?;
             request.run_id.clone_from(&selected.run);
             let id = request.command_id.clone();
+            let recipient_selection = prepared.scope.task_recipient_selection.as_option().cloned();
             let outcome = execute_write(
                 prepared,
                 WireCommand::from(request.clone()),
@@ -1147,6 +1164,14 @@ pub(super) async fn dispatch_single_task(
             )
             .await
             .map_err(|error| {
+                if error.code() == "message_destination_unavailable" {
+                    return super::team_messages::task_recipient_failure(
+                        &selected.run,
+                        recipient_selection
+                            .filter(|selection| selection.team_id == selected.run)
+                            .map_or_else(Vec::new, |selection| selection.recipients),
+                    );
+                }
                 if error == ClientError::OutcomeUnknown {
                     let failure =
                         create_outcome_unknown(&id, Some(&selected.run)).for_member(&selected);
@@ -1347,7 +1372,8 @@ pub(super) async fn dispatch_single_task(
             };
             let recorded = azami_cli::write_task_report_result(
                 &mut output,
-                result.report_id,
+                *result,
+                kind,
                 id,
                 &selected.run,
                 &target,
@@ -1536,7 +1562,12 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
         let mut report = Vec::new();
         let written = azami_cli::write_task_report_result(
             &mut report,
-            "report:fixture".into(),
+            azami_client::SubmitReportResponse {
+                report_id: "report:fixture".into(),
+                notification_waiting: Some(true),
+                ..Default::default()
+            },
+            azami_client::ReportKind::Result,
             "report-command".into(),
             &actor.run,
             "task:fixture",
