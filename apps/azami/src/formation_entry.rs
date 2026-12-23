@@ -905,6 +905,7 @@ pub(super) async fn dispatch_team_mutation(
             name, command_id, ..
         } => {
             action.validate_proposed_name()?;
+            let command_id = azami_cli::team_rename_command_id(command_id.as_deref());
             (
                 Intent::TeamRename { name },
                 command_id.clone(),

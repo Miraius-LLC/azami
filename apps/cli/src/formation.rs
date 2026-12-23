@@ -169,6 +169,11 @@ pub fn team_close_command_id(command_id: Option<&str>) -> String {
     command_id.map_or_else(|| new_command_id("end"), str::to_owned)
 }
 
+/// Use the supplied rename Command ID or generate one before dispatch.
+pub fn team_rename_command_id(command_id: Option<&str>) -> String {
+    command_id.map_or_else(|| new_command_id("rename"), str::to_owned)
+}
+
 /// Explain Team rename failure without losing the original Team or command.
 pub fn team_rename_failure(
     error: ClientError,
@@ -3092,7 +3097,7 @@ pub enum RunSubcommand {
         name: String,
         /// Keep this Command ID for recovery.
         #[arg(long)]
-        command_id: String,
+        command_id: Option<String>,
     },
     /// Internal atomic membership operation; exposed through Member verbs.
     #[command(skip)]
@@ -3546,6 +3551,7 @@ impl RunSubcommand {
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "rename",
                 })?;
+                let command_id = team_rename_command_id(command_id.as_deref());
                 let result = client
                     .rename_team(azami_client::RenameTeamRequest {
                         team_id: run.clone(),

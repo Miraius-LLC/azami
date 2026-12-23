@@ -5752,6 +5752,14 @@ mod worker_connection {
         let diagnostic: serde_json::Value = serde_json::from_slice(&conflict.stderr).unwrap();
         assert_eq!(diagnostic["code"], "invalid_arguments");
         assert_eq!(diagnostic["next_commands"][0], "azami team rename --help");
+        let renamed_output = invoke(&["team", "rename", run, "--name", "renamed-team"])
+            .await
+            .unwrap();
+        assert!(renamed_output.status.success(), "{renamed_output:?}");
+        let renamed: serde_json::Value = serde_json::from_slice(&renamed_output.stdout).unwrap();
+        assert_eq!(renamed["result"]["team_name"], "renamed-team");
+        let command_id = renamed["result"]["command_id"].as_str().unwrap();
+        assert!(!command_id.is_empty());
         let explicit_rename = [
             "team",
             "rename",
@@ -5759,11 +5767,11 @@ mod worker_connection {
             "--name",
             "renamed-team",
             "--command-id",
-            "rename-fixture",
+            command_id,
         ];
-        let renamed = invoke(&explicit_rename).await.unwrap();
-        assert!(renamed.status.success(), "{renamed:?}");
-        assert!(String::from_utf8_lossy(&renamed.stdout).contains("renamed-team"));
+        let replay = invoke(&explicit_rename).await.unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(renamed_output.stdout, replay.stdout);
 
         let conflict = invoke(&[
             "team",
@@ -5772,7 +5780,7 @@ mod worker_connection {
             "--name",
             "different-name",
             "--command-id",
-            "rename-fixture",
+            command_id,
         ])
         .await
         .unwrap();
@@ -5881,7 +5889,7 @@ mod worker_connection {
             serde_json::from_slice(&missing_original_rename.stderr).unwrap();
         assert_eq!(error["code"], "team_ended");
         let replay = invoke(&explicit_rename).await.unwrap();
-        assert_eq!(renamed.stdout, replay.stdout);
+        assert_eq!(renamed_output.stdout, replay.stdout);
 
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());

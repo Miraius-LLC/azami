@@ -86,7 +86,7 @@ but must not advertise obsolete forms as accepted commands.
 | Deferred feature | Preserved decision, not Stage 1 help |
 | --- | --- |
 | [Team names](../archive/2026-12-17-name-teams/design.md) | Required positional name in team create NAME; exact name or ID for T; active name unique per Operator |
-| [Irreversible Team operations](../archive/2026-12-17-name-teams/design.md#confirm-irreversible-team-targets-before-writing) | Close, rename, abandon-input and future irreversible Team writes require an explicit immutable Team ID. Names locate the Team for inspection. Rename additionally requires --name and --command-id, with current coordinator or owning Operator authority. |
+| [Irreversible Team operations](../archive/2026-12-17-name-teams/design.md#confirm-irreversible-team-targets-before-writing) | Close, rename, abandon-input and future irreversible Team writes require an explicit immutable Team ID. Names locate the Team for inspection. Rename additionally requires --name, with current coordinator or owning Operator authority. It generates a Command ID if omitted. |
 | Machine names | worker join --name/short-hostname default, worker rename, name-or-ID N |
 | Task titles | task create --title, authorized list/status display; Herdr window labels remain future integration |
 | Messages | Independent message write and message read; questions, replies and cross-Team coordinator contact belong here |

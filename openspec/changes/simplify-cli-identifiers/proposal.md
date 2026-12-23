@@ -1,0 +1,8 @@
+## Why
+
+Azami can generate identifiers for routine actions and already knows the current
+identifier format. Requiring callers to repeat them adds avoidable friction.
+
+## What Changes
+
+- Generate a Command ID for a Team rename when the caller omits it.
