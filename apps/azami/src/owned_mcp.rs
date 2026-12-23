@@ -462,6 +462,8 @@ mod local {
             task_delivery_supported: bool,
             #[serde(skip_serializing_if = "disabled")]
             message_delivery_supported: bool,
+            #[serde(skip_serializing_if = "disabled")]
+            resume: bool,
         },
         Tool {
             key: &'a [u8; 32],
@@ -470,7 +472,14 @@ mod local {
 
     pub(crate) async fn connect(path: &Path, hello: Hello<'_>) -> io::Result<Stream> {
         #[cfg(unix)]
-        let mut stream = Stream::connect(path).await?;
+        let mut stream = {
+            let stream = Stream::connect(path).await?;
+            if Some(stream.peer_cred()?.uid()) != azami_plugin::unix_process::worker_effective_uid()
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            stream
+        };
         #[cfg(windows)]
         let mut stream = crate::owned_worker::windows::connect(
             path,
@@ -514,6 +523,10 @@ mod local {
     }
 
     async fn run_adapter() -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        let _executable_pin = std::env::current_exe()
+            .ok()
+            .and_then(|path| std::fs::File::open(path).ok());
         let endpoint = std::env::var_os(ENDPOINT).ok_or(io::ErrorKind::PermissionDenied)?;
         let reference = zeroize::Zeroizing::new(
             std::env::var(REFERENCE).map_err(|_| io::ErrorKind::PermissionDenied)?,
@@ -521,41 +534,42 @@ mod local {
         let mut key = zeroize::Zeroizing::new([0_u8; 32]);
         hex::decode_to_slice(reference.as_bytes(), &mut *key)
             .map_err(|_| io::ErrorKind::PermissionDenied)?;
-        let stream = timeout(
+        let mut stream = timeout(
             Duration::from_secs(5),
             connect(Path::new(&endpoint), Hello::Tool { key: &key }),
         )
         .await??;
-        drop(key);
         drop(reference);
-        let (mut read, mut write) = tokio::io::split(stream);
         let (_live, receiver) = watch::channel(true);
-        let (requests, mut pending) = mpsc::channel::<(
-            Request,
-            oneshot::Sender<Result<azami_mcp::Reply, Rejection>>,
-        )>(1);
+        let (requests, mut pending) = mpsc::channel::<Call>(1);
         let relay = async {
-            acknowledged(&mut read).await?;
-            let mut response = None;
+            acknowledged(&mut stream).await?;
+            #[cfg(windows)]
+            return relay_calls(stream, &mut pending).await;
+            #[cfg(unix)]
             loop {
-                tokio::select! {
+                let _ = relay_calls(stream, &mut pending).await;
+                let reconnect = super::retry_reconnect(|| async {
+                    timeout(Duration::from_secs(2), async {
+                        let mut stream =
+                            connect(Path::new(&endpoint), Hello::Tool { key: &key }).await?;
+                        acknowledged(&mut stream).await?;
+                        stream.write_u8(1).await?;
+                        Ok(stream)
+                    })
+                    .await?
+                });
+                stream = tokio::select! {
                     biased;
-                    reply = super::read_frame(&mut read) => {
-                        let reply = match reply {
-                            Ok(reply) => reply,
-                            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-                            Err(error) => return Err(error),
-                        };
-                        let respond: oneshot::Sender<_> = response.take()
-                            .ok_or(io::ErrorKind::InvalidData)?;
-                        let _ = respond.send(reply);
-                    }
-                    request = pending.recv(), if response.is_none() => {
-                        let Some((request, respond)) = request else { return Ok(()) };
-                        super::write_frame(&mut write, &request).await?;
-                        response = Some(respond);
-                    }
-                }
+                    () = reject_calls(&mut pending) => return Ok(()),
+                    result = reconnect => match result {
+                        Ok(stream) => stream,
+                        Err(_) => {
+                            reject_calls(&mut pending).await;
+                            return Ok(());
+                        }
+                    },
+                };
             }
         };
         let stdio = azami_mcp::serve(
@@ -575,6 +589,42 @@ mod local {
             biased;
             result = relay => result,
             result = stdio => result,
+        }
+    }
+
+    type Call = (
+        Request,
+        oneshot::Sender<Result<azami_mcp::Reply, Rejection>>,
+    );
+
+    async fn relay_calls(stream: Stream, pending: &mut mpsc::Receiver<Call>) -> io::Result<()> {
+        let (mut read, mut write) = tokio::io::split(stream);
+        let mut response: Option<oneshot::Sender<_>> = None;
+        loop {
+            tokio::select! {
+                biased;
+                reply = super::read_frame(&mut read) => {
+                    let reply = match reply {
+                        Ok(reply) => reply,
+                        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                    let respond = response.take().ok_or(io::ErrorKind::InvalidData)?;
+                    let _ = respond.send(reply);
+                }
+                request = pending.recv(), if response.is_none() => {
+                    let Some((request, respond)) = request else { return Ok(()) };
+                    super::write_frame(&mut write, &request).await?;
+                    response = Some(respond);
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn reject_calls(pending: &mut mpsc::Receiver<Call>) {
+        while let Some((_, reply)) = pending.recv().await {
+            let _ = reply.send(Err(Rejection::Unavailable));
         }
     }
 }
@@ -683,7 +733,15 @@ pub(super) async fn serve_seat(
         result = session => result,
     }
 }
-async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool, bool)> {
+struct WorkerEpoch {
+    generation: String,
+    tasks: bool,
+    messages: bool,
+    #[cfg(unix)]
+    reattach: bool,
+}
+
+async fn supported_epoch(endpoint: &std::path::Path) -> Option<WorkerEpoch> {
     use std::{io, time::Duration};
     use tokio::io::AsyncReadExt as _;
 
@@ -704,7 +762,16 @@ async fn supported_epoch(endpoint: &std::path::Path) -> Option<(String, bool, bo
         };
         let task_delivery = support(&mut stream).await?;
         let message_delivery = support(&mut stream).await?;
-        Ok::<_, io::Error>((epoch, task_delivery, message_delivery))
+        Ok::<_, io::Error>(WorkerEpoch {
+            generation: epoch,
+            tasks: task_delivery,
+            messages: message_delivery,
+            #[cfg(unix)]
+            reattach: stream
+                .read_u8()
+                .await
+                .is_ok_and(|version| version == crate::owned_worker::REATTACH_VERSION),
+        })
     })
     .await
     .ok()
@@ -770,8 +837,7 @@ impl Launch {
         else {
             return Ok(None);
         };
-        let Some((epoch, task_delivery, message_delivery)) = supported_epoch(&endpoint).await
-        else {
+        let Some(epoch) = supported_epoch(&endpoint).await else {
             return Ok(None);
         };
         let mut reference = zeroize::Zeroizing::new([0_u8; 32]);
@@ -780,9 +846,9 @@ impl Launch {
             endpoint,
             reference,
             pane,
-            epoch,
-            task_delivery,
-            message_delivery,
+            epoch: epoch.generation,
+            task_delivery: epoch.tasks,
+            message_delivery: epoch.messages,
             executable,
             image,
             selection,
@@ -808,6 +874,21 @@ impl Launch {
         provider_pid: u32,
         task_delivery_supported: bool,
     ) -> std::io::Result<Stream> {
+        self.register_checked(id, provider_pid, task_delivery_supported, None)
+            .await
+    }
+
+    async fn register_checked(
+        &self,
+        id: &[u8; 16],
+        provider_pid: u32,
+        task_delivery_supported: bool,
+        reattaching: Option<&WorkerEpoch>,
+    ) -> std::io::Result<Stream> {
+        let (epoch, tasks, messages) = reattaching.map_or(
+            (&self.epoch, self.task_delivery, self.message_delivery),
+            |next| (&next.generation, next.tasks, next.messages),
+        );
         let mut worker = connect(
             &self.endpoint,
             Hello::Owner {
@@ -816,16 +897,51 @@ impl Launch {
                 pane: &self.pane,
                 provider_pid,
                 provider_image: self.image,
-                epoch: &self.epoch,
+                epoch,
                 team: &self.selection.team_id,
                 member: &self.selection.member_id,
-                task_delivery_supported: task_delivery_supported && self.task_delivery,
-                message_delivery_supported: self.message_delivery,
+                task_delivery_supported: task_delivery_supported && tasks,
+                message_delivery_supported: messages,
+                resume: reattaching.is_some(),
             },
         )
         .await?;
         acknowledged(&mut worker).await?;
         Ok(worker)
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn reattach(
+        &self,
+        id: &[u8; 16],
+        provider_pid: u32,
+        task_delivery_supported: bool,
+    ) -> std::io::Result<Stream> {
+        use std::time::Duration;
+        use tokio::{io::AsyncWriteExt as _, time::timeout};
+
+        retry_reconnect(|| async {
+            let capabilities = supported_epoch(&self.endpoint)
+                .await
+                .filter(|epoch| epoch.reattach && epoch.generation != self.epoch)
+                .ok_or(std::io::ErrorKind::NotConnected)?;
+            timeout(Duration::from_secs(2), async {
+                let mut stream = self
+                    .register_checked(
+                        id,
+                        provider_pid,
+                        task_delivery_supported,
+                        Some(&capabilities),
+                    )
+                    .await?;
+                stream.write_u8(1).await?;
+                acknowledged(&mut stream).await?;
+                stream.write_u8(1).await?;
+                Ok(stream)
+            })
+            .await?
+        })
+        .await
     }
 
     pub(crate) fn message_delivery_supported(&self) -> bool {
@@ -836,6 +952,27 @@ impl Launch {
     pub(crate) fn task_delivery_supported(&self) -> bool {
         self.task_delivery
     }
+}
+
+#[cfg(unix)]
+async fn retry_reconnect<T>(
+    mut connect: impl AsyncFnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    use std::{io::ErrorKind, time::Duration};
+    use tokio::time::{sleep, timeout};
+
+    timeout(Duration::from_secs(55), async {
+        let mut delay = Duration::from_millis(100);
+        loop {
+            if let Ok(result) = connect().await {
+                return result;
+            }
+            sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(1));
+        }
+    })
+    .await
+    .map_err(|_| ErrorKind::NotConnected.into())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -955,13 +1092,19 @@ mod tests {
         let endpoint = root.path().join("owned.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
         let worker = tokio::spawn(async move {
-            for (available, automatic) in [(false, false), (true, false), (true, true)] {
+            for flags in [
+                None,
+                Some(&[][..]),
+                Some(&[1][..]),
+                Some(&[1, 0, 1][..]),
+                Some(&[1, 0, 2][..]),
+            ] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let len = stream.read_u16().await.unwrap();
                 let mut hello = vec![0; usize::from(len)];
                 stream.read_exact(&mut hello).await.unwrap();
                 assert_eq!(hello, br#"{"kind":"probe"}"#);
-                if available {
+                if let Some(flags) = flags {
                     let epoch = b"negotiated-epoch";
                     stream.write_u8(1).await.unwrap();
                     stream
@@ -969,21 +1112,18 @@ mod tests {
                         .await
                         .unwrap();
                     stream.write_all(epoch).await.unwrap();
-                    if automatic {
-                        stream.write_u8(1).await.unwrap();
-                    }
+                    stream.write_all(flags).await.unwrap();
                 }
             }
         });
-        assert_eq!(supported_epoch(&endpoint).await, None);
-        assert_eq!(
-            supported_epoch(&endpoint).await,
-            Some(("negotiated-epoch".into(), false, false))
-        );
-        assert_eq!(
-            supported_epoch(&endpoint).await,
-            Some(("negotiated-epoch".into(), true, false))
-        );
+        assert!(supported_epoch(&endpoint).await.is_none());
+        for (tasks, reattach) in [(false, false), (true, false), (true, false), (true, true)] {
+            let epoch = supported_epoch(&endpoint).await.unwrap();
+            assert_eq!(epoch.generation, "negotiated-epoch");
+            assert_eq!(epoch.tasks, tasks);
+            assert!(!epoch.messages);
+            assert_eq!(epoch.reattach, reattach);
+        }
         worker.await.unwrap();
     }
 

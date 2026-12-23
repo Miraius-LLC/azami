@@ -790,6 +790,8 @@ pub struct OwnedLaunch {
     pub task_delivery_supported: bool,
     /// Whether the verified owner can accept a direct Message.
     pub message_delivery_supported: bool,
+    /// A previously verified launch in this window confirmed ended by the Worker.
+    pub ended_launch_id: Option<[u8; 16]>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

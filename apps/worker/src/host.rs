@@ -710,6 +710,7 @@ fn observed_pane(
                 provider: provider.into(),
                 task_delivery_supported: owned.task_delivery_supported,
                 message_delivery_supported: owned.message_delivery_supported,
+                ended_launch_id: owned.ended_launch_id.map(hex::encode),
                 ..Default::default()
             }
             .into(),
@@ -803,6 +804,7 @@ mod tests {
             connection_generation: "fixture-generation".into(),
             task_delivery_supported: false,
             message_delivery_supported: false,
+            ended_launch_id: None,
         })
     }
 
@@ -1063,6 +1065,7 @@ mod tests {
                     connection_generation: "fixture-generation".into(),
                     task_delivery_supported: false,
                     message_delivery_supported: false,
+                    ended_launch_id: None,
                 })
             }
 
@@ -1137,6 +1140,7 @@ mod tests {
             connection_generation: "old".into(),
             task_delivery_supported: false,
             message_delivery_supported: false,
+            ended_launch_id: None,
         }));
         let subscribe = || ObservationSubscription {
             initial: ObservationSnapshot {
@@ -1185,6 +1189,7 @@ mod tests {
             connection_generation: "new".into(),
             task_delivery_supported: false,
             message_delivery_supported: false,
+            ended_launch_id: None,
         };
         assert!(matches!(reports.next_report().await.unwrap().payload,
             ObservationPayload::PaneUpdated(pane) if pane.session.owned_launch.launch_id == "02".repeat(16)));

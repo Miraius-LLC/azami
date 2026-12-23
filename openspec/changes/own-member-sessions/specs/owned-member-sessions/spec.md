@@ -27,11 +27,11 @@ Herdr pane SHALL provide the terminal for user interaction.
 
 - **WHEN** the user enters prompts in a ready pane
 - **THEN** the pane displays responses and supports explicit approval, denial, interruption and exit
-- **AND** the user exits the launch and seats another launch to change conversations
+- **AND** exiting and reopening creates a fresh launch eligible for the existing verified same-window rebind
 
 #### Scenario: Exit while an approval is pending
 
-- **WHEN** the user exits, the terminal disappears or the owner disconnects while waiting for an approval
+- **WHEN** the user exits, the terminal disappears or the owner process exits while waiting for an approval
 - **THEN** Azami withdraws authority, discards pending input, cancels the approval and stops and reaps the launch-owned child
 - **AND** the pending request cannot supply input or permission to a replacement
 
@@ -60,3 +60,24 @@ SHALL receive no Worker or Operator bearer.
 
 - **WHEN** Execute may already have been sent before the connection fails
 - **THEN** Azami retains the original Command ID for authorized reconciliation and submits no new Result under another ID
+
+### Requirement: Authorize the existing Message CLI from an owned Codex conversation
+
+The existing Member Message CLI SHALL be available to a verified live
+owned Codex caller in an ordinary terminal or a Herdr window. It SHALL
+use the current seat, launch and Worker generation for Prepare and the
+existing authorization at Execute. The MCP tool list is unchanged.
+
+#### Scenario: Reply from an owned Codex conversation in Herdr
+
+- **WHEN** a subprocess of the verified provider invokes the existing Member Message CLI after the launch has a current placement
+- **THEN** the Worker SHALL verify the caller's ancestry and current foreground owner before resolving the seat
+- **AND** the Server SHALL use the current owned observation and placement to authorize the Message as the seated Member
+- **AND** a stale launch, a previous placement or a process outside the verified owner chain SHALL confer no Member write authority
+
+#### Scenario: An owned Message races with withdrawal
+
+- **WHEN** an owned Member Message reaches its final authorization check
+- **THEN** the Server SHALL acquire the Node gate after the Ledger writer and recheck generation and revision while holding the gate through COMMIT
+- **AND** withdrawal ordered first SHALL leave no Message body, Event or Delivery row
+- **AND** commit ordered first SHALL record at most one effect under the original Command ID

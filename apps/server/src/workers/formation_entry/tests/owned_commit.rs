@@ -48,6 +48,8 @@ async fn contract(url: &str) {
     verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::WaitForOwner).await;
     verify_saved_stock_placement(&storage).await;
     verify_stock_execute_loses_its_prepared_scope(&storage).await;
+    verify_owned_message_commit_order(&storage, false).await;
+    verify_owned_message_commit_order(&storage, true).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -63,6 +65,120 @@ async fn contract(url: &str) {
         }
     }
     azami_storage::test_fixtures::close_pool(&storage).await;
+}
+
+async fn verify_owned_message_commit_order(storage: &Arc<Storage>, write_first: bool) {
+    use azami_protocol::azami::v1::{
+        PrepareTeamMessage, SubmitTeamMessage, prepare_team_message::Destination,
+    };
+    use azami_storage::test_fixtures::{direct_delivery_row_counts, fixture_message_body_count};
+
+    let scenario = if write_first {
+        "owned-message-write-first"
+    } else {
+        "owned-message-loss-first"
+    };
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        team,
+        subscription: _subscription,
+        ..
+    } = owned_task_fixture(storage, scenario).await;
+    assert!(!binding.pane_id.starts_with("tty:"));
+    let body = format!("Message for {scenario}");
+    let digest: [u8; 32] = Sha256::digest(body.as_bytes()).into();
+    let intent = Intent::MessageWrite(digest);
+    let preparation = transport
+        .prepare_formation_scope(
+            &ctx,
+            PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: team.0.clone(),
+                pane_id: binding.pane_id.clone(),
+                session_id: binding.session_id.clone(),
+                owned_generation: GENERATION.into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                message_write: PrepareTeamMessage {
+                    destination: Some(Destination::OwnCoordinator(true)),
+                    body_sha256: digest.to_vec(),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let command_id = preparation.body.message_command_id.clone();
+    let proof = preparation.headers[FORMATION_PREPARATION_HEADER]
+        .to_str()
+        .unwrap();
+    let entry = transport
+        .formation_preparations
+        .lock()
+        .unwrap()
+        .inspect(proof, Instant::now())
+        .unwrap();
+    let before = direct_delivery_row_counts(storage).await.unwrap();
+    let gate = transport.connections.authorization_gate(&binding.node_id);
+    let (paused, resume) = if write_first {
+        storage.pause_owned_commit_completion()
+    } else {
+        storage.pause_owned_result_before_gate()
+    };
+    let write = transport.execute_prepared_message(
+        WireCommand::SubmitMessage(Box::new(SubmitTeamMessage {
+            command_id: command_id.clone(),
+            body: body.as_bytes().to_owned(),
+            ..Default::default()
+        })),
+        &entry,
+        proof,
+        None,
+    );
+    let invalidate = async {
+        paused.await.unwrap();
+        assert_eq!(gate.try_lock().is_err(), write_first);
+        let mut replacement = Box::pin(observe(
+            &transport,
+            &ctx,
+            replacement_snapshot(&binding.pane_id),
+        ));
+        if write_first {
+            assert!(poll!(replacement.as_mut()).is_pending());
+            resume.send(()).unwrap();
+            replacement.await;
+        } else {
+            replacement.await;
+            resume.send(()).unwrap();
+        }
+    };
+    let (outcome, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(write, invalidate)
+    })
+    .await
+    .unwrap();
+    assert_eq!(outcome.is_ok(), write_first);
+    let expected = usize::from(write_first);
+    assert_eq!(
+        storage
+            .read_run_events(&team)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|event| event.entry.command_id.as_deref() == Some(&command_id))
+            .count(),
+        expected
+    );
+    let after = direct_delivery_row_counts(storage).await.unwrap();
+    assert_eq!(after.0 - before.0, expected as i64);
+    assert_eq!(
+        fixture_message_body_count(storage, &body).await.unwrap(),
+        expected as i64
+    );
 }
 
 async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
@@ -388,6 +504,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
         binding: &coordinator,
         credential: (NAMED_ORIGIN, &credential),
         confirm_live: &|_| Ok(()),
+        commit_gate: None,
     };
     let message_body = "Keep the original Message after manual recovery";
     let message = storage
