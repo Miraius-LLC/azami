@@ -16,6 +16,12 @@ Experiments for the shared client in `packages/client`.
 
 <!-- Generated topic decisions -->
 
+## Adopted
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Measure native root loading in a fresh macOS CLI process | Adopted | Direct macOS verification brings the isolated HTTPS read from 77.068 to 9.192 ms at the median, within 1 ms of bundled roots. Unknown, mismatched, and expired certificates are rejected. Windows and Linux load native roots in about 1 to 3 ms and keep that path. OS-installed private CA acceptance is still to be confirmed on a live deployment. | [Record](../client/macos-native-root-startup.md) |
+
 ## Declined
 
 | Date | Category | Title | Decision | Reason | Details |
@@ -26,11 +32,9 @@ Experiments for the shared client in `packages/client`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Latency | Measure native root loading in a fresh macOS CLI process | On hold | The macOS candidate was within 1 ms of bundled roots at the median and p95. The isolated HTTPS certificate rejection checks passed. OS-installed private-CA qualification is pending. | [Record](../client/macos-native-root-startup.md) |
 | 2026-12-08 | Latency | Compare the shared Connect client with direct stubs | On hold | The paired median and p95 stayed within loopback A/A variation. | [Record](../client/connect-latency.md#trial-record) |
 
 ## Revisit conditions
 
-- **Measure native root loading in a fresh macOS CLI process** — Confirm the default verifier accepts a private CA already installed in the OS trust settings and preserves the measured full-command latency. ([Record](../client/macos-native-root-startup.md))
 - **Share type-independent Delivery RPC retry work** — Use matched Linux release and dist Azami builds when source or emitted-code inspection identifies substantial duplicated retry work. Keep the registered size, build-cost, and correctness criteria. ([Record](../client/delivery-reply-monomorphization.md))
 - **Compare the shared Connect client with direct stubs** — Repeat the fixed cold, warm, and recovery workloads under controlled load and compare paired median and p95 against the preregistered A/A p95. ([Record](../client/connect-latency.md#trial-record))

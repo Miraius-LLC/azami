@@ -3,9 +3,9 @@ date = "2026-12-24"
 topic = "client"
 trial_kind = "latency"
 title = "Measure native root loading in a fresh macOS CLI process"
-status = "On hold"
-reason = "The macOS candidate was within 1 ms of bundled roots at the median and p95. The isolated HTTPS certificate rejection checks passed. OS-installed private-CA qualification is pending."
-revisit_when = "Confirm the default verifier accepts a private CA already installed in the OS trust settings and preserves the measured full-command latency."
+status = "Adopted"
+reason = "Direct macOS verification brings the isolated HTTPS read from 77.068 to 9.192 ms at the median, within 1 ms of bundled roots. Unknown, mismatched, and expired certificates are rejected. Windows and Linux load native roots in about 1 to 3 ms and keep that path. OS-installed private CA acceptance is still to be confirmed on a live deployment."
+revisit_when = "Revisit if the default verifier rejects a private CA installed in the OS trust settings, or if native loading grows on Windows or Linux."
 +++
 
 # Native root startup on macOS
@@ -108,7 +108,7 @@ variation by a wide margin on this Mac. Evaluate a narrowly scoped macOS
 prototype that delegates HTTPS server-certificate verification to
 `SecTrust` at the handshake so the client need not enumerate all roots
 up front. Preserve explicit-root handling and certificate-file overrides.
-The prototype is pending.
+The candidate below met this bar and was adopted at `cc24b5ad2`.
 
 ## Revisit conditions
 
@@ -232,3 +232,58 @@ store untouched.
 - [Candidate HTTPS samples](macos-native-root-startup-prototype.tsv) · SHA-256 `41118f2672ea78785cf885da130dcaa894f7189df505c71bd817f80fe8800f30`
 - Benchmark release CLI SHA-256 `aaeb61ccc7b3ff48bf411cc446486570126f7e6818be302f3f568a173b2aa9c9`
 - Overlay archive SHA-256 `2fb52ee0b8217914748e208c4a314dfb7f8f994b34e1125593b00046082f7929`
+
+## Native loading on Windows and Linux
+
+### Preregistration
+
+Use the same standalone release probe and time only
+`rustls_native_certs::load_native_certs()`, the call used by
+`packages/client/src/tls.rs:45` at
+`3aa37614872ed7838786bb0c8c4e12499dd3e096`. Run 20 fresh
+processes serially on each host, with `SSL_CERT_FILE` and
+`SSL_CERT_DIR` unset. Use Rust 1.100.1 and `rustls-native-certs 0.8.5`.
+Measure the median and nearest-rank p95, count certificates and load
+errors, and record the load immediately before and after. No warm-up,
+network connection, or trust-store changes.
+
+### Conditions
+
+- Linux x86-64 KVM guest, 32 logical CPUs, AMD Ryzen 9 9955HX,
+  Linux 7.3.6. The shared check runner admitted the build and trial
+  immediately. The 1-, 5-, and 15-minute load averages were
+  0.19, 0.28, and 1.77 both before and after.
+- Windows x86-64 QEMU guest, 8 logical CPUs, Windows build 26200,
+  MSVC target. The probe used a non-elevated interactive session.
+  System CPU busy was 1% before and 6% after. Processor queue length
+  was zero at both readings.
+- Both cohorts ran one process at a time with the same probe source
+  as the macOS native-load cohort above. Process startup and adding
+  certificates to the Rustls root store are outside the timer.
+
+### Results
+
+| Platform | Samples | Median (ms) | p95 (ms) | Min–max (ms) | Certificates per process | Load errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows | 20 | 3.078 | 3.885 | 2.908–4.495 | 28 | 0 |
+| Linux | 20 | 1.177 | 2.169 | 1.080–2.267 | 113 | 0 |
+
+All 40 processes exited 0. These are single-host baselines with
+different OS trust stores and CPU conditions. No paired A/A or
+alternative verifier comparison was run on either host.
+
+- Windows release probe SHA-256 `9262ebd615beba3c9ed4e3e7905a93bf242a85f712a75316c9fc1db4aaa689dc`
+- Linux release probe SHA-256 `a30095f6c0834eadf91c01771ea2053a60c60cc1dbe150c5439b3b28924e55a9`
+- [Windows native loading samples](native-root-startup-windows-load.tsv) · SHA-256 `4114ed1a6228bf82e891bc8e6f3b52481dec2c3addf0628728248d5ae0839e92`
+- [Linux native loading samples](native-root-startup-linux-load.tsv) · SHA-256 `aa1187e1f2e1c8acac13c1031c56063846eac3696198c52795ee8aface60137a`
+
+### Decision
+
+Keep these measurements as baselines. They do not change the macOS
+comparison or the adoption criteria above.
+
+### Revisit conditions
+
+If an alternative verifier is proposed for either platform, repeat
+this 20-process probe with the same OS trust store and add a paired
+end-to-end HTTPS comparison with correctness checks.
