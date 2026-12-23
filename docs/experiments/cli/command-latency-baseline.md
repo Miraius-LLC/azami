@@ -122,6 +122,7 @@ evidence summaries.
 | Message write to Member | 10.595 / 25.867 | 34.981 / 80.318 |
 | Team create | 10.121 / 19.963 | 32.692 / 65.770 |
 | Team close, no subscription | 5,014.677 / 5,021.233 | 5,043.686 / 5,109.525 |
+| Team close, subscribed window and receipt | 116.727 / 118.530 | 160.719 / 211.420 |
 | Server start to Ready | 18.650 / 18.931 | 39.016 / 42.267 |
 | Worker start to authenticated Node marker | 32.584 / 33.094 | 33.661 / 34.727 |
 
@@ -129,6 +130,32 @@ The foreground startup rows time process launch through readiness.
 They use a 15 ms observer interval and exclude fixture shutdown.
 The Server opens an already migrated Ledger. The Worker starts
 with a seeded credential and imports the fixture CA before timing.
+
+### Team close with a subscribed window
+
+The no-subscription samples are the worst case of the intentional
+pre-close notice policy. The Server allows up to five seconds for the
+window to acknowledge before Team closure. The product decision on
+2026-12-24 retained that behavior.
+
+The subscribed cohort uses the same one-seat shape and pinned
+release. A fixture Worker advertises direct delivery and an observed
+window ID, subscribes before measurement, and responds to the actual
+notice offer. Each sample checks the Server's `received` status for
+that notice and an empty list of unconfirmed Roles. This represents
+an available receiving window with a prompt acknowledgement. Human
+or provider time inside the window is outside this fixture. An
+explicit unique close command ID makes the notice traceable.
+
+| Backend | First (ms) | Warm n | p50 / p95 (ms) | Warm range (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite | 120.719 | 20 | 116.727 / 118.530 | 114.218–120.126 |
+| PostgreSQL 19 | 151.315 | 20 | 160.719 / 211.420 | 139.310–244.090 |
+
+All 42 closes succeeded with a confirmed receipt. Under this schedule
+the Server's existing 100 ms receipt-status poll can contribute to
+the observed round-trip time. This trial does not instrument that
+interval separately.
 
 ### Earlier improvements and current observations
 
@@ -145,14 +172,12 @@ fixture does not attribute a cause.
 | [Seated lists](seated-list-entry.md#results) and [Task completion](seated-task-completion-entry.md) | 3 connections / 7 RPCs became 1 / 2 on their fixtures. The [older census](all-commands-census.md#results) measured PG task close at 146.3 / 337.1 ms for its base condition. | Task close on fresh PG 23.78 / 59.08 ms; live Member and Task list 19.47 and 17.50 ms p50. | Shorter wall time in the fresh fixture. Counts and older long-history workload were unmeasured on this revision. |
 | [TCP_NODELAY](tcp-nodelay-routine-reads.md#results) | Loopback Member list 51.21 → 10.42 ms, Member show 92.66 → 11.09 ms, Task list 51.42 → 10.60 ms at p50. | Deployed HTTPS 19.47, 17.92 and 17.50 ms p50. p95 is 124.96–235.33 ms across the three cases. | The old median gap is absent in these medians. The cause of the current tails remains unmeasured. |
 | [Held Task wait](held-task-wait-qualification.md#results) | 34.2 → 31.3 ms median in its report-arrival check; that comparison starts after the waiter opens. | 143.73 / 560.40 ms from process launch to receipt of an already recorded Result. | **Follow up.** The current path has a measurable tail. The report-arrival boundary differs. |
-| No-subscription Team close, R27 record in `67a60262b:docs/experiments/server/team-close-notice-wait.md` | R27 experiment 5,036.09 / 5,046.38 → 30.45 / 46.18 ms. Its candidate was on the separate review branch. | 5,014.68 / 5,021.23 ms on SQLite and 5,043.69 / 5,109.53 ms on PG. | **Five-second wait persists.** Git ancestry excludes the R27 candidate from the installed revision. The old experiment used two seats, and this one uses one auxiliary seat. |
+| No-subscription Team close, R27 record in `67a60262b:docs/experiments/server/team-close-notice-wait.md` | R27 experiment 5,036.09 / 5,046.38 → 30.45 / 46.18 ms. Its candidate was on the separate review branch. | 5,014.68 / 5,021.23 ms on SQLite and 5,043.69 / 5,109.53 ms on PG without a subscription. Subscribed with receipt, 116.73 / 118.53 and 160.72 / 211.42 ms. | The current policy retains the no-subscription upper bound. The old experiment used two seats, while these cohorts use one auxiliary seat. |
 | [First Message wake](../server/fixed-wait-survey.md#first-message-through-the-worker) | Provider input 929.5 → 51.5 ms in the wake trial. | CLI write 10.60 / 25.87 ms on SQLite and 34.98 / 80.32 ms on PG. | Provider input and Receipt arrival were unmeasured. CLI return measures a different boundary. |
 
-For R27, inspect `67a60262b` and its reproduction in the historical
-branch. The current branch's evidence does not establish why that
-candidate missed this deployment. The matching five-second shape is
-present for successful closes, with the original exit 9 absent from
-these two cohorts.
+The original R27 exit 9 was absent from the two no-subscription
+cohorts. The subscribed cohorts completed promptly once the Worker
+confirmed the notice.
 
 ## Decision and repeat conditions
 

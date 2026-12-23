@@ -5,6 +5,14 @@ smoke=apps/azami/tests/cli_smoke.rs
 test "$(grep -c '^        let run = "run:member-cli";$' "$smoke")" -eq 1
 # The alternate executable changes the test harness only.
 awk -v overlay="$fixture/fixture-reports.rs" '
+  /^    async fn member_report_contract\(/ { reports=1 }
+  reports && /^        let worker = worker_client$/ {
+      print "        let subscribed_close = std::env::var_os(\"AZAMI_LATENCY_SUBSCRIBED_CLOSE\").is_some();"
+      print "        let worker_client = if subscribed_close { worker_client.with_direct_delivery() } else { worker_client };"
+  }
+  reports && /^                    label: Some\(name.into\(\)\),$/ {
+      print "                    window_id: subscribed_close.then(|| format!(\"{name}-window\")),"
+  }
   /^                let mut command = fixture.directory.azami\(\);$/ && preceding {
       print "                let mut command = match std::env::var_os(\"AZAMI_LATENCY_CLI\") {"
       print "                    Some(cli) => fixture.directory.azami_at(std::path::Path::new(&cli)),"
@@ -16,6 +24,7 @@ awk -v overlay="$fixture/fixture-reports.rs" '
   /^        let invoke = \|pane:/ { preceding=0 }
   { print }
   /^        let run = "run:member-cli";$/ {
+      reports=0
       while ((getline row < overlay) > 0) print row
       close(overlay)
   }

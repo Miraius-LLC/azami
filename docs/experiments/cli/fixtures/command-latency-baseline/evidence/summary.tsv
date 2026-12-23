@@ -148,3 +148,5 @@ services-sqlite	server-start-to-ready	0	18.854	20	18.650	18.931	16.911	19.518	18
 services-sqlite	worker-start-to-node	0	32.627	20	32.584	33.094	31.787	33.625	32.716	32.181
 services-postgres	server-start-to-ready	0	47.058	20	39.016	42.267	37.613	44.057	38.828	39.054
 services-postgres	worker-start-to-node	0	34.436	20	33.661	34.727	31.528	34.876	33.699	33.568
+subscribed-close-sqlite	team-close-subscribed	0	120.719	20	116.727	118.530	114.218	120.126	116.955	115.758
+subscribed-close-postgres	team-close-subscribed	0	151.315	20	160.719	211.420	139.310	244.090	163.379	154.286

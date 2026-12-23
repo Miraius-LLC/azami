@@ -22,6 +22,60 @@
                 }
             };
             let layout = fixture.config.to_str().unwrap();
+            if subscribed_close {
+                use azami_protocol::azami::v1::{
+                    DeliveryAction, DirectDeliveryOutcome, DirectDeliveryRoute,
+                    ReportDirectDeliveryOutcomeRequest,
+                };
+                assert!(worker.supports_direct_delivery());
+                let mut offers = worker.subscribe_deliveries().await.unwrap();
+                let receiver = worker.clone();
+                let (received, mut confirmations) = tokio::sync::mpsc::unbounded_channel();
+                let subscriber = tokio::spawn(async move {
+                    while let Some(offer) = offers.receive().await.unwrap() {
+                        if offer.action.as_known() == Some(DeliveryAction::DirectHandOff) {
+                            let delivery_id = offer.delivery_id;
+                            receiver.report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+                                delivery_id: delivery_id.clone(),
+                                window_id: offer.window_id,
+                                direct_offer_reference: offer.direct_offer_reference,
+                                outcome: DirectDeliveryOutcome::HandedOff.into(),
+                                route: DirectDeliveryRoute::Terminal.into(),
+                                ..Default::default()
+                            }).await.unwrap();
+                            received.send(delivery_id).unwrap();
+                        }
+                    }
+                });
+                let storage = azami_storage::Storage::connect(&fixture.database_url).await.unwrap();
+                for round in 0..=rounds {
+                    let aux = format!("subscribed-close-{round}");
+                    let aux_run = format!("run:{aux}");
+                    call(round, "seed-close-team", "lead-pane", vec![
+                        "team","create",&aux,"--operator","--formation","latency-team.toml",
+                        "--seat","lead=auxiliary@work-d","--command-id",&aux
+                    ], None).await;
+                    let close = format!("subscribed-end-{round}");
+                    let outcome = call(round, "team-close-subscribed", "lead-pane", vec![
+                        "team","close",&aux_run,"--operator","--command-id",&close
+                    ], None).await;
+                    let roles = &outcome["result"]["unconfirmed_notice_roles"];
+                    assert!(roles.is_null() || roles.as_array().is_some_and(Vec::is_empty), "{outcome}");
+                    let member = azami_formation::MemberId("auxiliary".into());
+                    let advance = format!("team-close:advance:{close}");
+                    let delivery = azami_storage::messages::formation_notice_delivery_id(&advance, &member);
+                    timeout(Duration::from_secs(2), async {
+                        while confirmations.recv().await.as_deref().unwrap() != delivery {}
+                    }).await.expect("close notice must be acknowledged on the subscribed Worker");
+                    assert_eq!(storage.formation_notice_status(&advance, &member).await, "received");
+                }
+                subscriber.abort();
+                heartbeat.finish().await;
+                herdr.abort();
+                server.abort();
+                assert!(server.await.unwrap_err().is_cancelled());
+                return;
+            }
             let supplementary = std::env::var_os("AZAMI_LATENCY_SUPPLEMENT").is_some();
             for round in 0..=rounds {
                 let create_id = format!("latency-create-{round}");

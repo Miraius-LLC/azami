@@ -56,8 +56,9 @@ sample_backend() {
 }
 sqlite=0 postgres=0
 case "$mode" in
-    formation|supplement)
+    formation|supplement|subscribed-close)
         if [ "$mode" = supplement ]; then export AZAMI_LATENCY_SUPPLEMENT=1; fi
+        if [ "$mode" = subscribed-close ]; then export AZAMI_LATENCY_SUBSCRIBED_CLOSE=1; fi
         sample_backend sqlite coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes || sqlite=$?
         sample_backend postgres postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --ignored || postgres=$?
         ;;

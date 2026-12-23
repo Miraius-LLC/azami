@@ -45,6 +45,7 @@ run-heavy-check -- sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEX
 run-heavy-check -- env AZAMI_LATENCY_MODE=supplement sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/supplement"
 run-heavy-check -- env AZAMI_LATENCY_MODE=tls sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/tls"
 run-heavy-check -- env AZAMI_LATENCY_MODE=services sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/services"
+run-heavy-check -- env AZAMI_LATENCY_MODE=subscribed-close sh "$fixture/run-isolated.sh" "$cli" "$probe" "$DOCKER_CONTEXT" 20 "$RESULTS/subscribed-close"
 ```
 
 The Docker context must support a disposable local PostgreSQL 19
