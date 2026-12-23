@@ -1,0 +1,15 @@
+{
+  "result": {
+    "accepted_unix_ms": 1,
+    "command_id": "generated",
+    "delivery_stage": "waiting",
+    "lookup_command": "azami message write --team='run:member-cli' -c 'generated' </dev/null",
+    "message_id": "message:generated",
+    "notice_state": "pending",
+    "notice_status": "pending",
+    "recipient_member_id": "reviewer",
+    "recipient_team_id": "run:member-cli",
+    "source_member_id": "leader",
+    "source_team_id": "run:member-cli"
+  }
+}
