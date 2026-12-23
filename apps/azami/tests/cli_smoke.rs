@@ -2833,9 +2833,12 @@ impl ServerConfigFixture {
         let service_root = self.0.join("local");
         #[cfg(not(windows))]
         let service_root = self.0.join("home");
-        #[cfg(windows)]
-        command.env("LOCALAPPDATA", &service_root);
         isolated_service::isolate_service(&mut command, &service_root);
+        #[cfg(windows)]
+        {
+            azami_config::test_fixtures::set_windows_profile_owner(&service_root).unwrap();
+            command.env("LOCALAPPDATA", &service_root);
+        }
         #[cfg(unix)]
         command.env("PATH", "/usr/bin:/bin");
         command
