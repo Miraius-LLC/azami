@@ -285,6 +285,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     }
 
     let pane = |target: &str, role: &str| PaneObservation {
+        kind: azami_plugin::worker::TargetKind::Adapter,
         workspace_id: None,
         target: TargetId(target.into()),
         window_id: Some(format!("{role}-window")),
@@ -320,6 +321,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     let mut subscription = worker.subscribe_deliveries().await.unwrap();
     let independent_id = "a3".repeat(16);
     let independent = ObservedPane {
+        target_kind: azami_client::ObservedTargetKind::IndependentLaunch.into(),
         pane_id: format!(
             "{}{independent_id}",
             azami_client::NATIVE_LAUNCH_TARGET_PREFIX
@@ -363,6 +365,7 @@ async fn mixed_claude_host_confirms_only_the_closed_windows() {
     };
     assert!(panes.is_empty(), "Herdr has not connected yet");
     let native_pane = ObservedPane {
+        target_kind: azami_client::ObservedTargetKind::NativeTerminal.into(),
         pane_id: "tty:mixed-fixture".into(),
         window_id: Some("tty:mixed-fixture".into()),
         session: ObservedSession {
@@ -2293,6 +2296,7 @@ impl azami_plugin::WorkerHost for ReplacementFixtureHost {
             azami_plugin::ObservationSubscription {
                 initial: azami_plugin::ObservationSnapshot {
                     panes: vec![azami_plugin::PaneObservation {
+                        kind: azami_plugin::worker::TargetKind::Adapter,
                         target: azami_plugin::TargetId("pane".into()),
                         label: None,
                         window_id: None,

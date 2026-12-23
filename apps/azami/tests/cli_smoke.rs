@@ -6344,6 +6344,7 @@ mod worker_connection {
             let panes = ["work-a", "work-b"]
                 .into_iter()
                 .map(|name| azami_plugin::PaneObservation {
+                    kind: azami_plugin::worker::TargetKind::Adapter,
                     target: azami_plugin::TargetId(format!("{name}-pane")),
                     label: Some(name.into()),
                     window_id: None,

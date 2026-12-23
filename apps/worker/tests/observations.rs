@@ -52,6 +52,7 @@ fn poll_ready<F: Future>(future: F) -> F::Output {
 
 fn pane(target: &str, session: &str) -> PaneObservation {
     PaneObservation {
+        kind: azami_plugin::worker::TargetKind::Adapter,
         target: TargetId(target.to_owned()),
         window_id: None,
         workspace_id: None,

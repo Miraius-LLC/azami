@@ -1572,6 +1572,7 @@ mod tests {
                     .iter()
                     .copied()
                     .map(|id| PaneObservation {
+                        kind: azami_plugin::worker::TargetKind::Adapter,
                         target: TargetId(id.into()),
                         workspace_id: None,
                         window_id: Some(

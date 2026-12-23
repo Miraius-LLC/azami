@@ -1288,13 +1288,36 @@ impl WorkerConnections {
     }
 
     pub(super) fn owned_revision(&self, binding: &SeatBinding) -> Option<(String, String)> {
+        self.owned_observation(binding)
+            .map(|(generation, revision, _)| (generation, revision))
+    }
+
+    pub(crate) fn is_native_owned_target(&self, binding: &SeatBinding) -> bool {
+        self.owned_observation(binding).is_some_and(|(_, _, kind)| {
+            kind == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
+        })
+    }
+
+    pub(super) fn owned_observation(
+        &self,
+        binding: &SeatBinding,
+    ) -> Option<(
+        String,
+        String,
+        azami_protocol::azami::v1::ObservedTargetKind,
+    )> {
         self.with_active_projection(&binding.node_id, |generation, projection| {
             let PaneView::Current(pane) = projection.pane(&binding.pane_id) else {
                 return None;
             };
             let launch = pane.observation.owned_codex()?;
-            (binding.session_id == launch.session())
-                .then(|| (generation.to_owned(), pane.revision.opaque_token()))
+            (binding.session_id == launch.session()).then(|| {
+                (
+                    generation.to_owned(),
+                    pane.revision.opaque_token(),
+                    pane.observation.target_kind,
+                )
+            })
         })
         .flatten()
     }
@@ -1435,6 +1458,7 @@ impl WorkerConnections {
                     return Some(PickerPaneObservation {
                         node_id: node_id.clone(),
                         pane: ObservedPane {
+                            target_kind: observation.target_kind.into(),
                             pane_id: observation.pane_id.clone(),
                             window_id: requested
                                 .and(observation.window_id.as_deref())
@@ -1465,6 +1489,7 @@ impl WorkerConnections {
                 Some(PickerPaneObservation {
                     node_id: node_id.clone(),
                     pane: ObservedPane {
+                        target_kind: observation.target_kind.into(),
                         pane_id: observation.pane_id.clone(),
                         window_id: observation.window_id.clone(),
                         workspace_id: requested
@@ -2081,7 +2106,12 @@ fn projectable_pane(
     pane: ObservedPane,
     owned_observations: bool,
 ) -> Result<PaneObservation, ConnectError> {
+    let target_kind = pane
+        .target_kind
+        .as_known()
+        .ok_or_else(|| ConnectError::invalid_argument("Invalid Worker target kind"))?;
     let mut projection = PaneObservation {
+        target_kind,
         window_id: pane.window_id.filter(|id| !id.is_empty()),
         workspace_id: pane
             .workspace_id
@@ -2683,6 +2713,7 @@ mod tests {
                     "generation",
                     sequence,
                     ObservationReport::Snapshot(vec![PaneObservation {
+                        target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
                         workspace_id: None,
@@ -2756,6 +2787,7 @@ mod tests {
         };
         connections.connect("node", "generation", WorkerResources::default(), vec![]);
         let report = ObservationReport::Snapshot(vec![PaneObservation {
+            target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: binding.pane_id.clone(),
             window_id: None,
             workspace_id: None,
@@ -2822,6 +2854,7 @@ mod tests {
                     generation,
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
+                        target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                         owned_launch: None,
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
@@ -2860,6 +2893,7 @@ mod tests {
             (
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
+                    target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     owned_launch: None,
                     pane_id: old.pane_id.clone(),
                     window_id: None,
@@ -2921,6 +2955,7 @@ mod tests {
                     generation,
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
+                        target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                         window_id: None,
                         workspace_id: None,
                         pane_id: binding.pane_id.clone(),
@@ -2958,6 +2993,7 @@ mod tests {
             (
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
+                    target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     window_id: None,
                     workspace_id: None,
                     pane_id: old.pane_id.clone(),
@@ -3086,6 +3122,7 @@ mod tests {
                 "generation",
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
+                    target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     window_id: None,
                     workspace_id: None,
                     pane_id: destination.pane_id.clone(),
@@ -3170,6 +3207,7 @@ mod tests {
                 "generation",
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
+                    target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     owned_launch: None,
                     pane_id: destination.pane_id.clone(),
                     window_id: None,
@@ -3840,6 +3878,7 @@ mod member_status_tests {
                 "generation",
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
+                    target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
                     pane_id: "pane".into(),
                     window_id: None,
                     workspace_id: None,

@@ -2277,7 +2277,7 @@ async fn write_target_contexts(
                 && pane.binding_revision.as_deref().is_some_and(|revision| !revision.is_empty())
                 && pane.seating_issue.as_option().is_none()
                 && machine.is_none_or(|machine| pane.node_id == machine)
-                && pane.pane.pane_id.starts_with("tty:")
+                && pane.pane.target_kind == azami_client::ObservedTargetKind::NativeTerminal
         }).map(|pane| {
             let is_self = &pane.pane.pane_id == target
                 && &pane.pane.session.session_id == session;

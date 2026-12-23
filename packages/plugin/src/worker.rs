@@ -809,12 +809,24 @@ pub struct ObservationSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
     pub target: TargetId,
+    pub kind: TargetKind,
     /// The opaque identity of this window for its lifetime.
     pub window_id: Option<String>,
     /// An opaque, Node-local grouping for display, when the host reports one.
     pub workspace_id: Option<String>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
+}
+
+/// How the Worker established this target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetKind {
+    /// The target belongs to an attached terminal adapter.
+    Adapter,
+    /// The Worker verified an operating-system terminal.
+    NativeTerminal,
+    /// The Worker verified a provider launch without a terminal.
+    IndependentLaunch,
 }
 
 /// Host-reported session facts with canonical runtime IDs.

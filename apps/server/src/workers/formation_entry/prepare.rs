@@ -84,8 +84,6 @@ impl WorkerTransport {
         // The tool channel supplies its restricted actor. The Message CLI
         // can also prove a process-owned launch inside a terminal host.
         scope.cli_owned = request.owned_actor.as_option().is_none()
-            && (request.pane_id.starts_with("tty:")
-                || matches!(scope.route, Route::MessageWrite | Route::MessageRead))
             && ExternalSession::classify(&request.session_id).is_owned_codex()
             && !request.owned_generation.is_empty()
             && !request.operator_message;
@@ -126,8 +124,13 @@ impl WorkerTransport {
         if scope.cli_owned
             && !self
                 .connections
-                .owned_revision(&binding)
-                .is_some_and(|(generation, _)| generation == request.owned_generation)
+                .owned_observation(&binding)
+                .is_some_and(|(generation, _, kind)| {
+                    generation == request.owned_generation
+                        && (matches!(scope.route, Route::MessageWrite | Route::MessageRead)
+                            || kind
+                                == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal)
+                })
         {
             return Err(EntryError::Rejected.rpc_error());
         }

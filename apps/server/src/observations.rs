@@ -6,6 +6,8 @@ use std::{
 };
 
 use azami_formation::SeatBinding;
+use azami_protocol::azami::v1::ObservedTargetKind;
+#[cfg(test)]
 use azami_protocol::owned_session::NATIVE_LAUNCH_TARGET_PREFIX;
 use tokio::time::Instant;
 
@@ -28,6 +30,7 @@ impl SessionObservation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PaneObservation {
+    pub target_kind: ObservedTargetKind,
     pub pane_id: String,
     pub window_id: Option<String>,
     pub workspace_id: Option<Box<str>>,
@@ -72,9 +75,7 @@ impl PaneObservation {
     }
 
     fn is_independent_launch(&self) -> bool {
-        self.owned_launch.as_ref().is_some_and(|launch| {
-            self.pane_id.strip_prefix(NATIVE_LAUNCH_TARGET_PREFIX) == Some(launch.id.as_str())
-        })
+        self.target_kind == ObservedTargetKind::IndependentLaunch
     }
 
     // An independent launch is not a pane where a terminal window can reappear.
@@ -96,6 +97,8 @@ impl PaneObservation {
 
     fn is_valid(&self) -> bool {
         !self.pane_id.is_empty()
+            && (!self.is_independent_launch()
+                || (self.window_id.is_none() && self.owned_launch.is_some()))
             && self.window_id.as_ref().is_none_or(|id| id.len() <= 256)
             && self.session_id().is_none_or(|id| !id.is_empty())
             && self.foreground_launch().is_none_or(|launch| {
@@ -124,7 +127,7 @@ impl ObservationReport {
             }
             Self::PaneUpdated(pane) => pane.is_valid(),
             Self::PaneRemoved(pane_id) => !pane_id.is_empty(),
-            Self::NativeWindowClosed(window) => window.starts_with("tty:") && window.len() <= 256,
+            Self::NativeWindowClosed(window) => !window.is_empty() && window.len() <= 256,
             Self::ContinuityLost => true,
         }
     }
@@ -196,7 +199,7 @@ pub struct ObservationProjection {
     last: Option<LastReport>,
     panes: HashMap<String, ProjectedPane>,
     snapshot_windows: HashSet<String>,
-    window_notices: HashMap<String, u64>,
+    window_notices: HashMap<String, (u64, bool)>,
     native_windows: HashSet<String>,
     native_loss_retries: HashSet<String>,
     foreground_history: VecDeque<(SeatBinding, String)>,
@@ -322,7 +325,7 @@ impl ObservationProjection {
             .retain(|window, _| seated.contains(window));
         for window in self.native_loss_retries.drain() {
             if seated.contains(&window) && !present.contains(&window) {
-                self.window_notices.insert(window, sequence);
+                self.window_notices.insert(window, (sequence, true));
             }
         }
         let mut absent = if self.panes().any(|pane| pane.observation.may_hide_window()) {
@@ -330,43 +333,51 @@ impl ObservationProjection {
         } else {
             self.snapshot_windows
                 .difference(&present)
-                .filter(|window| !window.starts_with("tty:"))
+                .filter(|window| !self.native_windows.contains(*window))
                 .filter_map(|window| {
                     let std::collections::hash_map::Entry::Vacant(entry) =
                         self.window_notices.entry(window.clone())
                     else {
                         return None;
                     };
-                    entry.insert(sequence);
+                    entry.insert((sequence, false));
                     Some(window.clone())
                 })
                 .collect()
         };
         self.snapshot_windows.extend(present);
-        absent.extend(self.window_notices.iter().filter_map(|(window, report)| {
-            (*report == sequence && window.starts_with("tty:")).then_some(window.clone())
-        }));
+        absent.extend(
+            self.window_notices
+                .iter()
+                .filter_map(|(window, (report, native))| {
+                    (*report == sequence && *native).then_some(window.clone())
+                }),
+        );
         absent
     }
 
     /// None means a pane still needs an identity within the same observation view.
     pub(crate) fn window_still_absent(&self, sequence: u64, window: &str) -> Option<bool> {
+        let Some(&(reported, native)) = self.window_notices.get(window) else {
+            return Some(false);
+        };
         if !self.current
-            || self.window_notices.get(window) != Some(&sequence)
+            || reported != sequence
             || self
                 .panes()
                 .any(|pane| pane.observation.window_id.as_deref() == Some(window))
         {
             return Some(false);
         }
-        (window.starts_with("tty:") || self.panes().all(|pane| !pane.observation.may_hide_window()))
-            .then_some(true)
+        (native || self.panes().all(|pane| !pane.observation.may_hide_window())).then_some(true)
     }
 
     pub(crate) fn finish_window_loss(&mut self, sequence: u64, window: &str, keep_candidate: bool) {
-        if self.window_notices.get(window) == Some(&sequence) {
+        if let Some(&(reported, native)) = self.window_notices.get(window)
+            && reported == sequence
+        {
             self.window_notices.remove(window);
-            if keep_candidate && window.starts_with("tty:") {
+            if keep_candidate && native {
                 self.native_loss_retries.insert(window.to_owned());
             } else if !keep_candidate {
                 self.snapshot_windows.remove(window);
@@ -543,9 +554,14 @@ impl ObservationProjection {
                 self.panes.remove(pane_id);
             }
             ObservationReport::NativeWindowClosed(window) if self.current => {
-                self.panes.remove(window);
-                if self.native_windows.remove(window) {
-                    self.window_notices.insert(window.clone(), sequence);
+                if self.native_windows.remove(window)
+                    && self.panes.get(window).is_none_or(|pane| {
+                        pane.observation.target_kind == ObservedTargetKind::NativeTerminal
+                    })
+                {
+                    self.panes.remove(window);
+                    self.snapshot_windows.remove(window);
+                    self.window_notices.insert(window.clone(), (sequence, true));
                 }
             }
             ObservationReport::ContinuityLost => {
@@ -570,8 +586,11 @@ impl ObservationProjection {
             if let Some(window) = &pane.window_id {
                 self.window_notices.remove(window);
                 self.native_loss_retries.remove(window);
-                if window.starts_with("tty:") && pane.pane_id == *window {
+                if pane.target_kind == ObservedTargetKind::NativeTerminal && pane.pane_id == *window
+                {
                     self.native_windows.insert(window.clone());
+                } else if pane.target_kind == ObservedTargetKind::Adapter {
+                    self.native_windows.remove(window);
                 }
             }
             if let Some(launch) = pane.foreground_launch()
@@ -631,6 +650,7 @@ impl ObservationProjection {
         let matching_binding = self.panes.get(&pane.pane_id).filter(|previous| {
             (self.current || refreshing_terminal_gap)
                 && previous.revision.generation == self.generation
+                && previous.observation.target_kind == pane.target_kind
                 && previous.observation.session_id() == pane.session_id()
                 && previous.observation.window_id == pane.window_id
                 && previous.observation.foreground_launch() == pane.foreground_launch()
@@ -663,6 +683,7 @@ mod tests {
 
     fn observed_pane(session_id: &str) -> PaneObservation {
         PaneObservation {
+            target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: PANE.into(),
             window_id: None,
             workspace_id: None,
@@ -710,6 +731,7 @@ mod tests {
             window_id: None,
         };
         let pane = PaneObservation {
+            target_kind: azami_protocol::azami::v1::ObservedTargetKind::IndependentLaunch,
             pane_id,
             session: None,
             owned_launch: Some(Box::new(launch)),
@@ -778,9 +800,10 @@ mod tests {
     #[test]
     fn only_current_native_hangup_qualifies_as_window_loss() {
         let mut projection = ObservationProjection::new(NODE, GENERATION);
-        let window = "tty:boot:8801:a:44";
+        let window = "verified-native-window";
         let seated = HashSet::from([window.to_owned()]);
         let mut pane = observed_pane(SESSION);
+        pane.target_kind = ObservedTargetKind::NativeTerminal;
         pane.pane_id = window.into();
         pane.window_id = Some(window.into());
         let mut push = |sequence, report| {
@@ -843,12 +866,55 @@ mod tests {
     }
 
     #[test]
+    fn native_close_does_not_withdraw_an_adapter_target_with_a_native_looking_id() {
+        let mut projection = ObservationProjection::new(NODE, GENERATION);
+        let window = "tty:adapter-window";
+        let mut pane = observed_pane(SESSION);
+        pane.pane_id = window.into();
+        pane.window_id = Some(window.into());
+        let seated = HashSet::from([window.to_string()]);
+        assert_eq!(
+            projection.report(NODE, GENERATION, 1, ObservationReport::Snapshot(vec![pane])),
+            ReportOutcome::Accepted
+        );
+        assert!(
+            projection
+                .reconcile_window_report(1, Some(&seated))
+                .is_empty()
+        );
+        assert_eq!(
+            projection.report(
+                NODE,
+                GENERATION,
+                2,
+                ObservationReport::NativeWindowClosed(window.into())
+            ),
+            ReportOutcome::Accepted
+        );
+        assert!(matches!(projection.pane(window), PaneView::Current(_)));
+        assert!(
+            projection
+                .reconcile_window_report(2, Some(&seated))
+                .is_empty()
+        );
+        assert_eq!(
+            projection.report(NODE, GENERATION, 3, ObservationReport::Snapshot(vec![])),
+            ReportOutcome::Accepted
+        );
+        assert_eq!(
+            projection.reconcile_window_report(3, Some(&seated)),
+            [window]
+        );
+    }
+
+    #[test]
     fn a_native_close_with_unavailable_seats_waits_for_a_snapshot_or_a_new_sighting() {
         let mut projection = ObservationProjection::new(NODE, GENERATION);
         let window = "tty:boot:8801:a:44";
         let other = "tty:boot:8802:b:55";
         let native = |window: &str| {
             let mut pane = observed_pane(SESSION);
+            pane.target_kind = ObservedTargetKind::NativeTerminal;
             pane.pane_id = window.into();
             pane.window_id = Some(window.into());
             pane
@@ -1255,6 +1321,7 @@ mod receipt_time_tests {
         let tick = Instant::now();
         let wall = UNIX_EPOCH + Duration::from_secs(100);
         let pane = |id: &str| PaneObservation {
+            target_kind: azami_protocol::azami::v1::ObservedTargetKind::Adapter,
             pane_id: id.into(),
             window_id: None,
             workspace_id: None,

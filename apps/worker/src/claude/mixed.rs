@@ -300,6 +300,7 @@ impl Windows {
             if !native.contains_key(terminal) {
                 let mut pending = (*pane).clone();
                 pending.observation.target = terminal.clone();
+                pending.observation.kind = azami_plugin::worker::TargetKind::NativeTerminal;
                 pending.observation.window_id = Some(terminal.0.clone());
                 pending.observation.session = None;
                 current.insert(terminal.clone(), pending);
@@ -701,6 +702,7 @@ mod tests {
     fn pane(target: &str, window_id: &str, pid: u32) -> (TargetId, Pane) {
         let target = TargetId(target.into());
         let observation = PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: target.clone(),
             window_id: Some(window_id.into()),
             workspace_id: None,

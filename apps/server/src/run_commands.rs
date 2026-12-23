@@ -331,8 +331,8 @@ async fn start_run(
         }),
     };
     check_owned_coordinator(&definition.coordinator, &plan.changes, |binding| {
-        binding.pane_id.starts_with("tty:")
-            && ExternalSession::classify(&binding.session_id).is_owned_codex()
+        ExternalSession::classify(&binding.session_id).is_owned_codex()
+            && (recorded.is_some() || workers.is_native_owned_target(binding))
             && worker_create
                 .as_ref()
                 .is_some_and(|(source, _, _, identity)| {

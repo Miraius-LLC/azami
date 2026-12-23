@@ -1623,6 +1623,7 @@ impl Pane {
             })
         });
         Ok(PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId(self.pane_id),
             window_id: self.terminal_id.filter(|terminal| !terminal.is_empty()),
             workspace_id: self.workspace_id,
@@ -2427,6 +2428,7 @@ mod tests {
             let socket = directory.path().join("herdr.sock");
             let mut listener = UnixListener::bind(&socket).unwrap();
             let pane = PaneObservation {
+                kind: azami_plugin::worker::TargetKind::Adapter,
                 target: TargetId("pane".into()),
                 workspace_id: None,
                 window_id: Some(window_identity(
@@ -2526,6 +2528,7 @@ mod tests {
         let directory = codex_launch_directory(&window).unwrap();
         std::fs::create_dir(&directory).unwrap();
         let mut pane = PaneObservation {
+            kind: azami_plugin::worker::TargetKind::Adapter,
             target: TargetId("pane".into()),
             window_id: Some(window),
             workspace_id: None,
@@ -3161,6 +3164,7 @@ mod tests {
                 (
                     name.clone(),
                     PaneObservation {
+                        kind: azami_plugin::worker::TargetKind::Adapter,
                         target: TargetId(name),
                         window_id: None,
                         workspace_id: None,

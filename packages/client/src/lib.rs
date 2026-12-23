@@ -33,7 +33,7 @@ pub use azami_protocol::azami::v1::{
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ListMemberPanesRequest,
     ListMemberPanesResponse, MemberCredentialBinding, MemberCredentialRevision, MemberPane,
     ObservationContinuityLost, ObservationContinuityReason, ObservationFreshness,
-    ObservationSnapshot, ObservedPane, ObservedSession, OwnedDeliveryEvidence,
+    ObservationSnapshot, ObservedPane, ObservedSession, ObservedTargetKind, OwnedDeliveryEvidence,
     OwnedLaunchObservation, OwnedLaunchProvider, PickerPaneObservation, PickerSeat, PickerSeating,
     ReadInboxRequest, ReadInboxResponse, ReadPickerViewRequest, ReadPickerViewResponse,
     ReadRunStatusRequest, ReadRunStatusResponse, ReceiptSource, ReceiptStage,

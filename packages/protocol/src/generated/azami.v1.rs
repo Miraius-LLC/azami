@@ -395,6 +395,83 @@ impl ::buffa::Enumeration for EnrollmentScope {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(i32)]
+pub enum ObservedTargetKind {
+    OBSERVED_TARGET_KIND_ADAPTER = 0i32,
+    OBSERVED_TARGET_KIND_NATIVE_TERMINAL = 1i32,
+    OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH = 2i32,
+}
+impl ObservedTargetKind {
+    ///Idiomatic alias for [`Self::OBSERVED_TARGET_KIND_ADAPTER`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const Adapter: Self = Self::OBSERVED_TARGET_KIND_ADAPTER;
+    ///Idiomatic alias for [`Self::OBSERVED_TARGET_KIND_NATIVE_TERMINAL`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const NativeTerminal: Self = Self::OBSERVED_TARGET_KIND_NATIVE_TERMINAL;
+    ///Idiomatic alias for [`Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const IndependentLaunch: Self = Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH;
+}
+impl ::core::default::Default for ObservedTargetKind {
+    fn default() -> Self {
+        Self::OBSERVED_TARGET_KIND_ADAPTER
+    }
+}
+impl ::buffa::Enumeration for ObservedTargetKind {
+    fn from_i32(value: i32) -> ::core::option::Option<Self> {
+        match value {
+            0i32 => ::core::option::Option::Some(Self::OBSERVED_TARGET_KIND_ADAPTER),
+            1i32 => {
+                ::core::option::Option::Some(Self::OBSERVED_TARGET_KIND_NATIVE_TERMINAL)
+            }
+            2i32 => {
+                ::core::option::Option::Some(
+                    Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn to_i32(&self) -> i32 {
+        *self as i32
+    }
+    fn proto_name(&self) -> &'static str {
+        match self {
+            Self::OBSERVED_TARGET_KIND_ADAPTER => "OBSERVED_TARGET_KIND_ADAPTER",
+            Self::OBSERVED_TARGET_KIND_NATIVE_TERMINAL => {
+                "OBSERVED_TARGET_KIND_NATIVE_TERMINAL"
+            }
+            Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH => {
+                "OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH"
+            }
+        }
+    }
+    fn from_proto_name(name: &str) -> ::core::option::Option<Self> {
+        match name {
+            "OBSERVED_TARGET_KIND_ADAPTER" => {
+                ::core::option::Option::Some(Self::OBSERVED_TARGET_KIND_ADAPTER)
+            }
+            "OBSERVED_TARGET_KIND_NATIVE_TERMINAL" => {
+                ::core::option::Option::Some(Self::OBSERVED_TARGET_KIND_NATIVE_TERMINAL)
+            }
+            "OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH" => {
+                ::core::option::Option::Some(
+                    Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH,
+                )
+            }
+            _ => ::core::option::Option::None,
+        }
+    }
+    fn values() -> &'static [Self] {
+        &[
+            Self::OBSERVED_TARGET_KIND_ADAPTER,
+            Self::OBSERVED_TARGET_KIND_NATIVE_TERMINAL,
+            Self::OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH,
+        ]
+    }
+}
+#[allow(non_camel_case_types)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(i32)]
 pub enum OwnedLaunchProvider {
     OWNED_LAUNCH_PROVIDER_UNSPECIFIED = 0i32,
     OWNED_LAUNCH_PROVIDER_CODEX = 1i32,
@@ -11990,6 +12067,10 @@ pub struct ObservedPane {
     ///
     /// Field 5: `workspace_id`
     pub workspace_id: ::core::option::Option<::buffa::alloc::string::String>,
+    /// The authenticated Worker's verification source for this opaque target.
+    ///
+    /// Field 6: `target_kind`
+    pub target_kind: ::buffa::EnumValue<ObservedTargetKind>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -12001,6 +12082,7 @@ impl ::core::fmt::Debug for ObservedPane {
             .field("session", &self.session)
             .field("window_id", &self.window_id)
             .field("workspace_id", &self.workspace_id)
+            .field("target_kind", &self.target_kind)
             .finish()
     }
 }
@@ -12083,6 +12165,12 @@ impl ::buffa::Message for ObservedPane {
         if let Some(ref v) = self.workspace_id {
             size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
         }
+        {
+            let val = self.target_kind.to_i32();
+            if val != 0 {
+                size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+            }
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -12112,6 +12200,12 @@ impl ::buffa::Message for ObservedPane {
         }
         if let Some(ref v) = self.workspace_id {
             ::buffa::types::put_string_field(5u32, v, buf);
+        }
+        {
+            let val = self.target_kind.to_i32();
+            if val != 0 {
+                ::buffa::types::put_int32_field(6u32, val, buf);
+            }
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -12178,6 +12272,15 @@ impl ::buffa::Message for ObservedPane {
                     buf,
                 )?;
             }
+            6u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::Varint,
+                )?;
+                self.target_kind = ::buffa::EnumValue::from(
+                    ::buffa::types::decode_int32(buf)?,
+                );
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -12191,6 +12294,7 @@ impl ::buffa::Message for ObservedPane {
         self.session = ::buffa::MessageField::none();
         self.window_id = ::core::option::Option::None;
         self.workspace_id = ::core::option::Option::None;
+        self.target_kind = ::buffa::EnumValue::from(0);
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -54858,6 +54962,10 @@ pub mod __buffa {
             ///
             /// Field 5: `workspace_id`
             pub workspace_id: ::core::option::Option<&'a str>,
+            /// The authenticated Worker's verification source for this opaque target.
+            ///
+            /// Field 6: `target_kind`
+            pub target_kind: ::buffa::EnumValue<super::super::ObservedTargetKind>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ObservedPaneView<'a> {
@@ -54949,6 +55057,15 @@ pub mod __buffa {
                         )?;
                         view.workspace_id = Some(::buffa::types::borrow_str(&mut cur)?);
                     }
+                    6u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::Varint,
+                        )?;
+                        view.target_kind = ::buffa::EnumValue::from(
+                            ::buffa::types::decode_int32(&mut cur)?,
+                        );
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -54991,6 +55108,7 @@ pub mod __buffa {
                     },
                     window_id: self.window_id.map(|s| s.to_string()),
                     workspace_id: self.workspace_id.map(|s| s.to_string()),
+                    target_kind: self.target_kind,
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -55027,6 +55145,12 @@ pub mod __buffa {
                 if let Some(ref v) = self.workspace_id {
                     size += 1u64 + ::buffa::types::string_encoded_len(v) as u64;
                 }
+                {
+                    let val = self.target_kind.to_i32();
+                    if val != 0 {
+                        size += 1u64 + ::buffa::types::int32_encoded_len(val) as u64;
+                    }
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -55057,6 +55181,12 @@ pub mod __buffa {
                 }
                 if let Some(ref v) = self.workspace_id {
                     ::buffa::types::put_string_field(5u32, v, buf);
+                }
+                {
+                    let val = self.target_kind.to_i32();
+                    if val != 0 {
+                        ::buffa::types::put_int32_field(6u32, val, buf);
+                    }
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -55187,6 +55317,15 @@ pub mod __buffa {
             #[must_use]
             pub fn workspace_id(&self) -> ::core::option::Option<&'_ str> {
                 self.0.reborrow().workspace_id
+            }
+            /// The authenticated Worker's verification source for this opaque target.
+            ///
+            /// Field 6: `target_kind`
+            #[must_use]
+            pub fn target_kind(
+                &self,
+            ) -> ::buffa::EnumValue<super::super::ObservedTargetKind> {
+                self.0.reborrow().target_kind
             }
         }
         impl ::core::convert::From<::buffa::OwnedView<ObservedPaneView<'static>>>

@@ -658,6 +658,15 @@ message ObservedPane {
 
   // Opaque display grouping within this Node. It grants no seat authority.
   optional string workspace_id = 5;
+
+  // The authenticated Worker's verification source for this opaque target.
+  ObservedTargetKind target_kind = 6;
+}
+
+enum ObservedTargetKind {
+  OBSERVED_TARGET_KIND_ADAPTER = 0;
+  OBSERVED_TARGET_KIND_NATIVE_TERMINAL = 1;
+  OBSERVED_TARGET_KIND_INDEPENDENT_LAUNCH = 2;
 }
 
 message ObservedSession {

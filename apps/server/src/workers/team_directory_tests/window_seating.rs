@@ -906,6 +906,12 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
                 },
             });
             panes.push(ObservedPane {
+                target_kind: if label == "work-2" {
+                    azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal
+                } else {
+                    azami_protocol::azami::v1::ObservedTargetKind::Adapter
+                }
+                .into(),
                 pane_id: pane,
                 window_id: Some(window),
                 session: (!session.is_empty())
@@ -2338,6 +2344,7 @@ async fn exercise_replaced_source_create(fixture: &Fixture) {
 
         let launch = "a".repeat(32);
         panes.push(ObservedPane {
+            target_kind: azami_protocol::azami::v1::ObservedTargetKind::IndependentLaunch.into(),
             pane_id: format!("{NATIVE_LAUNCH_TARGET_PREFIX}{launch}"),
             session: ObservedSession {
                 agent_runtime_id: Some("codex".into()),
