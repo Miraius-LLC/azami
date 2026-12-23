@@ -75,6 +75,12 @@ existing explicit target and immutable-ID requirements.
 - **AND** `config show` is the sole action under `config`
 - **AND** the parser refuses the former `config plugin` routes and a request to keep the registration on uninstall
 
+#### Scenario: Inspect hook status with effective configuration
+
+- **WHEN** a caller runs `config show`
+- **THEN** the output includes hook status and its source alongside the effective settings, with existing redaction
+- **AND** the command leaves settings unchanged and the parser refuses `hooks show`
+
 #### Scenario: Select a deployment file
 
 - **WHEN** a Worker action outside the Operator work has no use for a supplied deployment file

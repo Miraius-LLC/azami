@@ -180,12 +180,11 @@ operation.
 | `member reconnect` | `member move --here` | Move the same Member's binding to the verified current pane and session. Keep the same-window and stale-source checks and immutable Team selection. Use `member read COMMAND` for lookup. |
 | `member restart MEMBER --fresh` | `member move MEMBER --fresh` (approved) | Move the seat to a fresh conversation in the same Role. The explicit fresh mode retains the existing confirmation and seats a new Member. Use `member read COMMAND` for the original outcome. |
 | `agent run PROVIDER` | `agent create PROVIDER` | Create a foreground Azami agent launch. Preserve the existing attach and resume inputs for the provider conversation. |
-| `config explain` | `config show` | Inspect effective settings and their sources, with current redaction. This is the only action under `config`. |
+| `config explain` | `config show` | Inspect effective settings and their sources, including hook status and its source, with current redaction. This is the only action under `config`. |
 | `config plugin enable ID` | `plugin install ID` (aliases `add` and `update`) | Install or repair the managed integration through the top-level `plugin` object. |
 | `config plugin remove ID` | `plugin uninstall ID` | Remove the managed integration through the top-level `plugin` object. |
 | `config plugin disable ID` | Remove (approved) | Use `plugin uninstall ID` and install the integration again when needed. |
 | `hooks install`, `hooks uninstall` | `hooks install` (aliases `add` and `update`), `hooks uninstall` | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
-| No dedicated hook inspection | `hooks show` (new command proposed) | Inspect installed hook entries and ownership without changing settings. |
 | `skills install`, `skills uninstall` | `skills install` (aliases `add` and `update`), `skills uninstall` | Add or remove owned skill registrations, preserving user edits. |
 | `skills status` | `skills show` | Inspect installation metadata. |
 | `skills show ROLE` | `skills read ROLE` | Read the bundled role guidance offline. |
