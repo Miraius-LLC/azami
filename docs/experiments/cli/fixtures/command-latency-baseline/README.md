@@ -129,7 +129,11 @@ run-heavy-check -- sh "$fixture/run-formation-transport.sh" \
     "$seat_cli" "$TEAM" "$probe" "$RESULTS/formation-transport"
 ```
 
-### Attribution of cases at or above 100 ms
+### Latency attribution traces
+
+The trace archive retains the sampled rows from the earlier 100 ms
+screen. The baseline now marks candidates at 500 ms or more based
+on warm p50 or p95.
 
 Build the wait diagnostic CLI with `instrument-wait.sh` as above, then
 apply `instrument-delay.sh cli` before building. Keep the resulting
