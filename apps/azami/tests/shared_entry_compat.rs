@@ -1595,8 +1595,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     let list = ["task", "list", "--team", TEAM];
     let commands = [&["member", "show", "--team", TEAM][..], &list, CREATE].into_iter();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let commands =
-        commands.chain([&["member", "restart", "reviewer", "--fresh", "--team", TEAM][..]]);
+    let commands = commands.chain([&["member", "move", "reviewer", "--fresh", "--team", TEAM][..]]);
     for (session, args) in ["other-session", "fixture-session"]
         .into_iter()
         .flat_map(|session| commands.clone().map(move |args| (session, args)))
@@ -9934,7 +9933,7 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
         &fixture,
         binary,
         PANE,
-        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        &["member", "move", "reviewer", "--fresh", "--team", TEAM],
         None,
     )
     .await;
@@ -9972,7 +9971,7 @@ async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() 
         &fixture,
         binary,
         PANE,
-        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        &["member", "move", "reviewer", "--fresh", "--team", TEAM],
         None,
     )
     .await;
@@ -9991,8 +9990,9 @@ async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() 
         PANE,
         &[
             "member",
-            "restart",
+            "move",
             "reviewer",
+            "--fresh",
             "--command-id",
             command,
             "--team",
@@ -10081,7 +10081,7 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
         &fixture,
         binary,
         PANE,
-        &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+        &["member", "move", "reviewer", "--fresh", "--team", TEAM],
         None,
     )
     .await;
@@ -10248,7 +10248,7 @@ async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() 
         .invoke_from(
             binary,
             PANE,
-            &["member", "restart", "reviewer", "--fresh", "--team", TEAM],
+            &["member", "move", "reviewer", "--fresh", "--team", TEAM],
             None,
             false,
         )
@@ -10257,23 +10257,25 @@ async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() 
     assert_eq!(failure["code"], "client_outcome_unknown");
     let next = failure["next_commands"][0].as_str().unwrap();
     let words = next.split_whitespace().collect::<Vec<_>>();
-    assert_eq!(&words[..4], ["azami", "member", "restart", "'reviewer'"]);
-    assert_eq!(words.len(), 6);
-    let command = words[4]
+    assert_eq!(&words[..4], ["azami", "member", "move", "'reviewer'"]);
+    assert_eq!(words.len(), 7);
+    assert_eq!(words[4], "--fresh");
+    let command = words[5]
         .strip_prefix("--command-id=")
         .unwrap()
         .trim_matches('\'');
     assert!(uuid::Uuid::parse_str(command).is_ok(), "{next}");
     assert_eq!(
-        words[5].strip_prefix("--team=").unwrap().trim_matches('\''),
+        words[6].strip_prefix("--team=").unwrap().trim_matches('\''),
         TEAM
     );
     assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
 
     let inspection = [
         "member",
-        "restart",
+        "move",
         "reviewer",
+        "--fresh",
         "--command-id",
         command,
         "--team",

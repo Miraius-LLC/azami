@@ -683,6 +683,7 @@ cli-command-member-add = Fill vacant Roles or create Roles with --new-role. Use 
 cli-command-member-delete = Remove explicit seats atomically and retain all records. Unfinished Tasks block removal. Never reuse retired Member IDs.
 
 cli-command-member-move = Move a Member to a pane with MEMBER [PANE], or move Members between Roles with MEMBER --role ROLE. Repeat one --role per Member for an atomic batch. Unfinished Tasks block Role changes.
+cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
 cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
 
@@ -1124,7 +1125,6 @@ cli-message-audience-empty = No Messages recorded. No eligible coordinator is av
 cli-message-announcement-expired = No Messages recorded. The preparation expired and was closed. Check the audience before writing again.
 cli-message-announcement-response-too-large = No Messages recorded. The receipt exceeds the connection limit. { $advice }
 
-cli-command-member-reconnect = Reconnect your seat after Claude Code restarts in the same pane.
 cli-member-rebind-restored = Restored seat
 cli-member-rebind-unsent = Tasks whose input was kept without resending
 cli-member-rebind-continue = From the restored Member's seat, read its Tasks with
@@ -1156,7 +1156,6 @@ cli-error-managed-child-running = Claude Code is still running in this Member's 
 cli-error-managed-parent-unavailable = Azami cannot verify that the managed terminal is waiting after exit. Inspect the terminal and check azami worker status.
 cli-error-managed-restart-work-unresolved = This seat has open work or unresolved Delivery input. Check the Team and settle the work or Delivery before restarting.
 cli-details-agent = Targets and authority: agent run starts Claude Code in your current terminal without requiring a Team seat.
-cli-command-member-restart = Open a new Claude Code conversation after the person exits the old one.
 cli-option-restart-command-id = Inspect the original request in the selected Team without starting another conversation.
 
 cli-command-operator = Manage the local Operator token for the configured server.
@@ -1537,7 +1536,7 @@ cli-service-member-reconnect-list-tasks = List open Tasks with
 
 cli-error-reconnect-worker-unavailable = The local Worker could not accept the request. Check its status before reconnecting.
 
-cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. If you use a supported provider, update the Worker and restart its managed service. Ask the current coordinator to rebind a Member, or the owning Operator to recover the coordinator.
+cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. If you use a supported provider, update the Worker and restart its managed service. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
 cli-error-reconnect-caller-unverified = The Worker could not verify this caller as the current foreground Claude conversation. Use the command inside that conversation once it is visible to the Worker.
 
@@ -1545,13 +1544,13 @@ cli-error-reconnect-destination-pending = The Server does not yet have a current
 
 cli-error-reconnect-source-alive = A Claude process for the old binding is still alive. Exit that process before trying again.
 
-cli-error-reconnect-source-unknown = The Worker could not confirm that every old launch exited. Ask the current coordinator to recover a Member, or the owning Operator to recover the coordinator.
+cli-error-reconnect-source-unknown = The Worker could not confirm that every old launch exited. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
-cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to restore a Member, or the owning Operator to recover the coordinator.
+cli-error-reconnect-missing-history = The Worker lacks the original launch observation. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
-cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator or owning Operator for recovery. A coordinator moving to a different pane needs existing seat setup.
+cli-error-reconnect-different-herdr = The original and current Herdr instances could not be matched. Ask the coordinator to move the seat to an explicit pane, or use the new enrolled window to restore the coordinator.
 
-cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID. Ask the current coordinator to rebind a Member seat, or the owning Operator to rebind the coordinator seat.
+cli-error-reconnect-no-placement = There is no unique recoverable placement in this pane for the selection. Check the Team ID. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
 
 cli-error-reconnect-ambiguous = More than one Team qualifies. Select the intended Team from the commands below.
 

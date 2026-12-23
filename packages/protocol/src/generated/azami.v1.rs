@@ -10155,6 +10155,8 @@ pub struct ReconnectMemberSeatRequest {
     pub sources: ::buffa::alloc::vec::Vec<reconnect_member_seat_request::Source>,
     /// Field 7: `lookup`
     pub lookup: bool,
+    /// Field 8: `member_id`
+    pub member_id: ::buffa::alloc::string::String,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -10168,6 +10170,7 @@ impl ::core::fmt::Debug for ReconnectMemberSeatRequest {
             .field("foreground_launch", &self.foreground_launch)
             .field("sources", &self.sources)
             .field("lookup", &self.lookup)
+            .field("member_id", &self.member_id)
             .finish()
     }
 }
@@ -10234,6 +10237,9 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         if self.lookup {
             size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
         }
+        if !self.member_id.is_empty() {
+            size += 1u64 + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -10274,6 +10280,9 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         }
         if self.lookup {
             ::buffa::types::put_bool_field(7u32, self.lookup, buf);
+        }
+        if !self.member_id.is_empty() {
+            ::buffa::types::put_string_field(8u32, &self.member_id, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -10346,6 +10355,13 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
                 )?;
                 self.lookup = ::buffa::types::decode_bool(buf)?;
             }
+            8u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_string(&mut self.member_id, buf)?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -10361,6 +10377,7 @@ impl ::buffa::Message for ReconnectMemberSeatRequest {
         self.foreground_launch.clear();
         self.sources.clear();
         self.lookup = false;
+        self.member_id.clear();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -51234,6 +51251,8 @@ pub mod __buffa {
             >,
             /// Field 7: `lookup`
             pub lookup: bool,
+            /// Field 8: `member_id`
+            pub member_id: &'a str,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for ReconnectMemberSeatRequestView<'a> {
@@ -51334,6 +51353,13 @@ pub mod __buffa {
                         )?;
                         view.lookup = ::buffa::types::decode_bool(&mut cur)?;
                     }
+                    8u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.member_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -51402,6 +51428,7 @@ pub mod __buffa {
                         .map(|v| v.to_owned_from_source(__buffa_src))
                         .collect::<::core::result::Result<_, ::buffa::DecodeError>>()?,
                     lookup: self.lookup,
+                    member_id: self.member_id.to_string(),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -51459,6 +51486,11 @@ pub mod __buffa {
                 if self.lookup {
                     size += 1u64 + ::buffa::types::BOOL_ENCODED_LEN as u64;
                 }
+                if !self.member_id.is_empty() {
+                    size
+                        += 1u64
+                            + ::buffa::types::string_encoded_len(&self.member_id) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -51504,6 +51536,9 @@ pub mod __buffa {
                 }
                 if self.lookup {
                     ::buffa::types::put_bool_field(7u32, self.lookup, buf);
+                }
+                if !self.member_id.is_empty() {
+                    ::buffa::types::put_string_field(8u32, &self.member_id, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -51649,6 +51684,11 @@ pub mod __buffa {
             #[must_use]
             pub fn lookup(&self) -> bool {
                 self.0.reborrow().lookup
+            }
+            /// Field 8: `member_id`
+            #[must_use]
+            pub fn member_id(&self) -> &'_ str {
+                self.0.reborrow().member_id
             }
         }
         impl ::core::convert::From<

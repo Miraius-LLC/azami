@@ -51,6 +51,10 @@ pub struct Move {
     /// Destination Role. Repeat once per Member, in the same order.
     #[arg(long, value_name = "ROLE")]
     role: Vec<String>,
+    /// Open and seat a fresh Claude conversation in an Azami-managed pane.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[arg(long, conflicts_with = "role")]
+    fresh: bool,
 }
 
 pub struct MoveHere {
@@ -120,6 +124,31 @@ impl Delete {
     }
 }
 impl Move {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn opens_fresh(&self) -> bool {
+        self.fresh
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn into_restart(self) -> Result<crate::member_current::RestartArgs, Failure> {
+        let [member] = self
+            .targets
+            .try_into()
+            .map_err(|_| Failure::InvalidArguments)?;
+        let team = self.context.actor.run;
+        let team = (!team.is_empty()).then_some(team);
+        let command_id = self.context.command_id;
+        if command_id.is_some() && team.is_none() {
+            return Err(Failure::InvalidArguments);
+        }
+        Ok(crate::member_current::RestartArgs {
+            member,
+            team,
+            fresh: command_id.is_none(),
+            command_id,
+        })
+    }
+
     pub fn moves_here(&self) -> bool {
         self.role.is_empty() && self.targets.len() == 1
     }
@@ -174,9 +203,6 @@ impl Move {
             .try_into()
             .map_err(|_| Failure::InvalidArguments)?;
         let team = self.context.actor.run;
-        if !team.strip_prefix("run:").is_some_and(|id| !id.is_empty()) {
-            return Err(Failure::InvalidArguments);
-        }
         Ok(MoveHere {
             team,
             member,

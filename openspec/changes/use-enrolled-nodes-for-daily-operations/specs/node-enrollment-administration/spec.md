@@ -71,14 +71,15 @@ Recorded Operator Messages SHALL remain readable.
 
 The CLI and shared Formation entry SHALL remove Operator coordinator
 rebind, including preview and Command ID lookup. The Server SHALL keep
-verified same-seat reconnect under its existing continuity proof and
+verified same-seat reconnect through `member move MEMBER` under its existing continuity proof and
 authorization checks. The Ledger SHALL preserve recorded placement and
 delivery evidence.
 
-#### Scenario: Reconnect the original coordinator seat
+#### Scenario: Reconnect an explicitly selected Member in the same window
 
-- **WHEN** the coordinator proves continuity for the original seat
-- **THEN** the existing reconnect path preserves the Member, work and delivery fences
+- **WHEN** a verified Worker proves continuity for the named Member's original seat and confirms that the original conversation has ended
+- **THEN** `member move MEMBER` preserves that Member, work, and delivery fences
+- **AND** a different Member ID cannot select or inspect the recorded move
 
 #### Scenario: The original coordinator seat cannot be proved
 
@@ -131,3 +132,14 @@ former `--move` spelling SHALL be rejected.
 - **WHEN** a coordinator moves two Members with finished work to each other's Roles
 - **THEN** the Ledger records one seating plan and preserves both Member and conversation identities
 - **AND** a refused entry leaves both Roles unchanged
+
+### Requirement: Use Member move for CLI seat recovery
+
+Azami SHALL expose same-window reconnect and managed fresh launch under
+`member move`. The former top-level Member verbs SHALL be rejected.
+
+#### Scenario: Retire the previous recovery verbs
+
+- **WHEN** a caller invokes `member reconnect` or `member restart`
+- **THEN** the CLI refuses the command before contacting the Worker or Server
+- **AND** on macOS and Linux, `member move MEMBER --fresh` uses the managed fresh-conversation path

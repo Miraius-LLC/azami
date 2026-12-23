@@ -1563,7 +1563,7 @@ fn formation_write_help(subcommand: &str) -> &'static str {
     match subcommand {
         "member-add" => "azami member add --help",
         "member-rebind" => "azami member move --help",
-        "member-restart" => "azami member restart --help",
+        "member-restart" => "azami member move --help",
         "start" => "azami team create --help",
         "rename" => "azami team rename --help",
         "abandon-input" => "azami team abandon-input --help",

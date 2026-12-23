@@ -765,11 +765,17 @@ async fn run_with_context(
 ) -> Result<(), Failure> {
     let mut binding = None;
     let mut command = match command {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+            if args.opens_fresh() =>
+        {
+            Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+        }
         #[cfg(any(unix, windows))]
         Command::Member(azami_cli::member_current::MemberCommand::Move(args))
             if args.moves_here() =>
         {
-            return move_coordinator(args.into_here()?, &mut binding, json, language).await;
+            return move_to_calling_window(args.into_here()?, &mut binding, json, language).await;
         }
         #[cfg(unix)]
         Command::Member(azami_cli::member_current::MemberCommand::Move(args)) => {
@@ -1166,8 +1172,56 @@ fn publish_selected_output(
 }
 
 #[cfg(unix)]
+async fn move_to_calling_window(
+    args: azami_cli::MoveHere,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    if args.team.starts_with("run:") {
+        use azami_cli::member_current::ReconnectFailure;
+
+        let result = move_coordinator(&args, binding, json, language).await;
+        let ordinary_member = matches!(&result, Err(Failure::MemberConnection(error))
+            if error.code() == "run_actor_required");
+        let no_recovery_record = args.reconcile
+            && matches!(
+                &result,
+                Err(Failure::CoordinatorRecovery {
+                    error: azami_cli::CoordinatorRecoveryFailure::Unknown,
+                    ..
+                })
+            );
+        if !ordinary_member && !no_recovery_record {
+            return result;
+        }
+        return match reconnect_member(args, &mut io::stdout(), json, language).await {
+            Err(Failure::Reconnect {
+                error: ReconnectFailure::Unsupported | ReconnectFailure::NoPlacement,
+                ..
+            }) => result,
+            recovered => recovered,
+        };
+    }
+    reconnect_member(args, &mut io::stdout(), json, language).await
+}
+
+#[cfg(windows)]
+async fn move_to_calling_window(
+    args: azami_cli::MoveHere,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    if !args.team.starts_with("run:") {
+        return Err(Failure::InvalidArguments);
+    }
+    move_coordinator(&args, binding, json, language).await
+}
+
+#[cfg(unix)]
 async fn reconnect_member(
-    args: azami_cli::member_current::ReconnectArgs,
+    args: azami_cli::MoveHere,
     output: &mut impl std::io::Write,
     json: bool,
     language: Language,
@@ -1176,9 +1230,10 @@ async fn reconnect_member(
     use azami_worker::reconnect::{self, CallError, Reply, Request};
 
     let request = Request {
-        command: args.request_id(),
-        lookup: args.command_id.is_some(),
-        team: args.team,
+        command: args.command_id,
+        lookup: args.reconcile,
+        team: (!args.team.is_empty()).then_some(args.team),
+        member: args.member,
     };
     if !request.valid() {
         return Err(Failure::InvalidArguments);
@@ -1197,25 +1252,33 @@ async fn reconnect_member(
         Err(_) => Reply::WorkerUnavailable,
     };
     let manual = || vec!["azami member move --help".into()];
+    let move_command = format!(
+        "azami member move {}",
+        azami_cli::quote_shell_word(&request.member),
+    );
+    let command_for_team = |team: Option<&str>| {
+        if let Some(team) = team {
+            format!(
+                "{move_command} --team {}",
+                azami_cli::quote_shell_word(team)
+            )
+        } else {
+            move_command.clone()
+        }
+    };
     let inspect = || {
         format!(
-            "azami member reconnect --command-id {}",
+            "{} --command-id {}",
+            command_for_team(request.team.as_deref()),
             azami_cli::quote_shell_word(&request.command),
         )
     };
     let retry = || {
-        if request.lookup {
-            return vec![inspect()];
-        }
-        vec![request.team.as_ref().map_or_else(
-            || "azami member reconnect".into(),
-            |team| {
-                format!(
-                    "azami member reconnect --team {}",
-                    azami_cli::quote_shell_word(team)
-                )
-            },
-        )]
+        vec![if request.lookup {
+            inspect()
+        } else {
+            command_for_team(request.team.as_deref())
+        }]
     };
     let (error, next) = match result {
         Reply::Moved { team, member } => {
@@ -1270,12 +1333,7 @@ command_id: {}
             Reason::Ambiguous,
             teams
                 .into_iter()
-                .map(|team| {
-                    format!(
-                        "azami member reconnect --team {}",
-                        azami_cli::quote_shell_word(&team)
-                    )
-                })
+                .map(|team| command_for_team(Some(&team)))
                 .collect(),
         ),
         Reply::NoPlacement | Reply::Ambiguous { .. } => (Reason::NoPlacement, manual()),
@@ -1286,21 +1344,6 @@ command_id: {}
         no_response,
         command: request.command,
         next,
-    })
-}
-
-#[cfg(not(unix))]
-async fn reconnect_member(
-    args: azami_cli::member_current::ReconnectArgs,
-    _output: &mut impl std::io::Write,
-    _json: bool,
-    _language: Language,
-) -> Result<(), Failure> {
-    Err(Failure::Reconnect {
-        error: azami_cli::member_current::ReconnectFailure::Unsupported,
-        no_response: false,
-        command: args.request_id(),
-        next: vec!["azami member move --help".into()],
     })
 }
 
@@ -1357,12 +1400,18 @@ async fn run_command(
             )
             .await
         }
-        Command::Member(azami_cli::member_current::MemberCommand::Reconnect(args)) => {
-            reconnect_member(args, output, json, language).await
-        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Command::Member(azami_cli::member_current::MemberCommand::Restart(args)) => {
-            managed_claude::request_restart(args, &mut binding, output, json, language).await
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+            if args.opens_fresh() =>
+        {
+            managed_claude::request_restart(
+                args.into_restart()?,
+                &mut binding,
+                output,
+                json,
+                language,
+            )
+            .await
         }
         Command::Task(TaskCommand::Wait(args)) => {
             run_task_wait(
@@ -2635,7 +2684,7 @@ async fn write_seated_team_list(
 
 #[cfg(unix)]
 async fn move_coordinator(
-    args: azami_cli::MoveHere,
+    args: &azami_cli::MoveHere,
     binding: &mut Option<MemberConnectionBinding>,
     json: bool,
     language: Language,
@@ -2660,7 +2709,7 @@ async fn move_coordinator(
 
 #[cfg(windows)]
 async fn move_coordinator(
-    args: azami_cli::MoveHere,
+    args: &azami_cli::MoveHere,
     _: &mut Option<MemberConnectionBinding>,
     json: bool,
     language: Language,
@@ -2686,7 +2735,7 @@ async fn move_coordinator(
 #[cfg(any(unix, windows))]
 async fn move_enrolled_coordinator(
     client: &Client,
-    args: azami_cli::MoveHere,
+    args: &azami_cli::MoveHere,
     pane: String,
     session: String,
     json: bool,
@@ -2694,13 +2743,13 @@ async fn move_enrolled_coordinator(
 ) -> Result<(), Failure> {
     use azami_cli::{CoordinatorRecoveryFailure, quote_shell_word};
 
-    let id = args.command_id;
+    let id = &args.command_id;
     let move_command = format!(
         "azami member move {} --team {}",
         quote_shell_word(&args.member),
         quote_shell_word(&args.team),
     );
-    let command = format!("{move_command} --command-id {}", quote_shell_word(&id));
+    let command = format!("{move_command} --command-id {}", quote_shell_word(id));
     let retry = if args.reconcile {
         &command
     } else {
@@ -2713,8 +2762,8 @@ async fn move_enrolled_coordinator(
     };
     let response = client
         .move_coordinator(azami_client::MoveCoordinatorRequest {
-            team_id: args.team,
-            member_id: args.member,
+            team_id: args.team.clone(),
+            member_id: args.member.clone(),
             pane_id: pane,
             session_id: session,
             command_id: id.clone(),

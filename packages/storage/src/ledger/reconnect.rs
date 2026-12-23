@@ -16,6 +16,7 @@ pub enum SourceState {
 pub struct ReconnectWrite<'a> {
     pub command: &'a str,
     pub team: Option<&'a RunId>,
+    pub member: &'a MemberId,
     pub destination: &'a SeatBinding,
     pub revision: &'a str,
     pub sources: &'a BTreeMap<String, SourceState>,
@@ -61,6 +62,9 @@ impl Storage {
                     let Some(member) = run.occupant(&role.id) else {
                         continue;
                     };
+                    if request.member != member {
+                        continue;
+                    }
                     let Some(source) = run.seat_binding(member) else {
                         continue;
                     };
@@ -119,7 +123,7 @@ impl Storage {
                 .seat_binding(member)
                 .ok_or(LedgerError::SeatBindingChanged)?;
             if run.is_ended()
-                || member_entry::placement_event_id(&rows, member) != Some(previous.as_str())
+                || member_entry::placement_event_id(&rows, &member) != Some(previous.as_str())
                 || old.node_id != request.destination.node_id
                 || old.pane_id != request.destination.pane_id
                 || request.sources.get(&old.session_id) != Some(&SourceState::Ended)
@@ -204,6 +208,8 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         command: &str,
         destination: &SeatBinding,
+        team: Option<&RunId>,
+        member: &MemberId,
     ) -> Result<Option<ReconnectOutcome>, LedgerError> {
         let mut tx = self.begin_ledger_read().await?;
         let result = async {
@@ -213,7 +219,11 @@ impl Storage {
                 Ok(None) | Err(LedgerError::CommandConflict) => return Ok(None),
                 Err(error) => return Err(error),
             };
-            let team = RunId(range.run_id);
+            let recorded_team = RunId(range.run_id);
+            if team.is_some_and(|target| target != &recorded_team) {
+                return Ok(None);
+            }
+            let team = recorded_team;
             let rows = read_run_events_through(tx.0.connection(), &team, i64::MAX).await?;
             let expected = event_id(command);
             let Some(recorded) = rows.iter().find(|row| {
@@ -227,27 +237,29 @@ impl Storage {
                 return Ok(None);
             };
             let RunTransition::MemberRebound {
-                member,
+                member: recorded_member,
                 destination: saved,
                 ..
             } = &recorded.entry.event.transition
             else {
                 return Ok(None);
             };
-            if saved != destination
-                || member_entry::placement_event_id(&rows, member) != Some(expected.as_str())
+            if member != recorded_member
+                || saved != destination
+                || member_entry::placement_event_id(&rows, recorded_member)
+                    != Some(expected.as_str())
             {
                 return Ok(None);
             }
             let events: Vec<_> = rows.iter().map(|row| row.entry.event.clone()).collect();
             let run = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
             Ok(
-                (!run.is_ended() && run.seat_binding(member) == Some(destination)).then(|| {
-                    ReconnectOutcome::Moved {
+                (!run.is_ended() && run.seat_binding(recorded_member) == Some(destination)).then(
+                    || ReconnectOutcome::Moved {
                         team,
-                        member: member.clone(),
-                    }
-                }),
+                        member: recorded_member.clone(),
+                    },
+                ),
             )
         }
         .await;

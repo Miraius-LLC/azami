@@ -683,6 +683,7 @@ cli-command-member-add = 空き Role に配席するか、--new-role で Role �
 cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
 
 cli-command-member-move = MEMBER [窓] で席を移し、MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
+cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
 
 cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
 
@@ -1124,7 +1125,6 @@ cli-message-audience-empty = 記録は0件です。お知らせを受け取れ�
 cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
 cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
 
-cli-command-member-reconnect = 同じペインで Claude Code を起動し直した後、自分の席をつなぎ直します。
 cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task
 cli-member-rebind-continue = 立て直した Member の席から Task を確認してください
@@ -1156,7 +1156,6 @@ cli-error-managed-child-running = この Member の端末で Claude Code が動�
 cli-error-managed-parent-unavailable = 管理対象の端末が終了後に待機していることを確認できません。端末と azami worker status を確認してください。
 cli-error-managed-restart-work-unresolved = この席に未完了の仕事か結果不明の配送入力があります。Team を確認し、仕事か配送を解決してから再起動してください。
 cli-details-agent = 対象と権限: agent run は今の端末で Claude Code を起動します。Team の席は不要です。
-cli-command-member-restart = 利用者が Claude Code を終了した後、新しい会話を開きます。
 cli-option-restart-command-id = 選んだ Team の元の依頼を照会します。新しい会話は起動しません。
 
 cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
@@ -1533,7 +1532,7 @@ cli-service-member-reconnect-list-tasks = 残っている Task の確認コマ�
 
 cli-error-reconnect-worker-unavailable = ローカルの Worker が要求を受け付けられませんでした。再接続する前に Worker の状態を確認してください。
 
-cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。対応プロバイダーを使っている場合は Worker を更新し、管理サービスを再起動してください。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。対応プロバイダーを使っている場合は Worker を更新し、管理サービスを再起動してください。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
 cli-error-reconnect-caller-unverified = 呼び出し元を前景の Claude 会話として確認できませんでした。Worker が観測できる状態になってから、その会話内でコマンドを実行してください。
 
@@ -1541,11 +1540,11 @@ cli-error-reconnect-destination-pending = Server は引き継ぎ先の現在の�
 
 cli-error-reconnect-source-alive = 元の会話に対応する Claude がまだ動いています。そのプロセスを終了してから再接続してください。
 
-cli-error-reconnect-source-unknown = 元の会話に対応するすべての起動の終了を確認できませんでした。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+cli-error-reconnect-source-unknown = 元の会話に対応するすべての起動の終了を確認できませんでした。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
-cli-error-reconnect-missing-history = Worker に元の起動の観測が残っていません。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に復旧を頼んでください。
+cli-error-reconnect-missing-history = Worker に元の起動の観測が残っていません。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
-cli-error-reconnect-different-herdr = 元と現在の Herdr が同じ稼働中のインスタンスだと確認できませんでした。司令塔か所有 Operator に復旧を頼んでください。司令塔が別の窓に移る場合は既存の着席手順を使ってください。
+cli-error-reconnect-different-herdr = 元と現在の Herdr が同じ稼働中のインスタンスだと確認できませんでした。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
 
 cli-error-reconnect-no-placement = この窓で指定に合う席を一つに絞れませんでした。Team ID を確認してください。Member の席は現在の司令塔に、司令塔の席は Team を所有する Operator に rebind を頼んでください。
 

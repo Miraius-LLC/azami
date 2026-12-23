@@ -27,7 +27,7 @@ placement independently of the parent contract.
 
 ### Requirement: Require explicit after-exit restart authority
 
-`azami member restart MEMBER --fresh` SHALL require a verified coordinator
+`azami member move MEMBER --fresh` SHALL require a verified coordinator
 of an active Team and an explicit different Member in that Team. It SHALL
 target the managed parent and placement currently recorded for the Member.
 The command SHALL refuse a live or unverified child and SHALL NOT signal

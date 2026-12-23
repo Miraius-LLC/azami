@@ -56,7 +56,7 @@ with `azami pane list` and run
 If your own seat needs recovery, run `azami member move MEMBER
 --team TEAM-ID` from the new registered window.
 
-On macOS or Linux, use `azami member restart MEMBER --fresh` only for a pane launched with `azami agent run claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
+On macOS or Linux, use `azami member move MEMBER --fresh` only for a pane launched with `azami agent run claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
 
 ## Accept evidence
 

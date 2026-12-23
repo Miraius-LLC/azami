@@ -120,7 +120,7 @@ path, separate from this after-exit Transfer.
 
 ### 4. Store one restart reservation in the Server
 
-`azami member restart MEMBER --fresh` selects the Team from a verified
+`azami member move MEMBER --fresh` selects the Team from a verified
 coordinator seat. Use `--team` only to disambiguate. Its help says it opens
 a new conversation after the person has exited Claude. The target is a
 different current Member with no open Tasks or unsettled Delivery input.
@@ -163,8 +163,9 @@ confirmed, close it and remove the hold. The current coordinator can
 inspect the pending or terminal outcome for their Team, including after
 replacing the original coordinator. An original coordinator who has lost
 that authority and a coordinator of a different Team cannot inspect it.
-Use `azami member restart MEMBER --command-id ID --team TEAM` for read-only inspection. The parser rejects combining it with
-`--fresh` and the explicit inspection cannot dispatch an effect. For a
+Use `azami member move MEMBER --fresh --command-id ID --team TEAM` for
+read-only inspection. Supplying the original Command ID selects lookup and
+cannot dispatch a new launch. For a
 blocking uncertain outcome, the current coordinator can use existing
 seating controls to retire the old placement, after the usual Task and
 input checks. That retires the hold without classifying the old start or

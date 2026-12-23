@@ -71,7 +71,8 @@ async fn reconnect_lookup_preserves_command_id_after_an_unverified_caller() {
         .args([
             "--json",
             "member",
-            "reconnect",
+            "move",
+            "reviewer",
             "--command-id",
             "reconnect-original",
         ])
@@ -84,6 +85,7 @@ async fn reconnect_lookup_preserves_command_id_after_an_unverified_caller() {
         let request: serde_json::Value = serde_json::from_slice(&input).unwrap();
         assert_eq!(request["reconnect"]["command"], "reconnect-original");
         assert_eq!(request["reconnect"]["lookup"], true);
+        assert_eq!(request["reconnect"]["member"], "reviewer");
         stream
             .write_all(br#"{"status":"caller_unverified"}"#)
             .await
@@ -101,6 +103,6 @@ async fn reconnect_lookup_preserves_command_id_after_an_unverified_caller() {
     assert_eq!(diagnostic["code"], "reconnect_caller_unverified");
     assert_eq!(
         diagnostic["next_commands"],
-        serde_json::json!(["azami member reconnect --command-id 'reconnect-original'"])
+        serde_json::json!(["azami member move 'reviewer' --command-id 'reconnect-original'"])
     );
 }

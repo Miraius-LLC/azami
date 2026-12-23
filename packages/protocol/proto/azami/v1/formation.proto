@@ -565,6 +565,7 @@ message ReconnectMemberSeatRequest {
   string foreground_launch = 5;
   repeated Source sources = 6;
   bool lookup = 7;
+  string member_id = 8;
 }
 
 message ReconnectMemberSeatResponse {

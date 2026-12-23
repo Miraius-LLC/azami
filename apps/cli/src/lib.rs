@@ -997,6 +997,41 @@ mod tests {
     }
 
     #[test]
+    fn member_move_retires_reconnect_and_restart_verbs() {
+        for verb in ["reconnect", "restart"] {
+            assert!(Cli::try_parse_from(["azami", "member", verb, "reviewer"]).is_err());
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn member_move_fresh_selects_restart_or_read_only_lookup() {
+        for command in [None, Some("original")] {
+            let mut argv = vec![
+                "azami", "member", "move", "reviewer", "--fresh", "--team", "run:team",
+            ];
+            if let Some(command) = command {
+                argv.extend(["--command-id", command]);
+            }
+            let Command::Member(member_current::MemberCommand::Move(args)) =
+                validate_command(Cli::try_parse_from(argv).unwrap().command).unwrap()
+            else {
+                panic!("expected a fresh move");
+            };
+            assert!(args.opens_fresh());
+            let args = args.into_restart().unwrap();
+            assert_eq!(args.fresh, command.is_none());
+            assert_eq!(args.command_id.as_deref(), command);
+        }
+        assert!(
+            Cli::try_parse_from([
+                "azami", "member", "move", "reviewer", "--fresh", "--role", "docs",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn stage_one_targets_are_explicit_and_equal_spellings_agree() {
         for args in [
             vec!["azami", "team", "close"],

@@ -16,18 +16,7 @@ pub(super) fn command(language: Language) -> Command {
 
 const OBJECTS: &[(&str, &[&str])] = &[
     ("team", &["create", "show", "list", "close", "rename"]),
-    (
-        "member",
-        &[
-            "show",
-            "list",
-            "add",
-            "delete",
-            "move",
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            "restart",
-        ],
-    ),
+    ("member", &["show", "list", "add", "delete", "move"]),
     (
         "task",
         &["create", "list", "write", "read", "wait", "close", "cancel"],
@@ -287,9 +276,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             }
             _ if id == "command_id" && parent == Some("message") && name == "write" => {
                 "message-command-id"
-            }
-            _ if id == "command_id" && parent == Some("member") && name == "restart" => {
-                "restart-command-id"
             }
             _ if id == "after" && parent == Some("task") && name == "list" => "task-list-after",
             _ if id == "server" && name == "trust-export" => "trust-export-origin",

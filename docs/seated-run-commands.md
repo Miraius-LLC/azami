@@ -106,17 +106,17 @@ The owning Operator can
 From the new foreground Claude Code conversation on macOS or Linux, run:
 
 ```sh
-azami member reconnect
+azami member move MEMBER
 ```
 
-This can restore a coordinator or Member when the enrolled Worker observed
+Use the exact Member ID. This can restore a coordinator or Member when the enrolled Worker observed
 the old Claude in the same live Herdr pane and can verify its exit. If
 multiple Teams qualify, select one with `--team TEAM-ID`. Use a different
 pane for unrelated work. A later Claude in the same pane can inherit the
 seat, including its retained Messages and coordinator authority.
 
 If the command gives an uncertain result, use
-`azami member reconnect --command-id COMMAND-ID` to inspect the original
+`azami member move MEMBER --command-id COMMAND-ID` to inspect the original
 write. If the local listener closes without a reply, update the Worker
 and restart its managed service before inspecting the original Command
 ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
