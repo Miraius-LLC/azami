@@ -4864,6 +4864,9 @@ async fn check_message_reads(database: Option<&str>) {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
+    let local_runtime = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local_runtime.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     for (pane, args) in [(REVIEW_PANE, exact.as_slice()), (PANE, lookup.as_slice())] {
         let trace = fixture.trace.as_ref().unwrap();
         trace.take();
