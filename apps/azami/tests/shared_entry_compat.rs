@@ -11446,6 +11446,26 @@ async fn stock_claude_round_trip(mode: &str) {
             .unwrap()
     };
     let mut worker = start_worker();
+    if mode == "restart" {
+        timeout(Duration::from_secs(12), async {
+            loop {
+                assert!(worker.try_wait().unwrap().is_none(), "Worker exited");
+                assert!(
+                    terminals.try_wait().unwrap().is_none(),
+                    "terminal fixture exited"
+                );
+                let view = operator.read_picker_view(Default::default()).await.unwrap();
+                if view.panes.iter().any(|row| row.binding_revision.is_some()) {
+                    assert_eq!(view.panes.len(), 1);
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Worker observed the leader before the alternate configuration was opened");
+        std::fs::write(path.join("open-alternate-config"), "").unwrap();
+    }
     let mut last_view = String::new();
     let (seats, windows) = timeout(Duration::from_secs(28), async {
         loop {

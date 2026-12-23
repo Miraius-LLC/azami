@@ -176,6 +176,7 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
         root: root.clone(),
         children: roles
             .into_iter()
+            .filter(|role| mode != "restart" || *role == "leader")
             .map(|role| {
                 (
                     role,
@@ -185,6 +186,19 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
             .collect(),
         model,
     };
+    if mode == "restart" {
+        windows
+            .wait(
+                "Worker has observed the leader",
+                Duration::from_secs(15),
+                |_| root.join("open-alternate-config").is_file(),
+            )
+            .await;
+        windows.children.insert(
+            "reviewer",
+            Window::spawn(&helper, &root, &stock, mode, "reviewer", address),
+        );
+    }
     windows
         .wait(
             "native socket registration",

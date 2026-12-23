@@ -23,6 +23,14 @@ pub(crate) struct TerminalPeer {
 
 impl TerminalPeer {
     pub(crate) fn spawn(mode: &str, socket: Option<&Path>) -> Self {
+        Self::spawn_with_config(mode, socket, None)
+    }
+
+    pub(crate) fn spawn_with_config(
+        mode: &str,
+        socket: Option<&Path>,
+        claude_config: Option<&Path>,
+    ) -> Self {
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();
@@ -39,6 +47,9 @@ impl TerminalPeer {
             .stdout(Stdio::piped());
         if let Some(socket) = socket {
             command.env("AZAMI_TEST_TERMINAL_SOCKET", socket);
+        }
+        if let Some(config) = claude_config {
+            command.env("CLAUDE_CONFIG_DIR", config);
         }
         #[cfg(target_os = "linux")]
         if mode == "idle" {
