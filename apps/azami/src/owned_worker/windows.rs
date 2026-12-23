@@ -76,7 +76,13 @@ pub(crate) struct WindowsTerminal {
 }
 
 type TerminalEndpoint = Arc<dyn Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync>;
-type Panes = BTreeMap<String, OwnedLaunch>;
+type Panes = BTreeMap<String, ObservedLaunch>;
+
+#[derive(Clone, PartialEq, Eq)]
+struct ObservedLaunch {
+    launch: OwnedLaunch,
+    label: Option<String>,
+}
 const CHECK_BUDGET: Duration = Duration::from_millis(500);
 
 /// A foreground Windows provider that reports verified owned launches only.
@@ -147,7 +153,13 @@ impl WindowsOwnedHost {
                     if check_deadline(deadline).is_err() || panes.contains_key(&pane.0) {
                         return false;
                     }
-                    panes.insert(pane.0.clone(), launch);
+                    panes.insert(
+                        pane.0.clone(),
+                        ObservedLaunch {
+                            launch,
+                            label: None,
+                        },
+                    );
                     true
                 })
             {
@@ -329,7 +341,7 @@ struct Changes {
     queued: VecDeque<ObservationChange>,
 }
 
-fn observation(pane: &str) -> PaneObservation {
+fn observation(pane: &str, _launch: &ObservedLaunch) -> PaneObservation {
     PaneObservation {
         target: TargetId(pane.to_owned()),
         window_id: None,
@@ -341,7 +353,7 @@ fn observation(pane: &str) -> PaneObservation {
 
 impl ObservationUpdates for Changes {
     fn owned_launch(&self, target: &TargetId) -> Option<OwnedLaunch> {
-        self.current.get(&target.0).cloned()
+        self.current.get(&target.0).map(|pane| pane.launch.clone())
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -362,7 +374,9 @@ impl ObservationUpdates for Changes {
                     current
                         .iter()
                         .filter(|(pane, launch)| self.current.get(*pane) != Some(*launch))
-                        .map(|(pane, _)| ObservationChange::PaneUpdated(observation(pane))),
+                        .map(|(pane, launch)| {
+                            ObservationChange::PaneUpdated(observation(pane, launch))
+                        }),
                 );
                 self.current = current;
             }
@@ -375,7 +389,10 @@ impl WorkerHost for WindowsOwnedHost {
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         let receiver = self.panes.subscribe();
         let current = receiver.borrow().clone();
-        let panes = current.keys().map(|pane| observation(pane)).collect();
+        let panes = current
+            .iter()
+            .map(|(pane, launch)| observation(pane, launch))
+            .collect();
         Box::pin(std::future::ready(Ok(ObservationSubscription {
             initial: ObservationSnapshot { panes },
             updates: Box::new(Changes {
@@ -403,6 +420,50 @@ mod tests {
     const FOREGROUND_RETRY: Duration = Duration::from_millis(140);
     const SHELL_PID: u32 = 10;
     const PROVIDER_PID: u32 = 20;
+
+    #[tokio::test]
+    async fn owned_windows_observations_include_the_live_pane_label() {
+        let host = WindowsOwnedHost::new(|_| unreachable!(), FOREGROUND_RETRY).unwrap();
+        let launch = OwnedLaunch {
+            provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
+            id: [1; 16],
+            connection_generation: "fixture-generation".into(),
+            task_delivery_supported: false,
+        };
+        let pane = "fixture-pane";
+        host.panes.send_modify(|panes| {
+            panes.insert(
+                pane.into(),
+                ObservedLaunch {
+                    launch: launch.clone(),
+                    label: Some("first label".into()),
+                },
+            );
+        });
+        let mut observed = host.observe().await.unwrap();
+        assert_eq!(
+            observed.initial.panes[0].label.as_deref(),
+            Some("first label")
+        );
+        for replacement in [Some("renamed"), None] {
+            host.panes.send_modify(|panes| {
+                panes.get_mut(pane).unwrap().label = replacement.map(str::to_owned);
+            });
+            let change = timeout(Duration::from_secs(1), observed.updates.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let ObservationChange::PaneUpdated(updated) = change else {
+                panic!("a label change updates the existing pane")
+            };
+            assert_eq!(updated.target.0, pane);
+            assert_eq!(updated.label.as_deref(), replacement);
+            assert_eq!(
+                observed.updates.owned_launch(&updated.target),
+                Some(launch.clone())
+            );
+        }
+    }
 
     fn foreground(pids: &[u32]) -> ForegroundEvidence {
         foreground_evidence(
