@@ -119,6 +119,12 @@ impl LedgerTransaction {
     }
 
     async fn complete(self, commit: bool) -> Result<(), LedgerError> {
+        self.complete_with_database_error(commit)
+            .await
+            .map_err(|_| LedgerError::Write)
+    }
+
+    async fn complete_with_database_error(self, commit: bool) -> Result<(), sqlx::Error> {
         let Self {
             database,
             writer,
@@ -137,8 +143,7 @@ impl LedgerTransaction {
         match writer {
             Some(writer) => writer.complete(commit, finish).await,
             None => finish.await,
-        }
-        .map_err(|_| LedgerError::Write)?;
+        }?;
         if commit && let Some(history) = writer_history {
             history.publish();
         }
