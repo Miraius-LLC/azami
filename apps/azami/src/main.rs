@@ -321,6 +321,7 @@ async fn run_invocation(
                 | Command::Message(_)
                 | Command::Worker {
                     action: WorkerCommand::Join { .. }
+                        | WorkerCommand::Forget { .. }
                         | WorkerCommand::Revoke { .. }
                         | WorkerCommand::TrustImport { .. },
                     ..
@@ -1634,6 +1635,14 @@ async fn run_command(
             action: WorkerCommand::TrustImport { file },
             ..
         } => worker_trust::import(&file, json, language, &mut *output),
+        Command::Worker {
+            action: WorkerCommand::Forget { server },
+            ..
+        } => {
+            let origin = worker_registration::forget(&server)?;
+            azami_cli::write_worker_forget(&mut *output, json, language, &origin)
+                .map_err(Failure::OutputFailed)
+        }
         Command::Worker { config, action } => {
             run_worker(config.as_deref(), action, json, language, worker_output).await
         }
@@ -3261,7 +3270,9 @@ async fn run_worker(
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
     match action {
-        WorkerCommand::TrustImport { .. } => Err(Failure::InvalidArguments),
+        WorkerCommand::TrustImport { .. } | WorkerCommand::Forget { .. } => {
+            Err(Failure::InvalidArguments)
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         WorkerCommand::Install { .. }
         | WorkerCommand::Status

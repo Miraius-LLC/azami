@@ -9926,17 +9926,37 @@ pub mod hook_receipts {
         /// # Errors
         /// Returns an error if the binding cannot be saved or its directory opened.
         pub fn select_node(&mut self, node: &str) -> io::Result<bool> {
-            if node.is_empty() || node.len() > 4096 {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
             if self.node.as_deref() == Some(node) {
                 return Ok(false);
             }
+            self.prepare_node_directory(node)?;
+            self.publish_node(node)?;
+            Ok(true)
+        }
+
+        pub(crate) fn load_and_select_node(
+            &mut self,
+            node: &str,
+        ) -> io::Result<Vec<RecordDeliveryReceiptRequest>> {
+            let directory = self.prepare_node_directory(node)?;
+            let receipts = self.load_directory(&directory)?;
+            self.publish_node(node)?;
+            Ok(receipts)
+        }
+
+        fn prepare_node_directory(&self, node: &str) -> io::Result<PathBuf> {
+            if node.is_empty() || node.len() > 4096 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             let directory = self.root.join(hashed_path(node));
             ensure_private_directory(&directory, self.uid)?;
+            Ok(directory)
+        }
+
+        fn publish_node(&mut self, node: &str) -> io::Result<()> {
             publish_file(&self.root.join("node-id"), node.as_bytes(), self.uid)?;
             self.node = Some(node.to_owned());
-            Ok(true)
+            Ok(())
         }
 
         pub(crate) fn node_directory(&self) -> io::Result<PathBuf> {
@@ -9956,7 +9976,13 @@ pub mod hook_receipts {
             if self.node.is_none() {
                 return Ok(Vec::new());
             }
-            let directory = self.node_directory()?;
+            self.load_directory(&self.node_directory()?)
+        }
+
+        fn load_directory(
+            &self,
+            directory: &Path,
+        ) -> io::Result<Vec<RecordDeliveryReceiptRequest>> {
             let mut requests = BTreeMap::new();
             for entry in fs::read_dir(directory)? {
                 let path = entry?.path();
@@ -9976,7 +10002,7 @@ pub mod hook_receipts {
                         if request.require_input_admission
                             && path.extension().is_some_and(|ext| ext == RECEIPT_EXTENSION)
                         {
-                            self.move_early_late_receipt(&path, &request)?;
+                            self.move_early_late_receipt(directory, &path, &request)?;
                         }
                         requests.insert(
                             (
@@ -10016,6 +10042,7 @@ pub mod hook_receipts {
 
         fn move_early_late_receipt(
             &self,
+            directory: &Path,
             path: &Path,
             request: &RecordDeliveryReceiptRequest,
         ) -> io::Result<()> {
@@ -10031,7 +10058,7 @@ pub mod hook_receipts {
             // Publish and sync the protected copy before retiring the early
             // development format that a v1 spool scan would try to read.
             remove_if_present(path)?;
-            File::open(self.node_directory()?)?.sync_all()
+            File::open(directory)?.sync_all()
         }
 
         /// Locate the host's existing spool without taking write ownership.

@@ -836,6 +836,7 @@ cli-error-worker-pairing-terminal = Worker pairing needs terminal standard outpu
 cli-error-worker-node-id = The Node ID must be nonempty and contain only hexadecimal digits. Use the Node ID from the pairing output or Worker status.
 cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-worker-recovered = Verified the Worker enrollment and saved server origin { $origin }.
+cli-worker-forgotten = The local Worker credential for { $origin } is cleared. To register a new Node, run:
 cli-worker-revoked = No active Worker registration remains for Node { $node } on { $origin }.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.

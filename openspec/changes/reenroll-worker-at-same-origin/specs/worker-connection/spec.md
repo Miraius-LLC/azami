@@ -13,6 +13,7 @@ by the new delivery child and keep pending evidence scoped to its Node.
 
 - **WHEN** an installation has a Worker credential issued by the previous Ledger and explicitly forgets it at the same origin
 - **THEN** a normal join can proceed through the existing Server approval and register a new Node
+- **AND** the CLI shows the `azami worker join SERVER --code` command for that origin
 - **AND** credentials for another origin or scope remain available
 
 #### Scenario: A new Node attaches after the previous child detaches

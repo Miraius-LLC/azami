@@ -14,6 +14,24 @@ use azami_cli::Failure;
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{CredentialScope, CredentialStore, CredentialTarget};
 
+pub(crate) fn forget(server: &str) -> Result<String, Failure> {
+    #[cfg(not(windows))]
+    Failure::require_local_protected_state("azami worker forget --help")?;
+    Client::validate_endpoint(server).map_err(super::worker_failure)?;
+    let target = CredentialTarget::new(server, CredentialScope::Worker)
+        .map_err(super::worker_config_failure)?;
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
+    let home = azami_config::user_home_from(|key| std::env::var_os(key));
+    let origin_path = super::worker_origin_path(xdg.as_deref(), home.as_deref())
+        .ok_or(Failure::WorkerCredentialStore)?;
+    let _lock = lock_enrollment(&origin_path)?;
+    let origin = target.origin().origin().ascii_serialization();
+    CredentialStore::from_environment()
+        .forget_worker(&origin)
+        .map_err(|_| Failure::WorkerCredentialStore)?;
+    Ok(origin)
+}
+
 pub(crate) async fn revoke(origin: &str, node: &str, deadline_ms: u64) -> Result<(), Failure> {
     let target = CredentialTarget::new(origin, CredentialScope::Client)
         .map_err(super::worker_config_failure)?;
