@@ -15,68 +15,14 @@ pub enum MemberCommand {
     Add(crate::member_commands::Add),
     /// Remove explicitly selected Members without deleting history.
     Delete(crate::member_commands::Delete),
-    /// Move Members to destination Roles; unfinished Tasks prevent moving.
+    /// Move Members to destination Roles or restore a seat in a current pane.
+    #[command(visible_aliases = ["bind", "rebind"])]
     Move(crate::member_commands::Move),
-    /// Restore a Member's seat after its agent session changes.
-    Rebind(RebindArgs),
-    /// Recover your seat after Claude restarts in the same live pane.
-    Reconnect(ReconnectArgs),
-    /// Open a new Claude Code conversation after the person exits the old one.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    Restart(RestartArgs),
     /// Discover all active seats for the current local pane.
     #[command(name = "show")]
     Current(ShowArgs),
     /// List authorized Member rows in the selected Team.
     List(ListArgs),
-}
-
-#[derive(Args)]
-pub struct RebindArgs {
-    /// Exact Member or occupied Role ID. Use the original Member ID to reconcile.
-    pub member: String,
-    /// Exact reference from the preview. Omit it to show candidate replacements.
-    pub target: Option<String>,
-    /// Select the Team by name or immutable ID.
-    #[arg(long, value_name = "NAME-OR-ID")]
-    pub team: Option<String>,
-    /// Restore the owning Operator's coordinator. Requires an immutable Team ID.
-    #[arg(long, requires = "team")]
-    pub operator: bool,
-    /// With --operator and no TARGET, inspect the original Command ID without writing.
-    #[arg(long)]
-    pub command_id: Option<String>,
-    /// Inspect the original ID and confirmed target without writing.
-    #[arg(long, requires_all = ["command_id", "target", "team"], conflicts_with = "operator")]
-    pub reconcile: bool,
-}
-
-impl RebindArgs {
-    pub fn command_id(&self) -> Option<String> {
-        self.command_id.clone().or_else(|| {
-            self.target
-                .as_ref()
-                .map(|_| crate::formation::new_command_id("rebind"))
-        })
-    }
-}
-
-#[derive(Args)]
-pub struct ReconnectArgs {
-    /// Select an eligible Team by immutable ID.
-    #[arg(long, value_name = "TEAM-ID")]
-    pub team: Option<String>,
-    /// Look up the outcome of an earlier request without writing.
-    #[arg(long, value_name = "COMMAND-ID", conflicts_with = "team")]
-    pub command_id: Option<String>,
-}
-
-impl ReconnectArgs {
-    pub fn request_id(&self) -> String {
-        self.command_id
-            .clone()
-            .unwrap_or_else(|| crate::formation::new_command_id("reconnect"))
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -124,24 +70,10 @@ pub fn rebind_message(language: Language, suffix: &str) -> String {
         .unwrap_or(key)
 }
 
-#[derive(Args)]
 pub struct RestartArgs {
-    /// The current Member whose terminal the coordinator wants to restart.
-    #[arg(required = true)]
     pub member: String,
-    /// Select the Team by name or immutable ID.
-    #[arg(long)]
     pub team: Option<String>,
-    /// Open a fresh conversation and seat a new Member in the same Role.
-    /// Without a verified Worker observation, only local launch is available.
-    #[arg(
-        long,
-        required_unless_present = "command_id",
-        conflicts_with = "command_id"
-    )]
     pub fresh: bool,
-    /// Inspect an existing request without starting another conversation.
-    #[arg(long, requires = "team")]
     pub command_id: Option<String>,
 }
 

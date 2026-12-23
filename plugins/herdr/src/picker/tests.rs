@@ -365,7 +365,7 @@ fn settings_and_specific_pane_failures_keep_their_guidance() {
     popup.panes.clear();
     assert!(draw(&popup, "en", 76, 26).contains("No pane observations to display"));
     for (key, expected) in [
-        ("herdr-picker-create-connection", "azami worker status"),
+        ("herdr-picker-create-connection", "azami node show"),
         (
             "herdr-picker-source-occupied",
             "The launching window already has a seat.",

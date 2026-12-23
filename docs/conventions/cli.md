@@ -30,10 +30,9 @@ Users install one executable, `azami`. Run the central server with
 `azami server start` and the Worker with `azami worker start`. The central server
 will also serve the planned web UI.
 
-Provide a JSON output mode. Keep secrets out of argv. Operators use
-`azami login SERVER` to save a Client credential for that origin, and
-`azami operator forget` to remove it from local storage. Member commands obtain
-their Member credentials through the local Worker. See
+Provide a JSON output mode. Keep secrets out of argv. Register a Node with
+`azami node add SERVER`. Member commands obtain their Member credentials
+through the local Worker. See
 [Setup and remote access](#setup-and-remote-access) for Worker enrollment.
 
 A verified unseated agent pane on an enrolled machine can run
@@ -125,7 +124,7 @@ share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami worker status`. For reads that support
+`azami member show` or `azami node show`. For reads that support
 `--operator`, a missing pane context or verified empty seat list instead
 offers the explicit Operator form to a terminal configured for that authority.
 For `team show` and `member list`, give the Team as a positional argument
@@ -189,12 +188,13 @@ Ask these three questions in every review of a failure or refusal path:
 | `worker_input_cancelled` | 130 | Yes | Hidden input was cancelled before sending a request. Follow the help for that command. |
 | `worker_input_failed` | 74 | Yes | Check the terminal before retrying. No request was sent. Follow the help for that command. |
 | `local_protected_state_unsupported` | 69 | No | Run the operation on Linux or macOS. See the supplied command help. |
-| `worker_revocation_interrupted` | 130 | No | Revocation may have completed remotely. Verify the original server and Node ID before repeating revocation for that same Node. See `azami worker revoke --help`. |
-| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami worker recover --help` to keep the existing identity or `azami worker join --help` to explicitly replace it. |
+| `worker_enrollment_interrupted` | 130 | No | Enrollment may have completed remotely. Verify the saved credential with `azami node add SERVER` before starting a new join. |
+| `worker_replacement_required` | 78 | No | Inspect the previous enrollment and affected seats. See `azami node add --help` to keep the existing identity or `azami setup --help` to explicitly replace it. |
 | `worker_enrollment_busy` | 75 | Yes | Wait for the concurrent local join or recovery to finish, then repeat the original operation. |
 | `output_failed` | 74 | No | When a Task write or Team creation was recorded, use the supplied read-only command to inspect the record. For other output failures, check the output destination and the command's effects. |
 | `invalid_configuration` | 78 | No | Use `azami config show` and correct the source named in the diagnostic. |
-| `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami worker recover SERVER` with the original server origin. |
+| `worker_credential_save_failed` | 78 | No | The server enrolled the reported Node and consumed the pairing input. Repair local credential storage, then have the Operator revoke that Node before issuing fresh input. |
+| `worker_origin_save_failed` | 78 | No | Fix the Worker configuration directory and run `azami node add SERVER` with the original server origin. |
 | `ledger_reader_registration_timeout` | 124 | Only when a retry command is supplied | Use the supplied command to retry server startup. Otherwise use `azami server --help` and check the settings. |
 | `worker_receipt_socket_path_too_long` | 78 | No | Shorten `XDG_RUNTIME_DIR` or unset it to use the default. The message identifies the socket path. |
 
@@ -231,7 +231,7 @@ and Member reports.
 | `client_ledger_reader_deadline_exceeded`, `client_ledger_reader_unavailable` | 7, 8 respectively | Yes | The Server refused the request before processing because it could not confirm Ledger read access. Use the supplied retry command. |
 | `client_outcome_unknown` | 9 | No | Follow the supplied command-specific guidance before submitting another write. See [Report recovery](#report-recovery) or [Worker pairing, enrollment and revocation](#setup-and-remote-access) when applicable. |
 | `client_endpoint_rejected`, `client_tls_failed` | 10, 11 respectively | No | Use `azami config show` to inspect the resolved origin and settings. |
-| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config show`. For Member connection enrollment guidance, see `azami worker join --help`. |
+| `client_authentication_failed` | 12 | No | For Operator and Team command diagnostics, use `azami config show`. For Member connection enrollment guidance, see `azami setup --help`. |
 | `client_protocol_incompatible`, `client_server_error_unknown` | 13, 14 respectively | No | Check the installed client with `azami --version`. If Role addition is unavailable, ask the Operator to update the server before sending the request again. |
 | `client_member_credential_rejected` | 15 | No | Restore the intended Member's Worker binding without changing actors. Member connection diagnostics point to `azami worker --help`. Team command diagnostics point to `azami config show`. |
 | `team_actor_required` | 6 | No | Check the configured server with `azami config show` and use an actor authorized for the Team. |
@@ -439,26 +439,24 @@ for deployment files and listener overrides.
 
 Follow the [Server enrollment procedure](../operations/server.md#connect-a-worker-on-another-machine)
 for TLS configuration, private CA import, and code approval. For
-interactive enrollment on a compatible HTTPS Server, use `azami login SERVER`
-for an Operator Client or `azami worker join SERVER --code` for a Worker.
+interactive enrollment on an HTTPS Server, use `azami node add SERVER`
+to register the Node.
 Code enrollment and private CA trust use the exact HTTPS origin, including
 any nondefault port. Import an updated trusted CA export and restart the
 Worker to apply a CA change with the existing credential and Node ID.
 
 ### Worker registration and recovery
 
-Run `azami worker join SERVER` from an interactive terminal. Ask an
-enrolled Operator to approve the Worker request. To keep the current
-Node while repairing its saved origin, run `azami worker recover SERVER`
+Run `azami node add SERVER` from an interactive terminal. Ask the
+Server administrator to approve the request with `azami server node add`. To keep the current
+Node while repairing its saved origin, run `azami node add SERVER`
 with the original registration origin. To rotate an active Worker
-credential at the same origin, use `azami worker join SERVER --replace`.
+credential at the same origin, use `azami node add SERVER --replace`.
 An interrupted approval-code registration resumes with its original
 command. Keep its local pending state when the completion result is unknown.
 
-An enrolled Operator can revoke a Worker at the Operator's saved HTTPS
-origin with `azami worker revoke SERVER NODE`. Following an unconfirmed
-response, verify the original origin and Node before repeating the
-revocation for that same Node.
+A Server administrator revokes a Node locally with
+`azami server node delete NODE --config server.toml`.
 
 ## Installation and updates
 
@@ -474,12 +472,9 @@ the review saves a changed language preference in the user configuration. An exp
 For automation, use `azami setup --yes` (`-y`). With no terminal, setup
 requires that explicit choice before writing. `--agent codex` or
 `--agent claude` selects just that agent's skills and receipt hooks.
-Setup reports the outcome for each component and offers optional short-code
-registration for missing credentials. Choosing a role and confirming the
-Server URL starts the same flow as `azami login` or `azami worker join
---code`. When both roles are missing, the combined option uses one
-approval. Skipping or interrupting registration preserves installed
-components. With `--yes`, setup only shows the standalone commands. A component whose status
+Setup reports the outcome for each component and displays `azami node add SERVER`
+when registration is needed. Run the command in a terminal and then run setup
+again to install the Worker service if it was deferred. A component whose status
 cannot be checked stays visible and cannot be selected. A check or
 installation failure yields `setup_incomplete` with exit status 5
 and `retry_safe: false`. With `--json`, its standard error report includes
@@ -559,7 +554,7 @@ commands have no compatibility redirect or special migration hint.
 
 ### Selectors and authority
 
-The shared selectors are `--team`, `--member`, `--task`, `--machine` and
+The shared selectors are `--team`, `--member`, `--task`, `--node` and
 `--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
 Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
@@ -583,7 +578,7 @@ The primary target may be positional where the table permits it; matching
 positional/flag inputs agree, conflicting ones fail before mutation.
 
 `team list` and `pane list` reject `--team`. Their authorized scope spans Nodes;
-`--machine` filters by immutable Node ID. Team list is limited to active Teams
+`--node` filters by immutable Node ID. Team list is limited to active Teams
 of the same Operator owner and is denied to ordinary Members. Pane list uses
 `targets` with an opaque `target_id` for each eligible target. Member list is
 same-Team only. `member show coordinator` reads the current seat.
@@ -595,7 +590,7 @@ Member ID, Role ID, and current window label when available. The JSON retains
 Authorized seat details show any configured Worker display name beside the
 Node ID. In JSON, `seat.node_id` stays the same and `seat.node_display_name`
 appears when a name is available. Duplicate names are allowed, and
-`--machine` still takes a Node ID. See [Worker display name configuration](../configuration.md#set-a-worker-display-name).
+`--node` still takes a Node ID. See [Worker display name configuration](../configuration.md#set-a-worker-display-name).
 
 A coordinator can use `azami team list` from their verified seat to record
 another Team's immutable ID. The listed coordinator Node ID identifies a
@@ -616,8 +611,11 @@ current evidence. The same Command ID and inputs identify the same Task and
 can reoffer eligible Delivery. JSON retains `task_id` and `command_id`
 and adds `delivery` and `next_commands` to the result.
 
-For `azami task create`, supplying `-c` (`--command-id`) without `--team`
-only looks up the original command. It creates no Task.
+For `azami task create`, pass the original `--command-id` with no recipient,
+summary, acceptance criteria, or editable paths for a read-only lookup. Use
+`--team` only to select the Team. With the full creation inputs, the same
+Command ID and verified actor identify the same write whether the Team is
+selected explicitly or from the current seat.
 
 ### Team Messages
 
@@ -671,17 +669,13 @@ including older ones, and shows how many matching recipients follow the first
 in Unix milliseconds, and reasons when available. Use `--team TEAM` to choose
 the acting seat when several Teams match.
 
-Use `azami message write --all` to notify the other active coordinators
-under the same Operator. The audience excludes all coordinator seats
-bound to your current session in the same pane. `--all` is short for
-`--all-coordinators`.
-With `--operator`, the audience includes all eligible coordinators
-owned by that Operator. The receipt reports the recorded count and each
+Use an explicit Team name or ID to contact another Team's coordinator.
+The receipt reports the recorded count and each
 recipient's notice state. Include a reply address in the body if needed.
 
 If a write's outcome is uncertain, run the supplied lookup command with the
 original Command ID and standard input redirected from `/dev/null`. A lookup
 reports the recorded or pending outcome without resubmitting the body.
 For a recorded send, the original sender may also pass the eight-digit
-reference with `-c`, keeping the original Team or explicit Operator mode.
+reference with `-c`, keeping the original Team.
 The lookup returns the full Command ID.

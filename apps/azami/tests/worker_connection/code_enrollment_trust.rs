@@ -28,12 +28,10 @@ use azami_config::{
 use azami_protocol::{
     CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
-        CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC, CODE_ENROLLMENT_SERVICE_START_SPEC,
-        CodeEnrollmentRejection, HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeRequest,
-        HandshakeResponse, PeerCompatibility, PreviewCodeEnrollmentRequest,
-        PreviewCodeEnrollmentResponse, StartCodeEnrollmentRequest, StartCodeEnrollmentResponse,
-        code_enrollment_rejection, handshake_response, preview_code_enrollment_response,
-        start_code_enrollment_response,
+        CODE_ENROLLMENT_SERVICE_START_SPEC, CodeEnrollmentRejection,
+        HANDSHAKE_SERVICE_HANDSHAKE_SPEC, HandshakeRequest, HandshakeResponse, PeerCompatibility,
+        StartCodeEnrollmentRequest, StartCodeEnrollmentResponse, code_enrollment_rejection,
+        handshake_response, start_code_enrollment_response,
     },
 };
 use buffa::Message;
@@ -41,7 +39,7 @@ use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 use tokio::time::timeout;
 
-use super::{FixtureCa, OPERATOR, Server, azami, import, success};
+use super::{FixtureCa, Server, azami, import, success};
 
 use crate::pairing_terminal::{Terminal, finish};
 
@@ -49,7 +47,6 @@ use crate::pairing_terminal::{Terminal, finish};
 enum Call {
     Handshake,
     Start,
-    Preview,
 }
 
 fn protobuf(message: &impl Message) -> Response<Body> {
@@ -69,7 +66,6 @@ fn reject() -> Box<CodeEnrollmentRejection> {
 fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
     let handshake_calls = Arc::clone(calls);
     let start_calls = Arc::clone(calls);
-    let preview_calls = Arc::clone(calls);
     let original_start = Arc::new(Mutex::new(None));
     Router::new()
         .route(
@@ -105,6 +101,10 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
                 assert!(!headers.contains_key(header::AUTHORIZATION));
                 let request = StartCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
                 assert!(!request.start_id.is_empty());
+                let [candidate] = request.candidates.as_slice() else {
+                    panic!("setup registration must request exactly one Node credential");
+                };
+                assert_eq!(candidate.scope.as_known(), Some(EnrollmentScope::Worker));
                 start_calls.lock().unwrap().push(Call::Start);
                 let mut original = original_start.lock().unwrap();
                 if let Some(original) = original.as_ref() {
@@ -119,26 +119,10 @@ fn enrollment_api(calls: &Arc<Mutex<Vec<Call>>>) -> Router {
                 })
             }),
         )
-        .route(
-            CODE_ENROLLMENT_SERVICE_PREVIEW_SPEC.procedure,
-            post(move |headers: HeaderMap, body: Bytes| async move {
-                assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {OPERATOR}"));
-                let request = PreviewCodeEnrollmentRequest::decode_from_slice(&body).unwrap();
-                assert_eq!(request.code, "fixture-code");
-                preview_calls.lock().unwrap().push(Call::Preview);
-                protobuf(&PreviewCodeEnrollmentResponse {
-                    outcome: Some(preview_code_enrollment_response::Outcome::Rejection(
-                        reject(),
-                    )),
-                    ..Default::default()
-                })
-            }),
-        )
 }
 
-fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
-    let approve = command == "approve";
-    let mut terminal = Terminal::new();
+fn run(home: &std::path::Path, args: &[&str]) -> (i32, String) {
+    let terminal = Terminal::new();
     let mut diagnostics = Terminal::new();
     let mut child = Command::new(env!("CARGO_BIN_EXE_azami"));
     child
@@ -146,23 +130,22 @@ fn run(home: &std::path::Path, command: &str, origin: &str) -> (i32, String) {
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"))
-        .args(["--lang", "en", command, origin])
+        .args(["--lang", "en"])
+        .args(args)
         .stdin(terminal.slave.try_clone().unwrap())
         .stderr(diagnostics.slave.try_clone().unwrap())
         .stdout(Stdio::null());
-    let mut child = child.spawn().unwrap();
-    if approve {
-        terminal.wait_hidden(&mut child);
-        diagnostics.wait_output(&mut child, "Approval code:");
-        terminal.send(b"fixture-code\n");
+    if home.join("trusted.pem").is_file() {
+        child.env("SSL_CERT_FILE", home.join("trusted.pem"));
     }
+    let child = child.spawn().unwrap();
     let output = finish(child);
     terminal.assert_restored();
     (output.status.code().unwrap(), diagnostics.output())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin() {
+async fn system_roots_authenticate_handshake_and_enrollment() {
     let home = tempfile::tempdir().unwrap();
     let ca = FixtureCa::new();
     let (certificate, key) = ca.leaf(false);
@@ -180,10 +163,14 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
         (origin, task)
     };
     let (origin, server) = start();
-    let (other_port, other_server) = start();
     let home = home.path();
 
-    let (status, diagnostic) = run(home, "login", &origin);
+    let old_trust = home.join("config/azami/worker-trust");
+    fs::create_dir_all(&old_trust).unwrap();
+    let fingerprint = hex::encode(Sha256::digest(&origin));
+    fs::write(old_trust.join(format!("{fingerprint}.pem")), &ca.pem).unwrap();
+
+    let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(
         diagnostic.contains("The server TLS connection could not be verified."),
@@ -192,24 +179,8 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     assert!(calls.lock().unwrap().is_empty());
 
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(home, &bundle, &origin).await;
-    let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
-    fs::set_permissions(&trust, fs::Permissions::from_mode(0o644)).unwrap();
-    let (status, diagnostic) = run(home, "login", &origin);
-    assert_eq!(status, 11, "{diagnostic}");
-    assert!(diagnostic.contains("trust_load_failed"), "{diagnostic}");
-    assert!(calls.lock().unwrap().is_empty());
-    fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
-
-    let (status, diagnostic) = run(home, "login", &other_port);
-    assert_eq!(status, 11, "{diagnostic}");
-    assert!(
-        diagnostic.contains("The server TLS connection could not be verified."),
-        "{diagnostic}"
-    );
-    assert!(calls.lock().unwrap().is_empty());
-
-    let (status, diagnostic) = run(home, "login", &format!("{origin}/"));
+    import(home, &bundle, &origin);
+    let (status, diagnostic) = run(home, &["node", "add", &format!("{origin}/")]);
     assert_eq!(status, 9, "{diagnostic}");
     assert!(
         diagnostic.contains("client_outcome_unknown"),
@@ -217,28 +188,17 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
     assert_eq!(*calls.lock().unwrap(), [Call::Handshake, Call::Start]);
 
-    let (status, diagnostic) = run(home, "login", &origin);
+    let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 5, "{diagnostic}");
 
-    CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly)
-        .save_client(&origin, OPERATOR.into())
-        .unwrap();
-    let (status, diagnostic) = run(home, "approve", &origin);
-    assert_eq!(status, 5, "{diagnostic}");
+    let (status, diagnostic) = run(home, &["approve", &origin]);
+    assert_eq!(status, 2, "{diagnostic}");
     assert_eq!(
         *calls.lock().unwrap(),
-        [
-            Call::Handshake,
-            Call::Start,
-            Call::Handshake,
-            Call::Start,
-            Call::Handshake,
-            Call::Preview,
-        ]
+        [Call::Handshake, Call::Start, Call::Handshake, Call::Start]
     );
 
     server.abort();
-    other_server.abort();
 }
 
 pub(super) struct FileOnly;
@@ -253,7 +213,7 @@ impl CredentialKeyring for FileOnly {
 }
 
 #[tokio::test]
-async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cli() {
+async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("operator");
     fs::create_dir(&home).unwrap();
@@ -275,7 +235,7 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     let report: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
     assert_eq!(report["diagnostic"]["reason"], "missing_local_credential");
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
 
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
@@ -290,14 +250,18 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         .unwrap();
     assert!(!denied.status.success());
     let candidate = "fixture-enrolled-operator-bearer";
-    activate_enrollment(
-        &client,
-        &server,
-        "registered-operator-team-list",
-        &[(EnrollmentScope::Client, candidate)],
+    let storage = azami_storage::Storage::connect(&server.database)
+        .await
+        .unwrap();
+    let id = "credential:retained";
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        id,
+        origin,
+        &Sha256::digest(candidate).into(),
     )
-    .await;
-
+    .await
+    .unwrap();
     store.save_client(origin, candidate.into()).unwrap();
     let target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
     assert_eq!(
@@ -357,13 +321,15 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         Some(ClientError::RemoteAuthenticationRejected)
     );
     success(
-        cli()
+        azami(&home)
             .args([
-                "worker",
-                "revoke",
-                origin,
+                "server",
+                "node",
+                "delete",
                 worker.effects[0].node_id.as_deref().unwrap(),
+                "--config",
             ])
+            .arg(&server.config)
             .output()
             .await
             .unwrap(),
@@ -372,23 +338,19 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
         enrolled.member_credential_exchange().await.err(),
         Some(ClientError::RemoteAuthenticationRejected)
     );
-    let revoked = success(
-        cli()
-            .args(["operator", "revoke-self"])
-            .output()
-            .await
-            .unwrap(),
-    );
-    let id = revoked["result"]["credential_id"].as_str().unwrap();
-    let status = success(
-        azami(&home)
-            .args(["server", "admin", "client-status", origin, id, "--config"])
+    for retired in ["revoke-client", "client-status"] {
+        let rejected = azami(&home)
+            .args(["server", "admin", retired, id, "--config"])
             .arg(&server.config)
             .output()
             .await
-            .unwrap(),
-    );
-    assert_eq!(status["result"]["status"], "revoked");
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    }
+    storage
+        .revoke_enrolled_client(origin, id, &Sha256::digest(super::BOOTSTRAP).into())
+        .await
+        .unwrap();
     let denied = cli()
         .args(["team", "list", "--operator"])
         .output()
@@ -399,13 +361,14 @@ async fn an_operator_enrolled_over_private_tls_can_read_teams_with_the_normal_cl
     assert_eq!(report["diagnostic"]["reason"], "remote_credential_rejected");
 
     let replacement = "fixture-recovered-operator-bearer";
-    activate_enrollment(
-        &client,
-        &server,
-        "recovered-operator-team-list",
-        &[(EnrollmentScope::Client, replacement)],
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &storage,
+        "credential:retained-alternate",
+        origin,
+        &Sha256::digest(replacement).into(),
     )
-    .await;
+    .await
+    .unwrap();
     store.save_client(origin, replacement.into()).unwrap();
     let read = success(
         cli()
@@ -491,141 +454,76 @@ pub(super) async fn activate_enrollment(
 }
 
 #[tokio::test]
-async fn setup_resumes_the_worker_from_active_combined_enrollment_with_an_operator_override() {
+async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_client() {
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let home = scratch.path().join("requester");
-    let bin = home.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::write(bin.join("claude"), "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
-
+    fs::create_dir_all(&home).unwrap();
     let ca = FixtureCa::new();
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
         .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
         .unwrap();
-    let operator_bearer = "fixture-combined-operator-bearer-value";
-    let worker_bearer = "fixture-combined-worker-bearer-value";
-    let start_id = "resume-combined-worker";
-    let active = activate_enrollment(
+    let bearer = "fixture-saved-worker-bearer-value";
+    activate_enrollment(
         &client,
         &server,
-        start_id,
-        &[
-            (EnrollmentScope::Client, operator_bearer),
-            (EnrollmentScope::Worker, worker_bearer),
-        ],
+        "login-saved-worker",
+        &[(EnrollmentScope::Worker, bearer)],
     )
     .await;
-    let config = home.join("config/azami/config.toml");
-    fs::write(&config, format!("version = 1\nserver_url = '{origin}'\n")).unwrap();
-
-    // The Client was saved previously. The Worker still needs local promotion.
     let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
-    store.save_client(origin, operator_bearer.into()).unwrap();
-    let effects: Vec<_> = active
-        .effects
-        .iter()
-        .map(|effect| {
-            serde_json::json!({
-                "worker": effect.scope.as_known() == Some(EnrollmentScope::Worker),
-                "node_id": effect.node_id,
-                "credential_id": effect.credential_id,
-            })
-        })
-        .collect();
-    let pending = serde_json::json!({
-        "scopes": "Both", "replace": false, "start_id": start_id,
-        "proof": null, "operator": operator_bearer, "worker": worker_bearer,
-        "replace_node": null, "attempt_id": active.attempt_id, "effects": effects,
-        "complete_started": true, "active": true
-    });
-    store
-        .lock_pending_enrollment(origin)
-        .unwrap()
-        .save(&pending.to_string().into())
-        .unwrap();
     let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
-    assert!(store.resolve(&worker).unwrap().is_none());
-
-    let plan = success(
-        azami(&home)
-            .env("PATH", &bin)
-            .env("AZAMI_TOKEN", OPERATOR)
-            .args(["setup", "--yes", "--agent", "claude"])
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        plan["result"]["registration_commands"],
-        serde_json::json!([format!("azami login '{origin}' --with-worker")])
-    );
-    assert_eq!(
-        plan["result"]["registration_diagnostics"][0]["code"],
-        "enrollment_credential_override"
-    );
-
-    let requester_home = home.clone();
-    let origin_arg = origin.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        let mut terminal = Terminal::new();
-        let child = super::azami_command(&requester_home)
-            .env("AZAMI_TOKEN", OPERATOR)
-            .args(["--lang", "en", "login", &origin_arg, "--with-worker"])
-            .stdin(terminal.slave.try_clone().unwrap())
-            .stderr(terminal.slave.try_clone().unwrap())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = finish(child);
-        (output.status, terminal.output())
-    })
-    .await
-    .unwrap();
-    assert_eq!(output.0.code(), Some(78), "{}", output.1);
-    assert!(
-        output.1.contains("legacy_operator_token_configured"),
-        "{}",
-        output.1
-    );
-    assert!(store.resolve(&worker).unwrap().is_none());
-    assert!(store.pending_enrollment(origin).unwrap().is_some());
-    let requester_home = home.clone();
-    let origin_arg = origin.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        let terminal = Terminal::new();
-        let child = super::azami_command(&requester_home)
-            .env_remove("AZAMI_TOKEN")
-            .args(["--lang", "en", "login", &origin_arg, "--with-worker"])
-            .stdin(terminal.slave.try_clone().unwrap())
-            .stderr(terminal.slave.try_clone().unwrap())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        finish(child)
-    })
-    .await
-    .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let worker_value = store.resolve(&worker).unwrap().unwrap();
-    assert!(worker_value.secret.expose_secret() == worker_bearer);
-    assert_eq!(
-        azami_config::load_worker_origin(&home.join("config/azami/worker-origin")).unwrap(),
-        *origin
-    );
-    let operator = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
-    let operator_value = store.resolve(&operator).unwrap().unwrap();
-    assert!(operator_value.secret.expose_secret() == operator_bearer);
-    assert!(store.pending_enrollment(origin).unwrap().is_none());
+    store.save_enrollment(&worker, Ok(bearer.into())).unwrap();
+    for _ in 0..2 {
+        let request_home = home.clone();
+        let request_origin = origin.clone();
+        let output = tokio::task::spawn_blocking(move || {
+            let mut terminal = Terminal::new();
+            let mut command = super::azami_command(&request_home);
+            command.env_remove("AZAMI_TOKEN").args([
+                "--lang",
+                "en",
+                "node",
+                "add",
+                &request_origin,
+            ]);
+            let child = command
+                .stdin(terminal.slave.try_clone().unwrap())
+                .stderr(terminal.slave.try_clone().unwrap())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            (finish(child), terminal.output())
+        })
+        .await
+        .unwrap();
+        assert!(output.0.status.success(), "{output:?}");
+        assert!(output.1.contains("Registration is ready"), "{output:?}");
+        assert!(store.pending_enrollment(origin).unwrap().is_none());
+        assert_eq!(
+            store
+                .resolve(&worker)
+                .unwrap()
+                .unwrap()
+                .secret
+                .expose_secret(),
+            bearer
+        );
+        let client = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
+        assert!(store.resolve(&client).unwrap().is_none());
+        assert_eq!(
+            azami_config::load_worker_origin(&home.join("config/azami/worker-origin")).unwrap(),
+            *origin
+        );
+    }
 }
 
 #[tokio::test]
-async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing_server() {
+async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_changing_server() {
     use azami_config::{OsKeyring, load_worker_origin, save_worker_origin};
 
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
@@ -639,12 +537,12 @@ async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing
     let second = Server::start(&scratch.path().join("second"), &ca, false).await;
     let trust = |origin: &str| serde_json::json!({"result":{"origin":origin, "ca_pem":ca.pem}});
     for server in [&first, &second] {
-        import(&home, &trust(&server.origin), &server.origin).await;
+        import(&home, &trust(&server.origin), &server.origin);
     }
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal| {
         super::azami_command(home)
-            .args(["--lang", "en", "worker", "join", origin, "--code"])
+            .args(["--lang", "en", "node", "add", origin])
             .stdin(terminal.slave.try_clone().unwrap())
             .stderr(terminal.slave.try_clone().unwrap())
             .stdout(Stdio::null())
@@ -747,7 +645,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
 
     let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
     let stale = "fixture-worker-bearer-from-the-previous-ledger";
@@ -791,15 +689,15 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             assert_eq!(json["retry_safe"], false);
             assert_eq!(
                 json["next_commands"],
-                serde_json::json!(["azami worker join --help", "azami worker forget --help"]),
+                serde_json::json!(["azami node add --help", "azami node delete --help"]),
             );
             json["message"].as_str().unwrap()
         } else {
             assert!(stderr.contains("client_authentication_failed"), "{stderr}");
             stderr.as_str()
         };
-        let forget = message.find("azami worker forget SERVER");
-        let join = message.find("azami worker join SERVER --code");
+        let forget = message.find("azami node delete");
+        let join = message.find("azami node add SERVER");
         assert!(
             forget.zip(join).is_some_and(|(forget, join)| forget < join),
             "{message}"
@@ -811,7 +709,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal, replace: bool| {
         let mut command = super::azami_command(home);
-        command.args(["--lang", "en", "worker", "join", origin, "--code"]);
+        command.args(["--lang", "en", "node", "add", origin]);
         if replace {
             command.arg("--replace");
         }
@@ -837,7 +735,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
         "{diagnostic}"
     );
     assert!(
-        diagnostic.contains(&format!("next: azami worker forget '{origin}'")),
+        diagnostic.contains("next: azami node delete"),
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
@@ -845,21 +743,18 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let forgotten = success(
         azami(&home)
-            .args(["worker", "forget", &format!("{origin}/")])
+            .args(["node", "delete"])
             .output()
             .await
             .unwrap(),
     );
-    let next = format!("azami worker join '{origin}' --code");
+    let next = format!("azami node add '{origin}'");
     assert_eq!(forgotten["result"]["origin"], *origin);
     assert_eq!(forgotten["result"]["next_command"], next);
     assert!(store.resolve(&worker).unwrap().is_none());
     assert!(store.resolve(&other).unwrap().is_some());
     assert!(store.resolve(&client_target).unwrap().is_some());
-    assert_eq!(
-        azami_config::load_worker_origin(&saved_origin).unwrap(),
-        *origin
-    );
+    assert!(!saved_origin.exists());
 
     let config = azami_server::Config::load(Some(&server.config), None, None).unwrap();
     let runtime = tokio::runtime::Handle::current();

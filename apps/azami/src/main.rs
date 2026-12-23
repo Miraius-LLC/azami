@@ -25,7 +25,6 @@ mod terminal_screen;
 mod worker_notices;
 mod worker_output;
 mod worker_registration;
-mod worker_trust;
 
 #[cfg(feature = "bundled-herdr")]
 const PLUGINS: &[&dyn azami_plugin::Plugin] = &[&azami_plugin_herdr::HerdrPlugin];
@@ -44,15 +43,15 @@ use std::{
 use azami_cli::member_client;
 use azami_cli::{
     Command, ConfigCommand, Failure, HookSettingsResult, Language, LocalConfig, MemberArgs,
-    OperatorCommand, OperatorRead, ServerCommand, ServerShowSubject, SuccessReport, TaskCommand,
-    WorkerCommand, explain_config, operator_client, quote_shell_word, write_json,
-    write_member_status, write_run_status,
+    NodeCommand, OperatorCommand, OperatorRead, ServerCommand, ServerShowSubject, SuccessReport,
+    TaskCommand, WorkerAction, WorkerCommand, explain_config, operator_client, quote_shell_word,
+    write_json, write_member_status, write_run_status,
 };
 use azami_client::{Client, ClientError, Credential, MemberBindingFailure};
 use azami_config::{
-    CredentialScope, CredentialStore, CredentialTarget, Environment, FileLayer, Invocation, Origin,
-    Resolved, ResolvedSettings, WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment,
-    load_worker_deployment, load_worker_origin, resolve, resolve_worker, save_worker_origin,
+    CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation, ResolvedSettings,
+    WORKER_PROVIDER_SOCKET_ENV, WorkerDeployment, load_worker_deployment, load_worker_origin,
+    resolve, resolve_worker, worker_origin_path,
 };
 #[cfg(any(unix, test))]
 use azami_plugin::{SessionId, TargetId, WorkerHost};
@@ -293,10 +292,10 @@ fn run_hook_receipt(hook: azami_cli::HookReceiptInvocation, hook_target: fn() ->
             });
             if let Some(home) = home {
                 let diagnostic = if installed_codex {
-                    format!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}. Run azami worker status.")
+                    format!("Hook receipt not acknowledged for Delivery {delivery_id}: {failure}. Run azami node show.")
                 } else {
                     let reason = failure.code();
-                    format!("Claude Code hook receipt not acknowledged ({reason}): {failure}. Run azami worker status.")
+                    format!("Claude Code hook receipt not acknowledged ({reason}): {failure}. Run azami node show.")
                 };
                 let write = tokio::task::spawn_blocking(move || {
                     azami_cli::record_hook_failure(&home, &diagnostic)
@@ -327,20 +326,12 @@ async fn run_invocation(
                 }
                 | Command::Config { .. }
                 | Command::Plugin { .. }
-                | Command::Login { .. }
-                | Command::Approve { .. }
                 | Command::Operator { .. }
                 | Command::Run { .. }
                 | Command::Pane { .. }
                 | Command::Task(_)
                 | Command::Message(_)
-                | Command::Worker {
-                    action: WorkerCommand::Join { .. }
-                        | WorkerCommand::Forget { .. }
-                        | WorkerCommand::Revoke { .. }
-                        | WorkerCommand::TrustImport { .. },
-                    ..
-                }
+                | Command::Node { .. }
                 | Command::Hooks { .. }
                 | Command::Skills { .. }
                 | Command::Setup { .. }
@@ -353,7 +344,7 @@ async fn run_invocation(
         || matches!(
             invocation.command,
             Ok(Some(Command::Server {
-                action: ServerCommand::Admin { .. },
+                action: ServerCommand::Node { .. },
                 ..
             }))
         );
@@ -361,10 +352,7 @@ async fn run_invocation(
     let service_result = matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
-            action: WorkerCommand::Install { .. }
-                | WorkerCommand::Status
-                | WorkerCommand::Restart
-                | WorkerCommand::Uninstall,
+            action: WorkerCommand::Stop | WorkerCommand::Restart,
             ..
         }))
     );
@@ -381,7 +369,7 @@ async fn run_invocation(
         );
     let result = match invocation.command {
         Ok(None) => return 0,
-        Ok(Some(Command::Setup { yes, agent })) => {
+        Ok(Some(Command::Setup { yes, agent, .. })) => {
             setup::run(
                 yes,
                 agent,
@@ -761,19 +749,35 @@ fn formation_configuration_failure(error: impl std::fmt::Display) -> Failure {
 }
 
 async fn run_with_context(
-    mut command: Command,
+    command: Command,
     json: bool,
     language: Language,
     language_option: Option<OsString>,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
     let mut binding = None;
+    let mut command = match command {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+            if args.opens_fresh() =>
+        {
+            Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+        }
+        #[cfg(any(unix, windows))]
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+            if args.moves_here() =>
+        {
+            return move_to_calling_window(args.into_here()?, &mut binding, json, language).await;
+        }
+        #[cfg(unix)]
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args)) => {
+            return formation_entry::move_member(args.into_seat()?, &mut binding, json, language)
+                .await;
+        }
+        other => other,
+    };
     #[cfg(unix)]
     let mut report_input = None;
-    #[cfg(unix)]
-    if let Command::Member(azami_cli::member_current::MemberCommand::Rebind(args)) = &command {
-        return formation_entry::rebind_member(args, &mut binding, json, language).await;
-    }
     #[cfg(unix)]
     if formation_entry::dispatch_team_mutation(&command, &mut binding, json, language).await? {
         return Ok(());
@@ -923,6 +927,17 @@ async fn run_with_context(
         Command::Run { action } => {
             action.validate_proposed_name()?;
             let member_seats: Option<Vec<azami_client::DiscoveredMemberSeat>> = None;
+            #[cfg(windows)]
+            if matches!(
+                action,
+                azami_cli::RunSubcommand::Start {
+                    operator: false,
+                    run: None,
+                    ..
+                }
+            ) {
+                return create_from_windows_launch(action, json, language).await;
+            }
             #[cfg(unix)]
             let member_seats = if matches!(
                 action,
@@ -1138,8 +1153,56 @@ fn publish_selected_output(
 }
 
 #[cfg(unix)]
+async fn move_to_calling_window(
+    args: azami_cli::MoveHere,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    if args.team.starts_with("run:") {
+        use azami_cli::member_current::ReconnectFailure;
+
+        let result = move_coordinator(&args, binding, json, language).await;
+        let ordinary_member = matches!(&result, Err(Failure::MemberConnection(error))
+            if error.code() == "run_actor_required");
+        let no_recovery_record = args.reconcile
+            && matches!(
+                &result,
+                Err(Failure::CoordinatorRecovery {
+                    error: azami_cli::CoordinatorRecoveryFailure::Unknown,
+                    ..
+                })
+            );
+        if !ordinary_member && !no_recovery_record {
+            return result;
+        }
+        return match reconnect_member(args, &mut io::stdout(), json, language).await {
+            Err(Failure::Reconnect {
+                error: ReconnectFailure::Unsupported | ReconnectFailure::NoPlacement,
+                ..
+            }) => result,
+            recovered => recovered,
+        };
+    }
+    reconnect_member(args, &mut io::stdout(), json, language).await
+}
+
+#[cfg(windows)]
+async fn move_to_calling_window(
+    args: azami_cli::MoveHere,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    if !args.team.starts_with("run:") {
+        return Err(Failure::InvalidArguments);
+    }
+    move_coordinator(&args, binding, json, language).await
+}
+
+#[cfg(unix)]
 async fn reconnect_member(
-    args: azami_cli::member_current::ReconnectArgs,
+    args: azami_cli::MoveHere,
     output: &mut impl std::io::Write,
     json: bool,
     language: Language,
@@ -1148,9 +1211,10 @@ async fn reconnect_member(
     use azami_worker::reconnect::{self, CallError, Reply, Request};
 
     let request = Request {
-        command: args.request_id(),
-        lookup: args.command_id.is_some(),
-        team: args.team,
+        command: args.command_id,
+        lookup: args.reconcile,
+        team: (!args.team.is_empty()).then_some(args.team),
+        member: args.member,
     };
     if !request.valid() {
         return Err(Failure::InvalidArguments);
@@ -1168,26 +1232,34 @@ async fn reconnect_member(
         },
         Err(_) => Reply::WorkerUnavailable,
     };
-    let manual = || vec!["azami member rebind --help".into()];
+    let manual = || vec!["azami member move --help".into()];
+    let move_command = format!(
+        "azami member move {}",
+        azami_cli::quote_shell_word(&request.member),
+    );
+    let command_for_team = |team: Option<&str>| {
+        if let Some(team) = team {
+            format!(
+                "{move_command} --team {}",
+                azami_cli::quote_shell_word(team)
+            )
+        } else {
+            move_command.clone()
+        }
+    };
     let inspect = || {
         format!(
-            "azami member reconnect --command-id {}",
+            "{} --command-id {}",
+            command_for_team(request.team.as_deref()),
             azami_cli::quote_shell_word(&request.command),
         )
     };
     let retry = || {
-        if request.lookup {
-            return vec![inspect()];
-        }
-        vec![request.team.as_ref().map_or_else(
-            || "azami member reconnect".into(),
-            |team| {
-                format!(
-                    "azami member reconnect --team {}",
-                    azami_cli::quote_shell_word(team)
-                )
-            },
-        )]
+        vec![if request.lookup {
+            inspect()
+        } else {
+            command_for_team(request.team.as_deref())
+        }]
     };
     let (error, next) = match result {
         Reply::Moved { team, member } => {
@@ -1227,10 +1299,7 @@ command_id: {}
                 error,
             });
         }
-        Reply::WorkerUnavailable => (
-            Reason::WorkerUnavailable,
-            vec!["azami worker status".into()],
-        ),
+        Reply::WorkerUnavailable => (Reason::WorkerUnavailable, vec!["azami node show".into()]),
         Reply::Unsupported => (Reason::Unsupported, manual()),
         Reply::CallerUnverified => (Reason::CallerUnverified, retry()),
         Reply::DestinationPending => (Reason::DestinationPending, retry()),
@@ -1242,12 +1311,7 @@ command_id: {}
             Reason::Ambiguous,
             teams
                 .into_iter()
-                .map(|team| {
-                    format!(
-                        "azami member reconnect --team {}",
-                        azami_cli::quote_shell_word(&team)
-                    )
-                })
+                .map(|team| command_for_team(Some(&team)))
                 .collect(),
         ),
         Reply::NoPlacement | Reply::Ambiguous { .. } => (Reason::NoPlacement, manual()),
@@ -1258,21 +1322,6 @@ command_id: {}
         no_response,
         command: request.command,
         next,
-    })
-}
-
-#[cfg(not(unix))]
-async fn reconnect_member(
-    args: azami_cli::member_current::ReconnectArgs,
-    _output: &mut impl std::io::Write,
-    _json: bool,
-    _language: Language,
-) -> Result<(), Failure> {
-    Err(Failure::Reconnect {
-        error: azami_cli::member_current::ReconnectFailure::Unsupported,
-        no_response: false,
-        command: args.request_id(),
-        next: vec!["azami member rebind --help".into()],
     })
 }
 
@@ -1329,15 +1378,18 @@ async fn run_command(
             )
             .await
         }
-        Command::Member(azami_cli::member_current::MemberCommand::Reconnect(args)) => {
-            reconnect_member(args, output, json, language).await
-        }
-        Command::Member(azami_cli::member_current::MemberCommand::Rebind(_)) => {
-            Err(Failure::InvalidArguments)
-        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Command::Member(azami_cli::member_current::MemberCommand::Restart(args)) => {
-            managed_claude::request_restart(args, &mut binding, output, json, language).await
+        Command::Member(azami_cli::member_current::MemberCommand::Move(args))
+            if args.opens_fresh() =>
+        {
+            managed_claude::request_restart(
+                args.into_restart()?,
+                &mut binding,
+                output,
+                json,
+                language,
+            )
+            .await
         }
         Command::Task(TaskCommand::Wait(args)) => {
             run_task_wait(
@@ -1356,17 +1408,10 @@ async fn run_command(
             unreachable!("setup shares its selected language with the final diagnostic")
         }
         Command::Skills { action } => azami_cli::skills::execute(action, json, language),
-        Command::Server {
-            config,
-            action:
-                ServerCommand::Show {
-                    subject: Some(ServerShowSubject::Trust { server }),
-                },
-        } => worker_trust::export(config.as_deref(), &server, &mut *output),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Server {
             config,
-            action: ServerCommand::Admin { action },
+            action: ServerCommand::Node { action },
         } => {
             code_enrollment::admin::run(config.as_deref(), action, json, language, &mut *output)
                 .await
@@ -1506,23 +1551,9 @@ async fn run_command(
         Command::Plugin { action } => {
             setup::manage_plugin(action, PLUGINS, json, language, &mut *output).await
         }
-        Command::Login {
-            server,
-            with_worker,
-        } => {
-            let scopes = if with_worker {
-                code_enrollment::Scopes::Both
-            } else {
-                code_enrollment::Scopes::Operator
-            };
-            code_enrollment::register(&server, scopes, false, json, language).await
-        }
-        Command::Approve { server } => {
-            code_enrollment::approve(server.as_deref(), json, language).await
-        }
-        Command::Operator { action } => {
-            manage_operator_credential(action, json, language, output).await
-        }
+        Command::Operator {
+            action: OperatorCommand::Forget,
+        } => manage_operator_credential(json, language, output),
         Command::Run {
             action:
                 azami_cli::RunSubcommand::Status {
@@ -1557,10 +1588,8 @@ async fn run_command(
             .await
         }
         Command::Pane {
-            action: azami_cli::PaneCommand::List { machine, operator },
-        } => {
-            write_target_contexts(machine.as_deref(), operator, &mut *output, json, language).await
-        }
+            action: azami_cli::PaneCommand::List { node, operator },
+        } => write_target_contexts(node.as_deref(), operator, &mut *output, json, language).await,
         Command::Run {
             action: azami_cli::RunSubcommand::List(args),
         } => {
@@ -1681,22 +1710,13 @@ async fn run_command(
             let client = configured_member_client(&args.actor, &mut binding).await?;
             args.execute(&client, &mut *output, json, language).await
         }
-        Command::Worker {
-            action: WorkerCommand::TrustImport { file },
-            ..
-        } => worker_trust::import(&file, json, language, &mut *output),
-        Command::Worker {
-            action: WorkerCommand::Forget { server },
-            ..
-        } => {
-            let origin = worker_registration::forget(&server)?;
-            azami_cli::write_worker_forget(&mut *output, json, language, &origin)
-                .map_err(Failure::OutputFailed)
+        Command::Node { action } => {
+            run_node(action, json, language, &mut *output, worker_output).await
         }
         Command::Worker { config, action } => {
             run_worker(
                 config.as_deref(),
-                action,
+                action.into(),
                 json,
                 language,
                 worker_output,
@@ -1837,8 +1857,15 @@ async fn run_scoped_read(
         .filter(|id| !id.is_empty())
         .or(team.as_deref());
     let mut binding = None;
+    #[cfg(windows)]
+    if inbox.is_none()
+        && let Some(team) = team
+    {
+        let summary = read_enrolled_team_summary(team, &mut binding).await?;
+        return write_enrolled_team_summary(summary, io::stdout(), json);
+    }
     #[cfg(unix)]
-    if let Some(prepared) = formation_entry::contexts(
+    let prepared = formation_entry::contexts(
         team,
         inbox
             .as_ref()
@@ -1850,8 +1877,20 @@ async fn run_scoped_read(
             }),
         &mut binding,
     )
-    .await
-    .map_err(|error| match (&inbox, error) {
+    .await;
+    #[cfg(unix)]
+    if inbox.is_none()
+        && let Some(team) = team
+        && matches!(
+            &prepared,
+            Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
+        )
+    {
+        let summary = read_enrolled_team_summary(team, &mut binding).await?;
+        return write_enrolled_team_summary(summary, io::stdout(), json);
+    }
+    #[cfg(unix)]
+    if let Some(prepared) = prepared.map_err(|error| match (&inbox, error) {
         (Some(args), Failure::MemberConnection(error))
             if error.code() == "invalid_task_list_cursor" =>
         {
@@ -1998,8 +2037,8 @@ async fn write_member_contexts(
         (None, error) => error,
     };
     #[cfg(unix)]
-    let mut prepared = if operator {
-        None
+    let prepared = if operator {
+        Ok(None)
     } else {
         formation_entry::contexts(
             team,
@@ -2011,8 +2050,54 @@ async fn write_member_contexts(
             &mut binding,
         )
         .await
-        .map_err(classify_read)?
     };
+    #[cfg(unix)]
+    if let Some(team) = team
+        && target != Some("self")
+        && equivalent != Some("self")
+        && matches!(
+            &prepared,
+            Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
+        )
+    {
+        let mut summary = read_enrolled_team_summary(team, &mut binding).await?;
+        summary.roles.retain(|role| role.member_id.is_some());
+        let select = |selector: &str| {
+            if selector == "coordinator" {
+                summary
+                    .roles
+                    .iter()
+                    .find(|role| role.coordinator)
+                    .and_then(|role| role.member_id.as_deref())
+            } else {
+                azami_formation::select_member(
+                    selector,
+                    summary.roles.iter().filter_map(|role| {
+                        let member = role.member_id.as_deref()?;
+                        Some((member, role.role_id.as_str(), member))
+                    }),
+                )
+            }
+        };
+        if let Some(target) = target {
+            let member = select(target).ok_or(Failure::MemberSelection(
+                azami_cli::member_selection::SelectionError::NoMatch,
+            ))?;
+            if equivalent.is_some_and(|other| select(other) != Some(member)) {
+                return Err(Failure::ConflictingTarget {
+                    flag: "--member",
+                    help: "azami member show --help".into(),
+                });
+            }
+            let member = member.to_owned();
+            summary
+                .roles
+                .retain(|role| role.member_id.as_deref() == Some(member.as_str()));
+        }
+        return write_enrolled_team_summary(summary, output, json);
+    }
+    #[cfg(unix)]
+    let mut prepared = prepared.map_err(classify_read)?;
     if !operator && target.is_none() {
         #[cfg(unix)]
         if prepared.is_none() {
@@ -2244,13 +2329,13 @@ async fn write_member_contexts(
 }
 
 async fn write_target_contexts(
-    machine: Option<&str>,
+    node: Option<&str>,
     operator: bool,
     output: &mut dyn io::Write,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if !operator && let Some(caller) = owned_mcp::native_caller().await {
         let (target, session, _) = &caller;
         let configuration = LocalWorkerConfiguration::load()?;
@@ -2276,7 +2361,7 @@ async fn write_target_contexts(
             pane.freshness == azami_client::ObservationFreshness::Current
                 && pane.binding_revision.as_deref().is_some_and(|revision| !revision.is_empty())
                 && pane.seating_issue.as_option().is_none()
-                && machine.is_none_or(|machine| pane.node_id == machine)
+                && node.is_none_or(|node| pane.node_id == node)
                 && pane.pane.target_kind == azami_client::ObservedTargetKind::NativeTerminal
         }).map(|pane| {
             let is_self = &pane.pane.pane_id == target
@@ -2301,7 +2386,7 @@ async fn write_target_contexts(
         return Ok(());
     }
     let mut bytes = Vec::new();
-    write_pane_contexts(machine, operator, &mut bytes, true, language).await?;
+    write_pane_contexts(node, operator, &mut bytes, true, language).await?;
     let inventory = serde_json::from_slice(&bytes)
         .map_err(|error| Failure::OutputFailed(io::Error::other(error)))?;
     write_eligible_target_inventory(inventory, output, json)
@@ -2435,7 +2520,7 @@ fn target_inventory_filters_ineligible_operator_and_member_panes() {
 
 /// Buffer every authorized context before exposing any inventory.
 async fn write_pane_contexts(
-    machine: Option<&str>,
+    node: Option<&str>,
     operator: bool,
     output: &mut dyn io::Write,
     json: bool,
@@ -2448,7 +2533,7 @@ async fn write_pane_contexts(
             error: Box::new(error),
         })?;
         let mut bytes = Vec::new();
-        azami_cli::list_panes(&client, &mut bytes, machine, json, language)
+        azami_cli::list_panes(&client, &mut bytes, node, json, language)
             .await
             .map_err(|error| Failure::SelectedActor {
                 mode: "operator",
@@ -2464,6 +2549,7 @@ async fn write_pane_contexts(
         writeln!(terminal, "Operator").map_err(Failure::OutputFailed)?;
         terminal.extend(bytes);
     } else {
+        #[cfg(not(windows))]
         let classify = |error| Failure::SelectedActor {
             mode: "member",
             error: Box::new(seated_list_failure(error, OperatorRead::PaneList)),
@@ -2471,20 +2557,28 @@ async fn write_pane_contexts(
         #[cfg(unix)]
         {
             let mut contexts = Vec::new();
+            let mut binding = None;
             let prepared = formation_entry::contexts(
                 None,
                 azami_client::formation_entry::Intent::PaneList,
-                &mut None,
+                &mut binding,
             )
-            .await
-            .map_err(classify)?
-            .ok_or_else(|| classify(formation_entry::incompatible()))?;
+            .await;
+            if matches!(
+                &prepared,
+                Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
+            ) {
+                return write_enrolled_panes(&mut binding, output, node, json, language).await;
+            }
+            let prepared = prepared
+                .map_err(classify)?
+                .ok_or_else(|| classify(formation_entry::incompatible()))?;
             let formation_entry::ContextViews::Panes(view) = prepared.views else {
                 return Err(classify(formation_entry::incompatible()));
             };
             for actor in prepared.actors {
                 let mut bytes = Vec::new();
-                azami_cli::write_member_panes(&view, &mut bytes, machine, json, language)
+                azami_cli::write_member_panes(&view, &mut bytes, node, json, language)
                     .map_err(|error| error.for_member(&actor))?;
                 append_scoped_context(&actor, bytes, json, &mut contexts, &mut terminal)?;
             }
@@ -2496,10 +2590,47 @@ async fn write_pane_contexts(
                 .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        return write_enrolled_panes(&mut None, output, node, json, language).await;
+        #[cfg(not(any(unix, windows)))]
         return Err(classify(unsupported_seated_list()));
     }
     output.write_all(&terminal).map_err(Failure::OutputFailed)
+}
+
+#[cfg(any(unix, windows))]
+async fn write_enrolled_panes(
+    binding: &mut Option<MemberConnectionBinding>,
+    output: &mut dyn io::Write,
+    node: Option<&str>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let view = read_enrolled_view(
+        azami_client::ReadPickerViewRequest {
+            enrolled_current_panes: true,
+            ..Default::default()
+        },
+        binding,
+    )
+    .await?;
+    let view = azami_client::ListMemberPanesResponse {
+        panes: view
+            .panes
+            .into_iter()
+            .map(|pane| azami_client::MemberPane {
+                node_id: pane.node_id,
+                pane_id: pane.pane.pane_id.clone(),
+                label: pane.pane.label.clone(),
+                freshness: pane.freshness,
+                eligible: pane.binding_revision.is_some() && !pane.seating_issue.is_set(),
+                seating_issue: pane.seating_issue,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    azami_cli::write_member_panes(&view, output, node, json, language)
 }
 
 #[cfg(unix)]
@@ -2515,18 +2646,34 @@ async fn write_seated_team_list(
         azami_client::formation_entry::Intent::TeamList(&request),
         binding,
     )
-    .await
-    .map_err(|error| match error {
-        Failure::MemberConnection(ref client)
-            if client.code() == "invalid_team_directory_cursor" =>
-        {
-            Failure::TeamDirectoryCursor {
-                restart: args.first_page_command(),
-            }
-        }
-        error => seated_list_failure(error, OperatorRead::TeamList),
-    })?
-    .ok_or_else(formation_entry::incompatible)?;
+    .await;
+    if matches!(
+        &prepared,
+        Err(Failure::MemberConnection(client)) if client.code() == "member_pane_unseated"
+    ) {
+        let mut view = read_enrolled_view(
+            azami_client::ReadPickerViewRequest {
+                enrolled_team_directory: Some(request).into(),
+                ..Default::default()
+            },
+            binding,
+        )
+        .await
+        .map_err(|error| team_directory_failure(error, &args))?;
+        let directory = view
+            .enrolled_team_directory
+            .take()
+            .ok_or_else(formation_entry::incompatible)?;
+        return azami_cli::team_directory::render(
+            directory,
+            output,
+            json,
+            serde_json::json!({"mode": "enrolled_node"}),
+        );
+    }
+    let prepared = prepared
+        .map_err(|error| team_directory_failure(error, &args))?
+        .ok_or_else(formation_entry::incompatible)?;
     let formation_entry::ContextViews::Teams(directory) = prepared.views else {
         return Err(formation_entry::incompatible());
     };
@@ -2543,7 +2690,304 @@ async fn write_seated_team_list(
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(unix)]
+async fn move_coordinator(
+    args: &azami_cli::MoveHere,
+    binding: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let configuration = MemberConfiguration::capture().await?;
+    let settings = configuration.resolve()?;
+    let (_, caller) = configured_member_binding(&configuration, &settings, binding).await?;
+    let client = enrolled_worker_client(
+        &caller.origin,
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    move_enrolled_coordinator(
+        &client,
+        args,
+        caller.pane.0,
+        caller.session.0,
+        json,
+        language,
+    )
+    .await
+}
+
+#[cfg(windows)]
+async fn move_coordinator(
+    args: &azami_cli::MoveHere,
+    _: &mut Option<MemberConnectionBinding>,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let (pane, session, _) = owned_mcp::native_caller()
+        .await
+        .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::NoPaneContext,
+        )))?;
+    let configuration = LocalWorkerConfiguration::load()?;
+    let settings = configuration.resolve()?;
+    let origin = settings
+        .server_url
+        .as_ref()
+        .ok_or(Failure::WorkerEnrollmentMissing)?;
+    let client = enrolled_worker_client(
+        origin.value.as_str(),
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    move_enrolled_coordinator(&client, args, pane, session, json, language).await
+}
+
+#[cfg(any(unix, windows))]
+async fn move_enrolled_coordinator(
+    client: &Client,
+    args: &azami_cli::MoveHere,
+    pane: String,
+    session: String,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    use azami_cli::{CoordinatorRecoveryFailure, quote_shell_word};
+
+    let id = &args.command_id;
+    let move_command = format!(
+        "azami member move {} --team {}",
+        quote_shell_word(&args.member),
+        quote_shell_word(&args.team),
+    );
+    let command = format!("{move_command} --command-id {}", quote_shell_word(id));
+    let retry = if args.reconcile {
+        &command
+    } else {
+        &move_command
+    };
+    let failure = |error, next| Failure::CoordinatorRecovery {
+        error,
+        next,
+        command_id: Some(id.clone()),
+    };
+    let response = client
+        .move_coordinator(azami_client::MoveCoordinatorRequest {
+            team_id: args.team.clone(),
+            member_id: args.member.clone(),
+            pane_id: pane,
+            session_id: session,
+            command_id: id.clone(),
+            lookup: args.reconcile,
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| match error {
+            ClientError::DeadlineExceeded
+            | ClientError::Unavailable
+            | ClientError::OutcomeUnknown
+            | ClientError::ServerErrorUnknown => {
+                failure(CoordinatorRecoveryFailure::Unknown, command.clone())
+            }
+            _ if error.code() == "target_session_ineligible" => {
+                failure(CoordinatorRecoveryFailure::Ineligible, retry.clone())
+            }
+            _ if error.code() == "seat_binding_changed" => {
+                failure(CoordinatorRecoveryFailure::Changed, retry.clone())
+            }
+            _ => Failure::MemberConnection(error),
+        })?;
+    let restored = response
+        .restored
+        .as_option()
+        .ok_or_else(|| failure(CoordinatorRecoveryFailure::Unknown, command.clone()))?;
+    let mut output = io::stdout().lock();
+    if json {
+        write_json(output, &SuccessReport { result: serde_json::json!({
+            "command_id": id,
+            "restored": { "member": restored.member_id, "pane": restored.pane_id, "session": restored.session_id },
+            "commands_waiting": response.unsent_task_ids.len(),
+        }) })
+    } else {
+        writeln!(output, "{} {} @ {} ({}), Command ID: {id}",
+            azami_cli::service_message(language, "coordinator-recovery-recorded"),
+            restored.member_id.escape_debug(), restored.pane_id.escape_debug(), restored.session_id.escape_debug())
+    }.map_err(Failure::OutputFailed)
+}
+
+#[cfg(unix)]
+async fn read_enrolled_view(
+    mut request: azami_client::ReadPickerViewRequest,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<azami_client::ReadPickerViewResponse, Failure> {
+    let configuration = MemberConfiguration::capture().await?;
+    let settings = configuration.resolve()?;
+    let (_, caller) = configured_member_binding(&configuration, &settings, binding).await?;
+    let client = enrolled_worker_client(&caller.origin, settings.unary_deadline_ms.value.get())?;
+    request.worker_create = Some(azami_cli::enrolled_create_source(
+        (&caller.pane.0, &caller.session.0),
+        &(),
+    )?)
+    .into();
+    let view = client
+        .read_picker_view(request)
+        .await
+        .map_err(Failure::MemberConnection)?;
+    let (_, observed) = observe_member_connection(&configuration, &settings).await?;
+    verify_selected_binding(Some(&caller), &observed)?;
+    Ok(view)
+}
+
+#[cfg(windows)]
+async fn read_enrolled_view(
+    mut request: azami_client::ReadPickerViewRequest,
+    _: &mut Option<MemberConnectionBinding>,
+) -> Result<azami_client::ReadPickerViewResponse, Failure> {
+    let caller = owned_mcp::native_caller()
+        .await
+        .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::NoPaneContext,
+        )))?;
+    let configuration = LocalWorkerConfiguration::load()?;
+    let settings = configuration.resolve()?;
+    let origin = settings
+        .server_url
+        .as_ref()
+        .ok_or(Failure::WorkerEnrollmentMissing)?;
+    let client = enrolled_worker_client(
+        origin.value.as_str(),
+        settings.unary_deadline_ms.value.get(),
+    )?;
+    request.worker_create = Some(azami_cli::enrolled_create_source(
+        (&caller.0, &caller.1),
+        &(),
+    )?)
+    .into();
+    let view = client
+        .read_picker_view(request)
+        .await
+        .map_err(Failure::MemberConnection)?;
+    if owned_mcp::native_caller().await.as_ref() != Some(&caller) {
+        return Err(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::BindingChanged,
+        )));
+    }
+    Ok(view)
+}
+
+#[cfg(any(unix, windows))]
+async fn read_enrolled_team_summary(
+    team: &str,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<azami_client::EnrolledTeamSummary, Failure> {
+    let status = if team.starts_with("run:") {
+        azami_client::ReadRunStatusRequest {
+            run_id: team.into(),
+            ..Default::default()
+        }
+    } else {
+        azami_client::ReadRunStatusRequest {
+            team_name: Some(team.into()),
+            ..Default::default()
+        }
+    };
+    let mut view = read_enrolled_view(
+        azami_client::ReadPickerViewRequest {
+            enrolled_team_status: Some(status).into(),
+            ..Default::default()
+        },
+        binding,
+    )
+    .await?;
+    view.enrolled_team_status
+        .take()
+        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))
+}
+
+#[cfg(any(unix, windows))]
+fn write_enrolled_team_summary(
+    summary: azami_client::EnrolledTeamSummary,
+    mut output: impl io::Write,
+    json: bool,
+) -> Result<(), Failure> {
+    if json {
+        let roles: Vec<_> = summary.roles.iter().map(|role| serde_json::json!({
+            "role_id": role.role_id, "member_id": role.member_id, "coordinator": role.coordinator,
+        })).collect();
+        return serde_json::to_writer(
+            output,
+            &serde_json::json!({
+                "actor": { "mode": "enrolled_node" },
+                "result": {
+                    "team_id": summary.team_id, "team_name": summary.team_name,
+                    "formation_id": summary.formation_id, "has_open_work": summary.has_open_work,
+                    "roles": roles,
+                },
+            }),
+        )
+        .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
+    }
+    writeln!(
+        output,
+        "Team: {} ({})",
+        summary.team_name.escape_debug(),
+        summary.team_id.escape_debug()
+    )
+    .map_err(Failure::OutputFailed)?;
+    writeln!(output, "role_id\tmember_id\tcoordinator").map_err(Failure::OutputFailed)?;
+    for role in summary.roles {
+        writeln!(
+            output,
+            "{}\t{}\t{}",
+            role.role_id.escape_debug(),
+            role.member_id.as_deref().unwrap_or_default().escape_debug(),
+            role.coordinator
+        )
+        .map_err(Failure::OutputFailed)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(unix, windows))]
+fn team_directory_failure(error: Failure, args: &azami_cli::team_directory::ListArgs) -> Failure {
+    match error {
+        Failure::MemberConnection(ref client)
+            if client.code() == "invalid_team_directory_cursor" =>
+        {
+            Failure::TeamDirectoryCursor {
+                restart: args.first_page_command(),
+            }
+        }
+        error => seated_list_failure(error, OperatorRead::TeamList),
+    }
+}
+
+#[cfg(windows)]
+async fn write_seated_team_list(
+    args: azami_cli::team_directory::ListArgs,
+    binding: &mut Option<MemberConnectionBinding>,
+    output: &mut dyn io::Write,
+    json: bool,
+) -> Result<(), Failure> {
+    let mut view = read_enrolled_view(
+        azami_client::ReadPickerViewRequest {
+            enrolled_team_directory: Some(args.request()).into(),
+            ..Default::default()
+        },
+        binding,
+    )
+    .await
+    .map_err(|error| team_directory_failure(error, &args))?;
+    let directory = view
+        .enrolled_team_directory
+        .take()
+        .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+    azami_cli::team_directory::render(
+        directory,
+        output,
+        json,
+        serde_json::json!({"mode": "enrolled_node"}),
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn write_seated_team_list(
     _: azami_cli::team_directory::ListArgs,
     _: &mut Option<MemberConnectionBinding>,
@@ -2621,57 +3065,11 @@ fn configured_operator_client() -> Result<Client, Failure> {
     operator_client(&settings, &CredentialStore::from_environment())
 }
 
-async fn revoke_own_client(
-    mut output: impl Write,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    let client = configured_operator_client()?;
-    let origin = azami_config::canonical_worker_origin(&client.origin().to_string())
-        .ok_or(Failure::MissingFormationServerOrigin)?;
-    let id = client
-        .enrolled_client_id()
-        .await
-        .map_err(Failure::OperatorConnection)?;
-    if let Err(error) = client.revoke_own_client(&id).await {
-        return Err(match error {
-            ClientError::OutcomeUnknown => Failure::ClientSelfRevocationUnknown {
-                inspect: format!(
-                    "azami server admin client-status {} {} --config SERVER_CONFIG",
-                    azami_cli::quote_shell_word(&origin),
-                    azami_cli::quote_shell_word(&id),
-                ),
-                origin,
-                credential_id: id,
-            },
-            _ => Failure::OperatorConnection(error),
-        });
-    }
-    if json {
-        write_json(
-            output,
-            &SuccessReport {
-                result: serde_json::json!({
-                    "origin": origin, "credential_id": id, "status": "revoked",
-                }),
-            },
-        )
-    } else {
-        let message = azami_cli::service_message(language, "cli-client-self-revoked");
-        writeln!(output, "{message} {origin} {id}")
-    }
-    .map_err(Failure::OutputFailed)
-}
-
-async fn manage_operator_credential(
-    action: OperatorCommand,
+fn manage_operator_credential(
     json: bool,
     language: Language,
     mut output: impl Write,
 ) -> Result<(), Failure> {
-    if matches!(action, OperatorCommand::RevokeSelf) {
-        return revoke_own_client(output, json, language).await;
-    }
     Failure::require_local_protected_state("azami operator forget --help")?;
     let (local, environment) = operator_configuration()?;
     let settings = resolve(local.inputs(), &environment, &Invocation::default())
@@ -2783,6 +3181,51 @@ async fn create_from_enrolled_pane(
     Ok(None)
 }
 
+#[cfg(windows)]
+async fn create_from_windows_launch(
+    action: &azami_cli::RunSubcommand,
+    json: bool,
+    language: Language,
+) -> Result<(), Failure> {
+    let caller = owned_mcp::native_caller()
+        .await
+        .ok_or(Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::NoPaneContext,
+        )))?;
+    let configuration = LocalWorkerConfiguration::load()?;
+    let settings = configuration.resolve()?;
+    let origin = settings
+        .server_url
+        .as_ref()
+        .ok_or(Failure::WorkerEnrollmentMissing)?;
+    let client = enrolled_worker_client(
+        origin.value.as_str(),
+        settings.non_replayable_unary_deadline_ms().get(),
+    )?;
+    let source = (caller.0.as_str(), caller.1.as_str());
+    let mut output = Vec::new();
+    let recorded = if let Some(recorded) = action
+        .execute_enrolled_create(&client, source, true, &mut output, json, language)
+        .await?
+    {
+        recorded
+    } else {
+        if owned_mcp::native_caller().await.as_ref() != Some(&caller) {
+            return Err(Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::BindingChanged,
+            )));
+        }
+        action
+            .execute_enrolled_create(&client, source, false, &mut output, json, language)
+            .await?
+            .ok_or(Failure::InvalidArguments)?
+    };
+    io::stdout()
+        .lock()
+        .write_all(&output)
+        .map_err(|error| recorded.output_failure(Failure::OutputFailed(error)))
+}
+
 #[cfg(not(unix))]
 struct MemberConnectionBinding;
 
@@ -2812,7 +3255,7 @@ enum MemberCaller {
     Owned(String),
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct LocalWorkerConfiguration {
     local: LocalConfig,
     origin_path: Option<PathBuf>,
@@ -2874,7 +3317,7 @@ impl MemberConfiguration {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl LocalWorkerConfiguration {
     fn load() -> Result<Self, Failure> {
         let ((local, origin_path), environment) = capture_config_environment(|xdg, home| {
@@ -3254,53 +3697,91 @@ fn validate_receipt_socket_path(
     Ok(path)
 }
 
+async fn run_node(
+    action: NodeCommand,
+    json: bool,
+    language: Language,
+    mut output: impl Write,
+    worker_output: &mut worker_output::WorkerOutput,
+) -> Result<(), Failure> {
+    match action {
+        NodeCommand::Add {
+            server,
+            replace,
+            executable,
+            working_directory,
+            config,
+        } => {
+            let _registration =
+                code_enrollment::register_node(&server, replace, json, language).await?;
+            run_worker(
+                config.as_deref(),
+                WorkerAction::Install {
+                    executable,
+                    working_directory,
+                },
+                json,
+                language,
+                worker_output,
+                #[cfg(windows)]
+                None,
+            )
+            .await
+        }
+        NodeCommand::Show => {
+            run_worker(
+                None,
+                WorkerAction::Status,
+                json,
+                language,
+                worker_output,
+                #[cfg(windows)]
+                None,
+            )
+            .await
+        }
+        NodeCommand::Delete => worker_registration::delete(json, language, &mut output).await,
+    }
+}
+
 async fn run_worker(
     deployment: Option<&Path>,
-    action: WorkerCommand,
+    action: WorkerAction,
     json: bool,
     language: Language,
     worker_output: &mut worker_output::WorkerOutput,
     #[cfg(windows)] managed: Option<(&windows_worker_service::Managed, &str)>,
 ) -> Result<(), Failure> {
-    match &action {
-        WorkerCommand::Join { .. } if !cfg!(windows) => {
-            Failure::require_local_protected_state("azami worker join --help")?;
-        }
-        #[cfg(not(windows))]
-        WorkerCommand::Recover { .. } => {
-            Failure::require_local_protected_state("azami worker recover --help")?;
-        }
-        #[cfg(not(windows))]
-        WorkerCommand::Start => {
-            Failure::require_local_protected_state("azami worker start --help")?;
-        }
-        _ => {}
+    #[cfg(not(windows))]
+    if matches!(action, WorkerAction::Start) {
+        Failure::require_local_protected_state("azami worker start --help")?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let action @ (WorkerCommand::Install { .. }
-    | WorkerCommand::Status
-    | WorkerCommand::Restart
-    | WorkerCommand::Uninstall) = &action
+    if let action @ (WorkerAction::Install { .. }
+    | WorkerAction::Status
+    | WorkerAction::Stop
+    | WorkerAction::Restart
+    | WorkerAction::Uninstall) = &action
     {
         return worker_service::run(deployment, action, json, language).await;
     }
     #[cfg(windows)]
-    if let action @ (WorkerCommand::Status | WorkerCommand::Restart | WorkerCommand::Uninstall) =
-        &action
+    if let action @ (WorkerAction::Status
+    | WorkerAction::Stop
+    | WorkerAction::Restart
+    | WorkerAction::Uninstall) = &action
     {
         return windows_worker_service::run(deployment, action, json, language, None).await;
     }
     #[cfg(windows)]
-    let _manual_instance = if managed.is_none() && matches!(action, WorkerCommand::Start) {
+    let _manual_instance = if managed.is_none() && matches!(action, WorkerAction::Start) {
         Some(windows_worker_service::manual_instance().map_err(Failure::Service)?)
     } else {
         None
     };
     let ((origin_path, xdg, home), environment) = capture_config_environment(|xdg, home| {
         let origin_path = worker_origin_path(xdg.as_deref(), home.as_deref());
-        if origin_path.is_none()
-            && !(cfg!(windows) && matches!(action, WorkerCommand::Revoke { .. }))
-        {
+        if origin_path.is_none() {
             return Err(worker_failure(ClientError::InvalidConfiguration));
         }
         Ok((origin_path, xdg, home))
@@ -3318,9 +3799,9 @@ async fn run_worker(
     let invocation = Invocation {
         server_url: match &action {
             #[cfg(windows)]
-            WorkerCommand::Start if login_origin.is_some() => login_origin.map(str::to_owned),
+            WorkerAction::Start if login_origin.is_some() => login_origin.map(str::to_owned),
             #[cfg(windows)]
-            WorkerCommand::Install { .. } => {
+            WorkerAction::Install { .. } => {
                 // Select the same enrolled origin when the scheduler starts
                 // the Worker in a later login session.
                 Some(load_worker_origin(saved_origin_path()?).map_err(|error| {
@@ -3331,21 +3812,14 @@ async fn run_worker(
                     }
                 })?)
             }
-            WorkerCommand::Join { server, .. }
-            | WorkerCommand::Recover { server }
-            | WorkerCommand::Revoke { server, .. } => {
-                // Preserve the client policy for the original CLI spelling.
-                Client::validate_endpoint(server).map_err(worker_failure)?;
-                Some(server.clone())
-            }
             _ => None,
         },
         ..Invocation::default()
     };
     let reads_deployment = match &action {
-        WorkerCommand::Start | WorkerCommand::Join { .. } => true,
+        WorkerAction::Start => true,
         #[cfg(windows)]
-        WorkerCommand::Install { .. } => true,
+        WorkerAction::Install { .. } => true,
         _ => false,
     };
     let loaded_deployment = match (reads_deployment, deployment) {
@@ -3359,10 +3833,10 @@ async fn run_worker(
             .resolve()
             .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
     };
-    // Enrollment validates timing. Only a running Worker selects a provider
+    // Only a running Worker selects a provider
     // from the deployment file.
     let provider_deployment = deployment
-        .filter(|_| matches!(action, WorkerCommand::Start))
+        .filter(|_| matches!(action, WorkerAction::Start))
         .zip(loaded_deployment.as_ref());
     let mut settings = resolve_worker(
         local.inputs(),
@@ -3373,15 +3847,8 @@ async fn run_worker(
     )
     .map_err(worker_config_failure)?;
     let unary_deadline_ms = settings.non_replayable_unary_deadline_ms().get();
-    let explicit_origin = || {
-        settings
-            .server_url
-            .as_ref()
-            .map(|server| &server.value)
-            .ok_or_else(|| worker_failure(ClientError::InvalidConfiguration))
-    };
     #[cfg(windows)]
-    if let action @ WorkerCommand::Install { .. } = &action {
+    if let action @ WorkerAction::Install { .. } = &action {
         timing()?;
         let origin = settings
             .server_url
@@ -3398,56 +3865,13 @@ async fn run_worker(
         .await;
     }
     match action {
-        WorkerCommand::TrustImport { .. } | WorkerCommand::Forget { .. } => {
-            Err(Failure::InvalidArguments)
-        }
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        WorkerCommand::Install { .. }
-        | WorkerCommand::Status
-        | WorkerCommand::Restart
-        | WorkerCommand::Uninstall => Err(Failure::InvalidArguments),
-        WorkerCommand::Join {
-            replace, server, ..
-        } => {
-            timing()?;
-            code_enrollment::register(
-                &server,
-                code_enrollment::Scopes::Worker,
-                replace,
-                json,
-                language,
-            )
-            .await
-        }
-        WorkerCommand::Recover { .. } => {
-            let origin_path = saved_origin_path()?;
-            let _lock = worker_registration::lock_enrollment(origin_path)?;
-            let origin = explicit_origin()?.origin().ascii_serialization();
-            let client = enrolled_worker_client(&origin, unary_deadline_ms)?;
-            // This authenticated handshake checks the saved credential
-            // without opening a Worker connection generation.
-            client
-                .member_credential_exchange()
-                .await
-                .map_err(|error| enrolled_worker_failure(error, None))?;
-            save_worker_origin(origin_path, &origin).map_err(Failure::WorkerOriginSaveFailed)?;
-            if !json {
-                azami_cli::write_worker_recovery(io::stdout().lock(), language, &origin)
-                    .map_err(Failure::OutputFailed)?;
-            }
-            Ok(())
-        }
-        WorkerCommand::Revoke { node, .. } => {
-            let server = explicit_origin()?;
-            #[cfg(not(unix))]
-            worker_trust::load(server.as_str())?;
-            worker_registration::revoke(server.as_str(), &node, unary_deadline_ms).await?;
-            let origin = server.origin().ascii_serialization();
-            azami_cli::write_worker_revocation(io::stdout().lock(), json, language, &node, &origin)
-                .map_err(Failure::OutputFailed)
-        }
+        WorkerAction::Install { .. }
+        | WorkerAction::Status
+        | WorkerAction::Stop
+        | WorkerAction::Restart
+        | WorkerAction::Uninstall => Err(Failure::InvalidArguments),
         #[cfg(windows)]
-        WorkerCommand::Start => {
+        WorkerAction::Start => {
             use std::io::IsTerminal as _;
 
             let timing = timing()?;
@@ -3606,7 +4030,7 @@ async fn run_worker(
                 })
         }
         #[cfg(not(windows))]
-        WorkerCommand::Start => {
+        WorkerAction::Start => {
             let timing = timing()?;
             #[cfg(unix)]
             let receipt_socket =
@@ -4278,42 +4702,19 @@ fn enrolled_worker_client(origin: &str, unary_deadline_ms: u64) -> Result<Client
         .resolve(&target)
         .map_err(|_| Failure::WorkerCredentialStore)?
         .ok_or(Failure::WorkerEnrollmentMissing)?;
-    worker_trust::client(
+    Client::new(
         target.origin().as_str(),
         unary_deadline_ms,
         Credential::Worker(credential.secret),
     )
-}
-
-#[cfg(windows)]
-fn worker_origin_path(_: Option<&Path>, _: Option<&Path>) -> Option<PathBuf> {
-    azami_config::windows_worker_state_directory().map(|root| root.join("worker-origin"))
-}
-
-#[cfg(not(windows))]
-fn worker_origin_path(xdg: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
-    azami_config::user_config_path(xdg, home).map(|path| path.with_file_name("worker-origin"))
+    .map_err(worker_failure)
 }
 
 fn apply_saved_worker_origin<'a>(
     settings: &mut ResolvedSettings<'a>,
     path: Option<&'a Path>,
 ) -> Result<(), Failure> {
-    if settings.server_url.is_none()
-        && let Some(path) = path
-    {
-        match load_worker_origin(path) {
-            Ok(origin) => {
-                settings.server_url = Some(Resolved {
-                    value: origin.parse().map_err(worker_config_failure)?,
-                    origin: Origin::File(FileLayer::User, path),
-                });
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(worker_config_failure(error)),
-        }
-    }
-    Ok(())
+    azami_config::apply_saved_worker_origin(settings, path).map_err(worker_config_failure)
 }
 
 #[cfg(not(windows))]

@@ -53,15 +53,14 @@ use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;
 pub use verification::{FullSuite, FullSuiteError, FullSuiteOrigin};
 pub use worker_deployment::{
-    WorkerDeployment, WorkerTiming, canonical_worker_origin, load_worker_origin, load_worker_trust,
-    save_worker_origin, save_worker_trust, valid_worker_display_name, worker_display_name,
-    worker_lease_timeout, worker_trust_path,
+    WorkerDeployment, WorkerTiming, apply_saved_worker_origin, canonical_worker_origin,
+    load_worker_origin, remove_worker_origin, save_worker_origin, valid_worker_display_name,
+    worker_display_name, worker_lease_timeout, worker_origin_path,
 };
 
 #[cfg(windows)]
 pub use worker_deployment::{
-    confirm_worker_trust_absent, lock_worker_origin, prepare_worker_origin,
-    windows_worker_state_directory, windows_worker_trust_path,
+    lock_worker_origin, prepare_worker_origin, windows_worker_state_directory,
 };
 
 /// Retain one rejected Result per Server origin and Command ID.
@@ -323,7 +322,6 @@ impl ServerFileConfig {
                 health_port: server.health_port.map(NonZeroU16::get),
                 tls_cert: server.tls_cert,
                 tls_key: server.tls_key,
-                tls_ca: server.tls_ca,
                 ..Self::default()
             }),
         }
@@ -378,7 +376,6 @@ impl ServerFileConfig {
         self.database_url = newer.database_url.or(self.database_url.take());
         self.tls_cert = newer.tls_cert.or(self.tls_cert.take());
         self.tls_key = newer.tls_key.or(self.tls_key.take());
-        self.tls_ca = newer.tls_ca.or(self.tls_ca.take());
         self.client_token_sha256 = newer
             .client_token_sha256
             .or(self.client_token_sha256.take());

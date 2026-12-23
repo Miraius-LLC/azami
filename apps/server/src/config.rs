@@ -66,7 +66,6 @@ pub struct Config {
     pub(crate) require_postgres: bool,
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
-    tls_ca: Option<PathBuf>,
     pub(crate) issues: Vec<ConfigurationIssue>,
     pub(crate) enrollment_configured: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -248,11 +247,6 @@ impl Config {
         self.database_url_from_environment
     }
 
-    /// Public CA file selected for provisioning Workers.
-    pub fn tls_ca(&self) -> Option<&Path> {
-        self.tls_ca.as_deref()
-    }
-
     #[cfg(test)]
     fn resolve(
         file: ServerFileConfig,
@@ -375,7 +369,6 @@ impl Config {
             require_postgres,
             database_url,
             tls,
-            tls_ca: file.tls_ca,
             issues,
             enrollment_configured,
             #[cfg(any(target_os = "linux", target_os = "macos"))]

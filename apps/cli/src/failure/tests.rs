@@ -1,29 +1,25 @@
 use super::*;
 
 #[test]
-fn protected_storage_refusals_share_one_public_classification() {
-    for failure in [
-        Failure::LocalProtectedStateUnsupported {
-            next_command: "azami login --help",
-        },
-        Failure::Trust(TrustFailure::ProtectedStorageUnsupported),
-    ] {
-        let report = failure.report();
-        assert_eq!(report.code, "local_protected_state_unsupported");
-        assert_eq!(report.exit_code, 69);
-        assert!(!report.retry_safe);
-        assert!(report.message.contains("Linux or macOS"));
-        assert!(
-            failure
-                .terminal_report(Language::Japanese)
-                .message
-                .contains("Linux または macOS")
-        );
-    }
+fn protected_storage_refusal_retains_its_public_classification() {
+    let failure = Failure::LocalProtectedStateUnsupported {
+        next_command: "azami setup --help",
+    };
+    let report = failure.report();
+    assert_eq!(report.code, "local_protected_state_unsupported");
+    assert_eq!(report.exit_code, 69);
+    assert!(!report.retry_safe);
+    assert!(report.message.contains("Linux or macOS"));
+    assert!(
+        failure
+            .terminal_report(Language::Japanese)
+            .message
+            .contains("Linux または macOS")
+    );
 }
 
 #[test]
-fn enrollment_approval_refusal_points_to_the_registered_authorities() {
+fn enrollment_approval_refusal_points_to_local_administration() {
     use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
 
     let failure = Failure::CodeEnrollment {
@@ -31,19 +27,19 @@ fn enrollment_approval_refusal_points_to_the_registered_authorities() {
             reason: Refusal::AuthorityRejected,
             retry_after_ms: None,
         },
-        next: "azami approve".into(),
+        next: "azami server node add --help".into(),
         approving: true,
     };
     for (language, token) in [
-        (Language::English, "an enrolled Operator"),
-        (Language::Japanese, "登録済みの Operator"),
+        (Language::English, "the Server account"),
+        (Language::Japanese, "Server を動かすアカウント"),
     ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "code_enrollment_authority_rejected");
         assert_eq!(report.exit_code, 6);
         assert!(!report.retry_safe);
-        assert_eq!(report.next_commands, ["azami approve"]);
-        for expected in [token, "azami server admin approve"] {
+        assert_eq!(report.next_commands, ["azami server node add --help"]);
+        for expected in [token, "azami server node add"] {
             assert!(report.message.contains(expected), "{}", report.message);
         }
     }
@@ -96,7 +92,7 @@ fn renders_localized_terminal_and_canonical_json_from_the_same_failure() {
     assert_eq!(japanese.retry_safe, english.retry_safe);
     assert_eq!(japanese.next_commands, english.next_commands);
     assert_eq!(english.code, "client_authentication_failed");
-    assert_eq!(english.next_commands, ["azami worker join --help"]);
+    assert_eq!(english.next_commands, ["azami setup --help"]);
     assert!(japanese.message.contains("資格情報"));
     assert!(english.message.contains("credential"));
 
@@ -253,19 +249,10 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "標準入力の報告本文が正しい UTF-8 ではありません。UTF-8 に変換して報告を送り直してください。",
         ),
         (
-            Failure::InvalidWorkerNodeId,
-            "invalid_configuration",
-            false,
-            "azami worker revoke --help",
-            78,
-            "Copy the Node ID from the Worker enrollment output. It must contain hexadecimal digits, with an optional node: prefix.",
-            "Worker の登録結果にある Node ID をコピーしてください。Node ID には 16 進数字が必要で、先頭に node: が付くことがあります。",
-        ),
-        (
             Failure::WorkerCredentialStore,
             "invalid_configuration",
             false,
-            "azami worker join --help",
+            "azami setup --help",
             78,
             if cfg!(windows) {
                 "The Worker credential store could not be accessed. Use the Windows account that enrolled the Worker, and check access to Windows Credential Manager and the protected directory under LOCALAPPDATA."
@@ -341,7 +328,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_observation_unavailable",
             "client_member_credential_rejected",
             15,
-            "azami worker status",
+            "azami node show",
             "Check the active Worker",
             "稼働中の Worker",
         ),
@@ -352,7 +339,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_observation_unavailable",
             "client_unavailable",
             8,
-            "azami worker status",
+            "azami node show",
             "verification stopped at observation",
             "着席確認は観察段階で止まりました",
         ),
@@ -388,7 +375,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_preparation_timed_out",
             "client_deadline_exceeded",
             7,
-            "azami worker status",
+            "azami node show",
             "could not confirm the Member credential preparation response",
             "準備の応答を期限内に確認できませんでした",
         ),
@@ -397,7 +384,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_exchange_timed_out",
             "client_deadline_exceeded",
             7,
-            "azami worker status",
+            "azami node show",
             "could not confirm the Member credential exchange response",
             "交換の応答を期限内に確認できませんでした",
         ),
@@ -422,11 +409,11 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing))
         ) {
             for report in [&diagnostic, &localized] {
-                assert!(report.message.contains("azami worker status"));
-                assert!(!report.message.contains("azami worker uninstall"));
-                assert!(!report.message.contains("azami worker install"));
+                assert!(report.message.contains("azami node show"));
+                assert!(!report.message.contains("azami node delete"));
+                assert!(!report.message.contains("azami node add SERVER"));
             }
-        } else if next == "azami worker status" {
+        } else if next == "azami node show" {
             for report in [&diagnostic, &localized] {
                 assert!(report.message.contains(next), "{report}");
             }
@@ -451,7 +438,7 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
         // Worker status is available on platforms with a native service adapter.
         if !cfg!(any(target_os = "macos", target_os = "linux", windows))
-            && next == "azami worker status"
+            && next == "azami node show"
         {
             assert_eq!(
                 parsed.err().unwrap().kind(),
@@ -626,7 +613,6 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
             retry_command: "azami server show".into(),
         },
         Failure::WorkerInputCancelled,
-        Failure::WorkerRevocationOutcomeUnknown,
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
@@ -752,7 +738,7 @@ fn hidden_input_failures_share_typed_recovery_and_localized_messages() {
             assert_eq!(report.code, code);
             assert_eq!(report.exit_code, exit);
             assert!(report.retry_safe);
-            assert_eq!(report.next_commands, ["azami worker join --help"]);
+            assert_eq!(report.next_commands, ["azami setup --help"]);
             assert!(!report.message.is_empty());
         }
     }
@@ -803,7 +789,7 @@ fn service_failures_keep_localized_guidance_and_machine_classification_together(
         assert_eq!(en.code, ja.code);
         assert_eq!(en.exit_code, 5);
         assert!(!en.retry_safe);
-        assert_eq!(en.next_commands, ["azami worker status"]);
+        assert_eq!(en.next_commands, ["azami node show"]);
         assert_ne!(en.message, ja.message);
         assert!(!en.message.contains("cli-error"));
     }
@@ -933,14 +919,17 @@ fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some("original-task".into()),
-        inspect_command: None,
+        inspect_command: Some("azami task create --command-id='original-task'".into()),
     };
     for (language, explanation) in [
         (Language::English, "creates no Task"),
-        (Language::Japanese, "Task は作成しません"),
+        (Language::Japanese, "Task を作成せずに照合"),
     ] {
         let report = failure.terminal_report(language);
-        assert_eq!(report.next_commands, ["azami task list --all"]);
+        assert_eq!(
+            report.next_commands,
+            ["azami task create --command-id='original-task'"]
+        );
         assert!(!report.retry_safe);
         assert!(report.message.contains("original-task"));
         assert!(report.message.contains("--team"));
@@ -955,11 +944,20 @@ fn uncertain_task_creation_explains_the_lookup_only_form_in_both_languages() {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some("original-task".into()),
-        inspect_command: Some("azami team show 'run:original'".into()),
+        inspect_command: Some(
+            "azami task create --command-id='original-task' --team='run:original'".into(),
+        ),
     };
     let report = scoped.report();
-    assert_eq!(report.next_commands, ["azami team show 'run:original'"]);
-    assert!(!report.message.contains("next_after"));
+    assert_eq!(
+        report.next_commands,
+        ["azami task create --command-id='original-task' --team='run:original'"]
+    );
+    assert!(
+        report
+            .message
+            .contains("with the original ID and no creation inputs")
+    );
     assert!(!report.retry_safe);
 }
 
@@ -995,7 +993,7 @@ fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
     let report = failure.report();
     assert_eq!(report.code, "worker_retirement_pending");
     assert!(!report.retry_safe);
-    assert_eq!(report.next_commands, ["azami worker status"]);
+    assert_eq!(report.next_commands, ["azami node show"]);
     assert!(
         report
             .message
@@ -1013,7 +1011,7 @@ fn unverified_install_pane_explains_how_to_select_the_socket() {
         assert_eq!(report.code, "service_provider_pane_unverified");
         assert_eq!(report.exit_code, 5);
         assert!(!report.retry_safe);
-        assert_eq!(report.next_commands, ["azami worker install --help"]);
+        assert_eq!(report.next_commands, ["azami node add --help"]);
         assert!(report.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
     }
     assert!(en.message.contains("before registration"));
@@ -1130,7 +1128,7 @@ fn unsupported_worker_replacement_guides_the_install_and_status_screens() {
         failure
             .report()
             .message
-            .ends_with("Check Worker status with azami worker status.")
+            .ends_with("Check Worker status with azami node show.")
     );
     for (language, phrases) in [
         (
@@ -1154,7 +1152,7 @@ fn unsupported_worker_replacement_guides_the_install_and_status_screens() {
         for phrase in phrases {
             assert!(message.contains(phrase), "{message}");
         }
-        assert!(!message.contains("azami worker status"), "{message}");
+        assert!(!message.contains("azami node show"), "{message}");
     }
 }
 
@@ -1278,7 +1276,7 @@ fn macos_keychain_save_distinguishes_authentication_from_permissions() {
 
 #[test]
 fn missing_default_keychain_guides_registration_back_to_the_same_command() {
-    let command = "azami login https://fixture.example --with-worker";
+    let command = "azami node add https://fixture.example";
     let failure = Failure::OperatorCredentialSave {
         error: azami_config::CredentialError::Keyring(azami_config::KeyringError::MacWrite {
             stage: azami_config::MacKeychainStage::Open,
@@ -1393,7 +1391,7 @@ fn temporary_member_observation_diagnostic_identifies_its_stage_in_both_language
             assert_eq!(json["retry_safe"], true);
             assert_eq!(
                 json["next_commands"],
-                serde_json::json!(["azami worker status"])
+                serde_json::json!(["azami node show"])
             );
             assert_eq!(
                 json["diagnostic"]["reason"],

@@ -53,6 +53,9 @@ service WorkerService {
   // Reconnect one stale same-pane placement or inspect its recorded outcome.
   rpc ReconnectMemberSeat(ReconnectMemberSeatRequest) returns (ReconnectMemberSeatResponse);
 
+  // Restore a coordinator to a current window on the authenticated Node.
+  rpc MoveCoordinator(MoveCoordinatorRequest) returns (MemberRebindResult);
+
   // Remember the session and token digest before sending input.
   rpc BindDeliverySession(BindDeliverySessionRequest) returns (BindDeliverySessionResponse);
 
@@ -197,6 +200,8 @@ message TeamMessageRequest {
 }
 
 message PrepareTeamMessage {
+  reserved 18;
+  reserved "all_coordinators";
   oneof destination {
     bool own_coordinator = 1;
     string coordinator_team_id = 2;
@@ -204,7 +209,6 @@ message PrepareTeamMessage {
     string coordinator_team_name = 5;
     // A separate destination so older Servers reject it instead of matching a Role.
     string own_exact_member_id = 6;
-    bool all_coordinators = 18;
   }
   bytes body_sha256 = 4 [debug_redact = true];
 }
@@ -562,6 +566,7 @@ message ReconnectMemberSeatRequest {
   string foreground_launch = 5;
   repeated Source sources = 6;
   bool lookup = 7;
+  string member_id = 8;
 }
 
 message ReconnectMemberSeatResponse {
@@ -1614,6 +1619,12 @@ message ReadPickerViewRequest {
   optional string team_name = 4;
   WorkerCreateSource worker_create = 5;
   optional string worker_create_command_id = 6;
+  // Requires worker_create with a current source and no seating command.
+  ListActiveTeamsRequest enrolled_team_directory = 7;
+  // Accepts an exact Team ID or name. Returns only summary and roles.
+  ReadRunStatusRequest enrolled_team_status = 8;
+  // Include occupied current panes on the requesting Node.
+  bool enrolled_current_panes = 9;
 }
 
 message ReadPickerViewResponse {
@@ -1627,6 +1638,25 @@ message ReadPickerViewResponse {
   // Present only when the caller's seating command was already committed.
   optional string committed_seating_run_id = 3;
   StartRunResponse committed_worker_create = 4;
+  // Present even for an empty authorized directory.
+  ListActiveTeamsResponse enrolled_team_directory = 5;
+  EnrolledTeamSummary enrolled_team_status = 6;
+  // Confirms the request used the enrolled inventory view.
+  bool enrolled_current_panes = 7;
+}
+
+message EnrolledTeamSummary {
+  string team_id = 1;
+  string team_name = 2;
+  string formation_id = 3;
+  bool has_open_work = 4;
+  repeated EnrolledTeamRole roles = 5;
+}
+
+message EnrolledTeamRole {
+  string role_id = 1;
+  optional string member_id = 2;
+  bool coordinator = 3;
 }
 
 message PickerPaneObservation {
@@ -1815,7 +1845,8 @@ enum FormationEntryRoute {
   FORMATION_ENTRY_ROUTE_TEAM_RENAME = 15;
   FORMATION_ENTRY_ROUTE_TEAM_CLOSE = 16;
   FORMATION_ENTRY_ROUTE_TASK_WAIT_OPEN = 17;
-  FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW = 18;
+  reserved 18;
+  reserved "FORMATION_ENTRY_ROUTE_MEMBER_REBIND_PREVIEW";
   FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19;
   FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 20;
   FORMATION_ENTRY_ROUTE_MESSAGE_SENT = 21;
@@ -1838,7 +1869,8 @@ message PrepareFormationEntryRequest {
   // Exact authorized selection for the current owned launch.
   FormationEntryActor owned_actor = 12;
   string owned_generation = 13;
-  bool operator_message = 23;
+  reserved 23;
+  reserved "operator_message";
 }
 
 message FormationEntryActor {
@@ -1859,6 +1891,8 @@ message PrepareFormationEntryResponse {
 }
 
 message ExecuteFormationEntryRequest {
+  reserved 18;
+  reserved "preview_member_rebind";
   oneof command {
     CreateAssignmentRequest create_task = 1;
     SubmitReportRequest write_task = 2;
@@ -1877,15 +1911,18 @@ message ExecuteFormationEntryRequest {
     RenameTeamRequest rename_team = 14;
     EndRunRequest close_team = 15;
     ReadOpenTaskWait read_open_wait = 17;
-    PreviewMemberRebind preview_member_rebind = 18;
     RebindMember rebind_member = 19;
     RequestManagedRestartRequest restart_member = 20;
   }
 }
 
-message PreviewMemberRebind {
+message MoveCoordinatorRequest {
   string team_id = 1;
   string member_id = 2;
+  string pane_id = 3;
+  string session_id = 4;
+  string command_id = 5;
+  bool lookup = 6;
 }
 
 message RebindMember {
@@ -1893,26 +1930,6 @@ message RebindMember {
   string member_id = 2;
   string target = 3;
   string command_id = 4;
-}
-
-message MemberRebindCandidate {
-  string node_id = 1;
-  string target_id = 2;
-  optional string label = 3;
-  string short_session_id = 4;
-  string target = 5;
-  repeated RebindCandidateSeat other_team_seats = 6;
-}
-
-message RebindCandidateSeat {
-  string team_id = 1;
-  optional string team_name = 2;
-  string member_id = 3;
-}
-
-message MemberRebindPreview {
-  PickerSeat previous = 1;
-  repeated MemberRebindCandidate candidates = 2;
 }
 
 message MemberRebindResult {
@@ -1992,6 +2009,8 @@ message FormationEntryStatuses {
 }
 
 message ExecuteFormationEntryResponse {
+  reserved 18;
+  reserved "member_rebind_preview";
   oneof result {
     CreateAssignmentResponse created_task = 1;
     SubmitReportResponse written_task = 2;
@@ -2009,7 +2028,6 @@ message ExecuteFormationEntryResponse {
     RenameTeamResponse renamed_team = 13;
     EndRunResponse closed_team = 14;
     OpenTaskWait open_wait = 17;
-    MemberRebindPreview member_rebind_preview = 18;
     MemberRebindResult member_rebound = 19;
     ManagedRestartStatus managed_restart = 20;
   }
@@ -2022,12 +2040,8 @@ service CodeEnrollmentService {
   rpc Start(StartCodeEnrollmentRequest) returns (StartCodeEnrollmentResponse);
   rpc Poll(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
   rpc Resume(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
-  rpc Preview(PreviewCodeEnrollmentRequest) returns (PreviewCodeEnrollmentResponse);
-  rpc Decide(DecideCodeEnrollmentRequest) returns (CodeEnrollmentResponse);
-  rpc ApprovalStatus(CodeEnrollmentApprovalStatusRequest) returns (CodeEnrollmentResponse);
   rpc Complete(CompleteCodeEnrollmentRequest) returns (CodeEnrollmentResponse);
   rpc Cancel(CodeEnrollmentProofRequest) returns (CodeEnrollmentResponse);
-  rpc CancelByOperator(CancelCodeEnrollmentByOperatorRequest) returns (CodeEnrollmentResponse);
 }
 
 // A per-scope SHA-256 digest of the exact bytes of the proposed bearer.
@@ -2079,13 +2093,6 @@ message PreviewCodeEnrollmentRequest {
   string code = 1 [debug_redact = true];
 }
 
-message PreviewCodeEnrollmentResponse {
-  oneof outcome {
-    CodeEnrollmentPreview preview = 1;
-    CodeEnrollmentRejection rejection = 2;
-  }
-}
-
 message CodeEnrollmentPreview {
   // Opaque handle bound to the exact attempt and approver. No phrase is returned.
   string approval_handle = 1;
@@ -2119,10 +2126,6 @@ message CodeEnrollmentBearerProof {
   EnrollmentScope scope = 1;
   // Secret exact bytes of the candidate bearer, never returned by the server.
   bytes bearer = 2 [debug_redact = true];
-}
-
-message CancelCodeEnrollmentByOperatorRequest {
-  string attempt_id = 1;
 }
 
 message CodeEnrollmentResponse {

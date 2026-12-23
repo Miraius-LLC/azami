@@ -20,8 +20,8 @@ pub use azami_protocol::formation_entry::{
 pub use azami_protocol::azami::v1::{
     ExecuteFormationEntryRequest, ExecuteFormationEntryResponse, FormationEntryActor, OpenTaskWait,
     OpenTaskWaitPosition, PrepareFormationEntryRequest, PrepareFormationEntryResponse,
-    PreviewMemberRebind, ReadOpenTaskWait, ReadWaitReportBatch, RebindMember, WaitReportBatch,
-    WaitReportRejection, WaitReportVisit, WaitReportVisitResult, execute_formation_entry_request,
+    ReadOpenTaskWait, ReadWaitReportBatch, RebindMember, WaitReportBatch, WaitReportRejection,
+    WaitReportVisit, WaitReportVisitResult, execute_formation_entry_request,
     execute_formation_entry_response, wait_report_visit_result,
 };
 

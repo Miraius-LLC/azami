@@ -268,8 +268,7 @@ impl ApprovalRegistry for FakeRegistry {
 struct TestTerminal {
     requester_display: Cell<bool>,
     preview: Cell<bool>,
-    entered_phrase: Cell<bool>,
-    confirm: bool,
+    approve: bool,
 }
 
 #[cfg(unix)]
@@ -297,13 +296,7 @@ impl EnrollmentTerminal for TestTerminal {
 
     async fn phrase(&self) -> Result<SecretString> {
         assert!(self.preview.get());
-        self.entered_phrase.set(true);
-        Ok(FIXTURE_PHRASE.into())
-    }
-
-    async fn confirm(&self) -> Result<bool> {
-        assert!(self.entered_phrase.get());
-        Ok(self.confirm)
+        Ok(if self.approve { FIXTURE_PHRASE } else { "" }.into())
     }
 
     fn approved(&self) -> Result<()> {
@@ -399,7 +392,7 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
                 &registry,
                 ORIGIN,
                 &TestTerminal {
-                    confirm: true,
+                    approve: true,
                     ..TestTerminal::default()
                 },
             )
@@ -444,7 +437,7 @@ async fn single_and_combined_enrollment_stage_and_select_the_original_credential
 fn registration_authority_refusal_guides_the_requester_back_to_registration() {
     use azami_client::code_enrollment::Refusal;
 
-    let command = Scopes::Worker.command(ORIGIN, true);
+    let command = azami_cli::node_registration_command(ORIGIN, true);
     let failure = Error::Registry(CodeEnrollmentError::Refused {
         reason: Refusal::AuthorityRejected,
         retry_after_ms: None,
@@ -508,16 +501,14 @@ async fn expired_pending_code_clears_staging_and_offers_the_registration_command
         assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
         assert!(load_pending(&slot).unwrap().is_none());
 
-        let failure = error.failure(scopes.command(ORIGIN, false));
+        let failure = error.failure(azami_cli::node_registration_command(ORIGIN, false));
         let advice = failure.terminal_report(Language::Japanese);
         assert_eq!(advice.code, "enrollment_code_expired");
         assert!(advice.message.contains("コードの期限が切れました。"));
-        let command = if scopes == Scopes::Worker {
-            "azami worker join 'https://registration.example:8443' --code"
-        } else {
-            "azami login 'https://registration.example:8443'"
-        };
-        assert_eq!(advice.next_commands, [command]);
+        assert_eq!(
+            advice.next_commands,
+            ["azami node add 'https://registration.example:8443'"]
+        );
     }
 }
 
@@ -552,7 +543,7 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
         &registry,
         ORIGIN,
         &TestTerminal {
-            confirm: true,
+            approve: true,
             ..TestTerminal::default()
         },
     )
@@ -563,11 +554,11 @@ async fn displayed_code_can_resume_after_its_approval_expires() {
     let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
         .await
         .unwrap_err();
-    let failure = error.failure(local.scopes.command(ORIGIN, false));
+    let failure = error.failure(azami_cli::node_registration_command(ORIGIN, false));
     assert_eq!(failure.report().code, "enrollment_code_expired");
     assert_eq!(
         failure.report().next_commands,
-        ["azami login 'https://registration.example:8443'"]
+        ["azami node add 'https://registration.example:8443'"]
     );
     assert!(load_pending(&slot).unwrap().is_none());
     assert_eq!(registry.resumes.get(), 1);
@@ -673,7 +664,7 @@ async fn approved_expiry_releases_the_slot_but_an_unknown_outcome_preserves_it()
         assert!(matches!(error, Error::Local(LocalError::CodeExpired)));
         assert_eq!(
             error
-                .failure(local.scopes.command(ORIGIN, false))
+                .failure(azami_cli::node_registration_command(ORIGIN, false))
                 .report()
                 .code,
             "enrollment_code_expired"
@@ -753,7 +744,7 @@ async fn refused_selection_preserves_active_store_and_lost_replies_resume_once()
     let error = activate(&registry, &local, &slot, &mut pending, None, &terminal)
         .await
         .unwrap_err();
-    let command = scopes.command(ORIGIN, false);
+    let command = azami_cli::node_registration_command(ORIGIN, false);
     let failure = error.failure(command.clone());
     let report = failure.report();
     assert_eq!(report.code, "operator_credential_save_unconfirmed");
@@ -905,9 +896,12 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
                     report["result"]["settings"]["server_url"]["value"],
                     format!("{origin}/")
                 );
-                assert_eq!(report["result"]["credential_source"], "keyring");
+                if scopes.worker() {
+                    assert_eq!(report["result"]["credential_source"], "keyring");
+                } else {
+                    assert!(report["result"].get("credential_source").is_none());
+                }
                 assert!(crate::configured_operator_client().is_ok());
-                check_native_client_trust(&origin);
                 slot.clear().unwrap();
                 assert!(load_pending(&slot).unwrap().is_none());
             }
@@ -970,28 +964,4 @@ fn windows_native_client_and_combined_enrollment_selects_credential_manager() {
         }
         fixture.close().unwrap();
     }
-}
-
-#[cfg(windows)]
-fn check_native_client_trust(origin: &str) {
-    let mut ca = rcgen::CertificateParams::default();
-    ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let key = rcgen::KeyPair::generate().unwrap();
-    let pem = ca.self_signed(&key).unwrap().pem().replace("\r\n", "\n");
-    let slot = azami_config::windows_worker_trust_path(origin).unwrap();
-    azami_config::save_worker_trust(&slot, pem.as_bytes()).unwrap();
-    assert_eq!(
-        azami_cli::provisioned_ca(origin).unwrap().unwrap().to_pem(),
-        pem
-    );
-    assert!(
-        azami_cli::provisioned_ca("https://unprovisioned.example.test")
-            .unwrap()
-            .is_none()
-    );
-    azami_config::save_worker_trust(&slot, b"invalid certificate").unwrap();
-    assert!(matches!(
-        azami_cli::provisioned_ca(origin),
-        Err(TrustFailure::Load)
-    ));
 }

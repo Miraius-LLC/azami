@@ -72,7 +72,7 @@ SHALL apply.
 
 Authorized `team show` and `member show` seat detail SHALL show the name
 beside the Node ID. JSON SHALL preserve `seat.node_id` and add optional
-`seat.node_display_name`. Authorization and `--machine` SHALL retain their
+`seat.node_display_name`. Authorization and `--node` SHALL retain their
 existing rules. The Server SHALL allow duplicate names. If the lookup
 fails, the Server SHALL return the authorized seat IDs without names.
 

@@ -96,6 +96,7 @@ pub(crate) struct WindowsOwnedHost {
     azami_image: (u64, u64),
     panes: watch::Sender<Panes>,
     used: Mutex<BTreeMap<u32, u64>>,
+    callers: Mutex<BTreeMap<String, OwnedLaunchVerifier>>,
     pub(super) deliveries: Arc<super::OwnedTaskRelay>,
 }
 
@@ -112,6 +113,7 @@ impl WindowsOwnedHost {
             azami_image: image(&std::env::current_exe()?)?,
             panes: watch::Sender::default(),
             used: Mutex::default(),
+            callers: Mutex::default(),
             deliveries: Arc::new(super::OwnedTaskRelay::new()),
         })
     }
@@ -123,6 +125,38 @@ impl WindowsOwnedHost {
             return Err(denied());
         }
         Ok(peer)
+    }
+
+    pub(super) async fn caller(&self, peer: &Process) -> Option<(String, String, String)> {
+        let parents = parent_processes().ok()?;
+        let (pane, verifier, registered) = {
+            let callers = self.callers.lock().expect("owned launch callers");
+            let panes = self.panes.borrow();
+            let mut matching = callers.iter().filter_map(|(pane, verifier)| {
+                let launch = panes.get(pane)?;
+                descends(&parents, peer, &verifier.0.provider).then_some((pane, verifier, launch))
+            });
+            let (pane, verifier, launch) = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            (pane.clone(), verifier.clone(), launch.clone())
+        };
+        if timeout(CHECK_BUDGET, verifier.0.verify_caller(Some(peer)))
+            .await
+            .ok()?
+            .ok()?
+            != ForegroundEvidence::Provider
+            || self.panes.borrow().get(&pane) != Some(&registered)
+        {
+            return None;
+        }
+        Some((
+            pane,
+            azami_client::OwnedSessionProvider::Codex
+                .session_id(&hex::encode(registered.launch.id)),
+            registered.launch.connection_generation.to_string(),
+        ))
     }
 
     /// Publish while the verified pane, owner, tool and process chain all hold.
@@ -179,9 +213,17 @@ impl WindowsOwnedHost {
             }
             used.insert(owner_process.pid, owner_process.birth);
         }
+        self.callers
+            .lock()
+            .expect("owned launch callers")
+            .insert(pane.0.clone(), verifier.clone());
         let (live, lifetime) = watch::channel(true);
         let _registration = core::mem::DropGuard::new((), |()| {
             live.send_replace(false);
+            self.callers
+                .lock()
+                .expect("owned launch callers")
+                .remove(&pane.0);
             self.panes.send_modify(|panes| {
                 panes.remove(&pane.0);
             });
@@ -307,6 +349,10 @@ fn foreground_evidence(foreground: &WindowsForeground, provider: u32) -> Foregro
 
 impl Ownership {
     async fn verify(&self) -> io::Result<ForegroundEvidence> {
+        self.verify_caller(None).await
+    }
+
+    async fn verify_caller(&self, caller: Option<&Process>) -> io::Result<ForegroundEvidence> {
         let terminal = (self.terminal)(self.pane.clone())?;
         let generation = terminal.instance;
         if *self.terminal_generation.get_or_init(|| generation) != generation {
@@ -321,18 +367,15 @@ impl Ownership {
         }
         let shell = Process::open(info.shell_pid)?;
         let ids = [&shell, &self.owner, &self.provider, &self.tool];
-        let mut snapshot = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
-            .map_err(|_| denied())?;
-        let parents: BTreeMap<_, _> = snapshot
-            .iter_processes()
-            .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
-            .collect::<Result<_, _>>()
-            .map_err(|_| denied())?;
+        let parents = parent_processes()?;
         if !ids
             .windows(2)
             .all(|pair| descends(&parents, pair[1], pair[0]))
             || !ids.iter().all(|process| process.running())
             || !(terminal.running)()
+            || caller.is_some_and(|caller| {
+                !caller.running() || !descends(&parents, caller, &self.provider)
+            })
         {
             return Err(denied());
         }
@@ -345,6 +388,16 @@ impl Ownership {
         }
         Ok(foreground_evidence(&info, self.provider.pid))
     }
+}
+
+fn parent_processes() -> io::Result<BTreeMap<u32, u32>> {
+    let mut snapshot = HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None)
+        .map_err(|_| denied())?;
+    snapshot
+        .iter_processes()
+        .map(|entry| entry.map(|entry| (entry.th32ProcessID, entry.th32ParentProcessID)))
+        .collect::<Result<_, _>>()
+        .map_err(|_| denied())
 }
 
 fn descends(parents: &BTreeMap<u32, u32>, child: &Process, ancestor: &Process) -> bool {

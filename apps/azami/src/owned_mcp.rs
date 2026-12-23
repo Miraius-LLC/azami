@@ -445,7 +445,6 @@ mod local {
     #[serde(tag = "kind", rename_all = "snake_case")]
     pub(crate) enum Hello<'a> {
         Probe,
-        #[cfg(unix)]
         Caller,
         Owner {
             key: &'a [u8; 32],
@@ -1015,12 +1014,15 @@ impl azami_plugin::WorkerHost for OwnedMemberCaller {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) async fn native_caller() -> Option<(String, String, String)> {
     use tokio::io::AsyncReadExt as _;
 
+    #[cfg(unix)]
     let endpoint =
         crate::owned_worker::socket_path(&azami_worker::hook_receipts::socket_path().ok()?);
+    #[cfg(windows)]
+    let endpoint = crate::owned_worker::windows::rendezvous().ok()?;
     tokio::time::timeout(std::time::Duration::from_millis(500), async {
         let mut stream = connect(&endpoint, Hello::Caller).await.ok()?;
         let length = usize::from(stream.read_u16().await.ok()?);

@@ -18,6 +18,7 @@ mod sqlite;
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
+pub use workers::{NodeInventoryEntry, NodeInventoryPage};
 mod writer_diagnostics;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
@@ -28,7 +29,7 @@ pub use ledger::member_entry::{
 };
 pub use ledger::rebind::{
     MemberRebind, ObservedRebindSource, ObservedWindowRebind, RebindAuthority, RebindDelivery,
-    RebindOutcome, RebindPreviewSeat, RebindReferenceTarget,
+    RebindOutcome,
 };
 pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;

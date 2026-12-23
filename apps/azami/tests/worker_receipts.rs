@@ -584,7 +584,7 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
     };
     let joined = timeout(
         Duration::from_secs(10),
-        cli().args(["worker", "recover", &origin]).output(),
+        cli().args(["node", "add", &origin]).output(),
     )
     .await
     .unwrap()
@@ -1857,7 +1857,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             execute_formation_entry_request::Command as EntryCommand,
             execute_formation_entry_response::Result as EntryResult,
         },
-        team_messages::{PrepareTeamMessage, SubmitTeamMessage, prepare_team_message::Destination},
+        team_messages::{PrepareTeamMessage, SubmitTeamMessage},
     };
     use sha2::{Digest, Sha256};
 
@@ -2019,7 +2019,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
         assert!(
             Client::new(&origin, 500, Credential::Client("test-operator".into()))
                 .unwrap()
-                .enrolled_client_id()
+                .connect()
                 .await
                 .is_err_and(ClientError::retry_safe)
         );
@@ -2117,20 +2117,29 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             let body = b"Keep delivering Messages to the previous Server";
             let digest: [u8; 32] = Sha256::digest(body).into();
             let intent = Intent::MessageWrite(digest);
-            let proof = operator
-                .prepare_formation_entry(PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(intent.route() as u8).into(),
-                    payload_digest: intent.payload_digest().to_vec(),
-                    operator_message: true,
-                    message_write: PrepareTeamMessage {
-                        destination: Some(Destination::AllCoordinators(true)),
-                        body_sha256: digest.to_vec(),
-                        ..Default::default()
-                    }
+            use buffa::Message as _;
+            let mut retired_destination = PrepareTeamMessage {
+                body_sha256: digest.to_vec(),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            retired_destination.extend([0x90, 0x01, 1]);
+            let mut retired_request = PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                payload_digest: intent.payload_digest().to_vec(),
+                message_write: PrepareTeamMessage::decode_from_slice(&retired_destination)
+                    .unwrap()
                     .into(),
-                    ..Default::default()
-                })
+                ..Default::default()
+            }
+            .encode_to_vec();
+            // This fixture talks to the explicitly supplied previous Server.
+            retired_request.extend([0xb8, 0x01, 1]);
+            let proof = operator
+                .prepare_formation_entry(
+                    PrepareFormationEntryRequest::decode_from_slice(&retired_request).unwrap(),
+                )
                 .await
                 .unwrap()
                 .unwrap();

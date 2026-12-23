@@ -1,11 +1,13 @@
 use std::time::Duration;
 
+use axum::Router;
+
 use azami_config::ServerCredentialLifetimes;
 use azami_protocol::{
     CODE_ENROLLMENT_CAPABILITY,
     azami::v1::{
         HandshakeRequest, HandshakeResponse, PeerCompatibility, code_enrollment_response,
-        preview_code_enrollment_response, start_code_enrollment_response,
+        start_code_enrollment_response,
     },
 };
 use azami_storage::{MigrationMode, Storage};
@@ -29,7 +31,7 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
-async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority() {
+async fn enrollment_advertises_only_on_tls_and_has_no_remote_approval_routes() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
@@ -41,7 +43,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             .unwrap(),
     );
     let operator = "operator-fixture";
-    let candidate = "client-candidate-fixture-long-value";
+    let candidate = "worker-candidate-fixture-long-value";
     let key = [42; 32];
     let authority = digest(operator);
     storage
@@ -113,7 +115,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         );
     }
 
-    let request = StartCodeEnrollmentRequest {
+    let mut request = StartCodeEnrollmentRequest {
         start_id: "test-start".into(),
         requester_proof: vec![7; 32],
         candidates: vec![azami_protocol::azami::v1::CodeEnrollmentCandidate {
@@ -123,6 +125,53 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         }],
         ..Default::default()
     };
+    let denied = rpc(&tls_origin, "CodeEnrollmentService/Start")
+        .body(encode_proto(&request).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let denied: StartCodeEnrollmentResponse = decode_proto(&denied).unwrap();
+    assert!(
+        matches!(
+            denied.outcome,
+            Some(start_code_enrollment_response::Outcome::Rejection(ref rejection))
+                if rejection.code == code_enrollment_rejection::Code::InvalidRequest
+        ),
+        "{denied:?}"
+    );
+    request
+        .candidates
+        .push(azami_protocol::azami::v1::CodeEnrollmentCandidate {
+            scope: EnrollmentScope::Worker.into(),
+            bearer_digest: digest(candidate).to_vec(),
+            ..Default::default()
+        });
+    let mixed = rpc(&tls_origin, "CodeEnrollmentService/Start")
+        .body(encode_proto(&request).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let mixed: StartCodeEnrollmentResponse = decode_proto(&mixed).unwrap();
+    assert!(
+        matches!(
+            mixed.outcome,
+            Some(start_code_enrollment_response::Outcome::Rejection(ref rejection))
+                if rejection.code == code_enrollment_rejection::Code::InvalidRequest
+        ),
+        "{mixed:?}"
+    );
+    // The same start ID with only the Node candidate has no earlier reservation.
+    request.candidates.remove(0);
     let reply = rpc(&tls_origin, "CodeEnrollmentService/Start")
         .body(encode_proto(&request).unwrap())
         .send()
@@ -138,29 +187,32 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         panic!("expected a pending code attempt");
     };
     let code = started.code.unwrap();
-    let approval = rpc(&tls_origin, "CodeEnrollmentService/Preview")
-        .bearer_auth(operator)
-        .body(
-            encode_proto(&PreviewCodeEnrollmentRequest {
-                code: code.clone(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    let denied: PreviewCodeEnrollmentResponse = decode_proto(&approval).unwrap();
-    assert!(matches!(
-        denied.outcome,
-        Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
-            if rejection.code == code_enrollment_rejection::Code::AuthorityRejected
-    ));
+    for method in ["Preview", "Decide", "ApprovalStatus", "CancelByOperator"] {
+        let reply = rpc(&tls_origin, &format!("CodeEnrollmentService/{method}"))
+            .bearer_auth(operator)
+            .body(Vec::new())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::NOT_FOUND, "{method}");
+    }
+    for (method, path) in [
+        (reqwest::Method::DELETE, "/worker/registrations/node:local"),
+        (
+            reqwest::Method::DELETE,
+            "/enrollment/clients/fixture-client",
+        ),
+        (reqwest::Method::GET, "/enrollment/client-self"),
+    ] {
+        let reply = http
+            .request(method, format!("{tls_origin}{path}"))
+            .bearer_auth(operator)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+    }
+
     let origin = tls_origin.replacen("http://", "https://", 1);
     let local = |request| {
         storage.code_enrollment(
@@ -211,7 +263,7 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         }
         .into(),
         candidates: vec![azami_protocol::azami::v1::CodeEnrollmentBearerProof {
-            scope: EnrollmentScope::Client.into(),
+            scope: EnrollmentScope::Worker.into(),
             bearer: candidate.as_bytes().to_vec(),
             ..Default::default()
         }],
@@ -243,24 +295,14 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             && attempt.effects == started.attempt.effects)
     );
 
-    let accepted = rpc(&tls_origin, "HandshakeService/Handshake")
-        .bearer_auth(candidate)
-        .body(
-            encode_proto(&HandshakeRequest {
-                peer: PeerCompatibility {
-                    version: 1,
-                    minimum_supported_version: 1,
-                    ..Default::default()
-                }
-                .into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        storage
+            .authenticate_worker(&origin, &digest(candidate))
+            .await
+            .unwrap()
+            .as_deref(),
+        started.attempt.effects[0].node_id.as_deref()
+    );
     let retired = http
         .post(format!("{tls_origin}/worker/pairing"))
         .bearer_auth(candidate)
@@ -268,28 +310,6 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         .await
         .unwrap();
     assert_eq!(retired.status(), reqwest::StatusCode::NOT_FOUND);
-    let denied = rpc(&tls_origin, "CodeEnrollmentService/Preview")
-        .bearer_auth(candidate)
-        .body(
-            encode_proto(&PreviewCodeEnrollmentRequest {
-                code,
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .bytes()
-        .await
-        .unwrap();
-    let denied: PreviewCodeEnrollmentResponse = decode_proto(&denied).unwrap();
-    assert!(
-        matches!(denied.outcome, Some(preview_code_enrollment_response::Outcome::Rejection(rejection))
-        if rejection.code == code_enrollment_rejection::Code::LookupRejected)
-    );
     let revoke_context = Arc::new(WorkerTransport {
         enrollment_origin: Some(origin.clone()),
         local_enrollment_authority: Some(authority),
@@ -319,24 +339,13 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
             vec![],
         );
     }
-    let invoke = |node: &str, bearer: &str| {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            axum::http::header::AUTHORIZATION,
-            format!("Bearer {bearer}").parse().unwrap(),
-        );
-        super::super::revoke_worker(
-            axum::extract::State(Arc::clone(&revoke_context)),
-            axum::Extension(RequestOrigin(origin.clone())),
-            headers,
-            axum::extract::Path(node.to_owned()),
-        )
-    };
-    for (node, bearer) in [(local_node, operator), (foreign, candidate)] {
-        assert_eq!(
-            invoke(node, bearer).await.unwrap_err().code,
-            connectrpc::ErrorCode::PermissionDenied,
-        );
+    for (node, presenter) in [(local_node, digest(candidate)), (foreign, authority)] {
+        assert!(matches!(
+            revoke_context
+                .revoke_worker_locally(&origin, node, &presenter)
+                .await,
+            Err(LedgerError::RunActorRequired)
+        ));
     }
     assert_eq!(
         storage
@@ -350,36 +359,30 @@ async fn enrollment_routes_only_advertise_on_tls_and_separate_operator_authority
         .connections
         .renew(foreign, generation)
         .unwrap();
-    for _ in 0..2 {
-        assert_eq!(
-            invoke(local_node, candidate).await.unwrap(),
-            axum::http::StatusCode::NO_CONTENT
-        );
-    }
+    assert!(
+        revoke_context
+            .revoke_worker_locally(&origin, local_node, &authority)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !revoke_context
+            .revoke_worker_locally(&origin, local_node, &authority)
+            .await
+            .unwrap()
+    );
     assert!(
         revoke_context
             .connections
             .renew(local_node, generation)
             .is_err()
     );
-    let id = started.attempt.effects[0].credential_id.clone().unwrap();
-    let mut bearer = axum::http::HeaderMap::new();
-    bearer.insert(
-        axum::http::header::AUTHORIZATION,
-        format!("Bearer {operator}").parse().unwrap(),
-    );
-    assert!(
-        revoke_client(
-            State(revoke_context),
-            Path(id.clone()),
-            axum::Extension(RequestOrigin(origin.clone())),
-            bearer,
-        )
+    let id = "credential:local-fixture";
+    azami_storage::test_fixtures::seed_enrolled_client(&storage, id, &origin, &[47; 32])
         .await
-        .is_err()
-    );
+        .unwrap();
     assert_eq!(
-        storage.enrolled_client_status(&origin, &id).await.unwrap(),
+        storage.enrolled_client_status(&origin, id).await.unwrap(),
         registry::ClientStatus::Active
     );
     tls.abort();

@@ -33,6 +33,7 @@ pub const REQUEST_BUDGET: Duration = Duration::from_secs(8);
 pub struct Request {
     pub command: String,
     pub team: Option<String>,
+    pub member: String,
     pub lookup: bool,
 }
 
@@ -49,7 +50,9 @@ impl Request {
                     && team.strip_prefix("run:").is_some_and(|id| !id.is_empty())
                     && !team.chars().any(char::is_control)
             })
-            && (!self.lookup || self.team.is_none())
+            && !self.member.trim().is_empty()
+            && self.member.len() <= 512
+            && !self.member.chars().any(char::is_control)
     }
 }
 
@@ -121,6 +124,7 @@ pub struct VerifiedReconnect {
     pub command: String,
     pub generation: String,
     team: Option<String>,
+    member: String,
     lookup: bool,
     pane: String,
     binding: String,
@@ -157,6 +161,7 @@ impl VerifiedReconnect {
             command: request.command,
             generation,
             team: request.team,
+            member: request.member,
             lookup: request.lookup,
             pane: destination.identity.target.0,
             binding: destination.identity.binding.0,
@@ -217,6 +222,7 @@ impl VerifiedReconnect {
             .reconnect_member_seat(ReconnectMemberSeatRequest {
                 command_id: self.command,
                 team_id: self.team.unwrap_or_default(),
+                member_id: self.member,
                 lookup: self.lookup,
                 foreground_launch,
                 destination: ContinuationBinding {
@@ -295,6 +301,7 @@ mod tests {
         let request = Request {
             command: "reconnect-original".into(),
             team: Some("run:sample".into()),
+            member: "lead".into(),
             lookup: false,
         };
         let server = async {
@@ -328,6 +335,7 @@ mod tests {
             let lookup = Request {
                 command: request.command.clone(),
                 team: None,
+                member: request.member.clone(),
                 lookup: true,
             };
             assert!(matches!(

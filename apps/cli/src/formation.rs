@@ -3,14 +3,14 @@
 use std::{
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     str::FromStr,
 };
 
 use azami_client::{
-    ApplySeatingPlanRequest, AssignmentCancellation, CaCertificates, CancelAssignmentRequest,
-    Client, ClientError, CloseAssignmentRequest, CreateAssignmentRequest, CreateAssignmentResponse,
-    Credential, DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
+    ApplySeatingPlanRequest, AssignmentCancellation, CancelAssignmentRequest, Client, ClientError,
+    CloseAssignmentRequest, CreateAssignmentRequest, CreateAssignmentResponse, Credential,
+    DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
     DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, EndRunRequest, InboxEntryKind,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
@@ -22,7 +22,6 @@ use azami_client::{
 };
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, ResolvedSettings,
-    worker_trust_path,
 };
 
 use azami_i18n::{Language, MessageValue};
@@ -99,33 +98,6 @@ pub fn member_client(
     )
 }
 
-/// Resolve the protected trust anchors for this exact HTTPS origin.
-pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::TrustFailure> {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME");
-    let home = azami_config::user_home_from(|key| std::env::var_os(key));
-    let path = worker_trust_path(xdg.as_deref().map(Path::new), home.as_deref(), origin);
-    #[cfg(windows)]
-    let path = {
-        if let Some(slot) = path {
-            azami_config::confirm_worker_trust_absent(&slot)
-                .map_err(|_| crate::TrustFailure::ProtectedStorageUnsupported)?;
-        }
-        azami_config::windows_worker_trust_path(origin)
-    };
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    azami_config::load_worker_trust(&path)
-        .map_err(|error| match error {
-            azami_config::CredentialError::ProtectedStorageUnsupported => {
-                crate::TrustFailure::ProtectedStorageUnsupported
-            }
-            _ => crate::TrustFailure::Load,
-        })?
-        .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
-        .transpose()
-}
-
 fn formation_client(
     settings: &ResolvedSettings<'_>,
     select_credential: impl FnOnce(&str) -> Result<Credential, Failure>,
@@ -137,17 +109,13 @@ fn formation_client(
         .ok_or(Failure::MissingFormationServerOrigin)?;
     let origin = server.value.as_str();
     let credential = select_credential(origin)?;
-    let client = Client::new(
+    Client::new(
         origin,
         settings.non_replayable_unary_deadline_ms().get(),
         credential,
     )
-    .map_err(map_error)?
-    .with_replayable_unary_deadline(settings.unary_deadline_ms.value);
-    match provisioned_ca(origin)? {
-        Some(ca) => client.with_private_ca(ca).map_err(map_error),
-        None => Ok(client),
-    }
+    .map(|client| client.with_replayable_unary_deadline(settings.unary_deadline_ms.value))
+    .map_err(map_error)
 }
 
 /// End the selected Run using an already configured shared client.
@@ -199,6 +167,11 @@ pub fn team_close_notice_failure(
 /// Use the supplied command ID for retry, or create one before dispatch.
 pub fn team_close_command_id(command_id: Option<&str>) -> String {
     command_id.map_or_else(|| new_command_id("end"), str::to_owned)
+}
+
+/// Use the supplied rename Command ID or generate one before dispatch.
+pub fn team_rename_command_id(command_id: Option<&str>) -> String {
+    command_id.map_or_else(|| new_command_id("rename"), str::to_owned)
 }
 
 /// Explain Team rename failure without losing the original Team or command.
@@ -583,25 +556,17 @@ impl DeliveryGuidance {
 fn delivery_guidance(reason: &str) -> Option<DeliveryGuidance> {
     let (key, command) = match reason {
         "worker_offline" | "worker_unavailable" => {
-            ("cli-delivery-check-worker", Some("azami worker status"))
+            ("cli-delivery-check-worker", Some("azami node show"))
         }
-        "worker_incompatible" => (
-            "cli-delivery-check-compatibility",
-            Some("azami worker status"),
-        ),
+        "worker_incompatible" => ("cli-delivery-check-compatibility", Some("azami node show")),
         "worker_maintenance" => ("cli-delivery-wait-maintenance", None),
         "worker_at_capacity" => ("cli-delivery-wait-capacity", None),
-        "native_executable_missing" => {
-            ("cli-delivery-check-executable", Some("azami worker status"))
-        }
+        "native_executable_missing" => ("cli-delivery-check-executable", Some("azami node show")),
         "native_agent_unsupported" | "unsupported_runtime" => {
-            ("cli-delivery-check-agent", Some("azami worker status"))
+            ("cli-delivery-check-agent", Some("azami node show"))
         }
-        "native_socket_missing" => ("cli-delivery-check-socket", Some("azami worker status")),
-        "codex_thread_missing" => (
-            "cli-delivery-check-codex-store",
-            Some("azami worker status"),
-        ),
+        "native_socket_missing" => ("cli-delivery-check-socket", Some("azami node show")),
+        "codex_thread_missing" => ("cli-delivery-check-codex-store", Some("azami node show")),
         "no_eligible_native_route" | "native_route_unavailable" => (
             "cli-delivery-check-native-route",
             Some("azami pane list --json"),
@@ -1320,26 +1285,35 @@ pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
     /// Select the Member who will receive the Task.
-    #[arg(value_name = "MEMBER")]
+    #[arg(
+        value_name = "MEMBER",
+        default_value = "",
+        hide_default_value = true,
+        required_unless_present = "command_id"
+    )]
     member: String,
     /// Describe the work the receiving Member should do.
-    #[arg(long)]
-    summary: String,
+    #[arg(long, required_unless_present = "command_id")]
+    summary: Option<String>,
     /// Allow edits to this repository-relative path. Repeat to add paths.
     #[arg(long)]
     touching: Vec<String>,
     /// State what must be true before accepting the result. Repeat for each condition.
-    #[arg(long, required = true)]
+    #[arg(long, required_unless_present = "command_id")]
     acceptance: Vec<String>,
-    /// With no --team, look up this command ID without creating a Task.
+    /// Supply only this ID (and an optional Team) to look up a prior write.
     #[arg(long, short = 'c')]
     command_id: Option<String>,
 }
 
 impl CreateTaskArgs {
-    /// Whether the caller may be retrying a known Command ID.
-    pub fn has_explicit_command_id(&self) -> bool {
+    /// Whether the caller supplied only the original ID, without creation inputs.
+    pub fn reconcile_only(&self) -> bool {
         self.command_id.is_some()
+            && self.member.is_empty()
+            && self.summary.is_none()
+            && self.touching.is_empty()
+            && self.acceptance.is_empty()
     }
 
     /// Normalize a typed create request and pin its Command ID before admission.
@@ -1351,13 +1325,13 @@ impl CreateTaskArgs {
             command_id: id.clone(),
             run_id: self.actor.run.clone(),
             member_id: self.member.clone(),
-            summary: self.summary.clone(),
+            summary: self.summary.clone().unwrap_or_default(),
             editable_paths: self.touching.clone(),
             acceptance_criteria: self.acceptance.clone(),
             ..Default::default()
         }
     }
-    pub(crate) fn validate_command_id(&self) -> Result<(), Failure> {
+    pub(crate) fn validate(&self) -> Result<(), Failure> {
         if self
             .command_id
             .as_deref()
@@ -1365,7 +1339,25 @@ impl CreateTaskArgs {
         {
             return Err(Failure::InvalidTaskCommandId);
         }
-        Ok(())
+        if self.reconcile_only() {
+            return Ok(());
+        }
+        let missing = if self.member.trim().is_empty() {
+            Some("MEMBER")
+        } else if self.summary.is_none() {
+            Some("--summary")
+        } else if self.acceptance.is_empty() {
+            Some("--acceptance")
+        } else {
+            None
+        };
+        match missing {
+            Some(flag) => Err(Failure::MissingTarget {
+                flag,
+                help: "azami task create --help".into(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Render the original Task input with its immutable Team and Command IDs.
@@ -1400,7 +1392,7 @@ impl CreateTaskArgs {
                 command_id: id.clone(),
                 run_id: self.actor.run,
                 member_id: self.member,
-                summary: self.summary,
+                summary: self.summary.unwrap_or_default(),
                 editable_paths: self.touching,
                 acceptance_criteria: self.acceptance,
                 ..Default::default()
@@ -3036,6 +3028,13 @@ impl FromStr for ReseatSelection {
 }
 
 impl ReseatSelection {
+    pub(crate) fn member_to_role(source: String, destination: String) -> Self {
+        Self {
+            source,
+            destination,
+        }
+    }
+
     fn resolve(
         self,
         view: &ReadPickerViewResponse,
@@ -3132,7 +3131,7 @@ pub enum RunSubcommand {
         name: String,
         /// Keep this Command ID for recovery.
         #[arg(long)]
-        command_id: String,
+        command_id: Option<String>,
     },
     /// Internal atomic membership operation; exposed through Member verbs.
     #[command(skip)]
@@ -3188,7 +3187,7 @@ pub enum RunSubcommand {
 pub async fn list_panes(
     client: &Client,
     output: impl Write,
-    machine: Option<&str>,
+    node: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -3200,14 +3199,13 @@ pub async fn list_panes(
             retry_command: Some(format!(
                 "{} --operator{}",
                 pane_list_command(json, false),
-                machine
-                    .map(|id| format!(" --machine={}", quote_shell_word(id)))
+                node.map(|id| format!(" --node={}", quote_shell_word(id)))
                     .unwrap_or_default()
             )),
             inspect_command: Some(pane_list_command(false, true)),
         })?;
-    if let Some(machine) = machine {
-        view.panes.retain(|pane| pane.node_id == machine);
+    if let Some(node) = node {
+        view.panes.retain(|pane| pane.node_id == node);
     }
     write_observed_panes(output, &view, json, language)
 }
@@ -3216,7 +3214,7 @@ pub async fn list_panes(
 pub fn write_member_panes(
     view: &azami_client::ListMemberPanesResponse,
     mut output: impl Write,
-    machine: Option<&str>,
+    node: Option<&str>,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -3232,7 +3230,7 @@ pub fn write_member_panes(
     let panes: Vec<_> = view
         .panes
         .iter()
-        .filter(|pane| machine.is_none_or(|machine| pane.node_id == machine))
+        .filter(|pane| node.is_none_or(|node| pane.node_id == node))
         .map(|pane| {
             let mut seating =
                 Seating::from_member(pane, if json { Language::English } else { language });
@@ -3586,6 +3584,7 @@ impl RunSubcommand {
                 azami_formation::TeamName::parse(&name).map_err(|_| Failure::TeamNameInvalid {
                     subcommand: "rename",
                 })?;
+                let command_id = team_rename_command_id(command_id.as_deref());
                 let result = client
                     .rename_team(azami_client::RenameTeamRequest {
                         team_id: run.clone(),
@@ -4502,7 +4501,7 @@ mod tests {
         assert_eq!(json["waiting_detail"], "native_agent_unsupported");
         assert_eq!(
             json["next_commands"],
-            serde_json::json!(["azami worker status"])
+            serde_json::json!(["azami node show"])
         );
         for (language, reason) in [
             (
@@ -4642,7 +4641,7 @@ mod tests {
                 DeliveryDeferralReason::WorkerUnavailable,
                 DeliveryWaitingDetail::WorkerOffline,
                 "worker_offline",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "destination machine",
                 "届け先の機械",
             ),
@@ -4658,7 +4657,7 @@ mod tests {
                 DeliveryDeferralReason::WorkerUnavailable,
                 DeliveryWaitingDetail::WorkerIncompatible,
                 "worker_incompatible",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "compare the Worker and server versions",
                 "サーバーのバージョン",
             ),
@@ -4674,7 +4673,7 @@ mod tests {
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 DeliveryWaitingDetail::NativeExecutableMissing,
                 "native_executable_missing",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "saved PATH",
                 "保存済みの PATH",
             ),
@@ -4682,7 +4681,7 @@ mod tests {
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 DeliveryWaitingDetail::NativeAgentUnsupported,
                 "native_agent_unsupported",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "Check the agent directly in the destination pane",
                 "届け先のペインで動いているエージェントを直接確認",
             ),
@@ -4690,7 +4689,7 @@ mod tests {
                 DeliveryDeferralReason::NoEligibleNativeRoute,
                 DeliveryWaitingDetail::NativeSocketMissing,
                 "native_socket_missing",
-                Some("azami worker status"),
+                Some("azami node show"),
                 "opened its native socket",
                 "ネイティブソケットを開いている",
             ),
@@ -5229,7 +5228,7 @@ mod tests {
 
         let report = failure.report();
         assert_eq!(report.code, "client_authentication_failed");
-        assert_eq!(report.next_commands, ["azami worker join --help"]);
+        assert_eq!(report.next_commands, ["azami setup --help"]);
         assert!(!report.retry_safe);
     }
 }

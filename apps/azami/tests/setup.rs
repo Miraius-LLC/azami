@@ -3,9 +3,6 @@
 mod herdr_registration;
 
 #[cfg(unix)]
-#[path = "support/fixture_operator.rs"]
-mod fixture_operator;
-#[cfg(unix)]
 #[allow(dead_code)]
 #[path = "support/pairing_terminal.rs"]
 mod pairing_terminal;
@@ -323,13 +320,10 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     );
     assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
     assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
-    assert_eq!(report["steps"][2]["next_command"], "azami worker install");
-    assert!(
-        report["registration_commands"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|command| command == "azami worker join 'SERVER' --code")
+    assert_eq!(report["steps"][2]["next_command"], "azami node add SERVER");
+    assert_eq!(
+        report["registration_commands"],
+        serde_json::json!(["azami node add 'SERVER'"])
     );
     assert_eq!(
         fs::read_to_string(codex.join("hooks.json")).unwrap(),
@@ -406,22 +400,6 @@ fn wait_review(
     )
 }
 
-#[cfg(unix)]
-fn skip_registration(
-    terminal: &mut pairing_terminal::Terminal,
-    child: &mut std::process::Child,
-    language: &str,
-) -> String {
-    let prompt = if language == "ja" {
-        "Server の HTTPS URL"
-    } else {
-        "Server HTTPS URL"
-    };
-    let menu = terminal.wait_output(child, prompt);
-    terminal.send(b"\r");
-    menu
-}
-
 #[test]
 #[cfg(unix)]
 fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
@@ -457,9 +435,7 @@ fn interactive_setup_shows_one_localized_checklist_and_applies_toggles() {
     assert!(!plan.contains("フック (claude)"), "{plan}");
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
-    // The screen exit and registration prompt can arrive in the same PTY read.
-    let registration = skip_registration(&mut terminal, &mut child, "ja");
-    assert!(registration.contains("\x1b[?1049l"), "{registration}");
+    terminal.wait_output(&mut child, "\x1b[?1049l");
     let output = pairing_terminal::finish(child);
     terminal.assert_modes_restored();
     assert!(output.status.success(), "{output:?}");
@@ -639,134 +615,17 @@ fn picker_rejects_an_uninstalled_adapter_before_connecting() {
 
 #[test]
 #[cfg(unix)]
-fn setup_handles_a_shared_pty_disconnect_during_registration_inspection() {
-    use std::{
-        net::TcpListener,
-        time::{Duration, Instant},
-    };
-
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-
-    for (broken_hooks, exit_code) in [(false, 2), (true, 5)] {
-        let root = setup_root();
-        let config = root.path().join("home/.config/azami");
-        fs::create_dir_all(&config).unwrap();
-        fs::write(
-            config.join("config.toml"),
-            "version = 1\n[client]\nunary_deadline_ms = 30000\n",
-        )
-        .unwrap();
-        let settings = root.path().join("home/.codex/hooks.json");
-        if broken_hooks {
-            fs::create_dir_all(settings.parent().unwrap()).unwrap();
-            fs::write(&settings, "not JSON").unwrap();
-        }
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let origin = format!("https://{}", listener.local_addr().unwrap());
-        let _operator =
-            fixture_operator::FixtureOperator::save(root.path(), &origin, "fixture-operator-token");
-        let credentials = azami_config::CredentialStore::new(
-            Some(root.path().join("data/azami/credentials")),
-            azami_config::OsKeyring,
-        );
-        let operator =
-            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Client)
-                .unwrap();
-        let (mut terminal, mut child) = spawn_setup(
-            env(root.path(), &["codex"])
-                .env("AZAMI_SERVER_URL", &origin)
-                .args(["--lang", "en", "setup", "--agent", "codex"]),
-        );
-        terminal.wait_output(&mut child, "Esc Cancel");
-        review(&mut terminal, &mut child, "en");
-        terminal.send(b"\r");
-        terminal.wait_output(&mut child, &origin);
-        terminal.send(b"\r");
-
-        // The probe reaches TLS only after the URL was confirmed. Keep it
-        // pending until the PTY shared by stdin and stderr is gone.
-        let mut fds = [PollFd::new(&listener, PollFlags::IN)];
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let ready = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break false;
-            }
-            let timeout = Timespec {
-                tv_sec: remaining.as_secs() as i64,
-                tv_nsec: remaining.subsec_nanos().into(),
-            };
-            match poll(&mut fds, Some(&timeout)) {
-                Err(rustix::io::Errno::INTR) => continue,
-                result => break result.unwrap() != 0,
-            }
-        };
-        if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("setup did not inspect the confirmed server");
-        }
-        let (mut connection, _) = listener.accept().unwrap();
-        drop(terminal);
-        drop(listener);
-        // A fatal TLS handshake alert ends inspection without retrying a
-        // connection loss. Keep the socket open until the child reads it.
-        connection
-            .write_all(b"\x15\x03\x03\x00\x02\x02\x28")
-            .unwrap();
-
-        let result = pairing_terminal::finish(child);
-        drop(connection);
-        // The diagnostic cannot be read back through a disconnected PTY.
-        assert_eq!(result.status.code(), Some(exit_code), "{result:?}");
-        assert!(
-            root.path()
-                .join("home/.agents/skills/azami-member/SKILL.md")
-                .is_file()
-        );
-        assert!(settings.is_file());
-        if broken_hooks {
-            assert_eq!(fs::read_to_string(settings).unwrap(), "not JSON");
-        }
-        assert!(credentials.resolve(&operator).unwrap().is_some());
-        let worker =
-            azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
-                .unwrap();
-        assert!(credentials.resolve(&worker).unwrap().is_none());
-        assert!(credentials.pending_enrollment(&origin).unwrap().is_none());
-    }
-}
-
-#[test]
-#[cfg(unix)]
 fn setup_stops_on_eof_at_each_input_prompt() {
-    for (stage, marker) in [
-        ("checklist", "Esc Cancel"),
-        ("review", "Enter Install and save"),
-        ("origin", "Server HTTPS URL"),
-        ("role", "Choose a number to continue"),
-    ] {
+    for stage in ["checklist", "review"] {
         let root = setup_root();
         let (mut terminal, mut child) = spawn_setup(
             env(root.path(), &["claude"]).args(["--lang", "en", "setup", "--agent", "claude"]),
         );
         terminal.wait_output(&mut child, "Esc Cancel");
-        if stage != "checklist" {
+        if stage == "review" {
             review(&mut terminal, &mut child, "en");
         }
-        if matches!(stage, "origin" | "role") {
-            terminal.send(b"\r");
-            terminal.wait_output(&mut child, "Server HTTPS URL");
-        }
-        if stage == "role" {
-            terminal.send(b"https://127.0.0.1:1\r");
-            terminal.wait_output(&mut child, marker);
-            // Queue both canonical records together: the partial line and
-            // EOF. The role must not be confirmed without a newline.
-            terminal.send(b"2\x04\x04");
-        } else {
-            terminal.send(b"\x04");
-        }
+        terminal.send(b"\x04");
         let result = pairing_terminal::finish(child);
         terminal.assert_modes_restored();
         let diagnostic = terminal.output();
@@ -779,11 +638,7 @@ fn setup_stops_on_eof_at_each_input_prompt() {
             diagnostic.contains("azami --lang en setup --agent claude"),
             "{stage}: {diagnostic}"
         );
-        assert_eq!(
-            root.path().join("home/.claude/settings.json").exists(),
-            matches!(stage, "origin" | "role"),
-            "{stage}",
-        );
+        assert!(!root.path().join("home/.claude/settings.json").exists());
         assert!(
             !root
                 .path()
@@ -792,27 +647,6 @@ fn setup_stops_on_eof_at_each_input_prompt() {
         );
         assert!(!root.path().join("data/azami/credentials").exists());
     }
-}
-
-#[test]
-#[cfg(unix)]
-fn setup_can_explicitly_skip_a_saved_registration_origin() {
-    let root = setup_root();
-    let home = root.path().join("home/.config/azami");
-    fs::create_dir_all(&home).unwrap();
-    let path = home.join("worker-origin");
-    azami_config::save_worker_origin(&path, "http://127.0.0.1:1").unwrap();
-    let (mut terminal, mut child) = spawn_setup(
-        env(root.path(), &["claude"]).args(["--lang", "en", "setup", "--agent", "claude"]),
-    );
-    terminal.wait_output(&mut child, "Esc Cancel");
-    review(&mut terminal, &mut child, "en");
-    terminal.send(b"\r");
-    terminal.wait_output(&mut child, "type - to skip");
-    terminal.send(b"-\r");
-    let result = pairing_terminal::finish(child);
-    assert!(result.status.success(), "{result:?}");
-    assert_eq!(fs::read_to_string(path).unwrap(), "http://127.0.0.1:1\n");
 }
 
 #[test]
@@ -943,7 +777,6 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
@@ -979,7 +812,6 @@ fn setup_enables_herdr_once_and_preserves_explicit_disablement() {
     terminal.wait_output(&mut child, "Enter Continue");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     let output = String::from_utf8(output.stdout).unwrap();
@@ -1517,7 +1349,6 @@ fn interactive_language_change_preserves_user_settings() {
     assert_eq!(fs::read_to_string(&config).unwrap(), initial);
     assert!(!root.path().join("home/.claude").exists());
     terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "ja");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     assert!(
@@ -1538,7 +1369,6 @@ fn interactive_language_change_preserves_user_settings() {
     let plan = review(&mut terminal, &mut child, "en");
     assert!(!plan.contains("Language:"), "{plan}");
     terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(fs::read_to_string(&config).unwrap(), expected);
@@ -1558,7 +1388,6 @@ fn explicit_language_and_yes_leave_preferences_unmodified() {
     assert!(!first.contains("Language  ["), "{first}");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
 
@@ -1581,7 +1410,6 @@ fn interactive_language_change_creates_versioned_user_configuration() {
     terminal.wait_output(&mut child, "Language  [ English ]");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
     assert!(pairing_terminal::finish(child).status.success());
     assert_eq!(
         fs::read_to_string(root.path().join("home/.config/azami/config.toml")).unwrap(),
@@ -1692,8 +1520,7 @@ fn interactive_unavailable_hook_keeps_its_reason_and_cannot_be_selected() {
         assert!(plan.contains(skills), "{plan}");
         assert!(!plan.contains(hooks), "{plan}");
         terminal.send(b"\r");
-        let registration = skip_registration(&mut terminal, &mut child, language);
-        assert!(registration.contains("\x1b[?1049l"), "{registration}");
+        terminal.wait_output(&mut child, "\x1b[?1049l");
         let output = pairing_terminal::finish(child);
         assert_eq!(output.status.code(), Some(5), "{output:?}");
         let result = String::from_utf8(output.stdout).unwrap();
@@ -1751,7 +1578,6 @@ fn herdr_commands_wait_for_confirmation() {
     let plugins = review(&mut terminal, &mut child, "en");
     assert!(!plugins.contains("Herdr"), "{plugins}");
     terminal.send(b"\r");
-    skip_registration(&mut terminal, &mut child, "en");
     let output = pairing_terminal::finish(child);
     assert!(output.status.success(), "{output:?}");
     assert!(!started.exists());
@@ -2125,7 +1951,7 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
         let report = result(&output);
         let worker = &report["steps"][0];
         assert_eq!(worker["outcome"], "deferred", "{worker}");
-        assert_eq!(worker["next_command"], "azami worker install", "{worker}");
+        assert_eq!(worker["next_command"], "azami node add SERVER", "{worker}");
     }
 }
 
@@ -2142,7 +1968,7 @@ fn setup_ignores_an_invalid_session_for_an_uninstalled_adapter() {
     let report = result(&output);
     let worker = &report["steps"][0];
     assert_eq!(worker["outcome"], "deferred", "{worker}");
-    assert_eq!(worker["next_command"], "azami worker install", "{worker}");
+    assert_eq!(worker["next_command"], "azami node add SERVER", "{worker}");
 }
 
 #[test]
@@ -2218,17 +2044,31 @@ fn preference_save_failure_is_reported_after_other_installers_finish() {
 
 #[test]
 #[cfg(unix)]
-fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
+fn setup_prints_one_registration_command_without_contacting_the_server() {
     let root = setup_root();
-    let mut command = env(root.path(), &["claude"]);
-    let (mut terminal, mut child) =
-        spawn_setup(command.args(["--lang", "en", "setup", "--agent", "claude"]));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let (mut terminal, mut child) = spawn_setup(
+        env(root.path(), &["claude"])
+            .env("AZAMI_SERVER_URL", &origin)
+            .args(["--lang", "en", "setup", "--agent", "claude"]),
+    );
     terminal.wait_output(&mut child, "Esc Cancel");
     review(&mut terminal, &mut child, "en");
     terminal.send(b"\r");
-    terminal.wait_output(&mut child, "Server HTTPS URL");
+    let output = pairing_terminal::finish(child);
+    terminal.assert_modes_restored();
+    assert!(output.status.success(), "{output:?}");
+    let guidance = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        guidance
+            .matches(&format!("azami node add '{origin}'"))
+            .count(),
+        1,
+        "{guidance}"
+    );
     assert!(root.path().join("home/.claude/settings.json").is_file());
-    assert!(!root.path().join("home/.config/azami/config.toml").exists());
     assert!(
         !root
             .path()
@@ -2236,15 +2076,10 @@ fn registration_scope_selection_does_not_write_until_the_origin_is_confirmed() {
             .exists()
     );
     assert!(!root.path().join("data/azami/credentials").exists());
-    terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
-    assert!(output.status.success(), "{output:?}");
-    let guidance = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        guidance.contains("azami login 'SERVER' --with-worker"),
-        "{guidance}"
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
-    assert!(root.path().join("home/.claude/settings.json").is_file());
 }
 
 #[test]
@@ -2291,7 +2126,6 @@ fn review_blocks_enter_after_resize_until_the_contents_and_keys_fit() {
         wait_review(&mut terminal, &mut child, language);
         assert!(!root.path().join("home/.claude").exists());
         terminal.send(b"\r");
-        skip_registration(&mut terminal, &mut child, language);
         assert!(pairing_terminal::finish(child).status.success());
         assert!(root.path().join("home/.claude/settings.json").is_file());
     }
@@ -2372,7 +2206,7 @@ fn codex_disabled_skill_is_unavailable_in_setup_plan() {
 
 #[test]
 #[cfg(unix)]
-fn pending_combined_takes_precedence_over_a_promoted_client() {
+fn saved_client_and_retired_pending_do_not_change_setup_guidance() {
     use azami_config::{
         CredentialKeyring, CredentialStore, CredentialTarget, KeyringError, SecretString,
     };
@@ -2421,35 +2255,37 @@ fn pending_combined_takes_precedence_over_a_promoted_client() {
     );
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!([format!("azami login '{origin}' --with-worker")])
+        serde_json::json!([format!("azami node add '{origin}'")])
     );
 }
 
 #[test]
 #[cfg(unix)]
-fn server_choice_reports_worker_bound_to_another_origin() {
+fn setup_reports_worker_bound_to_another_origin_without_contacting_it() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let origin = format!("https://{}", server.local_addr().unwrap());
     let root = setup_root();
-    let mut command = env(root.path(), &["claude"]);
     let saved = root.path().join("home/.config/azami/worker-origin");
     fs::create_dir_all(saved.parent().unwrap()).unwrap();
     azami_config::save_worker_origin(&saved, "https://127.0.0.1:8").unwrap();
-    let (mut terminal, mut child) =
-        spawn_setup(command.args(["--lang", "en", "setup", "--agent", "claude"]));
-    terminal.wait_output(&mut child, "Esc Cancel");
-    review(&mut terminal, &mut child, "en");
-    terminal.send(b"\r");
-    terminal.wait_output(&mut child, "https://127.0.0.1:8");
-    terminal.send(b"https://127.0.0.1:9\r");
-    let menu = terminal.wait_output(&mut child, "press Enter to skip.");
-    assert!(menu.contains("enrollment_worker_origin_changed"), "{menu}");
-    assert!(menu.contains("1. Operator login"), "{menu}");
-    assert!(!menu.contains("2. Worker registration"), "{menu}");
-    terminal.send(b"\r");
-    let output = pairing_terminal::finish(child);
-    assert!(output.status.success(), "{output:?}");
-    let next = String::from_utf8(output.stdout).unwrap();
-    assert!(next.contains("azami login 'https://127.0.0.1:9'"), "{next}");
-    assert!(!next.contains("azami worker join"), "{next}");
+    let output = env(root.path(), &["claude"])
+        .env("AZAMI_SERVER_URL", &origin)
+        .args([
+            "--lang", "en", "setup", "--yes", "--json", "--agent", "claude",
+        ])
+        .output()
+        .unwrap();
+    let report = result(&output);
+    assert_eq!(report["registration_commands"], serde_json::json!([]));
+    assert_eq!(
+        report["registration_diagnostics"][0]["code"],
+        "enrollment_worker_origin_changed"
+    );
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert_eq!(
         azami_config::load_worker_origin(&saved).unwrap(),
         "https://127.0.0.1:8"
@@ -2573,12 +2409,10 @@ fn non_interactive_setup_omits_code_commands_for_loopback_http() {
     assert_eq!(diagnostic["retry_safe"], false);
     assert_eq!(
         diagnostic["next_commands"],
-        serde_json::json!(["azami setup"])
+        serde_json::json!(["azami setup --help"])
     );
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(message.contains("use the HTTPS setup"), "{message}");
-    assert!(message.contains("docs/getting-started.md"), "{message}");
-    assert!(!message.contains("pairing"), "{message}");
+    assert!(message.contains("HTTPS"), "{message}");
     assert!(root.path().join("home/.claude/settings.json").is_file());
     assert!(!root.path().join("data/azami/credentials").exists());
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
@@ -2652,10 +2486,6 @@ fn non_interactive_setup_never_probes_the_registered_server() {
     credentials
         .save_enrollment(&worker, Ok(SecretString::from("fixture-worker-credential")))
         .unwrap();
-    let client = CredentialTarget::new(&origin, CredentialScope::Client).unwrap();
-    credentials
-        .save_enrollment(&client, Ok(SecretString::from("fixture-client-credential")))
-        .unwrap();
     let prepare = || {
         let output = env(root.path(), &["claude"])
             .env("AZAMI_SERVER_URL", &origin)
@@ -2703,7 +2533,7 @@ fn japanese_review_cannot_apply_in_a_one_column_terminal() {
 
 #[test]
 #[cfg(unix)]
-fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
+fn setup_without_a_server_guides_worker_enrollment_only() {
     let root = setup_root();
     let output = env(root.path(), &["claude"])
         .env(azami_config::CLIENT_TOKEN_ENV, "fixture-environment-token")
@@ -2713,16 +2543,9 @@ fn setup_without_a_server_guides_only_the_scopes_allowed_by_the_environment() {
     let report = result(&output);
     assert_eq!(
         report["registration_commands"],
-        serde_json::json!(["azami worker join 'SERVER' --code"])
+        serde_json::json!(["azami node add 'SERVER'"])
     );
-    let diagnostic = &report["registration_diagnostics"][0];
-    assert_eq!(diagnostic["code"], "enrollment_credential_override");
-    assert!(
-        diagnostic["message"]
-            .as_str()
-            .unwrap()
-            .contains("Unset AZAMI_TOKEN")
-    );
+    assert!(report.get("registration_diagnostics").is_none(), "{report}");
 }
 
 #[test]

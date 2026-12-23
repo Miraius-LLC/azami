@@ -18,8 +18,6 @@ use crate::{
     support::{ServerListeners, migrate_fixture_ledger},
 };
 
-const OPERATOR: &str = "fixture-trust-operator";
-
 struct FixtureCa {
     pem: String,
     issuer: Issuer<'static, KeyPair>,
@@ -55,6 +53,7 @@ struct Server {
     _listeners: ServerListeners,
     task: JoinHandle<std::io::Result<()>>,
     config: PathBuf,
+    database: String,
     origin: String,
 }
 
@@ -64,11 +63,8 @@ impl Server {
         let (certificate, private_key) = ca.leaf(expired);
         let cert = path.join("server.pem");
         let key = path.join("server-key.pem");
-        let ca_file = path.join("ca.pem");
         fs::write(&cert, certificate).unwrap();
         fs::write(&key, &private_key).unwrap();
-        // A mixed input file must still export only the public CA cert.
-        fs::write(&ca_file, format!("{}{private_key}", ca.pem)).unwrap();
         let listeners = ServerListeners::reserve();
         let listen = listeners.api_address();
         let config = path.join("server.toml");
@@ -77,11 +73,10 @@ impl Server {
         fs::write(
             &config,
             format!(
-                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\ntls_cert = {}\ntls_key = {}\ntls_ca = {}\n",
+                "listen = '{listen}'\nhealth_port = {}\ndatabase_url = '{database}'\ntls_cert = {}\ntls_key = {}\n",
                 listeners.health_address().port(),
                 serde_json::to_string(&cert).unwrap(),
                 serde_json::to_string(&key).unwrap(),
-                serde_json::to_string(&ca_file).unwrap(),
             ),
         )
         .unwrap();
@@ -102,6 +97,7 @@ impl Server {
             _listeners: listeners,
             task,
             config,
+            database,
             origin: format!("https://{listen}"),
         }
     }
@@ -120,6 +116,10 @@ fn azami_command(home: &Path) -> std::process::Command {
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_DATA_HOME", home.join("data"));
+    let ca = home.join("trusted.pem");
+    if ca.is_file() {
+        command.env("SSL_CERT_FILE", ca);
+    }
     command
 }
 
@@ -134,20 +134,11 @@ fn success(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-async fn import(home: &Path, bundle: &Value, origin: &str) {
-    let file = home.join("trust.json");
-    fs::write(&file, serde_json::to_vec(bundle).unwrap()).unwrap();
-    assert_eq!(
-        success(
-            azami(home)
-                .args(["worker", "trust-import"])
-                .arg(file)
-                .output()
-                .await
-                .unwrap()
-        )["result"]["origin"],
-        origin,
-    );
+fn import(home: &Path, bundle: &Value, origin: &str) {
+    assert_eq!(bundle["result"]["origin"], origin);
+    let path = home.join("trusted.pem");
+    let pem = bundle["result"]["ca_pem"].as_str().unwrap();
+    fs::write(path, pem).unwrap();
 }
 
 async fn start_worker(home: &Path, node: &str) {
@@ -200,22 +191,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
     let expired = Server::start(&root.join("expired"), &ca, true).await;
     let wrong_identity = server.origin.replace("127.0.0.1", "localhost");
 
-    let bundle = success(
-        azami(&home)
-            .args(["server", "show", "trust", &server.origin, "--config"])
-            .arg(&server.config)
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(bundle["result"]["origin"], server.origin);
-    assert_eq!(
-        bundle["result"]["ca_pem"]
-            .as_str()
-            .unwrap()
-            .replace("\r\n", "\n"),
-        ca.pem.replace("\r\n", "\n"),
-    );
+    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem}});
 
     let client = CodeEnrollmentClient::new(&server.origin, 4_000)
         .unwrap()
@@ -262,10 +238,10 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
     ] {
         if let Some(pem) = pem {
             let alternate = serde_json::json!({"result":{"origin":origin,"ca_pem":pem}});
-            import(&home, &alternate, origin).await;
+            import(&home, &alternate, origin);
         }
         let output = azami(&home)
-            .args(["worker", "recover", origin])
+            .args(["node", "add", origin])
             .output()
             .await
             .unwrap();
@@ -278,14 +254,14 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
         assert!(before == snapshot(), "the saved credentials changed");
     }
 
-    import(&home, &bundle, &server.origin).await;
-    success(
-        azami(&home)
-            .args(["worker", "recover", &server.origin])
-            .output()
-            .await
-            .unwrap(),
-    );
+    import(&home, &bundle, &server.origin);
+    let restored = azami(&home)
+        .args(["node", "add", &server.origin, "--executable"])
+        .arg(home.join("unavailable-worker"))
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(restored.status.code(), Some(5), "{restored:?}");
     assert_eq!(
         azami_config::load_worker_origin(&origin_path).unwrap(),
         server.origin
@@ -295,7 +271,7 @@ async fn registered_worker_recovery_and_restart_use_only_the_provisioned_https_o
 }
 
 #[tokio::test]
-async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_worker() {
+async fn setup_guides_to_registration_and_saved_private_tls_credential_starts_worker() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
@@ -308,17 +284,10 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
     fs::write(&claude, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let server = Server::start(&scratch.path().join("server"), &FixtureCa::new(), false).await;
-    let bundle = success(
-        azami(&approver)
-            .args(["server", "show", "trust", &server.origin, "--config"])
-            .arg(&server.config)
-            .output()
-            .await
-            .unwrap(),
-    );
-    import(&home, &bundle, &server.origin).await;
-    import(&approver, &bundle, &server.origin).await;
+    let ca = FixtureCa::new();
+    let server = Server::start(&scratch.path().join("server"), &ca, false).await;
+    let bundle = serde_json::json!({"result":{"origin":server.origin,"ca_pem":ca.pem}});
+    import(&home, &bundle, &server.origin);
 
     let admin_config = server.config.clone();
     let fixture_home = home.clone();
@@ -347,6 +316,7 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         let mut setup = spawn(
             azami_command(&fixture_home)
                 .env("PATH", &fixture_bin)
+                .env("AZAMI_SERVER_URL", &origin)
                 .args(["--lang", "en", "setup", "--agent", "claude"]),
             &requester,
         );
@@ -355,49 +325,39 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         requester.wait_output(&mut setup, "Enter Install and save");
         assert!(!fixture_home.join(".claude/settings.json").exists());
         requester.send(b"\r");
-        let review = requester.wait_output(&mut setup, "Server HTTPS URL");
+        let command = format!("azami node add '{origin}'");
+        let review = requester.wait_output(&mut setup, &command);
         assert!(review.contains("Hooks (claude): ready"), "{review}");
-        assert!(fixture_home.join(".claude/settings.json").is_file());
-        assert!(!fixture_home.join("data/azami/credentials").exists());
-        requester.send(format!("{origin}\r").as_bytes());
-        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
-        assert!(menu.contains("3. Operator and Worker"), "{menu}");
-        assert!(!fixture_home.join("data/azami/credentials").exists());
-        requester.send(b"2\r");
-        requester.wait_output(&mut setup, "Waiting for approval.");
-        nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(setup.id().try_into().unwrap()),
-            nix::sys::signal::Signal::SIGINT,
-        )
-        .unwrap();
-        let resumed_command = format!("azami worker join '{}' --code", origin);
-        let interruption = requester.wait_output(&mut setup, &resumed_command);
-        assert!(
-            interruption.contains("Registration stopped"),
-            "{interruption}"
-        );
         assert!(finish(setup).status.success());
         assert!(fixture_home.join(".claude/settings.json").is_file());
+        assert!(!fixture_home.join("data/azami/credentials").exists());
 
-        let mut setup = spawn(
-            azami_command(&fixture_home)
-                .env("PATH", &fixture_bin)
-                .args(["--lang", "en", "setup", "--agent", "claude"]),
-            &requester,
-        );
-        requester.wait_output(&mut setup, "Esc Cancel");
-        requester.send(b"\r");
-        requester.wait_output(&mut setup, "Enter Install and save");
-        requester.send(b"\r");
-        requester.wait_output(&mut setup, "Server HTTPS URL");
-        requester.send(format!("{origin}\r").as_bytes());
-        let menu = requester.wait_output(&mut setup, "press Enter to skip.");
-        assert!(
-            menu.contains("1. Resume registration · Worker registration"),
-            "{menu}"
-        );
-        requester.send(b"1\r");
+        let register = |terminal: &Terminal| {
+            spawn(
+                azami_command(&fixture_home)
+                    .env("PATH", &fixture_bin)
+                    .args(["--lang", "en", "node", "add", &origin])
+                    .arg("--executable")
+                    .arg(fixture_home.join("unavailable-worker")),
+                terminal,
+            )
+        };
+        let mut first = Terminal::new();
+        let mut interrupted = register(&first);
+        let initial = first.wait_output(&mut interrupted, "Waiting for approval.");
+        interrupted.kill().unwrap();
+        interrupted.wait().unwrap();
+
+        let mut requester = Terminal::new();
+        let mut setup = register(&requester);
         let issued = requester.wait_output(&mut setup, "Waiting for approval.");
+        let approval_code = |text: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix("Approval code "))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(approval_code(&initial), approval_code(&issued));
         let field = |prefix: &str| {
             issued
                 .lines()
@@ -407,18 +367,16 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         let mut approval = Terminal::new();
         let mut approve = spawn(
             azami_command(&approver)
-                .args(["--lang", "en", "server", "admin", "approve", "--config"])
+                .args(["--lang", "en", "server", "node", "add", "--config"])
                 .arg(&admin_config),
             &approval,
         );
         approval.wait_output(&mut approve, "Approval code:");
         approval.wait_hidden(&mut approve);
         approval.send(format!("{}\r", field("Approval code ")).as_bytes());
-        approval.wait_output(&mut approve, "live screen and enter it here:");
+        approval.wait_output(&mut approve, "Leave it blank to exit:");
         approval.wait_hidden(&mut approve);
         approval.send(format!("{}\r", field("Verification phrase ")).as_bytes());
-        approval.wait_output(&mut approve, "Approve these changes? [y/N]");
-        approval.send(b"y\r");
         approval.wait_output(
             &mut approve,
             "Approved. The requester can finish registration.",
@@ -427,7 +385,15 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
         // A resumed attempt can have a longer polling delay after a SlowDown.
         let registered =
             requester.wait_output_for(&mut setup, "Register Worker Node ", Duration::from_secs(25));
-        assert!(finish(setup).status.success());
+        // The fixture cannot install a login service for the real account.
+        // An unavailable executable leaves the completed enrollment available
+        // to the isolated foreground Worker exercised below.
+        assert!(!finish(setup).status.success());
+        assert!(
+            !fixture_home
+                .join("Library/LaunchAgents/org.azami.worker.plist")
+                .exists()
+        );
         registered
             .lines()
             .find_map(|line| line.strip_prefix("Register Worker Node "))
@@ -455,9 +421,6 @@ async fn setup_registers_worker_over_private_tls_and_saved_credential_starts_wor
     );
     assert_eq!(
         repeat["result"]["registration_commands"],
-        serde_json::json!([format!(
-            "azami login {}",
-            azami_cli::quote_shell_word(&server.origin)
-        )]),
+        serde_json::json!([]),
     );
 }

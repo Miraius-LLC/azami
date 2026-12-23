@@ -2274,7 +2274,7 @@ pub mod native_input {
 
     fn oversized_payload_diagnostic(catalog: &Catalog, run: &str) -> serde_json::Value {
         let command = team_show_command(run);
-        let worker = "azami worker status";
+        let worker = "azami node show";
         let message = catalog
             .render(
                 "worker-delivery-payload-too-large",
@@ -6551,7 +6551,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                     }));
                 } else {
                     assert_eq!(diagnostic["reason"], "payload_too_large");
-                    assert_eq!(diagnostic["next_commands"][1], "azami worker status");
+                    assert_eq!(diagnostic["next_commands"][1], "azami node show");
                     assert!(message.contains(match language {
                         Language::English => "on the destination machine",
                         Language::Japanese => "届け先の機械",
@@ -9181,7 +9181,7 @@ pub mod hook_receipts {
             "event": "hook_receipt_intake_failed",
             "stage": stage,
             "reason": reason,
-            "next_commands": ["azami worker status"],
+            "next_commands": ["azami node show"],
         });
         if let Some(id) = delivery_id {
             record["delivery_id"] = serde_json::json!(id);
@@ -10832,26 +10832,26 @@ pub mod hook_receipts {
             for (line, expected) in records.iter().zip([
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "read_report",
                     "reason": "unreadable_report",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "read_report",
                     "reason": "report_too_large",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "verify_session",
                     "reason": "observation_unavailable",
                     "delivery_id": "delivery:42",
                 }),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "acknowledge",
                     "reason": "write_failed",
                     "error_kind": io::ErrorKind::BrokenPipe.to_string(),
@@ -10893,7 +10893,7 @@ pub mod hook_receipts {
                 serde_json::from_str::<serde_json::Value>(&line).unwrap(),
                 serde_json::json!({
                     "event": "hook_receipt_intake_failed",
-                    "next_commands": ["azami worker status"],
+                    "next_commands": ["azami node show"],
                     "stage": "read_report",
                     "reason": "read_failed",
                     "error_kind": io::ErrorKind::ConnectionReset.to_string(),

@@ -119,7 +119,7 @@ pub struct Settings<'a> {
     pub endpoint: Option<&'a str>,
     pub endpoint_source: Option<&'a str>,
     pub language_source: Option<&'a str>,
-    pub operator_available: bool,
+    pub node_registered: bool,
     pub diagnostic: Option<&'static str>,
 }
 
@@ -1426,8 +1426,8 @@ fn settings(
             },
             settings.language_source.unwrap_or("azami config show"),
         ));
-        if settings.operator_available {
-            rows.push((t("herdr-picker-authority"), t("herdr-picker-operator"), ""));
+        if settings.node_registered {
+            rows.push((t("herdr-picker-authority"), t("herdr-picker-node"), ""));
         }
     }
     let diagnostic = settings.diagnostic;
@@ -1621,7 +1621,7 @@ mod tests {
                 endpoint: None,
                 endpoint_source: None,
                 language_source: None,
-                operator_available: false,
+                node_registered: false,
                 diagnostic: None,
             },
             draft: Draft {

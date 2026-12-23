@@ -43,19 +43,19 @@ Inspect uncertain Message writes with original IDs: `azami message write --team 
   Record work in Task Results.
 - Same-Team reply: `azami message write member id='[FULL SENDER ID]' --team '[YOUR TEAM ID]'`.
 - Reply to another coordinator under your Operator: `azami message write '[SOURCE TEAM ID]' --team '[YOUR TEAM ID]'` (JSON `source_team_id`).
-- Announce to your Operator's other active coordinators with `azami message write --all --team '[YOUR TEAM ID]'`. Pipe the text. Add a reply destination if needed.
 
 ## Restore seats
 
 A user's normal prompt outside Azami can move the seat to a verified
 foreground Claude Code continuation. Check with `azami member show --team TEAM-ID`.
 
-Recover with `azami member rebind MEMBER [TARGET]`. Omit TARGET
-to list candidates and copy the reference verbatim. Only for coordinator
-recovery, ask the owning Operator to add `--team TEAM-ID --operator`
-with the immutable ID.
+After the old conversation ends, find its replacement on the same Node
+with `azami pane list` and run
+`azami member move MEMBER PANE --team TEAM-ID`.
+If your own seat needs recovery, run `azami member move MEMBER
+--team TEAM-ID` from the new registered window.
 
-On macOS or Linux, use `azami member restart MEMBER --fresh` only for a pane launched with `azami agent create claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
+On macOS or Linux, use `azami member move MEMBER --fresh` only for a pane launched with `azami agent create claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
 
 ## Accept evidence
 

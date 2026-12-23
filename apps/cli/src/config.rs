@@ -11,8 +11,9 @@ use std::{
 use azami_config::{
     ConfigError, ConfigExplanation, ConfigFile, CredentialScope, CredentialStore, CredentialTarget,
     Environment, Execution, ExplainedSetting, ExplainedSource, Invocation, PublicValue,
-    ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig, diagnostic_path,
-    load_repository_config, load_system_config, load_user_config, resolve, user_home_from,
+    ResolveInputs, SYSTEM_CONFIG_PATH, SourceKind, SystemConfig, UserConfig,
+    apply_saved_worker_origin, diagnostic_path, load_repository_config, load_system_config,
+    load_user_config, resolve, user_home_from, worker_origin_path,
 };
 use azami_i18n::{
     ConfiguredLanguage, LanguageSource, ResolvedLanguage, resolve_native_language_with_source,
@@ -148,7 +149,9 @@ pub fn explain_config(
             .map_err(|_| invalid_config("--lang: The setting must be valid Unicode."))?,
         ..Invocation::default()
     };
-    let settings = resolve(inputs, &environment, &invocation).map_err(invalid_config)?;
+    let mut settings = resolve(inputs, &environment, &invocation).map_err(invalid_config)?;
+    let origin = worker_origin_path(xdg.as_deref().map(Path::new), home.as_deref());
+    apply_saved_worker_origin(&mut settings, origin.as_deref()).map_err(invalid_config)?;
     let preference = settings
         .lang
         .as_ref()
@@ -183,7 +186,7 @@ pub fn explain_config(
         );
     }
     if let Some(server) = &settings.server_url {
-        let target = CredentialTarget::new(server.value.as_str(), CredentialScope::Client)
+        let target = CredentialTarget::new(server.value.as_str(), CredentialScope::Worker)
             .map_err(invalid_config)?;
         explanation.credential_source = CredentialStore::from_environment()
             .resolve(&target)

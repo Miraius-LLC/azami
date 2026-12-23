@@ -87,7 +87,7 @@ to disambiguate intents. Approval is recorded in the relevant rows.
 | No Server CLI restart | `server restart` (approved 2026-12-23) | Restart the running Server process. |
 | `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
 | `server check-ready` | `server show` (approved) | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
-| `server trust-export ORIGIN` | `server show trust ORIGIN` | Inspect a public CA and its exact HTTPS origin. Preserve the same machine-readable trust artifact and the explicit origin. |
+| `server trust-export ORIGIN` (also proposed as `server show trust ORIGIN`) | Remove without replacement (decision 22) | Clients use the operating system trust store for HTTPS. |
 | `server migrate` | Remove; schema migration runs on `server start` (approved) | Startup owns schema changes for the selected Ledger before readiness. Keep existing destination, transaction, deadline, and compatibility checks. |
 | `server admin` (Node operations) | `server node` (approved) | Find Node operations under their subject and retain Server-local authorization. Entering the group performs no action. |
 | No dedicated Server Node inventory | `server node list` (approved 2026-12-23) | Inspect pending approvals and registered Nodes under the same local authority. |
@@ -130,7 +130,7 @@ enrollment. A Worker can restart using the same Node identity.
 | `worker status` | `node show` (approved) | Inspect local enrollment and available Worker service and connection status. Report process presence and confirmed connectivity separately. |
 | `worker recover SERVER` | `node add SERVER` (approved) | Verify the saved credential for the explicit origin and restore the local origin with the same Node identity. |
 | `worker forget SERVER` | `node delete SERVER` (verb approved; origin operand proposed) | Remove the local protected credential for that origin. Server revocation remains a separate privileged operation. |
-| `worker trust-import FILE` | `node add trust FILE` | Store the CA and exact origin for enrollment from the verified artifact displayed by `server show trust`. |
+| `worker trust-import FILE` | Remove without replacement (decision 22) | Install any required private CA in the operating system trust store before Node enrollment. |
 | `worker revoke SERVER NODE` | Remove; use `server node delete NODE` at the Server | Public revocation is retired by the enrolled-Node change. |
 | `pane list --machine MACHINE-ID` and the same filter on the retired target listing | `pane list --node NODE-ID` | Select the same immutable identity with the common Node name. Preserve the filter input format and the existing authority and scope. |
 | `login SERVER`, including the combined Worker form | Remove; use `node add SERVER` for enrollment | Daily use relies on the enrolled Node. Do not add a second Client login flow. |
@@ -138,6 +138,10 @@ enrollment. A Worker can restart using the same Node identity.
 | `operator forget`, `operator revoke-self` | Remove with Client credentials | Their local and remote Client stores or routes are retired by the enrolled-Node change. |
 | `setup --server SERVER` (planned) | `node add SERVER` (approved) | Share the one approved enrollment flow. Move its guidance and deferred setup handoff with it. |
 | `setup` (local preparation) | `setup` (approved exception) | Prepare skills, hooks and service together. Show the single enrollment command when needed and preserve deferred setup after approval. |
+
+For a Server that uses a private CA, install the CA certificate in the
+operating system trust store on the Node, then run `azami node add SERVER`
+with the Server's HTTPS origin.
 
 Use `Node` in English and `Node` in Japanese help and guidance when
 referring to the enrolled machine, its ID, status, credential, or
@@ -173,6 +177,7 @@ operation.
 | `help [TOPIC]` | `help [TOPIC]` (approved exception) | Explain how to use the CLI and show setup guidance. |
 | `team abandon-input` | Remove without a replacement command (approved) | After the lease and grace period, the Server records still-unknown input and notifies the original sender. The Task stays open. |
 | `member rebind MEMBER TARGET` and `member reconnect` | `member move MEMBER [PANE] [--team TEAM] [--command-id COMMAND] [--json]` (aliases `bind` and `rebind`) | Move the same Member to a verified pane in one invocation while retaining work and Role. Omit `PANE` to use the verified calling pane. |
+| `member move ROLE=MEMBER` and `--move` | `member move MEMBER --role ROLE` (decision 21) | Pair Members and destination Roles in order. Apply the entire plan atomically and refuse moves blocked by unfinished Tasks. |
 | Move preview and eight-digit confirmation | Remove (approved) | The writer rechecks the original binding and destination when applying the move. |
 | Move with `--operator` | Remove (approved) | Use the enrolled Node credential for seat recovery, including when recovering the coordinator. |
 | Move with `--reconcile` | `member move MEMBER [PANE] --command-id COMMAND` | Check the recorded outcome with the original Command ID and intent. A repeated command returns its recorded outcome without another move. |

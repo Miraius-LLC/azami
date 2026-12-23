@@ -6222,15 +6222,12 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let _subscription = connect_commit_recovery_fixture(&transport, &binding, "generation");
     let expected = discovery_revision(&transport.connections, &binding).unwrap();
 
-    let operator = [119; 32];
-    azami_storage::test_fixtures::seed_enrolled_client(
-        &transport.storage,
-        "revoking-client",
-        origin,
-        &operator,
-    )
-    .await
-    .unwrap();
+    let authority = [119; 32];
+    transport
+        .storage
+        .configure_enrollment_registry(Some(&authority), None, false)
+        .await
+        .unwrap();
 
     let (writer_entered, entered) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
@@ -6309,7 +6306,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
         let origin = origin.to_owned();
         async move {
             transport
-                .revoke_registered_worker("fixture-node", &origin, &operator)
+                .revoke_worker_locally(&origin, "fixture-node", &authority)
                 .await
         }
     });

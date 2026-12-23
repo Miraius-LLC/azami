@@ -1,11 +1,8 @@
 //! Same-Member placement changes under the shared Ledger writer.
 
-use std::collections::HashMap;
-
 use super::*;
 use crate::MemberPlacement;
-use azami_formation::{DeliveryRecoveryProof, ShortReference};
-use serde::{Deserialize, Serialize};
+use azami_formation::DeliveryRecoveryProof;
 use sha2::{Digest, Sha256};
 
 fn same_window_agent(old: &str, new: &str) -> bool {
@@ -16,122 +13,6 @@ fn same_window_agent(old: &str, new: &str) -> bool {
     };
     let old = agent(old);
     old.as_ref().is_some_and(|agent| !agent.is_empty()) && old == agent(new)
-}
-
-/// Evidence for a native session change or a specific ended owned launch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObservedRebindSource<'a> {
-    Native {
-        verified: bool,
-    },
-    Owned {
-        ended_session: &'a str,
-        delivery: RebindDelivery,
-    },
-}
-
-const REBIND_REFERENCE_MS: i64 = 5 * 60 * 1000;
-
-#[derive(sqlx::FromRow)]
-pub struct RebindPreviewSeat {
-    pub team_id: String,
-    pub team_name: Option<String>,
-    pub member_id: String,
-    pub pane_id: String,
-    pub session_id: String,
-    pub window_id: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct RebindReferenceTarget {
-    pub previous: String,
-    pub node: String,
-    pub pane: String,
-    pub session: String,
-    pub revision: String,
-    pub server_epoch: String,
-}
-
-impl RebindReferenceTarget {
-    pub fn binding(&self) -> SeatBinding {
-        SeatBinding {
-            window_id: None,
-            node_id: self.node.clone(),
-            pane_id: self.pane.clone(),
-            session_id: self.session.clone(),
-        }
-    }
-}
-
-macro_rules! reference_query {
-    (execute $tx:expr, |$conn:ident| $query:expr) => {
-        match $tx.connection() {
-            LedgerConnection::Sqlite($conn) => $query.await.map(|result| result.rows_affected()),
-            LedgerConnection::Postgres($conn) => $query.await.map(|result| result.rows_affected()),
-        }
-        .map_err(|_| LedgerError::Write)
-    };
-    ($tx:expr, |$conn:ident| $query:expr, $error:expr) => {
-        match $tx.connection() {
-            LedgerConnection::Sqlite($conn) => $query.await,
-            LedgerConnection::Postgres($conn) => $query.await,
-        }
-        .map_err(|_| $error)
-    };
-}
-
-pub(super) async fn committed_reference(
-    tx: &mut LedgerTransaction,
-    command: &str,
-) -> Result<Option<String>, LedgerError> {
-    reference_query!(
-        tx,
-        |conn| sqlx::query_scalar(
-            "SELECT reference FROM azami_rebind_references WHERE command_id = $1"
-        )
-        .bind(command)
-        .fetch_optional(conn),
-        LedgerError::Read
-    )
-}
-
-async fn live_rebind_reference(
-    tx: &mut LedgerTransaction,
-    team: &RunId,
-    member: &MemberId,
-    authority: &RebindAuthority<'_>,
-    reference: ShortReference,
-) -> Result<RebindReferenceTarget, LedgerError> {
-    let now = transaction_time_ms(tx).await?;
-    let payload = reference_query!(
-        tx,
-        |conn| sqlx::query_scalar::<_, String>(
-            "SELECT target FROM azami_rebind_references
-         WHERE reference = $1 AND run_id = $2 AND member_id = $3
-           AND authority = $4 AND expires_ms > $5 AND target IS NOT NULL"
-        )
-        .bind(reference.to_string())
-        .bind(&team.0)
-        .bind(&member.0)
-        .bind(authority.reference_authority())
-        .bind(now)
-        .fetch_optional(conn),
-        LedgerError::Read
-    )?
-    .ok_or(LedgerError::TargetSessionIneligible)?;
-    serde_json::from_str(&payload).map_err(|_| LedgerError::Read)
-}
-
-pub(crate) async fn sweep_rebind_references(
-    tx: &mut LedgerWriteTx,
-    now: i64,
-) -> Result<(), LedgerError> {
-    reference_query!(execute tx, |conn| sqlx::query(
-        "UPDATE azami_rebind_references SET target = NULL WHERE reference IN (
-            SELECT reference FROM azami_rebind_references WHERE expires_ms <= $1
-            AND target IS NOT NULL ORDER BY expires_ms, reference LIMIT 128)"
-    ).bind(now).execute(conn))?;
-    Ok(())
 }
 
 pub struct MemberRebind<'a> {
@@ -150,14 +31,27 @@ pub enum RebindAuthority<'a> {
         admission: Option<MemberWriteAdmission<'a>>,
     },
     Owner(&'a str),
+    EnrolledCoordinator {
+        origin: &'a str,
+        digest: &'a [u8; 32],
+    },
 }
 
 impl RebindAuthority<'_> {
+    pub fn requires_same_pane(&self) -> bool {
+        matches!(self, Self::Owner(_))
+    }
+
+    pub fn relocates_coordinator(&self) -> bool {
+        matches!(self, Self::EnrolledCoordinator { .. })
+    }
+
     fn permits(&self, run: &Run, rows: HistoryEvents<'_>, target: &MemberId) -> bool {
         let role = &run.start_facts().definition.coordinator;
         let occupant = run.occupant(role);
         match self {
             Self::Owner(owner) => run.operator_id() == Some(*owner) && occupant == Some(target),
+            Self::EnrolledCoordinator { .. } => occupant == Some(target),
             Self::Coordinator { placement, .. } => {
                 placement.seat.run == *run.id()
                     && &placement.seat.role == role
@@ -166,13 +60,6 @@ impl RebindAuthority<'_> {
                     && member_entry::placement_event_id_in(rows, &placement.seat.member)
                         == Some(placement.event_id.as_str())
             }
-        }
-    }
-
-    fn reference_authority(&self) -> String {
-        match self {
-            Self::Owner(owner) => format!("owner:{owner}"),
-            Self::Coordinator { placement, .. } => format!("coordinator:{}", placement.event_id),
         }
     }
 
@@ -185,7 +72,7 @@ impl RebindAuthority<'_> {
             Self::Coordinator {
                 admission: None, ..
             } => Err(LedgerError::RunActorRequired),
-            Self::Owner(_) => Ok(()),
+            Self::Owner(_) | Self::EnrolledCoordinator { .. } => Ok(()),
         }
     }
 }
@@ -201,71 +88,17 @@ pub struct ObservedWindowRebind {
     pub notices: Vec<azami_formation::message::MessageEndpoint>,
 }
 
-impl Storage {
-    /// Read display context on the Node after the rebind authority has been verified.
-    /// The owner comes from the authorized Team, never from the preview request.
-    ///
-    /// # Errors
-    /// Returns a Ledger error if the seat projection cannot be read.
-    pub async fn read_rebind_preview_seats(
-        &self,
-        team: &RunId,
-        node: &str,
-        owner: Option<&str>,
-    ) -> Result<Vec<RebindPreviewSeat>, LedgerError> {
-        const SQL: &str =
-            "SELECT s.team_id, n.name AS team_name, s.member_id, s.pane_id, s.session_id, s.window_id
-             FROM azami_delivery_seats s LEFT JOIN azami_active_team_names n ON n.run_id = s.team_id
-             WHERE s.node_id = $1 AND (s.team_id = $2 OR n.operator_id = $3 OR n.run_id IS NULL)
-             ORDER BY s.team_id, s.member_id";
-        let mut tx = self.begin_ledger_read().await?;
-        let result = async {
-            let seats = reference_query!(
-                tx.0,
-                |conn| sqlx::query_as::<_, RebindPreviewSeat>(SQL)
-                    .bind(node)
-                    .bind(&team.0)
-                    .bind(owner)
-                    .fetch_all(conn),
-                LedgerError::Read
-            )?;
-            let mut visible = Vec::new();
-            let mut unnamed_teams = HashMap::new();
-            for seat in seats {
-                if seat.team_id == team.0 || seat.team_name.is_some() {
-                    visible.push(seat);
-                } else if let Some(owner) = owner {
-                    // Older, unnamed Teams have no row in the active name projection.
-                    if let std::collections::hash_map::Entry::Vacant(entry) =
-                        unnamed_teams.entry(seat.team_id.clone())
-                    {
-                        let start = reference_query!(
-                            tx.0,
-                            |conn| sqlx::query_as::<_, EventRow>(READ_MESSAGE_TEAM_START)
-                                .bind(&seat.team_id)
-                                .fetch_optional(conn),
-                            LedgerError::Read
-                        )?;
-                        let owned = start.map(EventRow::decode).transpose()?.is_some_and(|row| {
-                            matches!(
-                                row.entry.event.transition,
-                                RunTransition::StartWithSeating { operator_id, .. }
-                                    if operator_id == owner
-                            )
-                        });
-                        entry.insert(owned);
-                    }
-                    if unnamed_teams[&seat.team_id] {
-                        visible.push(seat);
-                    }
-                }
-            }
-            Ok(visible)
-        }
-        .await;
-        tx.finish(result).await
-    }
+pub enum ObservedRebindSource<'a> {
+    Native {
+        verified: bool,
+    },
+    Owned {
+        ended_session: &'a str,
+        delivery: RebindDelivery,
+    },
+}
 
+impl Storage {
     /// Carry existing placements to the current conversation of a verified window.
     ///
     /// The observation guard is acquired after the writer and keeps the verified
@@ -413,77 +246,6 @@ impl Storage {
         }
     }
 
-    /// Reserve Ledger-wide unique references for one verified preview.
-    /// # Errors
-    /// Returns a Ledger write error when reservation fails.
-    pub async fn save_rebind_references(
-        &self,
-        team: &RunId,
-        member: &MemberId,
-        authority: &RebindAuthority<'_>,
-        targets: &[RebindReferenceTarget],
-    ) -> Result<Vec<ShortReference>, LedgerError> {
-        if targets.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut tx = crate::ledger::ledger_write!(self).await?;
-        let result = async {
-            let now = database_time_ms(&mut tx).await?;
-            let expires = now
-                .checked_add(REBIND_REFERENCE_MS)
-                .ok_or(LedgerError::Write)?;
-            sweep_rebind_references(&mut tx, now).await?;
-            let actor = authority.reference_authority();
-            let mut references = Vec::with_capacity(targets.len());
-            for target in targets {
-                let payload = serde_json::to_string(target).map_err(|_| LedgerError::Write)?;
-                let mut reserved = None;
-                for _ in 0..8 {
-                    let mut bytes = [0_u8; 4];
-                    getrandom::fill(&mut bytes).map_err(|_| LedgerError::Write)?;
-                    let reference = ShortReference::from_bytes(bytes);
-                    let inserted = reference_query!(execute &mut tx,
-                        |conn| sqlx::query(
-                            "INSERT INTO azami_rebind_references
-                            (reference, run_id, member_id, authority, target, expires_ms)
-                         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (reference) DO NOTHING"
-                        )
-                        .bind(reference.to_string())
-                        .bind(&team.0)
-                        .bind(&member.0)
-                        .bind(&actor)
-                        .bind(&payload)
-                        .bind(expires)
-                        .execute(conn)
-                    )?;
-                    if inserted == 1 {
-                        reserved = Some(reference);
-                        break;
-                    }
-                }
-                references.push(reserved.ok_or(LedgerError::Write)?);
-            }
-            Ok(references)
-        }
-        .await;
-        tx.finish(result).await
-    }
-
-    /// Read a live reference for its original authority and target.
-    /// # Errors
-    /// Returns a typed ineligibility or Ledger read error.
-    pub async fn read_rebind_reference(
-        &self,
-        team: &RunId,
-        member: &MemberId,
-        authority: &RebindAuthority<'_>,
-        reference: ShortReference,
-    ) -> Result<RebindReferenceTarget, LedgerError> {
-        let mut tx = self.begin_ledger_read().await?;
-        let result = live_rebind_reference(&mut tx.0, team, member, authority, reference).await;
-        tx.finish(result).await
-    }
-
     /// Read the target's exact placement for the active coordinator.
     /// # Errors
     /// Returns an authorization, scope or ledger failure.
@@ -506,6 +268,47 @@ impl Storage {
         })
         .await?
         .ok_or(LedgerError::RunActorRequired)?
+    }
+
+    /// Read the committed move for the same authenticated window and Member.
+    pub async fn recorded_coordinator_move(
+        &self,
+        team: &RunId,
+        member: &MemberId,
+        credential: (&str, &[u8; 32]),
+        destination: &SeatBinding,
+        command: &str,
+    ) -> Result<RebindOutcome, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            crate::workers::require_worker_on_connection(
+                tx.connection(),
+                &destination.node_id,
+                credential.0,
+                credential.1,
+            )
+            .await?;
+            let range = recorded_range(tx.connection(), command)
+                .await?
+                .filter(|range| range.run_id == team.0)
+                .ok_or(LedgerError::CommitUnknown)?;
+            let rows = read_run_events_through(tx.connection(), team, range.last_sequence).await?;
+            let actor = SeatingActor::EnrolledWorker {
+                node_id: destination.node_id.clone(),
+            };
+            let outcome = recorded_rebind(&rows, &range, &actor, member, None)?;
+            let binding = outcome.projection.seat_binding(member);
+            if !binding.is_some_and(|saved| {
+                saved.node_id == destination.node_id
+                    && saved.pane_id == destination.pane_id
+                    && saved.session_id == destination.session_id
+            }) {
+                return Err(LedgerError::RunActorRequired);
+            }
+            Ok(outcome)
+        }
+        .await;
+        tx.finish(result).await
     }
 
     /// Look up a committed owner recovery without using the current placement.
@@ -562,10 +365,9 @@ impl Storage {
         authority: RebindAuthority<'_>,
         confirm: impl AsyncFnOnce(SeatBinding) -> Result<(G, Result<(), LedgerError>), LedgerError>,
     ) -> Result<RebindOutcome, LedgerError> {
-        self.rebind_member_with_reference(
+        self.rebind_member_with_delivery(
             request,
             authority,
-            None,
             RebindDelivery::Native,
             async |binding| {
                 let (guard, checked) = confirm(binding).await?;
@@ -575,14 +377,13 @@ impl Storage {
         .await
     }
 
-    /// Apply the confirmed reference and record its Command ID with the rebind.
+    /// Apply the observed move and record its Command ID.
     /// # Errors
-    /// Rejects expired references and any ineligible rebind.
-    pub async fn rebind_member_with_reference<G: Send + 'static>(
+    /// Rejects changed placements and ineligible observations.
+    pub async fn rebind_member_with_delivery<G: Send + 'static>(
         &self,
         request: MemberRebind<'_>,
         authority: RebindAuthority<'_>,
-        reference: Option<ShortReference>,
         delivery: RebindDelivery,
         confirm: impl AsyncFnOnce(
             SeatBinding,
@@ -607,6 +408,12 @@ impl Storage {
             RebindAuthority::Coordinator {
                 admission: None, ..
             } => return Err(LedgerError::RunActorRequired),
+            RebindAuthority::EnrolledCoordinator { .. } => (
+                SeatingActor::EnrolledWorker {
+                    node_id: request.destination.node_id.clone(),
+                },
+                request.previous_placement.into(),
+            ),
             RebindAuthority::Owner(owner) => (
                 SeatingActor::Operator {
                     operator_id: (*owner).into(),
@@ -616,6 +423,15 @@ impl Storage {
         };
         let mut tx = crate::ledger::ledger_write!(self).await?;
         let result = async {
+            if let RebindAuthority::EnrolledCoordinator { origin, digest } = &authority {
+                crate::workers::require_worker(
+                    &mut tx,
+                    &request.destination.node_id,
+                    origin,
+                    digest,
+                )
+                .await?;
+            }
             if let RebindAuthority::Coordinator {
                 admission: Some(admission),
                 ..
@@ -635,6 +451,7 @@ impl Storage {
                 return Err(LedgerError::RunActorRequired);
             }
             if delivery != RebindDelivery::Native
+                && !authority.relocates_coordinator()
                 && run.member_role(request.member)
                     == Some(&run.start_facts().definition.coordinator)
             {
@@ -646,40 +463,22 @@ impl Storage {
                 coordinator_placement,
                 destination: request.destination.clone(),
                 binding_revision: request.binding_revision.into(),
+                administrator_recovery: authority.relocates_coordinator(),
             };
             if let Some(range) = recorded_range(tx.connection(), request.command_id).await? {
                 if range.run_id != request.run.0 {
                     return Err(LedgerError::CommandConflict);
                 }
-                let outcome =
-                    recorded_rebind(&rows, &range, &actor, request.member, Some(&transition))?;
-                if let Some(reference) = reference
-                    && committed_reference(&mut tx.0, request.command_id)
-                        .await?
-                        .as_deref()
-                        != Some(reference.to_string().as_str())
-                {
+                let expected = (!matches!(authority, RebindAuthority::Coordinator { .. }))
+                    .then_some(&transition);
+                let outcome = recorded_rebind(&rows, &range, &actor, request.member, expected)?;
+                if outcome.projection.seat_binding(request.member) != Some(request.destination) {
                     return Err(LedgerError::CommandConflict);
                 }
                 authority.confirm_live()?;
                 return Ok((Ok((outcome, true)), None));
             }
 
-            if let Some(reference) = reference {
-                let saved = live_rebind_reference(
-                    &mut tx.0,
-                    request.run,
-                    request.member,
-                    &authority,
-                    reference,
-                )
-                .await?;
-                if saved.previous != request.previous_placement
-                    || &saved.binding() != request.destination
-                {
-                    return Err(LedgerError::TargetSessionIneligible);
-                }
-            }
             if member_entry::placement_event_id(&rows, request.member)
                 != Some(request.previous_placement)
             {
@@ -689,11 +488,18 @@ impl Storage {
                 .seat_binding(request.member)
                 .cloned()
                 .ok_or(LedgerError::SeatBindingChanged)?;
-            if (matches!(authority, RebindAuthority::Owner(_))
-                && old.pane_id != request.destination.pane_id)
-                || old.node_id != request.destination.node_id
-                || !crate::workers::active_enrolled_node(tx.connection(), None, &old.node_id)
-                    .await?
+            if (authority.requires_same_pane() && old.pane_id != request.destination.pane_id)
+                || (!authority.relocates_coordinator()
+                    && old.node_id != request.destination.node_id)
+                || !crate::workers::active_enrolled_node(
+                    tx.connection(),
+                    match authority {
+                        RebindAuthority::EnrolledCoordinator { origin, .. } => Some(origin),
+                        _ => None,
+                    },
+                    &request.destination.node_id,
+                )
+                .await?
             {
                 return Err(LedgerError::TargetSessionIneligible);
             }
@@ -703,7 +509,7 @@ impl Storage {
                 occurred_at: request.occurred_at,
                 source_at: None,
                 actor: LedgerActor::default(),
-                node_id: Some(old.node_id.clone()),
+                node_id: Some(request.destination.node_id.clone()),
                 command_id: Some(request.command_id.into()),
                 causation_id: Some(request.previous_placement.into()),
                 event: RunEvent {
@@ -720,7 +526,10 @@ impl Storage {
                 &rows,
                 (
                     delivery,
-                    matches!(authority, RebindAuthority::Owner(_)),
+                    matches!(
+                        authority,
+                        RebindAuthority::Owner(_) | RebindAuthority::EnrolledCoordinator { .. }
+                    ) && old.node_id == request.destination.node_id,
                     None,
                 ),
             )
@@ -748,26 +557,6 @@ impl Storage {
                         .or(request.destination.window_id.as_deref()),
                 )
                 .await?;
-                if let Some(reference) = reference {
-                    let now = database_time_ms(&mut tx).await?;
-                    let recorded = reference_query!(execute &mut tx,
-                        |conn| sqlx::query(
-                            "UPDATE azami_rebind_references SET command_id = $1
-                         WHERE reference = $2 AND authority = $3 AND run_id = $4 AND member_id = $5
-                           AND expires_ms > $6 AND target IS NOT NULL AND command_id IS NULL"
-                        )
-                        .bind(request.command_id)
-                        .bind(reference.to_string())
-                        .bind(authority.reference_authority())
-                        .bind(&request.run.0)
-                        .bind(&request.member.0)
-                        .bind(now)
-                        .execute(conn)
-                    )?;
-                    if recorded != 1 {
-                        return Err(LedgerError::TargetSessionIneligible);
-                    }
-                }
                 Ok(())
             }
             .await;
@@ -862,18 +651,36 @@ pub(super) async fn append_rebind(
     };
     run.apply(&entry.event)
         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-    let version = if matches!(actor, SeatingActor::EnrolledWorker { .. }) {
-        CONTINUATION_REBIND_VERSION
-    } else {
-        SCHEMA_VERSION
-    };
+    let worker_actor = matches!(actor, SeatingActor::EnrolledWorker { .. })
+        .then_some("enrolled_worker_continuation");
+    let version = event_envelope_version(&entry.event.transition, worker_actor);
     require_active(tx, GatedEventKind::MemberRebound.name(), version).await?;
     let mut sequences = vec![append(tx.connection(), &entry, Some(actor), None, None).await?];
     if let Some(window) = observed_window {
-        let marked = reference_query!(execute tx, |conn| sqlx::query(
-            "UPDATE azami_delivery_seats SET window_id = $1
-             WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4"
-        ).bind(window).bind(&request.run.0).bind(&request.member.0).bind(&entry.event_id).execute(conn))?;
+        let sql = "UPDATE azami_delivery_seats SET window_id = $1
+                   WHERE team_id = $2 AND member_id = $3 AND placement_event_id = $4";
+        let query = |conn| {
+            sqlx::query(sql)
+                .bind(window)
+                .bind(&request.run.0)
+                .bind(&request.member.0)
+                .bind(&entry.event_id)
+                .execute(conn)
+        };
+        let marked = match tx.connection() {
+            LedgerConnection::Sqlite(conn) => {
+                query(conn).await.map(|result| result.rows_affected())
+            }
+            LedgerConnection::Postgres(conn) => sqlx::query(sql)
+                .bind(window)
+                .bind(&request.run.0)
+                .bind(&request.member.0)
+                .bind(&entry.event_id)
+                .execute(conn)
+                .await
+                .map(|result| result.rows_affected()),
+        }
+        .map_err(|_| LedgerError::Write)?;
         if marked != 1 {
             return Err(LedgerError::SeatBindingChanged);
         }
@@ -1020,6 +827,7 @@ pub(super) fn worker_rebind_event(
                     .into(),
                 destination: request.destination.clone(),
                 binding_revision: request.binding_revision.into(),
+                administrator_recovery: false,
             },
         },
     }
