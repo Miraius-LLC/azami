@@ -115,6 +115,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | cli | Seated reads through the managed Worker | Declined | Writing the first request immediately after connecting brought live p95 below 100 ms with the existing checks. An earlier tool shell could still supply a previous conversation ID after clear. | [Record](../cli/startup/managed-caller-read-latency.md) |
 | 2026-12-21 | server | Explain the close delay without a delivery subscription | Declined | The existing closure contract gives windows a bounded chance to receive advance notice, and ordinary dispatch loses its recipient seats after Close. | [Record](../server/team-close-notice-wait.md) |
 | 2026-12-21 | worker | Compare managed and single-process Workers | Declined | Single-process PSS fell by 17.02 MiB, but a stopped Worker lost all six Receipts offered during replacement. | [Record](../worker/single-process-worker.md) |
 | 2026-12-21 | worker | Measure the managed single-process Worker | Declined | Reverted in 57301d8f to restore the managed parent and delivery child. | [Record](../worker/single-worker-stage1.md) |
@@ -304,6 +305,7 @@ No recorded trials.
 - **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
 - **Measure previously unmeasured CLI cutover commands** — Repeat with a disposable provider login profile or isolated native trust for first-time Node registration. ([Record](../cli/startup/cli-cutover-coverage.md))
 - **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
+- **Seated reads through the managed Worker** — Reopen when serial Herdr requests are again a material component of measured live command latency. ([Record](../cli/startup/managed-caller-read-latency.md))
 - **Run the CLI tests without the bundled terminal plugin** — Not recorded ([Record](../check/herdr-off-test-execution.md))
 - **Measure missing Herdr pane observation signals** — Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change. ([Record](../herdr/pane-creation-notice-gap.md#results))
 - **Time a real Claude launch through Message delivery** — Repeat the same startup-to-delivery fixture with and without the hint, with at least five paired samples and five A/A controls. ([Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery))
