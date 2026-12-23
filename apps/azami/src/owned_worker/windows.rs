@@ -76,6 +76,8 @@ pub(crate) struct WindowsTerminal {
 }
 
 type TerminalEndpoint = Arc<dyn Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync>;
+type TerminalLabel =
+    dyn Fn(TargetId, (u32, u64)) -> HostFuture<'static, io::Result<Option<String>>> + Send + Sync;
 type Panes = BTreeMap<String, ObservedLaunch>;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -88,6 +90,7 @@ const CHECK_BUDGET: Duration = Duration::from_millis(500);
 /// A foreground Windows provider that reports verified owned launches only.
 pub(crate) struct WindowsOwnedHost {
     terminal: TerminalEndpoint,
+    label: Box<TerminalLabel>,
     foreground_retry: Duration,
     azami_image: (u64, u64),
     panes: watch::Sender<Panes>,
@@ -97,10 +100,12 @@ pub(crate) struct WindowsOwnedHost {
 impl WindowsOwnedHost {
     pub(crate) fn new(
         terminal: impl Fn(TargetId) -> io::Result<WindowsTerminal> + Send + Sync + 'static,
+        label: Box<TerminalLabel>,
         foreground_retry: Duration,
     ) -> io::Result<Self> {
         Ok(Self {
             terminal: Arc::new(terminal),
+            label,
             foreground_retry,
             azami_image: image(&std::env::current_exe()?)?,
             panes: watch::Sender::default(),
@@ -186,6 +191,7 @@ impl WindowsOwnedHost {
         }
         let dispatch = dispatch(tool, lifetime, verifier.clone());
         tokio::pin!(dispatch);
+        let terminal_generation = *verifier.0.terminal_generation.get().ok_or_else(denied)?;
         let mut byte = [0];
         loop {
             tokio::select! {
@@ -194,8 +200,22 @@ impl WindowsOwnedHost {
                 () = &mut dispatch => return Ok(()),
                 current = async {
                     sleep(Duration::from_secs(1)).await;
-                    verifier.verify().await
-                } => if !current { return Ok(()); },
+                    if !verifier.verify().await {
+                        return None;
+                    }
+                    Some(timeout(CHECK_BUDGET, (self.label)(pane.clone(), terminal_generation))
+                        .await.ok().and_then(Result::ok).flatten())
+                } => {
+                    let Some(label) = current else { return Ok(()) };
+                    self.panes.send_if_modified(|panes| {
+                        let Some(current) = panes.get_mut(&pane.0) else { return false };
+                        if current.label == label {
+                            return false;
+                        }
+                        current.label = label;
+                        true
+                    });
+                },
             }
         }
     }
@@ -341,12 +361,12 @@ struct Changes {
     queued: VecDeque<ObservationChange>,
 }
 
-fn observation(pane: &str, _launch: &ObservedLaunch) -> PaneObservation {
+fn observation(pane: &str, launch: &ObservedLaunch) -> PaneObservation {
     PaneObservation {
         target: TargetId(pane.to_owned()),
         window_id: None,
         workspace_id: None,
-        label: None,
+        label: launch.label.clone(),
         session: None,
     }
 }
@@ -423,7 +443,12 @@ mod tests {
 
     #[tokio::test]
     async fn owned_windows_observations_include_the_live_pane_label() {
-        let host = WindowsOwnedHost::new(|_| unreachable!(), FOREGROUND_RETRY).unwrap();
+        let host = WindowsOwnedHost::new(
+            |_| unreachable!(),
+            Box::new(|_, _| unreachable!()),
+            FOREGROUND_RETRY,
+        )
+        .unwrap();
         let launch = OwnedLaunch {
             provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
             id: [1; 16],
