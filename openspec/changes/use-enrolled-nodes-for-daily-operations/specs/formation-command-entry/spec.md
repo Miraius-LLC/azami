@@ -25,36 +25,27 @@ read access to Team and Member summaries.
 - **THEN** the current role and binding remain the source of authorization
 - **AND** an unseated read cannot be exchanged for Member, coordinator, enrollment, or Ledger authority
 
-#### Scenario: A preceding Server lacks the Node read
-
-- **WHEN** a new CLI invokes the Node-scoped read against a Server that lacks it
-- **THEN** the CLI reports incompatibility without choosing Client credentials
-
 ## MODIFIED Requirements
 
 ### Requirement: Retire standalone seated command paths
 
 The Server SHALL accept seated pane listing, Task closure and cancellation,
-and Team rename and closure through shared Formation entry. It SHALL reject
-retired standalone cancellation, rename, and Team closure for remote
-callers after the Operator authority cutover.
+and Team rename and closure through shared Formation entry. It SHALL remove
+the retired standalone endpoints for those operations. The release SHALL
+use matching Server, Worker, and CLI builds.
 
 #### Scenario: CLI using shared entry
 
-- **WHEN** a compatible CLI prepares and executes one of the seated operations
+- **WHEN** the CLI prepares and executes one of the seated operations
 - **THEN** the Server applies the existing shared-entry authorization and behavior
 
 #### Scenario: Retired standalone paths
 
-- **WHEN** a caller submits a standalone pane list or Task closure RPC while the Server admits API requests
-- **THEN** the Server returns Connect `unimplemented` (HTTP 501) without changing the Ledger
+- **WHEN** a caller uses the former standalone address for pane listing, Task closure or cancellation, or Team rename or closure
+- **THEN** the address has no registered operation and the Ledger records no effect
 
 #### Scenario: Standalone Operator paths
 
-- **WHEN** a Member uses standalone cancellation, rename, or Team closure
-- **THEN** the Server refuses the request without changing the Ledger
-
-#### Scenario: Call a retired Operator write
-
-- **WHEN** a prior CLI or direct RPC caller presents a previous Client credential for standalone cancellation, rename, or Team closure
-- **THEN** the Server refuses the request without changing the Ledger
+- **WHEN** the current Server registers Formation routes
+- **THEN** its service descriptors and router omit the former standalone Operator writes
+- **AND** seated writes continue through shared Formation entry

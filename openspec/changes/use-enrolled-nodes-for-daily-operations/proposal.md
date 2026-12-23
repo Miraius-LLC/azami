@@ -16,16 +16,17 @@ credential can also approve or revoke a Worker remotely.
 - Scope the unseated view to the requesting Node's windows and Teams whose
   original creation is attributable to that Node. Use the same reads in the
   CLI and Picker.
-- Have setup request one Node registration. Both existing login spellings
-  use the same Node-only operation.
+- Have setup and `azami login SERVER` request one Node registration.
+  Remove `login --with-worker` and other enrollment spellings carried
+  forward for an earlier release.
 - Keep approval, revocation, and reset on the protected Server
   administration entry point. Retire the deployment-wide Operator
   announcement. Preserve the seated coordinator's existing `--all`
-  announcement and defer removal of the dedicated Operator rebind path.
-- **BREAKING** Retire the deployment-wide Operator mode for daily commands,
-  along with CLI and remote paths that use that credential to approve
-  enrollment or revoke credentials. Keep authorized reads of retained
-  Ledger data, Member announcements, and same-seat reconnect.
+  announcement and remove privileged Operator rebind and its lookup.
+- **BREAKING** Ship Server, Worker, and CLI together. Remove the Operator
+  credential selection, retired CLI forms, and public administration RPCs
+  and HTTP routes. Keep reads of authorized retained Team records, Member
+  announcements, and verified same-seat reconnect.
 
 ## Capabilities
 

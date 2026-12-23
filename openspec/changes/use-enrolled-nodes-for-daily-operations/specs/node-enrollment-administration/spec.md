@@ -8,44 +8,47 @@ credential administration on the Server host.
 ### Requirement: Register an ordinary machine once
 
 The ordinary enrollment and setup flows SHALL request only the Worker
-scope. Both `login SERVER` and the compatibility spelling
-`login SERVER --with-worker` SHALL invoke that same registration. An
-already enrolled machine SHALL continue with its saved Worker credential. Credential replacement SHALL remain an explicit operation.
+scope. `login SERVER` SHALL register or verify that Node. The CLI SHALL
+remove `login --with-worker` and the former Client credential selection
+and storage paths. Credential replacement SHALL remain an explicit operation.
 
 #### Scenario: Register and restart
 
 - **WHEN** a new requester completes one Server-approved code enrollment
 - **THEN** it can start or restart the Worker on the same Node without selecting or storing a Client credential
 - **AND** interactive setup makes one registration request for a new Node and no additional request while that credential remains valid
-- **AND** either login spelling creates no Client credential and uses a saved Worker credential when available
+- **AND** login uses the saved Worker credential when available
 
 ### Requirement: Administer enrollment on the Server host
 
 Approval, privileged inspection of approval state, revocation,
 administrative cancellation, and recovery reset SHALL use the protected
-local Server administration entry point. The public requester endpoints
-SHALL retain their existing requester-only proof and origin checks.
+local Server administration entry point. The public service SHALL
+remove enrollment `Preview`, `Decide`, `ApprovalStatus`, and
+`CancelByOperator` RPCs and remote Worker and Client revocation routes,
+including the Client self-identification endpoint. Public requester
+operations SHALL keep their requester-only proof and origin checks.
 
 #### Scenario: Use the local administrator
 
 - **WHEN** the Server administrator approves a new Node or revokes a credential
 - **THEN** the existing protected local entry point performs the requested operation without an Operator credential
 
-#### Scenario: Refuse a previous remote approver
+#### Scenario: Retire public administration addresses
 
-- **WHEN** an older CLI or other remote peer uses a former Operator credential to approve a code, inspect approval state, cancel another request, or revoke a credential
-- **THEN** the Server refuses and records no approval, cancellation, or revocation
+- **WHEN** a remote peer calls a former public approval, approval-status, administrative cancellation, or revocation address
+- **THEN** the address has no registered operation and the Ledger records no effect
 
 #### Scenario: An approval from before the authority cutover is still incomplete
 
 - **WHEN** a requester presents an unfinished enrollment previously approved by a remote Client
-- **THEN** no credential is granted until there is a current local administrator approval
-- **AND** recovery of an already completed operation does not perform a new enrollment
+- **THEN** that request grants no credential and a fresh request requires local administrator approval
+- **AND** an already active Node can use its saved credential
 
 ### Requirement: Retire deployment-wide Operator announcements
 
-The Server SHALL refuse a deployment-wide announcement from a former
-Operator credential. A seated coordinator SHALL retain
+The CLI and shared Formation entry SHALL remove the deployment-wide
+Operator announcement and its lookup. A seated coordinator SHALL retain
 `message write --all` with its existing authorization, audience, and
 Delivery rules.
 
@@ -54,25 +57,26 @@ Delivery rules.
 - **WHEN** the current verified coordinator uses `message write --all`
 - **THEN** the existing member-scoped announcement is recorded and delivered under its original recipient rules
 
-#### Scenario: A prior CLI attempts a deployment-wide send
+#### Scenario: The deployment-wide announcement is absent
 
-- **WHEN** an older CLI or other remote peer submits the former Operator announcement intent
-- **THEN** the Server refuses without recording a Message
+- **WHEN** a peer submits the former Operator announcement intent
+- **THEN** the Server provides no route that records a Message for that intent
 
-### Requirement: Keep emergency coordinator rebind isolated
+### Requirement: Remove privileged Operator coordinator rebind
 
-The dedicated Operator coordinator rebind operation and its original
-Command ID lookup SHALL retain their existing checks until the emergency
-recovery replacement is approved. This exception SHALL confer no
-additional daily, enrollment, or Ledger authority.
+The CLI and shared Formation entry SHALL remove Operator coordinator
+rebind, including preview and Command ID lookup. The Server SHALL keep
+verified same-seat reconnect under its existing continuity proof and
+authorization checks. The Ledger SHALL preserve recorded placement and
+delivery evidence.
 
-#### Scenario: Recover an explicitly verified original coordinator
+#### Scenario: Reconnect the original coordinator seat
 
-- **WHEN** the existing privileged rebind checks accept the exact Team, old placement and current replacement binding
-- **THEN** the original Member, Role, Tasks, Messages, placement evidence and delivery fences are preserved
-- **AND** recovery lookup neither creates another placement nor authorizes new input
+- **WHEN** the coordinator proves continuity for the original seat
+- **THEN** the existing reconnect path preserves the Member, work and delivery fences
 
-#### Scenario: A Node attempts to use the emergency exception
+#### Scenario: The original coordinator seat cannot be proved
 
-- **WHEN** the caller presents only Node authority for an administrative rebind
-- **THEN** the request cannot obtain the administrative recovery authority or create a placement
+- **WHEN** a caller loses the original seat and continuity cannot be established
+- **THEN** the CLI explains the failed continuity check without suggesting Operator rebind
+- **AND** no placement or delivery authority is transferred to another window

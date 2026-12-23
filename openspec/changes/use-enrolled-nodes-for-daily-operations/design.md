@@ -31,25 +31,27 @@ would leave that authority available to older clients.
 ### Registration and administration
 
 Use the existing Worker code enrollment and protected storage. Interactive
-setup needs one code exchange for an unenrolled Node. Use the same Node-only
-operation for `azami login SERVER` and its compatibility spelling
-`azami login SERVER --with-worker`; both resolve and reuse an existing
-Worker credential for the selected origin. Do not request or save a Client
-credential. Noninteractive setup keeps printing the single registration
-command without starting a request. Keep `worker join --replace` as the
-explicit replacement operation. Picker settings and config explain show
-Node registration without resolving a Client credential.
+setup needs one code exchange for an unenrolled Node. Use `azami login SERVER`
+to register or verify an existing Worker credential for the selected origin.
+Remove `--with-worker`, retired enrollment forms, Client credential loading
+and saving, and guidance that requests a Client credential. Noninteractive
+setup prints the registration command without starting a request. Keep an
+explicit replacement operation for a currently approved Node. Picker
+settings and config explain report Node registration.
 
-Keep `server admin approve`, `cancel`, `revoke-worker`,
-`revoke-client`, `client-status`, and `reset` on the existing
-protected socket. Retire remote approval and revocation at the Server
-boundary as well as their CLI entry points. Requesters retain the public
-start, inspect, completion, and recovery operations for their own
-enrollment attempt. Preserve completed enrollment results and recorded
-revocations. At rollout, an unfinished request approved by an enrolled
-Client needs fresh local approval before it can grant a credential.
-Use the recorded approver when classifying such a request. Keep local
-`forget` available for obsolete local credentials.
+Keep `server admin approve`, `cancel`, `revoke-worker`, and `reset` on
+the existing protected socket. They control admission and revocation of
+Nodes for the running deployment. Delete `Preview`, `Decide`,
+`ApprovalStatus`, and `CancelByOperator` from the public enrollment
+service, including their route handlers and generated bindings. Delete
+the public Worker and Client revocation routes and the Client
+self-identification endpoint. Remove their CLI commands and caller code.
+The public requester operations remain `Start`, `Poll`, `Resume`,
+`Complete`, and `Cancel`, scoped to Worker enrollment and its existing
+proof of intent and origin. Already active Node credentials and recorded
+revocations retain their effects. Use the administrator's local approval
+for a fresh request when a previous Client-approved request was unfinished
+at rollout.
 
 ### Read scope and provenance
 
@@ -116,31 +118,30 @@ Retain the existing continuation/reconnect operation with exact
 placement and identity proof. Keep Member announcements with their
 existing authorized recipients.
 
-### Seated announcements and retained emergency recovery
+### Seated announcements and coordinator continuity
 
 Retire the deployment-wide Operator announcement at the CLI and Server.
 Keep the seated coordinator's existing `message write --all` with the
-same recipient rules and Message delivery. Keep the dedicated Operator
-rebind route and its read-only Command ID reconciliation as an emergency
-exception until its retirement is approved. Its existing checks preserve
-the original coordinator Member, work and delivery evidence. Do not use
-this credential as a fallback for any daily command. A Node credential
-does not gain administrative authority.
+same recipient rules and Message delivery. Remove Operator rebind and its
+Command ID lookup from the CLI and shared Formation entry. Keep verified
+same-seat reconnect and its placement and delivery fences. When the lost
+coordinator's original seat cannot be proved, report the remaining
+continuity requirements and leave the Team untouched. Cross-window
+administrative recovery is outside this change. Existing placement and
+delivery evidence stays in the Ledger.
 
-### Compatibility and delivery order
+### Delivery order
 
 First make Worker-only enrollment and Node reads work with an isolated
 new checkout, preserving the existing behavior of authorized seats.
-Qualify the Windows Node-only path before retiring public daily Operator
-paths. Keep explicit Operator rebind as an isolated emergency path; it
-does not authorize any retired daily operation. At the authority cutover, the new Server
-must reject old Client-only daily writes, remote approval, and
-revocation without a change to the Ledger. Preserve the order and
-semantics of retained Events. Verify older clients against the new
-Server and new clients against the preceding Server. A peer that lacks
-the new read contract must report incompatibility without falling back
-to a deployment-wide credential. A staged release must state which
-Server generation enforces the new administration boundary.
+Qualify the native Windows Node-only path before shipping. Release the
+Server, Worker, and CLI at the same version. Update ADR 0003 and the
+release instructions to reflect the same-version requirement. Remove old CLI commands,
+options, aliases, hidden commands, credential readers, protocol routes,
+and dispatch branches reserved for earlier builds. Check the current CLI
+surface and RPC registration for those removals and confirm that calls
+to those addresses have no Ledger effects. Keep current Command ID
+reconciliation and the order and semantics of retained Events.
 
 ## Risks / Trade-offs
 
