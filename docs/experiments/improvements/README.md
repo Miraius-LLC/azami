@@ -121,6 +121,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | cli | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/startup/command-latency-baseline.md) |
 | 2026-12-21 | check | Run the CLI tests without the bundled terminal plugin | On hold | The follow-up added 35.22 s over the faster check. Its 12.11 s baseline spread also exceeded the registered limit. | [Record](../check/herdr-off-test-execution.md) |
 | 2026-12-21 | herdr | Measure missing Herdr pane observation signals | On hold | Herdr reports pane creation promptly and publishes no event for the tested session identity updates. | [Record](../herdr/pane-creation-notice-gap.md#results) |
 | 2026-12-21 | herdr | Time a real Claude launch through Message delivery | On hold | One end-to-end sample delivered in 727.109 ms. A matched control is needed to attribute latency to the startup hint. | [Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery) |
@@ -285,6 +286,7 @@ No recorded trials.
 
 ## Revisit conditions
 
+- **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
 - **Run the CLI tests without the bundled terminal plugin** — Not recorded ([Record](../check/herdr-off-test-execution.md))
 - **Measure missing Herdr pane observation signals** — Repeat the same fixture when Herdr publishes pane.updated for an accepted session identity change. ([Record](../herdr/pane-creation-notice-gap.md#results))
 - **Time a real Claude launch through Message delivery** — Repeat the same startup-to-delivery fixture with and without the hint, with at least five paired samples and five A/A controls. ([Record](../herdr/pane-creation-notice-gap.md#real-claude-launch-through-message-delivery))

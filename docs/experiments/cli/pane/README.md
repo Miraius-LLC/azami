@@ -2,6 +2,16 @@
 
 [CLI experiments](../README.md)
 
+## Installed CLI baseline
+
+[Measurement conditions and coverage](../startup/command-latency-baseline.md#results) · [Thresholds and count scope](../README.md)
+
+| Command | Cohort | Warm p50 / p95 (ms) | Server connections | Server RPCs |
+| --- | --- | ---: | ---: | ---: |
+| `pane list` | Live Member | 15.777 / 123.240 🟡 | 1 | 2 |
+
+## Earlier records
+
 | Operation | p50 / p95 (ms) | RPCs | Adopted change |
 | --- | ---: | ---: | --- |
 | Pane list, seated loopback | 12.414 / Not measured | 7 → 2 | Shared Formation entry: 3 → 1 connections and 16.030 → 12.414 ms median. [Seated lists](../team/seated-list-entry.md#results) |

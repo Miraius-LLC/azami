@@ -17,9 +17,11 @@ Write new CLI experiments in the directory for the command being measured.
 | [Server](server/README.md) | Server readiness and startup commands |
 | [Startup](startup/README.md) | Help, version, and shared measurements |
 
-The command pages point to the latest applicable checked-in measurements.
-Values apply to the recorded revisions and fixtures. RPC counts, connection
-counts, and timing percentiles can come from different trials.
+The command pages use the [installed CLI baseline](startup/command-latency-baseline.md)
+for warm p50 and p95. 🔴 marks p50 or p95 of at least 500 ms. 🟡 marks p95 of
+at least 100 ms below the red threshold. Counts cover outgoing Server
+connections and RPCs in separate diagnostic traces. Local adapter traffic
+is outside that count. A dash marks an unmeasured count.
 
 <!-- Generated topic decisions -->
 
@@ -51,6 +53,7 @@ counts, and timing percentiles can come from different trials.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Baseline installed CLI command latency | On hold | The installed read and isolated write baseline is recorded. Interactive and service-manager routes still need comparable fixtures. | [Record](../cli/startup/command-latency-baseline.md) |
 | 2026-12-16 | Latency | Census of CLI command latency and ledger work | On hold | The census ranks the measured paths and identifies which grow with Team history. Candidate changes have not been tested. | [Record](../cli/startup/all-commands-census.md#results) |
 | 2026-12-16 | Latency | Collect CLI census with only the range history probe | On hold | The first four cohorts completed, but the range probe missed histories from streaming reads. The expanded census supersedes these history counts. | [Record](../cli/startup/all-commands-census.md#range-only) |
 | 2026-12-16 | Latency | Compare explicit and targetless Task wait reads | On hold | An immediate match used fewer reads, while idle wait decoded more rows and latency was not measured. | [Record](../cli/task/open-task-wait-cost.md) |
@@ -76,6 +79,7 @@ counts, and timing percentiles can come from different trials.
 
 ## Revisit conditions
 
+- **Baseline installed CLI command latency** — Use equivalent authorization and isolated provider or service-manager fixtures for the open coverage rows. Rerun the measured forms unchanged after the CLI cleanup. ([Record](../cli/startup/command-latency-baseline.md))
 - **Census of CLI command latency and ledger work** — Compare a shared entry or fewer full-history replays with the same command cases and sealed baseline cohorts. Keep the authorization and commit checks. ([Record](../cli/startup/all-commands-census.md#results))
 - **Start the initial CLI census database** — Repeat the 5,900-Event qualification with a working compatible PostgreSQL client and verify successful seeding. ([Record](../cli/startup/all-commands-census.md#stopped-fixtures))
 - **Qualify the initial CLI census terminal fixture** — Repeat the same 5,900-Event fixture with its own disposable PTY and verify Worker pairing exits successfully without exposing its input or output. ([Record](../cli/startup/all-commands-census.md#stopped-fixtures))

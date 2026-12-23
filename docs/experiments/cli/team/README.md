@@ -2,6 +2,32 @@
 
 [CLI experiments](../README.md)
 
+## Installed CLI baseline
+
+[Measurement conditions and coverage](../startup/command-latency-baseline.md#results) · [Thresholds and count scope](../README.md)
+
+| Command | Cohort | Warm p50 / p95 (ms) | Server connections | Server RPCs |
+| --- | --- | ---: | ---: | ---: |
+| `team show` | Live Member | 22.299 / 138.773 🟡 | 1 | 2 |
+| `team list` (refusal, exit 6) | Live Member | 23.953 / 136.004 🟡 | 1 | 2 |
+| `team list` (Operator) | SQLite TLS | 11.189 / 11.900 | — | — |
+| `team list` (Operator) | PostgreSQL 19 TLS | 16.990 / 23.448 | — | — |
+| `team list` (Operator, loopback) | SQLite | 8.401 / 8.985 | 1 | 2 |
+| `team list` (Operator, loopback) | PostgreSQL 19 | 12.628 / 16.231 | — | — |
+| `team create` | SQLite | 10.121 / 19.963 | — | — |
+| `team create` | PostgreSQL 19 | 32.692 / 65.770 | — | — |
+| `team rename` | SQLite | 9.435 / 11.424 | 1 | 2 |
+| `team rename` | PostgreSQL 19 | 17.554 / 25.145 | — | — |
+| `team close` (no subscription) | SQLite | 5014.677 / 5021.233 🔴 | 1 | 2 |
+| `team close` (no subscription) | PostgreSQL 19 | 5043.686 / 5109.525 🔴 | 1 | 2 |
+| `team close` (confirmed receipt) | SQLite | 116.727 / 118.530 🟡 | 1 | 2 |
+| `team close` (confirmed receipt) | PostgreSQL 19 | 160.719 / 211.420 🟡 | 1 | 2 |
+
+The no-subscription rows record the measured pre-R27 behavior. The
+subscribed rows include waiting for the notice receipt.
+
+## Earlier records
+
 | Operation | p50 / p95 (ms) | RPCs | Adopted change |
 | --- | ---: | ---: | --- |
 | Team list, routine HTTPS fixture | 10.76 / 12.97 | 2 for seated list | TCP_NODELAY: 51.59 / 54.98 → 10.76 / 12.97 ms. [HTTPS reads](../startup/tcp-nodelay-routine-reads.md#results) |

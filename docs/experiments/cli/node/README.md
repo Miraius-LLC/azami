@@ -2,7 +2,8 @@
 
 [CLI experiments](../README.md)
 
-Node lookup p50, p95, and RPC counts are **Not measured** in the
-checked-in CLI records. No Node-specific before/after comparison is
-available. See the [Worker page](../worker/README.md) for local Worker
-status and the planned location of its latency record.
+The [installed CLI baseline](../startup/command-latency-baseline.md#results)
+does not include a standalone Node lookup. Warm p50, p95, connection
+count, and RPC count are unmeasured. The
+[Worker start row](../worker/README.md#installed-cli-baseline) times a
+separate operation through its authenticated Node marker.
