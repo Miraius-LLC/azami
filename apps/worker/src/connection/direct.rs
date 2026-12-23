@@ -2432,6 +2432,7 @@ mod tests {
         let mut deliveries = DirectDeliveries::default();
         let first_released = Arc::new(Notify::new());
         let (started, mut received) = mpsc::unbounded_channel();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let submit = |offer: Delivery, _retrying, _| {
             let first_released = first_released.clone();
             let started = started.clone();
@@ -2439,7 +2440,9 @@ mod tests {
                 let first = offer.delivery_id == "first";
                 started.send(offer.delivery_id).unwrap();
                 if first {
-                    first_released.notified().await;
+                    tokio::time::timeout_at(deadline, first_released.notified())
+                        .await
+                        .expect("timed out waiting to release the first target");
                 }
                 Ok(AttemptOutcome::Complete)
             }
@@ -2456,10 +2459,14 @@ mod tests {
         }
 
         deliveries.advance(&submit).await.unwrap();
-        let mut initial = [
-            received.recv().await.unwrap(),
-            received.recv().await.unwrap(),
-        ];
+        let mut initial = tokio::time::timeout_at(deadline, async {
+            [
+                received.recv().await.unwrap(),
+                received.recv().await.unwrap(),
+            ]
+        })
+        .await
+        .expect("timed out waiting for both initial targets to start");
         initial.sort();
         assert_eq!(initial, ["first", "other"]);
         let advance = deliveries.advance(&submit);
@@ -2471,7 +2478,13 @@ mod tests {
         );
         first_released.notify_one();
         advance.await.unwrap();
-        assert_eq!(received.recv().await.as_deref(), Some("second"));
+        assert_eq!(
+            tokio::time::timeout_at(deadline, received.recv())
+                .await
+                .expect("timed out waiting for the second offer to start")
+                .as_deref(),
+            Some("second")
+        );
     }
 
     #[cfg(unix)]
@@ -2729,6 +2742,7 @@ mod tests {
             let body_started = Arc::new(Notify::new());
             let finish_body = Arc::new(Notify::new());
             let (submitted, mut submissions) = mpsc::unbounded_channel();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             let submit = |offer: Delivery, _: bool, tracking: DirectTracking| {
                 let worker = worker.clone();
                 let body_started = body_started.clone();
@@ -2750,7 +2764,9 @@ mod tests {
                         .into();
                     } else {
                         body_started.notify_one();
-                        finish_body.notified().await;
+                        tokio::time::timeout_at(deadline, finish_body.notified())
+                            .await
+                            .expect("timed out waiting to finish the in-flight Codex body offer");
                         assert!(!*tracking.cancelled.borrow());
                         submitted.send(offer.message.body.clone()).unwrap();
                         request.outcome = DirectDeliveryOutcome::HandedOff.into();
@@ -2778,7 +2794,9 @@ mod tests {
                 ..body.clone()
             };
             deliveries.push(body, &submit);
-            body_started.notified().await;
+            tokio::time::timeout_at(deadline, body_started.notified())
+                .await
+                .expect("timed out waiting for the in-flight Codex body offer to start");
             deliveries.push(check, &submit);
             let result = deliveries.advance(&submit).await;
             if expired {
@@ -3112,6 +3130,7 @@ mod tests {
             DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
         let other_started = Arc::new(Notify::new());
         let finish_other = Arc::new(Notify::new());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
             let worker = worker.clone();
             let other_started = other_started.clone();
@@ -3120,7 +3139,9 @@ mod tests {
                 let mut route = DirectDeliveryRoute::SessionQueue;
                 let outcome = if offer.pane_id == "other-pane" {
                     other_started.notify_one();
-                    finish_other.notified().await;
+                    tokio::time::timeout_at(deadline, finish_other.notified())
+                        .await
+                        .expect("timed out waiting to finish the other pane's delivery");
                     assert!(!*tracking.cancelled.borrow());
                     Ok(())
                 } else {
@@ -3153,7 +3174,9 @@ mod tests {
                 deliveries.advance(&submit).await.unwrap();
             }
         }
-        other_started.notified().await;
+        tokio::time::timeout_at(deadline, other_started.notified())
+            .await
+            .expect("timed out waiting for the other pane's delivery to start");
         heartbeat.send_replace(true);
         deliveries.advance(&submit).await.unwrap();
         deliveries.advance(&submit).await.unwrap();
@@ -3473,13 +3496,16 @@ mod tests {
         let mut deliveries = DirectDeliveries::default();
         let release = Arc::new(tokio::sync::Notify::new());
         let (started, mut attempts) = mpsc::unbounded_channel();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let submit = |offer: Delivery, _, tracking: DirectTracking| {
             let release = Arc::clone(&release);
             let started = started.clone();
             async move {
                 assert_eq!(offer.delivery_id, "active");
                 started.send(()).unwrap();
-                release.notified().await;
+                tokio::time::timeout_at(deadline, release.notified())
+                    .await
+                    .expect("timed out waiting to release the withdrawn offer");
                 assert!(*tracking.cancelled.borrow());
                 Ok(AttemptOutcome::Complete)
             }
@@ -3496,7 +3522,10 @@ mod tests {
         };
         deliveries.push(active.clone(), &submit);
         deliveries.push(queued.clone(), &submit);
-        attempts.recv().await.unwrap();
+        tokio::time::timeout_at(deadline, attempts.recv())
+            .await
+            .expect("timed out waiting for the active offer before withdrawing it")
+            .unwrap();
         deliveries.withdraw(&queued);
         deliveries.withdraw(&active);
         release.notify_one();

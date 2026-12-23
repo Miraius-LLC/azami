@@ -324,6 +324,7 @@ mod tests {
         let (live, receiver) = watch::channel(true);
         let started = Notify::new();
         let ready = Notify::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let request = async {
             let mut client = BufReader::new(client);
             client
@@ -336,7 +337,9 @@ mod tests {
             assert!(line.contains("protocolVersion"));
             client.write_all(br#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_list"}}"#).await.unwrap();
             client.write_all(b"\n").await.unwrap();
-            started.notified().await;
+            tokio::time::timeout_at(deadline, started.notified())
+                .await
+                .expect("timed out waiting for the MCP request to start");
             ready.notify_one();
             live.send(false).unwrap();
             line.clear();
@@ -345,7 +348,9 @@ mod tests {
         let (server, ()) = tokio::join!(
             serve(input, output, receiver, async |_| {
                 started.notify_one();
-                ready.notified().await;
+                tokio::time::timeout_at(deadline, ready.notified())
+                    .await
+                    .expect("timed out waiting to release the buffered MCP response");
                 Ok(Reply::Tasks {
                     tasks: Vec::new(),
                     next_cursor: None,
