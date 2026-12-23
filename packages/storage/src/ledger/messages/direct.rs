@@ -846,6 +846,8 @@ impl Storage {
 
     /// Recognize a late start hook even after the Worker reconnects. The
     /// outcome can settle the delivery only while its window still holds the seat.
+    /// If the write outcome is unknown, pass the resolved delivery ID to the
+    /// caller so it can wake readers that check the durable state.
     ///
     /// # Errors
     /// Returns an error when a direct reference exists but its evidence does
@@ -857,6 +859,7 @@ impl Storage {
         session: &str,
         credential: (&str, &[u8; 32]),
         observe_session: impl FnOnce(&str) -> Option<String> + Send,
+        on_commit_unknown: impl FnOnce(&str) + Send,
     ) -> Result<Option<(String, bool)>, MessageError> {
         let mut read = self.begin_ledger_read().await?;
         let offered = query!(&mut read, |conn| {
@@ -939,10 +942,24 @@ impl Storage {
             if found == Some(Some(true)) {
                 suppress_unoffered_notice(&mut tx, &notice).await?;
             }
-            Ok(Some((delivery, found.is_some())))
+            Ok(found.is_some())
         }
         .await;
-        finish(tx, result, true).await
+        let result = finish(tx, result, true).await;
+        #[cfg(feature = "test-fixtures")]
+        let result = if matches!(result, Ok(true))
+            && self
+                .lose_prepared_commit_ack
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            Err(MessageError::CommitUnknown)
+        } else {
+            result
+        };
+        if matches!(result, Err(MessageError::CommitUnknown)) {
+            on_commit_unknown(&delivery);
+        }
+        result.map(|recorded| Some((delivery, recorded)))
     }
 
     /// Claim a direct offer and return its reference and retransmission flag.

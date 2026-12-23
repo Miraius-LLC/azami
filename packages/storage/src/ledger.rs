@@ -1489,7 +1489,7 @@ impl Storage {
             entries,
             CommandWrite::Seating(preconditions),
             confirm_actor,
-            None,
+            admission.member,
             admission.confirm_commit,
         )
         .await
@@ -3941,14 +3941,15 @@ async fn append_command_with_admission(
     let outcome = async {
         let mut admitted_history = None;
         if let Some(admission) = &admission {
-            if matches!(write, CommandWrite::BoundMember { .. })
-                && first.actor.expected_placement_event.is_none()
-                && matches!(
-                    first.event.transition,
-                    RunTransition::IssueTask { .. }
-                        | RunTransition::RecordReport { .. }
-                        | RunTransition::CloseTask { .. }
-                )
+            if matches!(write, CommandWrite::Seating(_))
+                || (matches!(write, CommandWrite::BoundMember { .. })
+                    && first.actor.expected_placement_event.is_none()
+                    && matches!(
+                        first.event.transition,
+                        RunTransition::IssueTask { .. }
+                            | RunTransition::RecordReport { .. }
+                            | RunTransition::CloseTask { .. }
+                    ))
             {
                 // Only reuse history inside this writer, before it appends any Events.
                 let placements = Box::pin(member_entry::read_member_placements_inspecting(

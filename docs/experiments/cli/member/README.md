@@ -1,6 +1,6 @@
 # Member CLI experiments
 
-[CLI experiments](../README.md)
+[CLI experiments](../README.md) · [Merged release command timings](../startup/cli-cutover-coverage.md#merged-release-baseline)
 
 ## Installed CLI baseline
 
@@ -41,3 +41,6 @@ Member add, move, and delete. It reports medians and observed maxima.
 | `member add` | 108–111 |
 | `member delete` | 86–88 |
 | `member move` | 86–92 |
+
+[The seated change comparison](seated-seating-entry.md#results) measures
+add, move, and delete after switching to shared Prepare and Execute.

@@ -2422,6 +2422,7 @@ pub enum FormationEntryRoute {
     FORMATION_ENTRY_ROUTE_MEMBER_REBIND = 19i32,
     FORMATION_ENTRY_ROUTE_MEMBER_RESTART = 20i32,
     FORMATION_ENTRY_ROUTE_MESSAGE_SENT = 21i32,
+    FORMATION_ENTRY_ROUTE_MEMBER_SEATING = 22i32,
 }
 impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_UNSPECIFIED`]; `Debug` prints the variant name.
@@ -2487,6 +2488,9 @@ impl FormationEntryRoute {
     ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MESSAGE_SENT`]; `Debug` prints the variant name.
     #[allow(non_upper_case_globals)]
     pub const MessageSent: Self = Self::FORMATION_ENTRY_ROUTE_MESSAGE_SENT;
+    ///Idiomatic alias for [`Self::FORMATION_ENTRY_ROUTE_MEMBER_SEATING`]; `Debug` prints the variant name.
+    #[allow(non_upper_case_globals)]
+    pub const MemberSeating: Self = Self::FORMATION_ENTRY_ROUTE_MEMBER_SEATING;
 }
 impl ::core::default::Default for FormationEntryRoute {
     fn default() -> Self {
@@ -2534,6 +2538,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             }
             21i32 => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_SENT)
+            }
+            22i32 => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MEMBER_SEATING)
             }
             _ => ::core::option::Option::None,
         }
@@ -2587,6 +2594,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             }
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_SENT => {
                 "FORMATION_ENTRY_ROUTE_MESSAGE_SENT"
+            }
+            Self::FORMATION_ENTRY_ROUTE_MEMBER_SEATING => {
+                "FORMATION_ENTRY_ROUTE_MEMBER_SEATING"
             }
         }
     }
@@ -2655,6 +2665,9 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             "FORMATION_ENTRY_ROUTE_MESSAGE_SENT" => {
                 ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MESSAGE_SENT)
             }
+            "FORMATION_ENTRY_ROUTE_MEMBER_SEATING" => {
+                ::core::option::Option::Some(Self::FORMATION_ENTRY_ROUTE_MEMBER_SEATING)
+            }
             _ => ::core::option::Option::None,
         }
     }
@@ -2681,6 +2694,7 @@ impl ::buffa::Enumeration for FormationEntryRoute {
             Self::FORMATION_ENTRY_ROUTE_MEMBER_REBIND,
             Self::FORMATION_ENTRY_ROUTE_MEMBER_RESTART,
             Self::FORMATION_ENTRY_ROUTE_MESSAGE_SENT,
+            Self::FORMATION_ENTRY_ROUTE_MEMBER_SEATING,
         ]
     }
 }
@@ -29573,6 +29587,8 @@ pub struct PrepareFormationEntryRequest {
     >,
     /// Field 13: `owned_generation`
     pub owned_generation: ::buffa::alloc::string::String,
+    /// Field 14: `seating_lookup`
+    pub seating_lookup: ::core::option::Option<::buffa::alloc::vec::Vec<u8>>,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -29592,6 +29608,7 @@ impl ::core::fmt::Debug for PrepareFormationEntryRequest {
             .field("message_write", &self.message_write)
             .field("owned_actor", &self.owned_actor)
             .field("owned_generation", &self.owned_generation)
+            .field("seating_lookup", &self.seating_lookup)
             .finish()
     }
 }
@@ -29611,6 +29628,16 @@ impl PrepareFormationEntryRequest {
         value: impl Into<::buffa::alloc::string::String>,
     ) -> Self {
         self.team_name = Some(value.into());
+        self
+    }
+    #[must_use = "with_* setters return `self` by value; assign or chain the result"]
+    #[inline]
+    ///Sets [`Self::seating_lookup`] to `Some(value)`, consuming and returning `self`.
+    pub fn with_seating_lookup(
+        mut self,
+        value: impl Into<::buffa::alloc::vec::Vec<u8>>,
+    ) -> Self {
+        self.seating_lookup = Some(value.into());
         self
     }
 }
@@ -29689,6 +29716,9 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                 += 1u64
                     + ::buffa::types::string_encoded_len(&self.owned_generation) as u64;
         }
+        if let Some(ref v) = self.seating_lookup {
+            size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -29750,6 +29780,9 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         }
         if !self.owned_generation.is_empty() {
             ::buffa::types::put_string_field(13u32, &self.owned_generation, buf);
+        }
+        if let Some(ref v) = self.seating_lookup {
+            ::buffa::types::put_shared_bytes_field(14u32, v, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -29874,6 +29907,18 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
                 )?;
                 ::buffa::types::merge_string(&mut self.owned_generation, buf)?;
             }
+            14u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::types::merge_bytes(
+                    self
+                        .seating_lookup
+                        .get_or_insert_with(::buffa::alloc::vec::Vec::new),
+                    buf,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -29895,6 +29940,7 @@ impl ::buffa::Message for PrepareFormationEntryRequest {
         self.message_write = ::buffa::MessageField::none();
         self.owned_actor = ::buffa::MessageField::none();
         self.owned_generation.clear();
+        self.seating_lookup = ::core::option::Option::None;
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -30092,6 +30138,11 @@ pub struct PrepareFormationEntryResponse {
     pub max_report_visits: ::core::option::Option<u32>,
     /// Field 6: `message_command_id`
     pub message_command_id: ::buffa::alloc::string::String,
+    /// Field 7: `seating_view`
+    pub seating_view: ::buffa::MessageField<
+        ReadPickerViewResponse,
+        ::buffa::Inline<ReadPickerViewResponse>,
+    >,
     #[doc(hidden)]
     pub __buffa_unknown_fields: ::buffa::UnknownFields,
 }
@@ -30104,6 +30155,7 @@ impl ::core::fmt::Debug for PrepareFormationEntryResponse {
             .field("capabilities", &self.capabilities)
             .field("max_report_visits", &self.max_report_visits)
             .field("message_command_id", &self.message_command_id)
+            .field("seating_view", &self.seating_view)
             .finish()
     }
 }
@@ -30169,6 +30221,14 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
                     + ::buffa::types::string_encoded_len(&self.message_command_id)
                         as u64;
         }
+        if self.seating_view.is_set() {
+            let __slot = __cache.reserve();
+            let inner_size = self.seating_view.compute_size(__cache);
+            __cache.set(__slot, inner_size);
+            size
+                += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                    + inner_size as u64;
+        }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
         ::buffa::saturate_size(size)
     }
@@ -30201,6 +30261,14 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
         }
         if !self.message_command_id.is_empty() {
             ::buffa::types::put_string_field(6u32, &self.message_command_id, buf);
+        }
+        if self.seating_view.is_set() {
+            ::buffa::types::put_len_delimited_header(
+                7u32,
+                u64::from(__cache.consume_next()),
+                buf,
+            );
+            self.seating_view.write_to(__cache, buf);
         }
         self.__buffa_unknown_fields.write_to(buf);
     }
@@ -30272,6 +30340,17 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
                 )?;
                 ::buffa::types::merge_string(&mut self.message_command_id, buf)?;
             }
+            7u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                ::buffa::Message::merge_length_delimited(
+                    self.seating_view.get_or_insert_default(),
+                    buf,
+                    ctx,
+                )?;
+            }
             _ => {
                 self.__buffa_unknown_fields
                     .push(::buffa::encoding::decode_unknown_field(tag, buf, ctx)?);
@@ -30286,6 +30365,7 @@ impl ::buffa::Message for PrepareFormationEntryResponse {
         self.capabilities.clear();
         self.max_report_visits = ::core::option::Option::None;
         self.message_command_id.clear();
+        self.seating_view = ::buffa::MessageField::none();
         self.__buffa_unknown_fields.clear();
     }
 }
@@ -30520,6 +30600,16 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                         += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_request::Command::ApplySeating(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -30707,6 +30797,16 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         20u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_request::Command::ApplySeating(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        22u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -31118,6 +31218,28 @@ impl ::buffa::Message for ExecuteFormationEntryRequest {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.command = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_request::Command::RestartMember(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            22u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_request::Command::ApplySeating(
+                        ref mut existing,
+                    ),
+                ) = self.command
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.command = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_request::Command::ApplySeating(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -33317,6 +33439,16 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                         += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                             + inner as u64;
                 }
+                __buffa::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                    x,
+                ) => {
+                    let __slot = __cache.reserve();
+                    let inner = x.compute_size(__cache);
+                    __cache.set(__slot, inner);
+                    size
+                        += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                            + inner as u64;
+                }
             }
         }
         size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -33490,6 +33622,16 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                 ) => {
                     ::buffa::types::put_len_delimited_header(
                         20u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    x.write_to(__cache, buf);
+                }
+                __buffa::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                    x,
+                ) => {
+                    ::buffa::types::put_len_delimited_header(
+                        22u32,
                         u64::from(__cache.consume_next()),
                         buf,
                     );
@@ -33879,6 +34021,28 @@ impl ::buffa::Message for ExecuteFormationEntryResponse {
                     ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
                     self.result = ::core::option::Option::Some(
                         __buffa::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                            ::buffa::alloc::boxed::Box::new(val),
+                        ),
+                    );
+                }
+            }
+            22u32 => {
+                ::buffa::encoding::check_wire_type(
+                    tag,
+                    ::buffa::encoding::WireType::LengthDelimited,
+                )?;
+                if let ::core::option::Option::Some(
+                    __buffa::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                        ref mut existing,
+                    ),
+                ) = self.result
+                {
+                    ::buffa::Message::merge_length_delimited(&mut **existing, buf, ctx)?;
+                } else {
+                    let mut val = ::core::default::Default::default();
+                    ::buffa::Message::merge_length_delimited(&mut val, buf, ctx)?;
+                    self.result = ::core::option::Option::Some(
+                        __buffa::oneof::execute_formation_entry_response::Result::AppliedSeating(
                             ::buffa::alloc::boxed::Box::new(val),
                         ),
                     );
@@ -87871,6 +88035,8 @@ pub mod __buffa {
             >,
             /// Field 13: `owned_generation`
             pub owned_generation: &'a str,
+            /// Field 14: `seating_lookup`
+            pub seating_lookup: ::core::option::Option<&'a [u8]>,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PrepareFormationEntryRequestView<'a> {
@@ -88031,6 +88197,15 @@ pub mod __buffa {
                         )?;
                         view.owned_generation = ::buffa::types::borrow_str(&mut cur)?;
                     }
+                    14u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        view.seating_lookup = Some(
+                            ::buffa::types::borrow_bytes(&mut cur)?,
+                        );
+                    }
                     6u32 => {
                         ::buffa::encoding::check_wire_type(
                             tag,
@@ -88100,6 +88275,7 @@ pub mod __buffa {
                         None => ::buffa::MessageField::none(),
                     },
                     owned_generation: self.owned_generation.to_string(),
+                    seating_lookup: self.seating_lookup.map(|b| (b).to_vec()),
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -88184,6 +88360,9 @@ pub mod __buffa {
                             + ::buffa::types::string_encoded_len(&self.owned_generation)
                                 as u64;
                 }
+                if let Some(ref v) = self.seating_lookup {
+                    size += 1u64 + ::buffa::types::bytes_encoded_len(v) as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -88250,6 +88429,9 @@ pub mod __buffa {
                 }
                 if !self.owned_generation.is_empty() {
                     ::buffa::types::put_string_field(13u32, &self.owned_generation, buf);
+                }
+                if let Some(ref v) = self.seating_lookup {
+                    ::buffa::types::put_shared_bytes_field(14u32, v, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -88432,6 +88614,11 @@ pub mod __buffa {
             #[must_use]
             pub fn owned_generation(&self) -> &'_ str {
                 self.0.reborrow().owned_generation
+            }
+            /// Field 14: `seating_lookup`
+            #[must_use]
+            pub fn seating_lookup(&self) -> ::core::option::Option<&'_ [u8]> {
+                self.0.reborrow().seating_lookup
             }
         }
         impl ::core::convert::From<
@@ -88791,6 +88978,10 @@ pub mod __buffa {
             pub max_report_visits: ::core::option::Option<u32>,
             /// Field 6: `message_command_id`
             pub message_command_id: &'a str,
+            /// Field 7: `seating_view`
+            pub seating_view: ::buffa::MessageFieldView<
+                super::super::__buffa::view::ReadPickerViewResponseView<'a>,
+            >,
             pub __buffa_unknown_fields: ::buffa::UnknownFieldsView<'a>,
         }
         impl<'a> ::buffa::MessageView<'a> for PrepareFormationEntryResponseView<'a> {
@@ -88851,6 +89042,31 @@ pub mod __buffa {
                             ::buffa::encoding::WireType::LengthDelimited,
                         )?;
                         view.message_command_id = ::buffa::types::borrow_str(&mut cur)?;
+                    }
+                    7u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        match view.seating_view.as_mut() {
+                            Some(existing) => {
+                                ::buffa::MessageView::merge_into_view(
+                                    existing,
+                                    sub,
+                                    __sub_ctx,
+                                )?
+                            }
+                            None => {
+                                view.seating_view = ::buffa::MessageFieldView::set(
+                                    <super::super::__buffa::view::ReadPickerViewResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                        sub,
+                                        __sub_ctx,
+                                    )?,
+                                );
+                            }
+                        }
                     }
                     2u32 => {
                         ::buffa::encoding::check_wire_type(
@@ -88937,6 +89153,15 @@ pub mod __buffa {
                         .collect(),
                     max_report_visits: self.max_report_visits,
                     message_command_id: self.message_command_id.to_string(),
+                    seating_view: match self.seating_view.as_option() {
+                        Some(v) => {
+                            ::buffa::MessageField::<
+                                super::super::ReadPickerViewResponse,
+                                ::buffa::Inline<super::super::ReadPickerViewResponse>,
+                            >::some(v.to_owned_from_source(__buffa_src)?)
+                        }
+                        None => ::buffa::MessageField::none(),
+                    },
                     __buffa_unknown_fields: self
                         .__buffa_unknown_fields
                         .to_owned()?
@@ -88980,6 +89205,14 @@ pub mod __buffa {
                                 &self.message_command_id,
                             ) as u64;
                 }
+                if self.seating_view.is_set() {
+                    let __slot = __cache.reserve();
+                    let inner_size = self.seating_view.compute_size(__cache);
+                    __cache.set(__slot, inner_size);
+                    size
+                        += 1u64 + ::buffa::encoding::varint_len(inner_size as u64) as u64
+                            + inner_size as u64;
+                }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
                 ::buffa::saturate_size(size)
             }
@@ -89017,6 +89250,14 @@ pub mod __buffa {
                         &self.message_command_id,
                         buf,
                     );
+                }
+                if self.seating_view.is_set() {
+                    ::buffa::types::put_len_delimited_header(
+                        7u32,
+                        u64::from(__cache.consume_next()),
+                        buf,
+                    );
+                    self.seating_view.write_to(__cache, buf);
                 }
                 self.__buffa_unknown_fields.write_to(buf);
             }
@@ -89155,6 +89396,15 @@ pub mod __buffa {
             #[must_use]
             pub fn message_command_id(&self) -> &'_ str {
                 self.0.reborrow().message_command_id
+            }
+            /// Field 7: `seating_view`
+            #[must_use]
+            pub fn seating_view(
+                &self,
+            ) -> &::buffa::MessageFieldView<
+                super::super::__buffa::view::ReadPickerViewResponseView<'_>,
+            > {
+                &self.0.reborrow().seating_view
             }
         }
         impl ::core::convert::From<
@@ -89788,6 +90038,37 @@ pub mod __buffa {
                             );
                         }
                     }
+                    22u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ApplySeating(
+                                ref mut existing,
+                            ),
+                        ) = view.command
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.command = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ApplySeating(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ApplySeatingPlanRequestView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -89978,6 +90259,15 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_request::Command::RestartMember(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ApplySeating(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_request::Command::ApplySeating(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -90184,6 +90474,16 @@ pub mod __buffa {
                                 += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ApplySeating(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -90374,6 +90674,16 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 20u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_request::Command::ApplySeating(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                22u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -95360,6 +95670,37 @@ pub mod __buffa {
                             );
                         }
                     }
+                    22u32 => {
+                        ::buffa::encoding::check_wire_type(
+                            tag,
+                            ::buffa::encoding::WireType::LengthDelimited,
+                        )?;
+                        let __sub_ctx = ctx.descend()?;
+                        let sub = ::buffa::types::borrow_bytes(&mut cur)?;
+                        if let Some(
+                            super::super::__buffa::view::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                                ref mut existing,
+                            ),
+                        ) = view.result
+                        {
+                            ::buffa::MessageView::merge_into_view(
+                                &mut **existing,
+                                sub,
+                                __sub_ctx,
+                            )?;
+                        } else {
+                            view.result = Some(
+                                super::super::__buffa::view::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                                    ::buffa::alloc::boxed::Box::new(
+                                        <super::super::__buffa::view::ApplySeatingPlanResponseView as ::buffa::MessageView>::decode_view_ctx(
+                                            sub,
+                                            __sub_ctx,
+                                        )?,
+                                    ),
+                                ),
+                            );
+                        }
+                    }
                     _ => {
                         ::buffa::encoding::skip_field_depth(tag, &mut cur, ctx.depth())?;
                         let span_len = before_tag.len() - cur.len();
@@ -95541,6 +95882,15 @@ pub mod __buffa {
                                         v,
                                     ) => {
                                         super::super::__buffa::oneof::execute_formation_entry_response::Result::ManagedRestart(
+                                            ::buffa::alloc::boxed::Box::new(
+                                                v.to_owned_from_source(__buffa_src)?,
+                                            ),
+                                        )
+                                    }
+                                    super::super::__buffa::view::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                                        v,
+                                    ) => {
+                                        super::super::__buffa::oneof::execute_formation_entry_response::Result::AppliedSeating(
                                             ::buffa::alloc::boxed::Box::new(
                                                 v.to_owned_from_source(__buffa_src)?,
                                             ),
@@ -95737,6 +96087,16 @@ pub mod __buffa {
                                 += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
                                     + inner as u64;
                         }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                            x,
+                        ) => {
+                            let __slot = __cache.reserve();
+                            let inner = x.compute_size(__cache);
+                            __cache.set(__slot, inner);
+                            size
+                                += 2u64 + ::buffa::encoding::varint_len(inner as u64) as u64
+                                    + inner as u64;
+                        }
                     }
                 }
                 size += self.__buffa_unknown_fields.encoded_len() as u64;
@@ -95917,6 +96277,16 @@ pub mod __buffa {
                         ) => {
                             ::buffa::types::put_len_delimited_header(
                                 20u32,
+                                u64::from(__cache.consume_next()),
+                                buf,
+                            );
+                            x.write_to(__cache, buf);
+                        }
+                        super::super::__buffa::view::oneof::execute_formation_entry_response::Result::AppliedSeating(
+                            x,
+                        ) => {
+                            ::buffa::types::put_len_delimited_header(
+                                22u32,
                                 u64::from(__cache.consume_next()),
                                 buf,
                             );
@@ -101273,6 +101643,13 @@ pub mod __buffa {
                             >,
                         >,
                     ),
+                    ApplySeating(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ApplySeatingPlanRequestView<
+                                'a,
+                            >,
+                        >,
+                    ),
                 }
             }
             pub mod wait_report_visit_result {
@@ -101414,6 +101791,13 @@ pub mod __buffa {
                     ManagedRestart(
                         ::buffa::alloc::boxed::Box<
                             super::super::super::super::__buffa::view::ManagedRestartStatusView<
+                                'a,
+                            >,
+                        >,
+                    ),
+                    AppliedSeating(
+                        ::buffa::alloc::boxed::Box<
+                            super::super::super::super::__buffa::view::ApplySeatingPlanResponseView<
                                 'a,
                             >,
                         >,
@@ -101846,6 +102230,11 @@ pub mod __buffa {
                         super::super::super::RequestManagedRestartRequest,
                     >,
                 ),
+                ApplySeating(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::ApplySeatingPlanRequest,
+                    >,
+                ),
             }
             impl ::buffa::Oneof for Command {}
             impl From<super::super::super::CreateAssignmentRequest> for Command {
@@ -102046,6 +102435,17 @@ pub mod __buffa {
                     Self::Some(Command::from(v))
                 }
             }
+            impl From<super::super::super::ApplySeatingPlanRequest> for Command {
+                fn from(v: super::super::super::ApplySeatingPlanRequest) -> Self {
+                    Self::ApplySeating(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ApplySeatingPlanRequest>
+            for ::core::option::Option<Command> {
+                fn from(v: super::super::super::ApplySeatingPlanRequest) -> Self {
+                    Self::Some(Command::from(v))
+                }
+            }
         }
         pub mod wait_report_visit_result {
             #[allow(unused_imports)]
@@ -102143,6 +102543,11 @@ pub mod __buffa {
                 ),
                 ManagedRestart(
                     ::buffa::alloc::boxed::Box<super::super::super::ManagedRestartStatus>,
+                ),
+                AppliedSeating(
+                    ::buffa::alloc::boxed::Box<
+                        super::super::super::ApplySeatingPlanResponse,
+                    >,
                 ),
             }
             impl ::buffa::Oneof for Result {}
@@ -102330,6 +102735,17 @@ pub mod __buffa {
             impl From<super::super::super::ManagedRestartStatus>
             for ::core::option::Option<Result> {
                 fn from(v: super::super::super::ManagedRestartStatus) -> Self {
+                    Self::Some(Result::from(v))
+                }
+            }
+            impl From<super::super::super::ApplySeatingPlanResponse> for Result {
+                fn from(v: super::super::super::ApplySeatingPlanResponse) -> Self {
+                    Self::AppliedSeating(::buffa::alloc::boxed::Box::new(v))
+                }
+            }
+            impl From<super::super::super::ApplySeatingPlanResponse>
+            for ::core::option::Option<Result> {
+                fn from(v: super::super::super::ApplySeatingPlanResponse) -> Self {
                     Self::Some(Result::from(v))
                 }
             }

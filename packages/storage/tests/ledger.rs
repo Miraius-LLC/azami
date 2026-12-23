@@ -4317,6 +4317,7 @@ async fn report_follows_coordinator(f: Fixture, connection: &mut ReportContractC
                 &f.lead_binding.session_id,
                 ("fixture", &[0; 32]),
                 |_| None,
+                |_| {},
             )
             .await
             .unwrap(),

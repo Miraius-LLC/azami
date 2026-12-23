@@ -692,9 +692,17 @@ impl RunLifecycle {
         intent_digest: Option<[u8; 32]>,
         admission: azami_storage::SeatingAdmission<'_>,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        let actor = self
-            .authorize_command(command, principal, RunIntent::Seat)
-            .await?;
+        let actor = if admission.member.is_some() {
+            prepared_seating_actor(command, principal)?
+        } else {
+            self.authorize_command(command, principal, RunIntent::Seat)
+                .await?
+        };
+        let event = if admission.member.is_some() {
+            None
+        } else {
+            principal.placement_event()
+        };
         Ok(self
             .apply_seating_plan_with_intent(
                 &SeatingCommand {
@@ -705,7 +713,7 @@ impl RunLifecycle {
                 },
                 revision,
                 changes,
-                (intent_digest, principal.placement_event()),
+                (intent_digest, event),
                 admission,
             )
             .await?)
@@ -736,7 +744,15 @@ impl RunLifecycle {
                 _ => Err(LedgerError::InvalidCommand),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let (actor, binding) = self.role_add_actor(command.run, principal).await?;
+        let (actor, binding) = if admission.member.is_some() {
+            let actor = prepared_seating_actor(command, principal)?;
+            let RunPrincipal::Member { binding, .. } = principal else {
+                return Err(RunAuthorizationError::Denied.into());
+            };
+            (actor, Some(binding))
+        } else {
+            self.role_add_actor(command.run, principal).await?
+        };
         let header = RunTransition::RolesAdded {
             roles,
             intent_digest,
@@ -756,7 +772,10 @@ impl RunLifecycle {
             header,
             events,
         );
-        entries[0].actor.expected_placement_event = principal.placement_event().map(str::to_owned);
+        if admission.member.is_none() {
+            entries[0].actor.expected_placement_event =
+                principal.placement_event().map(str::to_owned);
+        }
         Ok(self
             .storage
             .append_role_add_with_notice(

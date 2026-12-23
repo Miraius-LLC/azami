@@ -471,10 +471,6 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ),
     (
         "azami::shared_entry_compat",
-        "previous_cli_accepts_existing_role_commit_without_a_seat_receipt",
-    ),
-    (
-        "azami::shared_entry_compat",
         "previous_worker_delivers_messages_across_direct_delivery_upgrade",
     ),
     (
