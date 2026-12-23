@@ -2,6 +2,8 @@
 
 mod continuation;
 mod direct_delivery;
+mod input_expiry;
+pub(crate) use input_expiry::InputExpirySweep;
 mod formation_entry;
 mod managed_restart;
 mod rebind;

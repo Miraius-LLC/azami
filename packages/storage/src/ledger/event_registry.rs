@@ -189,6 +189,10 @@ fn gated_event_versions() -> impl Iterator<Item = (&'static str, i64)> {
             ),
             (report_content::KIND, report_content::VERSION),
             (
+                GatedEventKind::DeliveryInputAbandoned.name(),
+                super::SERVER_INPUT_ABANDONMENT_VERSION,
+            ),
+            (
                 GatedEventKind::DeliveryFencedOfferReserved.name(),
                 super::FENCED_OFFER_VERSION,
             ),

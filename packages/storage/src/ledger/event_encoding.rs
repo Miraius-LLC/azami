@@ -15,6 +15,7 @@ pub(super) const CROSS_PANE_NOTICE_VERSION: i64 = 2;
 pub(super) const NATIVE_BIND_VERSION: i64 = 2;
 pub(super) const OWNED_BIND_VERSION: i64 = 3;
 pub(super) const OWNED_DELIVERY_VERSION: i64 = 2;
+pub(super) const SERVER_INPUT_ABANDONMENT_VERSION: i64 = 2;
 pub(super) const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
 pub(super) const DETAILED_DEFERRAL_VERSION: i64 = 3;
 pub(super) const CODEX_THREAD_DEFERRAL_VERSION: i64 = 4;
@@ -136,6 +137,7 @@ pub(super) fn event_envelope_version(transition: &RunTransition, actor_kind: Opt
         (RunTransition::MemberRebound { .. }, Some("enrolled_worker_continuation")) => {
             CONTINUATION_REBIND_VERSION
         }
+        (RunTransition::AbandonDeliveryInput { .. }, None) => SERVER_INPUT_ABANDONMENT_VERSION,
         _ => transition_schema_version(transition),
     }
 }

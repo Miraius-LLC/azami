@@ -192,6 +192,10 @@ database clock, and conservative monotonic check after Server restart.
 Recheck matching Receipt, confirmed non-submission, and prior settlement
 under the writer before recording anything. Wake settlement without
 requiring further commands, a connected Worker, or Team activity.
+Use the existing Message maintenance tick and advance a Ledger sequence
+cursor to discover admissions. Retain unresolved candidates between
+ticks. After a Server restart, the durable admissions and the conservative
+lease check reconstruct the same decision.
 
 The existing `delivery_input_abandoned` payload and Formation
 `AbandonDeliveryInput` transition already preserve the difference

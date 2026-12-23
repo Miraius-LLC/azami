@@ -459,6 +459,7 @@ async fn disconnect_does_not_cancel_a_delivery_write_between_commit_and_wake() {
 async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTransport) -> ! {
     let mut interval = tokio::time::interval(MESSAGE_SWEEP_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut input_expiries = workers::InputExpirySweep::default();
     loop {
         interval.tick().await;
         let sweep = storage.sweep_messages_dispatching(|senders| {
@@ -476,6 +477,15 @@ async fn sweep_expired_messages(storage: &Storage, workers: &workers::WorkerTran
             Err(_) => tracing::warn!(
                 "Message cleanup reached its deadline; completed expiry stays committed"
             ),
+        }
+        if timeout(
+            REPORT_PURGE_BUDGET,
+            input_expiries.sweep(workers, Instant::now()),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("Delivery input settlement reached its deadline");
         }
     }
 }

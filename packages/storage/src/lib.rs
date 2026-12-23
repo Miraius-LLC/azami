@@ -35,9 +35,10 @@ pub use ledger::team_names::TeamRename;
 pub use ledger::write_secrets::contains_ledger_secret;
 pub use ledger::writer_history::HistoryEvents;
 pub use ledger::{
-    ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryRecoveryCandidate,
-    DeliveryReoffer, LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent,
-    MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries, seating_event_id,
+    ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryInputExpiry,
+    DeliveryRecoveryCandidate, DeliveryReoffer, InputExpiryOutcome, LedgerActor,
+    LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
+    SeatingCommand, seating_entries, seating_event_id,
 };
 pub use ledger::{ClosureRecipient, FormationNotice, messages};
 pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};
