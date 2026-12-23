@@ -14,5 +14,5 @@ Wait for the naming review before implementing any new or renamed command.
 ## 3. Remove old-peer paths and verify the matching build
 
 - [ ] 3.1 Trace the Unix shared wait construction and renewal from matching-peer Prepare replies. Prove that no valid path opens a standalone reader, including missing, unimplemented, or incompatible replies. Verify the non-Unix independent reader keeps its same-version behavior before deleting the Unix fallback.
-- [ ] 3.2 Remove old-peer Handshake and old-text inference on unsupported shared entry routes. Check typed refusal, zero Handshake or standalone dispatch, and unchanged successful matching-peer entry. Retain the tests for reader recovery, scope, deadlines, and continuation.
+- [x] 3.2 Remove old-peer Handshake and old-text inference on unsupported shared entry routes. Check typed refusal, zero Handshake or standalone dispatch, and unchanged successful matching-peer entry. Retain the tests for reader recovery, scope, deadlines, and continuation.
 - [ ] 3.3 Run relevant focused tests and OpenSpec validation. Run `mise run check` once at default parallelism and record the exit and counts. Verify the committed parser, help, completion, documentation, and skills agree.

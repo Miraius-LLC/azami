@@ -1084,6 +1084,7 @@ impl RpcTrace {
                                 let (label, code) = match status {
                                     503 => ("Service Unavailable", "unavailable"),
                                     504 => ("Gateway Timeout", "deadline_exceeded"),
+                                    501 => ("Not Implemented", "unimplemented"),
                                     403 => ("Forbidden", "permission_denied"),
                                     412 => ("Precondition Failed", "failed_precondition"),
                                     _ => unreachable!("unsupported fixture response"),
@@ -6587,6 +6588,44 @@ async fn exercise_process_matrix(postgres_base: Option<&str>) {
         mismatches.is_empty(),
         "wrong-seat diagnostics differ from the preceding CLI and Server: {mismatches:?}"
     );
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn task_wait_never_opens_a_standalone_reader_after_unimplemented_prepare() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    trace.take();
+    for args in [
+        &[
+            "task",
+            "wait",
+            "task:matrix-task",
+            "--team",
+            TEAM,
+            "--timeout",
+            "2",
+        ][..],
+        &["task", "wait", "--team", TEAM, "--timeout", "2"],
+    ] {
+        trace.refuse(
+            PREPARE_ENTRY,
+            Refusal {
+                status: 501,
+                message: "fixture Prepare unavailable",
+            },
+            false,
+        );
+        let (status, report) = fixture.invoke_from(binary, PANE, args, None, false).await;
+        assert_eq!(status.code(), Some(13), "{report}");
+        assert_eq!(report["code"], "client_protocol_incompatible", "{report}");
+        assert_eq!(trace.take(), [PREPARE_ENTRY]);
+    }
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 #[tokio::test]
