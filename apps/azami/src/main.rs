@@ -3648,62 +3648,51 @@ async fn run_node(
     mut output: impl Write,
     worker_output: &mut worker_output::WorkerOutput,
 ) -> Result<(), Failure> {
-    let service = match action {
+    match action {
         NodeCommand::Add {
             server,
             trust_file: Some(file),
             ..
-        } if server.as_deref() == Some("trust") => {
-            return worker_trust::import(&file, json, language, output);
-        }
+        } if server == "trust" => worker_trust::import(&file, json, language, output),
         NodeCommand::Add {
             server,
             trust_file: None,
             replace,
-            service,
             executable,
             working_directory,
             config,
         } => {
-            if let Some(server) = server {
+            let _registration =
                 code_enrollment::register_node(&server, replace, json, language).await?;
-            }
-            if !service {
-                if json {
-                    write_json(output, &SuccessReport { result: () })
-                        .map_err(Failure::OutputFailed)?;
-                }
-                return Ok(());
-            }
-            (
-                config,
+            run_worker(
+                config.as_deref(),
                 WorkerAction::Install {
                     executable,
                     working_directory,
                 },
+                json,
+                language,
+                worker_output,
+                #[cfg(windows)]
+                None,
             )
+            .await
         }
-        NodeCommand::Add { .. } => return Err(Failure::InvalidArguments),
-        NodeCommand::Show => (None, WorkerAction::Status),
-        NodeCommand::Delete {
-            server: Some(server),
-        } => {
-            let origin = worker_registration::forget(&server)?;
-            return azami_cli::write_worker_forget(&mut output, json, language, &origin)
-                .map_err(Failure::OutputFailed);
+        NodeCommand::Add { .. } => Err(Failure::InvalidArguments),
+        NodeCommand::Show => {
+            run_worker(
+                None,
+                WorkerAction::Status,
+                json,
+                language,
+                worker_output,
+                #[cfg(windows)]
+                None,
+            )
+            .await
         }
-        NodeCommand::Delete { server: None } => (None, WorkerAction::Uninstall),
-    };
-    run_worker(
-        service.0.as_deref(),
-        service.1,
-        json,
-        language,
-        worker_output,
-        #[cfg(windows)]
-        None,
-    )
-    .await
+        NodeCommand::Delete => worker_registration::delete(json, language, &mut output).await,
+    }
 }
 
 async fn run_worker(

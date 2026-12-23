@@ -2,8 +2,6 @@
 
 use std::io::{self, Write};
 
-use azami_i18n::MessageValue;
-
 use crate::Language;
 
 /// Render the Node registration invocation shown in CLI guidance.
@@ -14,27 +12,31 @@ pub fn node_registration_command(origin: &str, replace: bool) -> String {
     format!("azami node add {server}{option}")
 }
 
-/// Confirm local Worker credential removal and show the fresh registration command.
+/// Confirm removal of the local Node enrollment and login service.
 ///
 /// # Errors
 /// Returns an error if the confirmation cannot be written.
-pub fn write_worker_forget(
+pub fn write_node_deleted(
     mut output: impl Write,
     json: bool,
     language: Language,
-    origin: &str,
+    origin: Option<&str>,
+    retained_files: &[std::path::PathBuf],
 ) -> io::Result<()> {
-    let next_command = node_registration_command(origin, false);
     if json {
         let result = serde_json::json!({
-            "origin": origin, "operation": "forgotten", "next_command": next_command,
+            "origin": origin, "operation": "deleted", "retained_files": retained_files,
+            "next_command": origin.map(|origin| node_registration_command(origin, false)),
         });
         return crate::write_json(output, &crate::SuccessReport { result });
     }
-    let message = crate::diagnostics::render(
-        language,
-        "cli-worker-forgotten",
-        &[("origin", MessageValue::Text(origin))],
-    );
-    writeln!(output, "{message}\n{next_command}")
+    let message = crate::diagnostics::render(language, "cli-node-deleted", &[]);
+    writeln!(output, "{message}")?;
+    for path in retained_files {
+        writeln!(output, "{}", path.display())?;
+    }
+    if let Some(origin) = origin {
+        writeln!(output, "{}", node_registration_command(origin, false))?;
+    }
+    Ok(())
 }

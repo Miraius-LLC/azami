@@ -162,9 +162,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         match worker.inspect_worker_enrollment().await {
             Ok(enrollment) => Ok(Some(enrollment.node_id)),
             Err(ClientError::RemoteAuthenticationRejected) => {
-                Err(Error::ReplacementCredentialRejected {
-                    origin: self.origin.to_owned(),
-                })
+                Err(Error::ReplacementCredentialRejected)
             }
             Err(error) => Err(error.into()),
         }

@@ -122,6 +122,17 @@ pub(crate) async fn run(
     .map_err(Failure::OutputFailed)
 }
 
+pub(crate) async fn remove_for_node() -> Result<()> {
+    manage(
+        None,
+        &WorkerAction::Uninstall,
+        None,
+        Instant::now() + OPERATION_BUDGET,
+    )
+    .await?;
+    Ok(())
+}
+
 async fn manage(
     deployment: Option<&Path>,
     action: &WorkerAction,

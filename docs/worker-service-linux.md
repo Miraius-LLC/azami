@@ -24,7 +24,7 @@ current work and stop that Worker yourself. In the same logged-in user's
 HOME, configuration and XDG runtime context, run:
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add --service
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add SERVER
 azami node show
 ```
 
@@ -66,8 +66,8 @@ To switch builds, follow the
 and verify that the new build can reuse the existing Ledger.
 
 `--executable /absolute/path/azami` at install supports a stable Homebrew
-entry or a development build. `--working-directory` and the existing
-`azami worker --config /absolute/worker.toml install` placement are supported.
+entry or a development build. The command also accepts `--working-directory` and
+`--config /absolute/worker.toml`.
 Selected version comes from the file's `--version`; running version comes
 from the host startup record validated against the actual PID and process
 start time. Status also reports the Worker delivery process when the service
@@ -137,11 +137,10 @@ cannot create those missing session resources.
 A unit installed before the explicit `azami worker start` command contains
 an incompatible invocation. Use the previous binary to run
 `azami node delete` before replacing it, then use the new binary for
-`azami node add --service` with the recorded socket. If the executable was already
+`azami node add SERVER` with the recorded socket. If the executable was already
 replaced, status reports a definition conflict with the same guidance as
 macOS. Keep the previous binary available to remove that registration.
-Do not edit the unit or manifest to bypass ownership checks. Retired files,
-enrollment, receipts and journal remain available.
+Do not edit the unit or manifest to bypass ownership checks. Retired files, receipts and journal remain available.
 
 ## Return to a foreground Worker
 

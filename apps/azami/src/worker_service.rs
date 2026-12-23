@@ -1862,7 +1862,7 @@ async fn describe_registration(
         plan: plan.clone(),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
-            vec!["azami node add --service".into()]
+            vec!["azami node add SERVER".into()]
         } else {
             Vec::new()
         },
@@ -1895,7 +1895,7 @@ async fn describe_registration(
             }
             commands
         } else {
-            vec!["azami node add --service".into()]
+            vec!["azami node add SERVER".into()]
         },
     })
 }
@@ -2254,6 +2254,13 @@ pub(super) async fn run_with_output(
             .map_err(Failure::OutputFailed)?;
     }
     Ok(())
+}
+
+pub(crate) async fn remove_for_node() -> Result<Vec<PathBuf>, Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager(paths.platform);
+    let status = apply_action(&paths, &manager, None, &WorkerAction::Uninstall, None, None).await?;
+    Ok(status.retained_files)
 }
 
 async fn apply_action(

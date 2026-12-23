@@ -207,19 +207,19 @@ With no explicit selection, Azami prefers a listener at `herdr/herdr.sock`.
 If that socket is definitively unavailable and a listener responds at
 `herdr/sessions/main/herdr.sock`, Azami selects `main`. If neither is
 listening, Azami keeps the unnamed path so the Worker can wait for Herdr.
-Setup and node add --service verify the selected endpoint with a read-only
+Setup and node add SERVER verify the selected endpoint with a read-only
 Herdr request.
 
 ### Saved PATH and Codex delivery
 
-`azami node add --service` saves the invoking terminal's absolute PATH entries
+`azami node add SERVER` saves the invoking terminal's absolute PATH entries
 in order. It discards empty and relative entries and adds no working-directory
 fallback. The service saves only allowed, non-secret environment values.
 LaunchAgent and systemd Workers can find Codex and its dependencies, such as
 Node.js, without reading shell profiles. Install refuses a PATH with no usable
 absolute entries.
 
-Run `azami node add --service` from a terminal whose PATH can run Codex. It saves
+Run `azami node add SERVER` from a terminal whose PATH can run Codex. It saves
 a changed PATH without stopping the Worker. Run `azami worker restart` to
 apply the PATH to a running Worker. A stopped Worker uses it on its next start.
 The saved socket and other service settings stay in place.

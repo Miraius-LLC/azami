@@ -22,16 +22,15 @@ cli-option-move-pane = azami pane list で確認した、Member と同じ Node �
 cli-option-move-here = 現在の登録済みの窓で司令塔を復旧します。Member ID とチームの不変 ID を指定します。
 cli-option-move-reconcile = 元の Command ID と移動先で結果を照合します。
 cli-command-node = この機械を登録し、ローカルの Worker サービスを管理します。
-cli-command-node-add = SERVER に登録します。node add trust FILE で信頼情報を取り込み、--service でログイン時の起動を設定できます。
+cli-command-node-add = SERVER に登録し、ログイン時の Worker の起動を設定します。
 cli-command-node-show = 登録したサービス、プロセス、ログを確認します。
-cli-command-node-delete = ログイン時の起動を解除し、登録情報とログは残します。SERVER を指定すると、その HTTPS オリジンに保存した資格を削除します。
+cli-command-node-delete = Worker の自動起動と手元の Node 資格を削除します。
 cli-command-server-node = 専用のローカルソケットから Node の登録を管理します。
 cli-command-server-node-list = 有効な Node と承認待ちまたは承認済みの登録を表示します。
 cli-command-server-node-add = 確認した端末からの登録内容を確認し、承認します。
 cli-command-server-node-delete = このサーバーに登録された Node を失効させます。
 cli-command-server-node-cancel = 承認待ちまたは承認済みの登録の試行を取り消します。
 cli-option-server-node-delete-all = バックアップから復旧中のサーバーで登録情報を初期化します。
-cli-option-node-add-service = ログイン時の Worker 起動を登録するか、保存済みの PATH を更新します。
 cli-command-worker-stop = 登録した Worker サービスを正常に停止します。
 cli-command-install = ローカルのエージェント連携をインストールします。
 cli-command-uninstall = ローカルのエージェント連携をアンインストールします。
@@ -285,15 +284,15 @@ cli-service-connection-log-evidence = Worker のログで worker_connection_lost
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
 cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
-cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
+cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete の後、{ -node-registration-command } SERVER で登録をやり直してください。
 cli-error-worker-credential-store-windows = Worker の資格情報の保存先にアクセスできませんでした。登録に使った Windows アカウントで Worker を実行し、Windows 資格情報マネージャーと LOCALAPPDATA 配下の保護されたディレクトリへのアクセスを確認してください。
 cli-error-worker-enrollment-missing-windows = 保存済みの Worker 登録がありません。この Windows アカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
-cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete SERVER の後、{ -node-registration-command } SERVER で登録をやり直してください。
+cli-error-worker-saved-credential-rejected-windows = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete の後、{ -node-registration-command } SERVER で登録をやり直してください。
 cli-error-worker-credential-save-failed = サーバーは Node { $node_id } を登録しましたが、この端末で新しい Worker の資格情報を保存できませんでした。ペアリング入力は使用済みです。この端末の資格情報の保存先を直し、Operator に標準入力でトークンを渡してその Node を取り消してもらってから、新しいペアリング入力を発行してください。
 cli-error-worker-enrollment-origin-save-failed = サーバーは Node { $node_id } を登録し、Worker の資格情報も保存しましたが、この端末でサーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、案内された復旧コマンドを同じサーバーに対して実行してください。
 cli-error-worker-origin-save-failed = Worker の資格は保存されていますが、サーバーのアドレスを保存できませんでした。Worker の設定ディレクトリを直し、同じサーバーを指定して azami node add を実行してください。
 cli-error-worker-receipt-socket-path-too-long = Worker の受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。XDG_RUNTIME_DIR を短くするか、設定を解除して既定の保存先を使ってください。
-cli-error-service-receipt-socket-path-too-long = Worker サービスの保存済み受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。このシェルの XDG_RUNTIME_DIR を変更しても、保存済み設定はそのままです。azami node delete を実行し、短い XDG_RUNTIME_DIR を指定して azami node add --service を実行してください。
+cli-error-service-receipt-socket-path-too-long = Worker サービスの保存済み受領ソケットのパスが Unix ソケットの上限を超えています。パスは { $path } です。このシェルの XDG_RUNTIME_DIR を変更しても、保存済み設定はそのままです。azami node delete を実行し、短い XDG_RUNTIME_DIR を指定して azami node add SERVER を実行してください。
 cli-error-output-failed = 結果を書き込めませんでした。再試行する前に、出力先とコマンドの実行結果を確認してください。
 cli-error-recorded-output = 結果を書き込めませんでした。次のコマンドで記録を確認してください。
 cli-error-invalid-team-directory-cursor = このチーム一覧のページトークンは、現在の選択や絞り込み条件では無効です。同じ team list コマンドから --page-token を外して最初のページを取得してください。
@@ -383,10 +382,10 @@ cli-error-coordinator-role-required = 配席案では Coordinator Role に担当
 
 cli-error-service-manager-unavailable = ログイン用のサービス管理機能を利用できません。サービス管理機能が利用できる、ログインした本人のセッションで実行してください。
 
-cli-error-service-worker-path-empty = この端末の PATH には利用できる絶対パスがありません。Worker に使わせたい PATH の端末で azami node add --service を実行してください。
+cli-error-service-worker-path-empty = この端末の PATH には利用できる絶対パスがありません。Worker に使わせたい PATH の端末で azami node add SERVER を実行してください。
 cli-error-service-configuration-invalid = サービスの設定が正しくありません。実行ファイル、設定、実行時ファイルの絶対パスを確認してください。
 
-cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。旧起動コマンドで登録した場合は、旧版で azami node delete、新版で azami node add --service を実行してください。この確認を避けるために登録ファイルを編集しないでください。
+cli-error-service-definition-conflict = サービスのファイルまたは登録内容が所有記録と一致しません。変更する前に確認してください。旧起動コマンドで登録した場合は、旧版で azami node delete、新版で azami node add SERVER を実行してください。この確認を避けるために登録ファイルを編集しないでください。
 cli-error-service-directory-writable = 他のユーザーが { $path } に書き込めます。このディレクトリに chmod go-w を使い、グループとその他の書き込み権限を外してから再実行してください。
 cli-error-service-directory-not-private = Worker の状態ディレクトリ { $path } には所有者専用の権限が必要です。このディレクトリを 0700 に変更してから再実行してください。
 cli-error-service-configuration-ancestor-unsafe = 設定ディレクトリの上位にある { $path } を信頼できません。Worker のユニットが登録済みなら、既存のパスを管理者に確認してもらってください。ユニットが未登録なら、自分が所有する信頼できるディレクトリを絶対パスで XDG_CONFIG_HOME に指定してください。
@@ -396,7 +395,7 @@ cli-error-service-start-failed = サービスが起動しませんでした。�
 cli-error-service-stop-timeout = Worker が 30 秒以内に停止しませんでした。代わりの起動も強制終了も行っていません。
 
 cli-error-service-operation-failed = サービスの操作に失敗しました。再実行する前に状態と残ったファイルを確認してください。
-cli-error-service-activation-busy = Worker が安全に切り替えられる状態になりませんでした。準備ができてから azami node add --service を再実行してください。
+cli-error-service-activation-busy = Worker が安全に切り替えられる状態になりませんでした。準備ができてから azami node add SERVER を再実行してください。
 cli-error-service-activation-target-changed = 切り替え中に Worker の実行ファイルが変わりました。再実行する前に node show を確認してください。
 cli-error-service-activation-uncertain = Worker の切り替えを確認できませんでした。次の操作を行う前に node show を確認してください。
 cli-error-service-activation-replacement-waiting = 以前の配送プロセスは終了しました。新しいプロセスがサーバーの準備を確認するまで配送受付を一時停止しています。
@@ -405,7 +404,7 @@ cli-error-service-activation-replacement-unsupported = サーバーが Worker �
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
 cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
-cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami node add --service を実行してください。
+cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami node add SERVER を実行してください。
 
 
 
@@ -430,7 +429,7 @@ cli-service-absent = ログイン用サービスは未登録です。登録情�
 
 cli-service-unknown = 不明
 
-cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami node delete を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami node add --service を実行してください。登録情報と受領記録は保持されます。
+cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami node delete を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami node add SERVER を実行してください。受領記録は残ります。Node の登録には再承認が必要です。
 
 cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
 
@@ -580,9 +579,9 @@ cli-option-add = 空いた Role だけに、自動生成した Member ID で追�
 cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
 cli-service-path-next-start = 新しい PATH を保存しました。次に Worker を起動したときに反映します。
-cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami node add --service を実行してください。
-cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami node add --service を実行してください。
-cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami node add --service を実行してください。
+cli-service-saved-path = 保存済みの PATH を使います。変更するには、使いたい端末で azami node add SERVER を実行してください。
+cli-service-codex-unavailable = 保存済み PATH に利用できる Codex queue コマンドがありません。登録は続けられますが、Codex の窓へは届きません。codex と必要な実行ファイルを PATH で使えるようにして、azami node add SERVER を実行してください。
+cli-service-minimal-path = 保存済み PATH はシステムのディレクトリだけです。それ以外の場所のツールを使うには、使いたい端末で azami node add SERVER を実行してください。
 
 cli-error-team-not-found = Team が見つかりません。Team ID とサーバーの接続先を確認してください。
 
@@ -799,7 +798,7 @@ cli-details-message = 対象と権限: --team は送受信に使う自分の席�
 cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--machine で機械 ID を選べます。管理者として見るには --operator を使います。
 cli-details-skills = 対象と権限: show は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
-cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add --service を再実行してください。登録とプロセスはそのままです。
+cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。
 
 cli-service-delivery-child = 配送を担当する Worker の PID
 cli-service-activation-pending = 確定した Worker の切り替えが完了していません。
@@ -827,7 +826,7 @@ cli-error-worker-input-encoding = 標準入力の Worker 入力が正しい UTF-
 cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。
 cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
-cli-worker-forgotten = { $origin } の手元の Worker 資格情報を消去しました。新しい Node を登録するには、次を実行してください。
+cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
 

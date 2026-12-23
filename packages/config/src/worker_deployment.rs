@@ -327,6 +327,26 @@ pub fn save_worker_origin(path: &std::path::Path, origin: &str) -> std::io::Resu
     }
 }
 
+/// Clear the saved Node origin after removing the local credential.
+pub fn remove_worker_origin(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Error;
+        let (directory, name) = trust_slot(path).map_err(Error::other)?;
+        if let Some(root) =
+            crate::protected_file::open_directory(directory, false).map_err(Error::other)?
+        {
+            crate::protected_file::remove_file(&root, name).map_err(Error::other)?;
+        }
+        Ok(())
+    }
+}
+
 /// Check that the Windows origin store is ready before completing enrollment.
 #[cfg(windows)]
 pub fn prepare_worker_origin(path: &std::path::Path) -> Result<(), crate::CredentialError> {

@@ -46,8 +46,8 @@ azami node add trust azami-trust.json
    `azami server node add --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
    verification phrase from the requesting terminal's live screen.
-3. Run `azami setup` to install the local integrations and Worker service.
-   Check the Worker service with `azami node show`, then
+3. The registration command configures the Worker to start at login. Run
+   `azami setup` to install local agent integrations. Check the Worker service with `azami node show`, then
    [start a Team](#start-a-team-with-herdr). Check the
    [Worker connection notices](operations/server.md#worker-connection-notices)
    if the panes are unavailable.
@@ -64,7 +64,6 @@ uses a private CA, first [import its trusted export](#register-with-a-live-appro
 
 ```powershell
 azami node add https://server.example:8443
-azami node add --service
 azami node show
 ```
 
@@ -74,7 +73,7 @@ installing the login task. Install uses the current account and starts the
 Worker at each interactive sign-in. Keep the installed executable at its
 recorded path. The default working directory is your Windows user profile.
 For a separate Worker deployment file, pass its path with
-`azami worker --config <file> install`.
+`azami node add SERVER --config <file>`.
 
 Status shows the Task Scheduler login task state. The Worker PID and
 connection state come from the live Worker in the same Windows logon. When

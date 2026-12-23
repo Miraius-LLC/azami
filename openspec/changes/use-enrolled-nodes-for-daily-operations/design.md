@@ -37,12 +37,11 @@ Keep the requester's existing five-second minimum wait between polls.
 
 Use the existing Worker code enrollment and protected storage.
 `azami node add SERVER` is the requester command. Its alias is `node update`.
-Plain setup shows the command and prepares local integrations. The explicit
-`--service` option installs or updates the login service after enrollment, or
-uses the selected registration when no Server is supplied. `node add trust FILE`
-imports a verified CA bundle. `node show` reports the enrollment and Worker
-service. `node delete SERVER` forgets a saved credential, while `node delete`
-removes the local service and preserves credentials and logs.
+Plain setup shows the command and prepares local integrations. Node add
+installs or updates the login service after enrollment. The private CA
+import command is pending a naming decision. Node show reports local
+Worker status. Node delete removes the login service, the selected
+local credential, and the saved origin. Other origins and logs remain.
 Use `--replace` to rotate the saved credential while retaining the Node ID.
 The `worker` object contains only foreground start, managed stop and restart.
 Remove login, worker join, and the old administrative command names.

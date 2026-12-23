@@ -10,26 +10,96 @@ use std::{
     os::unix::fs::OpenOptionsExt as _,
 };
 
-use azami_cli::Failure;
-use azami_client::Client;
-use azami_config::{CredentialScope, CredentialStore, CredentialTarget};
+use azami_cli::{Failure, Language};
+use azami_config::{CredentialStore, load_worker_origin, remove_worker_origin};
 
-pub(crate) fn forget(server: &str) -> Result<String, Failure> {
+pub(crate) async fn delete(
+    json: bool,
+    language: Language,
+    output: impl std::io::Write,
+) -> Result<(), Failure> {
     #[cfg(not(windows))]
     Failure::require_local_protected_state("azami node delete --help")?;
-    Client::validate_endpoint(server).map_err(super::worker_failure)?;
-    let target = CredentialTarget::new(server, CredentialScope::Worker)
-        .map_err(super::worker_config_failure)?;
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
     let home = azami_config::user_home_from(|key| std::env::var_os(key));
-    let origin_path = super::worker_origin_path(xdg.as_deref(), home.as_deref())
+    let path = super::worker_origin_path(xdg.as_deref(), home.as_deref())
         .ok_or(Failure::WorkerCredentialStore)?;
-    let _lock = lock_enrollment(&origin_path)?;
-    let origin = target.origin().origin().ascii_serialization();
-    CredentialStore::from_environment()
-        .forget_worker(&origin)
+    let _lock = lock_enrollment(&path)?;
+    let origin = match load_worker_origin(&path) {
+        Ok(origin) => Some(origin),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(Failure::WorkerCredentialStore),
+    };
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let retained = super::worker_service::remove_for_node().await?;
+    #[cfg(windows)]
+    let retained = {
+        super::windows_worker_service::remove_for_node()
+            .await
+            .map_err(Failure::Service)?;
+        Vec::new()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    return Err(Failure::InvalidArguments);
+
+    if let Some(origin) = &origin {
+        forget_registration(&CredentialStore::from_environment(), &path, origin)?;
+    }
+    azami_cli::write_node_deleted(output, json, language, origin.as_deref(), &retained)
+        .map_err(Failure::OutputFailed)
+}
+
+fn forget_registration(
+    store: &CredentialStore<impl azami_config::CredentialKeyring>,
+    path: &Path,
+    origin: &str,
+) -> Result<(), Failure> {
+    store
+        .forget_worker(origin)
         .map_err(|_| Failure::WorkerCredentialStore)?;
-    Ok(origin)
+    if store
+        .pending_enrollment(origin)
+        .map_err(|_| Failure::WorkerCredentialStore)?
+        .is_some()
+    {
+        store
+            .lock_pending_enrollment(origin)
+            .and_then(|slot| slot.clear())
+            .map_err(|_| Failure::WorkerCredentialStore)?;
+    }
+    remove_worker_origin(path).map_err(|_| Failure::WorkerCredentialStore)?;
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use azami_config::{CredentialScope, CredentialTarget, OsKeyring, save_worker_origin};
+
+    #[test]
+    fn removes_only_the_selected_credential_and_origin() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("worker-origin");
+        let store = CredentialStore::new(Some(directory.path().join("credentials")), OsKeyring);
+        let origin = "https://selected.example";
+        let selected = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
+        let other =
+            CredentialTarget::new("https://other.example", CredentialScope::Worker).unwrap();
+        save_worker_origin(&path, origin).unwrap();
+        store
+            .save_enrollment(&selected, Ok("selected-fixture".into()))
+            .unwrap();
+        store
+            .save_enrollment(&other, Ok("other-fixture".into()))
+            .unwrap();
+
+        forget_registration(&store, &path, origin).unwrap();
+
+        assert!(!path.exists());
+        assert!(store.resolve(&selected).unwrap().is_none());
+        assert!(store.resolve(&other).unwrap().is_some());
+    }
 }
 
 #[cfg(windows)]

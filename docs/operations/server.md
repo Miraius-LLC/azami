@@ -684,11 +684,10 @@ request a fresh code. Requests already approved can still complete, and
 active credentials remain valid.
 
 After deliberately creating a fresh Ledger at the same HTTPS origin,
-run `azami node delete SERVER` on each affected Worker account. The
-command clears that origin's local Worker credential without contacting
-the Server. Follow the displayed `azami node add SERVER`
-command and approve the new enrollment. Restart the managed Worker
-after joining. New Receipts use the new Node's queue, and evidence for
+run `azami node delete` on each affected Worker account. The
+command removes the local login service and the saved credential for that
+origin without contacting the Server. Follow the displayed `azami node add SERVER`
+command and approve the new enrollment to restore the login service. New Receipts use the new Node's queue, and evidence for
 the previous Node remains in its own queue.
 
 Use `azami node add SERVER --replace` for credential replacement

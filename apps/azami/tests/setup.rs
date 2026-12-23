@@ -264,10 +264,7 @@ fn an_optional_failure_keeps_independent_steps_and_registration_guidance() {
     );
     assert_eq!(failure["path"], codex.join("hooks.json").to_str().unwrap());
     assert_eq!(report["steps"][2]["outcome"], "deferred", "{report}");
-    assert_eq!(
-        report["steps"][2]["next_command"],
-        "azami node add --service"
-    );
+    assert_eq!(report["steps"][2]["next_command"], "azami node add SERVER");
     assert_eq!(
         report["registration_commands"],
         serde_json::json!(["azami node add 'SERVER'"])
@@ -1788,10 +1785,7 @@ async fn assert_setup_checks_herdr_socket(session: Option<&str>, stale_default: 
             worker["diagnostic"]["code"], "service_provider_pane_unverified",
             "{worker}"
         );
-        assert_eq!(
-            worker["next_command"], "azami node add --service --help",
-            "{worker}"
-        );
+        assert_eq!(worker["next_command"], "azami node add --help", "{worker}");
     }
     assert_eq!(
         worker["next_command"],
@@ -1839,10 +1833,7 @@ async fn setup_does_not_probe_main_for_an_unavailable_explicit_session() {
         #[cfg(not(feature = "bundled-herdr"))]
         {
             assert_eq!(worker["outcome"], "deferred", "{worker}");
-            assert_eq!(
-                worker["next_command"], "azami node add --service",
-                "{worker}"
-            );
+            assert_eq!(worker["next_command"], "azami node add SERVER", "{worker}");
         }
     }
 }
@@ -1878,10 +1869,7 @@ fn setup_explains_how_to_correct_an_invalid_herdr_session() {
         let report = result(&output);
         let worker = &report["steps"][0];
         assert_eq!(worker["outcome"], "deferred", "{worker}");
-        assert_eq!(
-            worker["next_command"], "azami node add --service",
-            "{worker}"
-        );
+        assert_eq!(worker["next_command"], "azami node add SERVER", "{worker}");
     }
 }
 

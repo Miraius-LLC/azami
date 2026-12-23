@@ -1079,7 +1079,7 @@ async fn legacy_worker_definition_status_explains_cutover_without_mutation() {
         let failure = Failure::Service(Error::DefinitionConflict);
         let report = failure.terminal_report(language);
         assert!(report.message.contains("azami node delete"));
-        assert!(report.message.contains("azami node add --service"));
+        assert!(report.message.contains("azami node add SERVER"));
     }
     assert_eq!(fs::read_to_string(&paths.plist).unwrap(), legacy);
     assert!(manager.actions.borrow().is_empty());
@@ -1251,11 +1251,11 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
         assert!(report.message.contains("leaves the saved setting in place"));
         assert!(report.message.contains("shorter XDG_RUNTIME_DIR"));
         assert!(report.message.contains("azami node delete"));
-        assert!(report.message.contains("azami node add --service"));
+        assert!(report.message.contains("azami node add SERVER"));
         let japanese = failure.terminal_report(Language::Japanese);
         assert!(japanese.message.contains("保存済み設定はそのまま"));
         assert!(japanese.message.contains("azami node delete"));
-        assert!(japanese.message.contains("azami node add --service"));
+        assert!(japanese.message.contains("azami node add SERVER"));
     }
     assert!(manager.actions.borrow().is_empty());
     assert_eq!(manager.job.borrow().as_ref().unwrap().pid, Some(12345));

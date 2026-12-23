@@ -23,6 +23,6 @@ disable-model-invocation: true
 - Run `azami node show` and compare the saved adapter socket with the
   socket of the Herdr session containing the pane. For a first installation,
   set `AZAMI_WORKER_PROVIDER_SOCKET` to the intended socket when running
-  `azami node add --service`. To change the socket saved by an existing service,
+  `azami node add SERVER`. To change the socket saved by an existing service,
   run `azami node delete` first, then install with the new socket.
-  Enrollment and receipts are retained.
+  Receipts are retained. The Node needs a new approval.

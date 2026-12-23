@@ -58,7 +58,7 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_registration::{node_registration_command, write_worker_forget};
+pub use worker_registration::{node_registration_command, write_node_deleted};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -355,37 +355,33 @@ pub enum ServerNodeCommand {
 
 #[derive(Subcommand)]
 pub enum NodeCommand {
-    /// Register at SERVER, or import a trust bundle with add trust FILE.
+    /// Register at SERVER and configure the Worker to start at login.
     #[command(alias = "update")]
     Add {
-        #[arg(value_name = "SERVER", required_unless_present = "service")]
-        server: Option<String>,
+        #[arg(value_name = "SERVER")]
+        server: String,
         #[arg(
             value_name = "TRUST-FILE",
-            requires = "server",
-            conflicts_with = "service"
+            conflicts_with_all = ["executable", "working_directory", "config"]
         )]
         trust_file: Option<PathBuf>,
         /// Rotate the credential of the existing Node.
-        #[arg(long, requires = "server", conflicts_with = "trust_file")]
+        #[arg(long, conflicts_with = "trust_file")]
         replace: bool,
-        /// Install or update the Worker login service.
-        #[arg(long)]
-        service: bool,
         /// Use this Worker executable for the login service.
-        #[arg(long, requires = "service", conflicts_with = "trust_file")]
+        #[arg(long, conflicts_with = "trust_file")]
         executable: Option<PathBuf>,
         /// Start the login service in this directory.
-        #[arg(long, requires = "service", conflicts_with = "trust_file")]
+        #[arg(long, conflicts_with = "trust_file")]
         working_directory: Option<PathBuf>,
         /// Use these Worker deployment settings for the login service.
-        #[arg(long, requires = "service", conflicts_with = "trust_file")]
+        #[arg(long, conflicts_with = "trust_file")]
         config: Option<PathBuf>,
     },
     /// Show local enrollment and Worker service status.
     Show,
-    /// Remove the Worker login service, or forget the credential for SERVER.
-    Delete { server: Option<String> },
+    /// Remove the Worker login service and the locally saved Node credential.
+    Delete,
 }
 
 #[derive(Subcommand)]
@@ -732,7 +728,7 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
             action: NodeCommand::Add {
                 server, trust_file, ..
             },
-        } if (server.as_deref() == Some("trust")) != trust_file.is_some() => {
+        } if (server == "trust") != trust_file.is_some() => {
             return Err(Failure::InvalidArguments);
         }
         Command::Message(args) => args.validate()?,
@@ -1270,7 +1266,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_service_actions_are_platform_scoped_and_keep_enrollment_separate() {
+    fn node_manages_enrollment_and_worker_manages_runtime() {
         assert!(
             Cli::try_parse_from([
                 "azami",
@@ -1302,7 +1298,7 @@ mod tests {
             );
         }
         for args in [
-            vec!["node", "add", "--service"],
+            vec!["node", "add", "https://example.invalid"],
             vec!["node", "show"],
             vec!["node", "delete"],
         ] {
@@ -1325,6 +1321,8 @@ mod tests {
                 "worker.toml",
             ],
             vec!["node", "add", "https://example.invalid", "--code", "TEST"],
+            vec!["node", "add", "https://example.invalid", "--service"],
+            vec!["node", "delete", "https://example.invalid"],
         ] {
             assert!(
                 parse_invocation(
@@ -1872,7 +1870,7 @@ mod noun_command_tests {
             vec!["node", "add", "https://example.test"],
             vec!["node", "update", "https://example.test"],
             vec!["node", "show"],
-            vec!["node", "delete", "https://example.test"],
+            vec!["node", "delete"],
             vec!["server", "node", "list"],
             vec!["server", "node", "delete", "node:fixture"],
             vec!["server", "node", "delete", "--all"],

@@ -70,8 +70,8 @@ enum Error {
     Trust(#[from] TrustFailure),
     #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
-    #[error("the Server rejected the previous Worker credential at {origin}")]
-    ReplacementCredentialRejected { origin: String },
+    #[error("the Server rejected the previous Worker credential")]
+    ReplacementCredentialRejected,
 }
 
 impl From<ClientError> for Error {
@@ -114,9 +114,9 @@ impl Error {
                 next,
                 approving: false,
             },
-            Self::ReplacementCredentialRejected { origin } => Failure::CodeEnrollment {
+            Self::ReplacementCredentialRejected => Failure::CodeEnrollment {
                 error: ClientError::RemoteAuthenticationRejected.into(),
-                next: format!("azami node delete {}", azami_cli::quote_shell_word(&origin)),
+                next: "azami node delete".into(),
                 approving: false,
             },
         }
@@ -166,7 +166,7 @@ pub(crate) async fn register_node(
     replace: bool,
     json: bool,
     language: Language,
-) -> std::result::Result<(), Failure> {
+) -> std::result::Result<std::fs::File, Failure> {
     Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
     Failure::require_local_protected_state("azami setup --help")?;
@@ -194,7 +194,7 @@ pub(crate) async fn register_node(
         {
             return Err(error);
         }
-        let _worker_lock =
+        let worker_lock =
             crate::worker_registration::lock_enrollment(paths.worker()?).map_err(|failure| {
                 if matches!(failure, Failure::WorkerEnrollmentBusy) {
                     LocalError::Busy
@@ -207,7 +207,7 @@ pub(crate) async fn register_node(
             if !json {
                 terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
             }
-            return Ok(());
+            return Ok(worker_lock);
         }
         require_terminal(json)?;
         let slot = store.lock_pending_enrollment(origin)?;
@@ -250,7 +250,7 @@ pub(crate) async fn register_node(
         terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
         terminal.effects(&active)?;
         slot.clear()?;
-        Ok(())
+        Ok(worker_lock)
     };
     run.await.map_err(|error: Error| {
         let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {

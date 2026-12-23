@@ -29,11 +29,16 @@ storage paths. Credential replacement SHALL require
 
 ### Requirement: Manage the local Node
 
-`node add` and `node update` SHALL share registration behavior. The trust
-operand SHALL import the supplied trust bundle. The service option SHALL
-use the confirmed local enrollment to install or update the login service.
-`node show` SHALL report local status. `node delete` SHALL select service
-removal or a single saved credential by the supplied origin.
+`node add SERVER` and `node update SERVER` SHALL enroll the Node and
+configure its Worker to start at login. `node show` SHALL report local
+status. `node delete` SHALL remove the local login service and the
+selected Node credential in one invocation.
+
+#### Scenario: Remove the local Node
+
+- **WHEN** the caller runs `node delete`
+- **THEN** the CLI removes the owned login service before clearing the selected credential and origin
+- **AND** if service removal fails, the credential and origin remain available for a retry
 
 #### Scenario: Stop the Worker
 

@@ -697,7 +697,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             assert!(stderr.contains("client_authentication_failed"), "{stderr}");
             stderr.as_str()
         };
-        let forget = message.find("azami node delete SERVER");
+        let forget = message.find("azami node delete");
         let join = message.find("azami node add SERVER");
         assert!(
             forget.zip(join).is_some_and(|(forget, join)| forget < join),
@@ -736,7 +736,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
         "{diagnostic}"
     );
     assert!(
-        diagnostic.contains(&format!("next: azami node delete '{origin}'")),
+        diagnostic.contains("next: azami node delete"),
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
@@ -744,7 +744,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let forgotten = success(
         azami(&home)
-            .args(["node", "delete", &format!("{origin}/")])
+            .args(["node", "delete"])
             .output()
             .await
             .unwrap(),
@@ -755,10 +755,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     assert!(store.resolve(&worker).unwrap().is_none());
     assert!(store.resolve(&other).unwrap().is_some());
     assert!(store.resolve(&client_target).unwrap().is_some());
-    assert_eq!(
-        azami_config::load_worker_origin(&saved_origin).unwrap(),
-        *origin
-    );
+    assert!(!saved_origin.exists());
 
     let config = azami_server::Config::load(Some(&server.config), None, None).unwrap();
     let runtime = tokio::runtime::Handle::current();

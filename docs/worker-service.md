@@ -23,13 +23,13 @@ After finishing current work, stop that Worker yourself with Ctrl+C. Then
 install with the same socket (replace this example with your recorded value):
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add --service
+AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add SERVER
 azami node show
 ```
 
 The installer detects an existing receipt lock and never stops a foreground
 Worker. If you used only the documented default selection, plain
-`azami node add --service` preserves that selection.
+`azami node add SERVER` preserves that selection.
 
 Install shows the executable, configuration, working directory, and selected
 Herdr socket before saving the service. Selection uses, in order,
@@ -41,7 +41,7 @@ explicit endpoint never falls back to another session. No socket flag is
 needed. A deployment file uses the existing placement:
 
 ```sh
-azami worker --config /absolute/path/worker.toml install
+azami node add SERVER --config /absolute/path/worker.toml
 ```
 
 Relative sockets in that file remain relative to its directory. Relative
@@ -55,7 +55,7 @@ Install preserves the invoked executable entry, including a Homebrew
 symlink. To choose a different executable explicitly:
 
 ```sh
-azami node add --service --executable /opt/homebrew/opt/azami/bin/azami
+azami node add SERVER --executable /opt/homebrew/opt/azami/bin/azami
 ```
 
 A source build can instead select the absolute path to `target/debug/azami`.
@@ -167,7 +167,8 @@ reports the recovery directory; no automatic cleanup removes its contents.
 Creation also refuses to replace a file that appeared while Herdr was being
 verified. Interrupted operations retain their recovery evidence.
 
-Enrollment, receipts, configuration, logs and the small build record remain.
+The selected local credential and origin are cleared after service removal.
+Receipts, configuration, logs and the small build record remain.
 Repeating uninstall is safe. OS logout/shutdown can impose its own deadline;
 the CLI's no-force-kill guarantee does not control power loss or OS termination.
 A service created by an earlier unreleased definition format must be
@@ -176,7 +177,7 @@ definitions are never silently adopted. In particular, a definition that starts
 `azami worker` must be removed with the previous binary before switching to
 `azami worker start`. If the binary was already replaced, `node show`
 reports a definition conflict and directs you to use the previous binary
-for `node delete`, then the new binary for `node add --service`. Do not
+for `node delete`, then the new binary for `node add SERVER`. Do not
 edit the owned plist or manifest to bypass the check.
 
 ## Return to a foreground Worker
@@ -219,7 +220,7 @@ Paths and PIDs below are illustrative. `--lang ja` selects Japanese;
 preview goes to stderr and the final result goes to stdout.
 
 ```text
-$ azami --lang en node add --service
+$ azami --lang en node add SERVER
 Worker login service plan:
   executable: /absolute/bin/azami
   Herdr: /absolute/herdr.sock (HERDR_SOCKET_PATH)
@@ -261,7 +262,7 @@ Running build: unknown
 No login service is installed. Enrollment and logs are retained.
 Logs: tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/stderr.log'
 tail -n 100 '/absolute/home/Library/Application Support/azami/org.azami.worker/startup.log'
-Next: azami node add --service
+Next: azami node add SERVER
 ```
 
 <a id="manual-loginreboot-acceptance"></a>
