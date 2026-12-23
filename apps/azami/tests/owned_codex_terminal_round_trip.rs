@@ -54,6 +54,7 @@ const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
 const REBOUND_MESSAGE: &str = "Fixture Message for the rebound Codex window.";
 const REOPEN_MESSAGE: &str = "Fixture Message for the reopened Codex window.";
+#[cfg(feature = "bundled-herdr")]
 const REOPEN_REPLY: &str = "The reopened Codex window replied from its Member seat.";
 const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";

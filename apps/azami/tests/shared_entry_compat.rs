@@ -617,6 +617,7 @@ async fn compare_real_processes(
         )
         .await
         .unwrap();
+    assert_eq!(worker.node_id(), enrollment.node_id);
     worker
         .report_observations(
             1,

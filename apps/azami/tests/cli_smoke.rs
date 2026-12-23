@@ -4,7 +4,7 @@ mod enrolled_worker;
 mod fixture_operator;
 #[path = "support/isolated_service.rs"]
 mod isolated_service;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "bundled-herdr"))]
 #[path = "support/receipt_socket.rs"]
 mod receipt_socket;
 #[cfg(all(unix, feature = "bundled-herdr"))]

@@ -65,7 +65,9 @@ async fn claude_session_start_only_attributes_a_hint_with_a_target() {
             };
             assert_eq!(
                 report.session_start_hint(&peer),
-                expected.map(|target| (target, session))
+                expected
+                    .filter(|_| cfg!(feature = "bundled-herdr"))
+                    .map(|target| (target, session))
             );
             acknowledge_use(&mut peer).await;
             assert!(hook.wait().await.unwrap().success());

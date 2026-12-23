@@ -119,8 +119,10 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if let Some(_hook) = azami_cli::hook_receipt_invocation() {
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "bundled-herdr"))]
         run_hook_receipt(_hook, azami_plugin_herdr::hook_target);
+        #[cfg(all(unix, not(feature = "bundled-herdr")))]
+        run_hook_receipt(_hook, || None);
         return ExitCode::SUCCESS;
     }
     ExitCode::from(run_parsed(azami_cli::parse()))
