@@ -204,14 +204,57 @@ and installed CLI revision. Large absolute differences within the
 two current A/A series prevent attributing the differences between
 time windows to a code change.
 
+### Round trips and Worker-held state
+
+Use the [December 16 census columns](all-commands-census.md#command-coverage)
+for Server connections, Server requests and SQL. Local IPC and processes are
+counted separately. These counts cover one successful loaded macOS status
+invocation with the registration settled.
+
+| Command and cohort | Server connections | Server RPCs | SQL round trips | Local Worker calls | Herdr calls | External processes |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| `worker status`, December 16 census | Not measured | Not measured | Not measured | Not measured | Not measured | Not measured |
+| `--version`, December 16 control | 0 | 0 | 0 | Outside census | Outside census | Outside census |
+| `worker status`, this trace | 0 | 0 | 0 | 1 status request | 1 full observation, containing 1 lifecycle subscription, at least 1 snapshot request and per-pane verification. Exact nested RPC count unmeasured. | 5: 2 launchctl, 2 Azami version, 1 Codex help |
+
+The zero Server and SQL counts follow from the status dispatch returning
+through local service handling before constructing a Server client. SQLite
+and PostgreSQL are outside the measured command path. Future measurements
+that reach the Server use an isolated PostgreSQL 19 deployment as the
+primary cohort and SQLite as a reference. Include the same local
+counts and count actual nested provider requests, including repeated snapshot
+reads and per-pane probes, alongside elapsed time.
+
+Check the managed Worker reply first. It already carries the adapter
+endpoint, active delivery PID and readiness. An endpoint match establishes
+the configuration that the Worker uses, while availability requires a live
+observation from the current Worker generation. Evaluate supplying that
+existing observation state in the same local status round trip. The target
+for a loaded, matching Worker is to eliminate the CLI-initiated Herdr
+observation. Compare missing evidence, disconnection and a responding
+provider with zero panes before deciding when a separate small probe is
+needed. The same reuse question applies to repeated local checks in the
+held Task wait baseline at
+`4b9803b6:docs/experiments/cli/command-latency-baseline.md`. This status
+trial did not measure or change that command.
+
+The [Worker admission trial](../server/worker-observation-admission.md#results)
+removed the seated-window read for initial or unchanged Snapshots on
+PostgreSQL 19, reducing the paired admission-wait p95 by 9.23–9.53 ms.
+The possible-loss path still reads the seat and rechecks it at the writer.
+That gives a precedent for reusing observed state at the point where it is
+already known. [Member binding verification](../worker/member-local-binding.md)
+also distinguishes unavailable evidence from a known mismatch. Its fixture
+establishes correctness, with no latency result for the local check.
+
 ## Decision
 
 **On hold.** Prioritize the status-only availability question. Its
 read path asks whether the provider responds and displays a Boolean,
 while the existing probe establishes an observation used for much
 stronger window guarantees. Evaluate an existing small Herdr read for
-status, such as its one-shot `session.snapshot` RPC, or reuse the Worker’s
-existing observation when it can report whether the adapter is live.
+status only if current Worker-held observation cannot answer it. A one-shot
+`session.snapshot` is a candidate for that case.
 Compare how either option reports a missing socket, a disconnected
 adapter, a responsive adapter, and a responsive adapter with no
 windows. Installation and delivery continue to use their qualified
