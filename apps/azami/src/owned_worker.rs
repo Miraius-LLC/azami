@@ -73,7 +73,7 @@ pub(super) enum OwnedDeliveryOutcome {
 }
 
 // The rendered frame also includes the reply command and Delivery reference.
-pub(super) const MESSAGE_INPUT_LIMIT: usize = azami_formation::message::MESSAGE_BODY_LIMIT + 4096;
+pub(super) const MESSAGE_INPUT_LIMIT: usize = azami_cli::team_messages::MESSAGE_BODY_LIMIT + 4096;
 
 type OwnedDestination = (String, String, String);
 
