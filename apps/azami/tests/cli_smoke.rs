@@ -4414,7 +4414,9 @@ mod worker_connection {
                     .unwrap();
             }
         };
-        report_panes(1, popup.is_some().then_some("verify-session"), false).await;
+        if popup.is_some() {
+            report_panes(1, Some("verify-session"), false).await;
+        }
 
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
@@ -4566,7 +4568,12 @@ mod worker_connection {
             server.abort();
             return;
         }
-        let invoke = |prefix: &[&str], name: &str, id: &str, as_operator: bool, extra: &[&str]| {
+        let invoke_at = |prefix: &[&str],
+                         name: &str,
+                         id: &str,
+                         as_operator: bool,
+                         coordinator: &str,
+                         extra: &[&str]| {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
@@ -4581,7 +4588,7 @@ mod worker_connection {
                     "--formation",
                     "formation.toml",
                     "--seat",
-                    "lead=lead-member@lead desk",
+                    coordinator,
                     "--command-id",
                     id,
                 ])
@@ -4591,6 +4598,75 @@ mod worker_connection {
             }
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
+
+        let invoke = |prefix: &[&str], name: &str, id: &str, as_operator, extra: &[&str]| {
+            invoke_at(
+                prefix,
+                name,
+                id,
+                as_operator,
+                "lead=lead-member@lead desk",
+                extra,
+            )
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let unobserved = tokio::time::timeout_at(
+            deadline,
+            invoke(&["--json"], "enrolled-team", "enrolled-start", false, &[]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout_at(deadline, report_panes(1, Some("verify-session"), false))
+            .await
+            .unwrap();
+        let wrong_coordinator = tokio::time::timeout_at(
+            deadline,
+            invoke_at(
+                &["--json"],
+                "enrolled-team",
+                "wrong-coordinator",
+                false,
+                "lead=lead-member@verify desk",
+                &[],
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            wrong_coordinator.status.code(),
+            Some(6),
+            "{wrong_coordinator:?}"
+        );
+        let wrong: serde_json::Value = serde_json::from_slice(&wrong_coordinator.stderr).unwrap();
+        assert_eq!(wrong["code"], "team_actor_required");
+        assert!(
+            operator
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: azami_client::start_run_id("wrong-coordinator"),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        let unavailable: serde_json::Value = serde_json::from_slice(&unobserved.stderr).unwrap();
+        assert_eq!(unavailable["code"], "client_unavailable", "{unobserved:?}");
+        assert_eq!(unavailable["retry_safe"], true);
+        assert_eq!(
+            unavailable["diagnostic"]["reason"],
+            "member_observation_unavailable"
+        );
+        assert!(
+            operator
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: azami_client::start_run_id("enrolled-start"),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        report_panes(2, None, false).await;
 
         let pending = invoke(
             &["--json"],
@@ -4782,7 +4858,7 @@ mod worker_connection {
                 .unwrap()
                 .contains("“verify” @ “verify desk”, “observe” @ “observer desk”")
         );
-        report_panes(2, None, true).await;
+        report_panes(3, None, true).await;
         let duplicate = add_pending().await.unwrap();
         assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
         let duplicate: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
@@ -4795,7 +4871,7 @@ mod worker_connection {
             .await
             .unwrap();
         assert_eq!(unchanged.ledger_sequence, status.ledger_sequence);
-        report_panes(3, Some("verify-session"), false).await;
+        report_panes(4, Some("verify-session"), false).await;
 
         let follow_on = invoke(
             &["--json"],
