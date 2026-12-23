@@ -5,6 +5,7 @@ on:
   push:
     branches: [develop]
     paths:
+      - '.config/develop-tools.json'
       - '.github/workflows/platform-check.yml'
       - '.config/release/check-native-keyring.sh'
       - 'packages/config/src/credentials.rs'
