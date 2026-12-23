@@ -4037,7 +4037,7 @@ async fn run_worker(
                                 if matches!(event, azami_worker::WorkerLifecycle::Stopping)
                                     && let Some(relay) = &_owned_relay
                                 {
-                                    relay.prepare_restart(&active);
+                                    (relay.prepare_restart)(&active);
                                 }
                                 if matches!(
                                     event,
@@ -4191,7 +4191,7 @@ fn start_unix_owned_dispatch(
     worker: Client,
     generation: tokio::sync::watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: std::sync::Arc<owned_worker::OwnedTaskRelay>,
-) -> Option<owned_worker::UnixDispatch> {
+) -> Option<managed_worker::OwnedDispatch> {
     #[cfg(feature = "bundled-herdr")]
     let terminal = host.clone();
     let window_host = local.clone();

@@ -40,6 +40,14 @@ use tokio::{
     time::{Instant, timeout},
 };
 
+type PrepareOwnedRestart =
+    dyn Fn(&watch::Sender<Option<azami_client::ConnectedWorker>>) + Send + Sync;
+
+pub(super) struct OwnedDispatch {
+    pub(super) _tasks: tokio::task::JoinSet<()>,
+    pub(super) prepare_restart: Box<PrepareOwnedRestart>,
+}
+
 #[cfg(test)]
 #[path = "managed_worker/tests.rs"]
 mod tests;
@@ -1970,7 +1978,7 @@ pub(crate) async fn run_child(
             &std::fs::File,
             Client,
             watch::Receiver<Option<azami_client::ConnectedWorker>>,
-        ) -> Option<crate::owned_worker::UnixDispatch>,
+        ) -> Option<OwnedDispatch>,
     ),
     (shutdown, observe): (
         impl Future<Output = ()>,
@@ -2037,7 +2045,7 @@ pub(crate) async fn run_child(
                     _ = closed.wait_for(|closed| *closed) => false,
                 };
                 if planned && let Some(relay) = &_owned {
-                    relay.prepare_restart(&active);
+                    (relay.prepare_restart)(&active);
                 }
             },
             |event| {

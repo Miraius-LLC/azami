@@ -540,33 +540,6 @@ pub(super) fn socket_path(receipt: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-pub(super) struct UnixDispatch {
-    _tasks: JoinSet<()>,
-    launches: Arc<LaunchHost>,
-    origin: String,
-}
-
-#[cfg(unix)]
-impl UnixDispatch {
-    pub(super) fn prepare_restart(
-        &self,
-        active: &watch::Sender<Option<azami_client::ConnectedWorker>>,
-    ) {
-        let previous = active.borrow().clone();
-        if let Some(previous) = previous {
-            self.launches.prepare_restart(
-                previous.node_id(),
-                &self.origin,
-                previous.generation(),
-                || {
-                    active.send_replace(None);
-                },
-            );
-        }
-    }
-}
-
-#[cfg(unix)]
 pub(super) fn start_dispatch(
     receipt: &Path,
     executable: &std::fs::File,
@@ -578,17 +551,28 @@ pub(super) fn start_dispatch(
     worker: azami_client::Client,
     generation: watch::Receiver<Option<azami_client::ConnectedWorker>>,
     deliveries: Arc<OwnedTaskRelay>,
-) -> Option<UnixDispatch> {
+) -> Option<crate::managed_worker::OwnedDispatch> {
     let listener = crate::managed_worker::Socket::bind(socket_path(receipt)).ok()?;
     let (enable_observations, foreground, windows) = terminal;
     let launches = Arc::new(LaunchHost::new(executable, foreground, windows).ok()?);
     enable_observations(launches.subscribe()).ok()?;
     let origin = worker.origin().to_string();
     let tasks = dispatch(listener, launches.clone(), worker, generation, deliveries);
-    Some(UnixDispatch {
+    Some(crate::managed_worker::OwnedDispatch {
         _tasks: tasks,
-        launches,
-        origin,
+        prepare_restart: Box::new(move |active| {
+            let previous = active.borrow().clone();
+            if let Some(previous) = previous {
+                launches.prepare_restart(
+                    previous.node_id(),
+                    &origin,
+                    previous.generation(),
+                    || {
+                        active.send_replace(None);
+                    },
+                );
+            }
+        }),
     })
 }
 

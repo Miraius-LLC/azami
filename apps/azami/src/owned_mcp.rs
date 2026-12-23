@@ -1094,13 +1094,13 @@ mod tests {
         let endpoint = root.path().join("owned.sock");
         let listener = UnixListener::bind(&endpoint).unwrap();
         let worker = tokio::spawn(async move {
-            for (available, automatic) in [(false, false), (true, false), (true, true)] {
+            for flags in [None, Some(&[][..]), Some(&[1][..]), Some(&[1, 0, 1][..])] {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let len = stream.read_u16().await.unwrap();
                 let mut hello = vec![0; usize::from(len)];
                 stream.read_exact(&mut hello).await.unwrap();
                 assert_eq!(hello, br#"{"kind":"probe"}"#);
-                if available {
+                if let Some(flags) = flags {
                     let epoch = b"negotiated-epoch";
                     stream.write_u8(1).await.unwrap();
                     stream
@@ -1108,21 +1108,18 @@ mod tests {
                         .await
                         .unwrap();
                     stream.write_all(epoch).await.unwrap();
-                    if automatic {
-                        stream.write_u8(1).await.unwrap();
-                    }
+                    stream.write_all(flags).await.unwrap();
                 }
             }
         });
-        assert_eq!(supported_epoch(&endpoint).await, None);
-        assert_eq!(
-            supported_epoch(&endpoint).await,
-            Some(("negotiated-epoch".into(), false, false))
-        );
-        assert_eq!(
-            supported_epoch(&endpoint).await,
-            Some(("negotiated-epoch".into(), true, false))
-        );
+        assert!(supported_epoch(&endpoint).await.is_none());
+        for (tasks, reattach) in [(false, false), (true, false), (true, true)] {
+            let epoch = supported_epoch(&endpoint).await.unwrap();
+            assert_eq!(epoch.generation, "negotiated-epoch");
+            assert_eq!(epoch.tasks, tasks);
+            assert!(!epoch.messages);
+            assert_eq!(epoch.reattach, reattach);
+        }
         worker.await.unwrap();
     }
 
