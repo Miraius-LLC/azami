@@ -364,12 +364,10 @@ impl Launches {
             return Err(HostUnavailable);
         }
         let registration = self.publish(pane, launch.clone(), peers.owner, peers.uid)?;
-        if pane.0.starts_with("tty:") {
-            self.callers
-                .lock()
-                .expect("owned terminal callers")
-                .insert(pane.clone(), (launch, verifier.clone()));
-        }
+        self.callers
+            .lock()
+            .expect("owned terminal callers")
+            .insert(pane.clone(), (launch, verifier.clone()));
         timeout(CHECK_BUDGET, async {
             owner.write_all(&[1]).await?;
             tool.write_all(&[1]).await

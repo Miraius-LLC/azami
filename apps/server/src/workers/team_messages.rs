@@ -102,12 +102,16 @@ impl WorkerTransport {
             }
             self.confirm_recoverable_observation(proof)
         };
+        let commit_gate = proof
+            .is_owned()
+            .then(|| self.connections.authorization_gate(&proof.binding.node_id));
         let scope = MessageScope {
             team: &placement.seat.run,
             member: &placement.seat.member,
             binding: &proof.binding,
             credential: (&proof.origin, &proof.worker_digest),
             confirm_live: &confirm,
+            commit_gate: commit_gate.as_ref(),
         };
         let consume = || {
             self.consume_entry_proof(proof, token)

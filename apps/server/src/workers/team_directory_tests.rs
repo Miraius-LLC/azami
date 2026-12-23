@@ -1419,6 +1419,7 @@ async fn notice_observation_gap(replace_generation: bool) {
         binding: &notice_seat,
         credential: (&fixture.origin, &credential),
         confirm_live: &|_| Ok(()),
+        commit_gate: None,
     };
     let body = b"fixture message";
     let prepared = transport
