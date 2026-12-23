@@ -415,9 +415,6 @@ impl Trial {
         let trust = self.checked(&mut cmd, "enrollment_trust_export", None, false)?;
         let trust_file = self.root.join("trust.json");
         write_private(&trust_file, &trust)?;
-        let mut cmd = self.command(binary);
-        cmd.args(["node", "add", "trust"]).arg(&trust_file);
-        self.checked(&mut cmd, "enrollment_trust_import", None, false)?;
 
         let mut cmd = self.command(binary);
         cmd.args(["--json", "config", "explain"])
@@ -433,7 +430,8 @@ impl Trial {
         cmd.arg(self.repo.join(".config/trial/register.ts"))
             .arg(binary)
             .arg(&origin)
-            .arg(&config);
+            .arg(&config)
+            .arg(&trust_file);
         self.operator_enrollment = Some((binary.to_owned(), origin.clone()));
         let enrolled = self.checked(&mut cmd, "code_enrollment", None, false)?;
         let node = std::str::from_utf8(&enrolled)

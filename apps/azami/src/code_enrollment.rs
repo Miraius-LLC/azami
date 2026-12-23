@@ -7,6 +7,7 @@ mod terminal;
 
 use std::{
     io::{self, IsTerminal as _},
+    path::Path,
     time::Duration,
 };
 
@@ -163,6 +164,7 @@ fn canonical_hint(server: &str) -> Option<String> {
 
 pub(crate) async fn register_node(
     server: &str,
+    ca_file: Option<&Path>,
     replace: bool,
     json: bool,
     language: Language,
@@ -180,6 +182,9 @@ pub(crate) async fn register_node(
         azami_client::Client::validate_endpoint(server)?;
         let canonical = canonical_hint(server).ok_or(ClientError::EndpointRejected)?;
         let origin = canonical.as_str();
+        let certificates = ca_file
+            .map(|path| crate::worker_trust::read_export(path, origin))
+            .transpose()?;
         let store = CredentialStore::from_environment();
         let local = LocalStores {
             store: &store,
@@ -202,6 +207,10 @@ pub(crate) async fn register_node(
                     LocalError::Store
                 }
             })?;
+        if let Some(certificates) = &certificates {
+            local.check_origin()?;
+            crate::worker_trust::save(origin, certificates)?;
+        }
         let terminal = Terminal { language };
         if !replace && store.pending_enrollment(origin)?.is_none() && local.reuse_worker().await? {
             if !json {

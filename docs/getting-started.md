@@ -32,16 +32,16 @@ server host. Replace the example with the verified HTTPS origin:
 azami server trust-export https://server.example:8443 --config server.toml > azami-trust.json
 ```
 
-Transfer `azami-trust.json` through a trusted channel. Import it as each
-requesting or approving OS account that needs the private CA:
+Transfer the export through a trusted channel. In the requesting terminal,
+unset `AZAMI_TOKEN` if it is set, then register using the export.
 
 ```sh
-azami node add trust azami-trust.json
+azami node add https://server.example:8443 --ca azami-trust.json
 ```
 
-1. Unset `AZAMI_TOKEN` in the shell where you will register, even if its
-   value is empty. In a terminal, run `azami node add https://server.example:8443`
-   with the verified HTTPS origin.
+For a public CA, omit `--ca`. The address must be the verified HTTPS origin.
+
+1. Start the Node registration in the account that will run the Worker.
 2. Ask the Server administrator to run
    `azami server node add --config server.toml` on the Server host.
    Enter the request code, review the origin and effects, and enter the
@@ -166,8 +166,7 @@ In the requesting terminal, register the Node.
 ```sh
 azami server check-ready --config server.toml &&
   azami server trust-export "$AZAMI_SERVER_URL" --config server.toml > trust.json &&
-  azami node add trust trust.json &&
-  azami node add "$AZAMI_SERVER_URL"
+  azami node add "$AZAMI_SERVER_URL" --ca trust.json
 ```
 
 From a second terminal in the same directory, run

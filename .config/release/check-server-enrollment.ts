@@ -44,10 +44,12 @@ async function check() {
     { stdin: new TextEncoder().encode(trust), stdout: "ignore", stderr: "pipe" },
   );
   if (copy.exitCode !== 0) throw new Error("Could not stage the CA export for import");
-  await checked(["node", "add", "trust", trustPath]);
-  const first = await enroll(["node", "add", origin], ["server", "node", "add", "--config", config]);
+  const first = await enroll(["node", "add", origin, "--ca", trustPath], ["server", "node", "add", "--config", config]);
   const [, node] = await first.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
-  await first.complete();
+  // The Server container has no login service manager. Verify the saved
+  // enrollment independently by connecting a foreground Worker below.
+  await first.expect(/service_manager_unavailable/);
+  await first.complete(5);
   console.log("Node enrollment succeeded");
 
   const restart = Bun.spawnSync(["docker", "restart", "--timeout", "12", container], { timeout: 20_000 });
@@ -59,7 +61,8 @@ async function check() {
   }
   const registration = terminal(["node", "add", origin]);
   await registration.expect(/Registration is ready/);
-  await registration.complete();
+  await registration.expect(/service_manager_unavailable/);
+  await registration.complete(5);
   const worker = terminal(["worker", "start"]);
   await worker.expect(/Worker connected and running\./);
   worker.input("\u0003");

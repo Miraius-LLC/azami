@@ -36,8 +36,9 @@ export function enrollmentTerminal(command: (args: string[], interactive: boolea
     return {
       expect,
       input(value: string) { process.terminal!.write(value); },
-      async complete() {
-        if (await process.exited !== 0) throw new Error(`Terminal command failed: ${args[0]}`);
+      async complete(expectedExit = 0) {
+        const exit = await process.exited;
+        if (exit !== expectedExit) throw new Error(`Terminal command ${args[0]} exited ${exit}, expected ${expectedExit}`);
         process.terminal!.close();
         active.delete(process);
       },

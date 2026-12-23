@@ -329,11 +329,10 @@ cli-error-client-endpoint-rejected = The server origin was rejected.
 cli-error-client-tls-failed = The server TLS connection could not be verified.
 cli-error-trust-origin-invalid = Use the exact HTTPS origin, including a nondefault port.
 cli-error-trust-export-failed = Set tls_ca to the PEM file containing the CA certificate and rerun trust export.
-cli-error-trust-import-invalid = Read a trust export from the Server administrator and check the file.
+cli-error-trust-import-invalid = Use a valid trust export for this exact HTTPS origin from the Server administrator.
 cli-error-trust-save-failed = Check access to the local Worker configuration and import the trust file again.
 cli-error-trust-load-failed = The saved CA could not be loaded. Import a verified trust export for this origin.
 cli-error-local-protected-state-unsupported = This operation requires protected local state. Use a Linux or macOS environment.
-cli-service-worker-trust-imported = Imported the Worker CA for
 cli-error-client-authentication-failed = The Client or Worker credential could not be used.
 cli-error-client-worker-pairing-invalid = Use a new Worker pairing input.
 cli-error-client-worker-pairing-expired = The Worker pairing input expired. Ask an Operator for a new input.
@@ -1200,7 +1199,7 @@ cli-details-setup =
     The administrator approves the code with azami server node add.
     Example origin: https://server.example.com:7420. Omit the path.
     For a private CA, have the administrator run azami server trust-export.
-    Import the Trust export file received from the administrator with azami node add trust FILE.
+    Pass the administrator’s trust export with azami node add SERVER --ca FILE.
 cli-option-setup-yes = Apply the local plan without prompting.
 cli-option-node-add-server = Register this machine with an approval code at this HTTPS origin.
 cli-option-node-add-replace = Replace the saved credential while keeping the same Node.

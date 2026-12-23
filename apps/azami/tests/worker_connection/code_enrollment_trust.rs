@@ -172,7 +172,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     assert!(calls.lock().unwrap().is_empty());
 
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(home, &bundle, &origin).await;
+    import(home, &bundle, &origin);
     let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
     fs::set_permissions(&trust, fs::Permissions::from_mode(0o644)).unwrap();
     let (status, diagnostic) = run(home, &["node", "add", &origin]);
@@ -245,7 +245,7 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
     let report: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
     assert_eq!(report["diagnostic"]["reason"], "missing_local_credential");
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
 
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
@@ -472,7 +472,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
         .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
@@ -547,7 +547,7 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
     let second = Server::start(&scratch.path().join("second"), &ca, false).await;
     let trust = |origin: &str| serde_json::json!({"result":{"origin":origin, "ca_pem":ca.pem}});
     for server in [&first, &second] {
-        import(&home, &trust(&server.origin), &server.origin).await;
+        import(&home, &trust(&server.origin), &server.origin);
     }
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal| {
@@ -646,7 +646,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
 
     let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
     let stale = "fixture-worker-bearer-from-the-previous-ledger";

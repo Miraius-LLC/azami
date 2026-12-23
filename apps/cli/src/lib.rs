@@ -360,22 +360,20 @@ pub enum NodeCommand {
     Add {
         #[arg(value_name = "SERVER")]
         server: String,
-        #[arg(
-            value_name = "TRUST-FILE",
-            conflicts_with_all = ["executable", "working_directory", "config"]
-        )]
-        trust_file: Option<PathBuf>,
+        /// Trust the Server administrator’s CA export for this HTTPS origin.
+        #[arg(long, value_name = "FILE")]
+        ca: Option<PathBuf>,
         /// Rotate the credential of the existing Node.
-        #[arg(long, conflicts_with = "trust_file")]
+        #[arg(long)]
         replace: bool,
         /// Use this Worker executable for the login service.
-        #[arg(long, conflicts_with = "trust_file")]
+        #[arg(long)]
         executable: Option<PathBuf>,
         /// Start the login service in this directory.
-        #[arg(long, conflicts_with = "trust_file")]
+        #[arg(long)]
         working_directory: Option<PathBuf>,
         /// Use these Worker deployment settings for the login service.
-        #[arg(long, conflicts_with = "trust_file")]
+        #[arg(long)]
         config: Option<PathBuf>,
     },
     /// Show local enrollment and Worker service status.
@@ -724,13 +722,6 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         action.normalize_authority()?;
     }
     match &mut command {
-        Command::Node {
-            action: NodeCommand::Add {
-                server, trust_file, ..
-            },
-        } if (server == "trust") != trust_file.is_some() => {
-            return Err(Failure::InvalidArguments);
-        }
         Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
@@ -893,7 +884,7 @@ mod tests {
             "azami setup --yes",
             "azami node add https://server.example.com:7420",
             "azami server trust-export https://server.example.com:7420 --config server.toml",
-            "azami node add trust azami-trust.json",
+            "azami node add https://server.example.com:7420 --ca azami-trust.json",
             "azami node add https://server.example.com:7420 --replace",
             "azami --json pane list --operator",
         ] {
@@ -1323,6 +1314,7 @@ mod tests {
             vec!["node", "add", "https://example.invalid", "--code", "TEST"],
             vec!["node", "add", "https://example.invalid", "--service"],
             vec!["node", "delete", "https://example.invalid"],
+            vec!["node", "add", "trust", "fixture.json"],
         ] {
             assert!(
                 parse_invocation(

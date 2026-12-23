@@ -97,7 +97,7 @@ conversation use. The [current release workflow](../release.md#release-assets)
 publishes Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
-   the trust bundle from your Operator with `azami node add trust .\trust.json`.
+   the trust bundle from the Server administrator and pass `--ca .\trust.json` when registering with `azami node add SERVER`.
    Use the HTTPS origin covered by the certificate. A Server with a publicly
    trusted certificate needs no trust import.
 2. Replace `https://server.example.com:7420` in both commands with your

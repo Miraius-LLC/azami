@@ -24,8 +24,14 @@ storage paths. Credential replacement SHALL require
 
 #### Scenario: Reject unused local credential options
 
-- **WHEN** a caller supplies a Worker deployment file to local trust import or credential removal, or supplies the retired `worker join --code` command
+- **WHEN** a caller supplies an obsolete trust-import form, a destination to `node delete`, or supplies the retired `worker join --code` command
 - **THEN** the CLI rejects the invocation before reading that file or changing local state
+
+#### Scenario: Register with a private CA
+
+- **WHEN** the caller provides a Server trust export using `node add SERVER --ca FILE`
+- **THEN** the CLI verifies the export and exact canonical HTTPS origin before saving the CA and enrolls with that CA in the same invocation
+- **AND** a malformed export or origin mismatch causes no connection or trust update
 
 ### Requirement: Manage the local Node
 

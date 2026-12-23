@@ -273,32 +273,13 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
         serde_json::json!({"result":{"origin":origin,"ca_pem":pem}}).to_string(),
     )
     .unwrap();
-    // Cover first publication and replacement with no external handle held.
-    for _ in 0..2 {
-        let imported = command(root, &origin)
-            .args(["node", "add", "trust"])
-            .arg(&bundle)
-            .output()
-            .await
-            .unwrap();
-        assert!(imported.status.success(), "{imported:?}");
-    }
-
     let directory = root.join("azami").join("worker").join("trust");
     let filename = azami_config::worker_trust_path(Some(root), None, &origin).unwrap();
     let path = directory.join(filename.file_name().unwrap());
+    for _ in 0..2 {
+        azami_config::save_worker_trust(&path, pem.as_bytes()).unwrap();
+    }
     assert_eq!(fs::read_to_string(&path).unwrap(), pem);
-
-    // A login task must find the saved origin again after sign-in. A working
-    // credential for an origin supplied only by this shell cannot substitute.
-    let mut install = command(root, &origin);
-    install
-        .args(["node", "add", "--service", "--executable"])
-        .arg(root.join("missing-azami.exe"));
-    let (exit, report) = diagnostic(install).await;
-    assert_eq!(exit, Some(12), "{report}");
-    assert_eq!(report["code"], "client_authentication_failed");
-    assert!(!directory.with_file_name("service").exists());
 
     let start = || {
         let mut cmd = command(root, &origin);
@@ -327,7 +308,9 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
         .unwrap();
     expect_no_connection().await;
     let mut refused_write = command(root, &origin);
-    refused_write.args(["node", "add", "trust"]).arg(&bundle);
+    refused_write
+        .args(["node", "add", &origin, "--ca"])
+        .arg(&bundle);
     let (exit, report) = diagnostic(refused_write).await;
     assert_eq!(exit, Some(74), "{report}");
     assert_eq!(report["code"], "trust_save_failed");
@@ -359,14 +342,7 @@ async fn native_worker_trust_permits_connection_attempts_and_refuses_invalid_slo
 
     for saved in [false, true] {
         if saved {
-            // Publish through the supported import path again.
-            let imported = command(root, &origin)
-                .args(["node", "add", "trust"])
-                .arg(&bundle)
-                .output()
-                .await
-                .unwrap();
-            assert!(imported.status.success(), "{imported:?}");
+            azami_config::save_worker_trust(&path, pem.as_bytes()).unwrap();
         }
         let mut child = start().spawn().unwrap();
         let socket = timeout(Duration::from_secs(5), listener.accept())

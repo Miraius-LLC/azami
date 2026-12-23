@@ -194,21 +194,18 @@ impl Fixture {
             profile,
             server,
         };
-        let bundle = fixture.profile.path().join("trust.json");
-        fs::write(
-            &bundle,
-            serde_json::json!({"result":{"origin":fixture.peer.origin,"ca_pem":ca_pem}})
-                .to_string(),
+        let slot = azami_config::worker_trust_path(
+            Some(fixture.profile.path()),
+            None,
+            &fixture.peer.origin,
         )
         .unwrap();
-        let imported = fixture
-            .command()
-            .args(["node", "add", "trust"])
-            .arg(bundle)
-            .output()
-            .await
-            .unwrap();
-        assert!(imported.status.success(), "{imported:?}");
+        let trust = fixture
+            .peer
+            .worker_dir
+            .join("trust")
+            .join(slot.file_name().unwrap());
+        azami_config::save_worker_trust(&trust, ca_pem.as_bytes()).unwrap();
         fixture
     }
 

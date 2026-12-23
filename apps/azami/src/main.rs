@@ -3651,19 +3651,15 @@ async fn run_node(
     match action {
         NodeCommand::Add {
             server,
-            trust_file: Some(file),
-            ..
-        } if server == "trust" => worker_trust::import(&file, json, language, output),
-        NodeCommand::Add {
-            server,
-            trust_file: None,
+            ca,
             replace,
             executable,
             working_directory,
             config,
         } => {
             let _registration =
-                code_enrollment::register_node(&server, replace, json, language).await?;
+                code_enrollment::register_node(&server, ca.as_deref(), replace, json, language)
+                    .await?;
             run_worker(
                 config.as_deref(),
                 WorkerAction::Install {
@@ -3678,7 +3674,6 @@ async fn run_node(
             )
             .await
         }
-        NodeCommand::Add { .. } => Err(Failure::InvalidArguments),
         NodeCommand::Show => {
             run_worker(
                 None,

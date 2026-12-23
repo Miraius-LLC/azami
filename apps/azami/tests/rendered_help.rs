@@ -82,7 +82,7 @@ fn setup_help_shows_code_enrollment_and_trust_in_both_languages() {
             "azami node add ",
             "azami server node add",
             "azami server trust-export",
-            "azami node add trust",
+            "--ca FILE",
             "https://server.example.com:7420",
             export,
             import,

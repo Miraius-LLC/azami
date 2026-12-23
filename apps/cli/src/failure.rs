@@ -79,22 +79,12 @@ impl TrustFailure {
                 "azami server trust-export --help",
                 11,
             ),
-            Self::Import => (
-                "trust_import_invalid",
-                false,
-                "azami node add trust --help",
-                11,
-            ),
-            Self::Save => ("trust_save_failed", true, "azami node add trust --help", 74),
+            Self::Import => ("trust_import_invalid", false, "azami node add --help", 11),
+            Self::Save => ("trust_save_failed", true, "azami node add --help", 74),
             Self::ProtectedStorageUnsupported => {
-                protected_state_classification("azami node add trust --help")
+                protected_state_classification("azami node add --help")
             }
-            Self::Load => (
-                "trust_load_failed",
-                false,
-                "azami node add trust --help",
-                11,
-            ),
+            Self::Load => ("trust_load_failed", false, "azami node add --help", 11),
         }
     }
 }

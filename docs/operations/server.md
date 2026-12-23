@@ -380,22 +380,17 @@ that will request or approve enrollment or connect to the Server.
    azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
    ```
 
-   Transfer the export over a trusted channel. Import it as each OS
-   account requesting or approving enrollment or connecting to the
-   Server, including the Worker service account.
+   Transfer the export over a trusted channel.
+3. Prepare [the agent and Herdr](../getting-started.md). In the Worker account,
+   register using the verified HTTPS origin. For a private CA, pass the
+   Server administrator's export in the same invocation.
 
    ```sh
-   azami node add trust azami-trust.json
-   ```
-3. Prepare [the agent and Herdr](../getting-started.md). To register a Worker,
-   start code enrollment in a terminal for its own account.
-
-   ```sh
-   azami node add https://server.example.com:7420
+   azami node add https://server.example.com:7420 --ca azami-trust.json
    ```
 
-   `azami node add https://server.example.com:7420` uses the same Node
-   enrollment. In the requesting terminal, unset `AZAMI_TOKEN` if set.
+   Omit `--ca` for a public CA. In the requesting terminal, unset
+   `AZAMI_TOKEN` if set.
    In PowerShell use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Use [local enrollment administration](#local-enrollment-administration)
    on the Server host.

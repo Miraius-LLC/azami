@@ -333,7 +333,6 @@ cli-error-trust-import-invalid = サーバー管理者から受け取った信�
 cli-error-trust-save-failed = ローカルの Worker 設定へのアクセスを確認し、信頼情報を再度取り込んでください。
 cli-error-trust-load-failed = 保存した CA を読み込めません。対象の接続先について、確認済みの信頼情報を取り込んでください。
 cli-error-local-protected-state-unsupported = この操作には保護されたローカル状態が必要です。Linux または macOS で実行してください。
-cli-service-worker-trust-imported = Worker の CA を取り込みました。
 cli-error-client-authentication-failed = Client または Worker の資格情報を利用できませんでした。
 cli-error-client-worker-pairing-invalid = 新しい Worker のペアリング入力を使ってください。
 cli-error-client-worker-pairing-expired = Worker のペアリング入力の期限が切れました。Operator に再発行を依頼してください。
@@ -1200,7 +1199,7 @@ cli-details-setup =
     管理者が azami server node add でコードを承認します。
     アドレスの例は https://server.example.com:7420 です。ホスト名と既定以外のポートまで指定し、パスは付けないでください。
     プライベート CA を使う場合は、管理者が azami server trust-export を実行します。
-    受け取った信頼情報のファイルは azami node add trust FILE で取り込みます。
+    管理者から受け取った信頼情報は azami node add SERVER --ca FILE で指定します。
 cli-option-setup-yes = 確認せずにローカルの設定を適用します。
 cli-option-node-add-server = この HTTPS の接続先に承認コードで機械を登録します。
 cli-option-node-add-replace = 同じ Node の資格を新しい資格に置き換えます。

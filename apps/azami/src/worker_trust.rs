@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azami_cli::{Failure, Language, SuccessReport, TrustFailure, write_json};
+use azami_cli::{Failure, TrustFailure, write_json};
 use azami_client::{CaCertificates, Client, Credential};
 use azami_config::{canonical_worker_origin, save_worker_trust};
 use serde::{Deserialize, Serialize};
@@ -41,39 +41,20 @@ pub(crate) fn export(
     write_json(output, &TrustExport { result: bundle }).map_err(Failure::OutputFailed)
 }
 
-pub(crate) fn import(
-    file: &Path,
-    json: bool,
-    language: Language,
-    mut output: impl io::Write,
-) -> Result<(), Failure> {
-    #[cfg(not(windows))]
-    Failure::require_local_protected_state("azami node add trust --help")?;
+pub(crate) fn read_export(file: &Path, origin: &str) -> Result<CaCertificates, TrustFailure> {
     let source = fs::read(file).map_err(|_| TrustFailure::Import)?;
     let exported: TrustExport =
         serde_json::from_slice(&source).map_err(|_| TrustFailure::Import)?;
     let bundle = exported.result;
-    let origin = https_origin(&bundle.origin).ok_or(TrustFailure::Import)?;
-    let ca =
-        CaCertificates::from_pem(bundle.ca_pem.as_bytes()).map_err(|_| TrustFailure::Import)?;
-    let path = slot(&origin).ok_or(TrustFailure::Save)?;
-    save_worker_trust(&path, ca.to_pem().as_bytes()).map_err(|_| TrustFailure::Save)?;
-
-    if json {
-        write_json(
-            output,
-            &SuccessReport {
-                result: serde_json::json!({"origin": origin}),
-            },
-        )
-    } else {
-        writeln!(
-            output,
-            "{} {origin}",
-            azami_cli::service_message(language, "worker-trust-imported")
-        )
+    if https_origin(origin).is_none() || https_origin(&bundle.origin).as_deref() != Some(origin) {
+        return Err(TrustFailure::Import);
     }
-    .map_err(Failure::OutputFailed)
+    CaCertificates::from_pem(bundle.ca_pem.as_bytes()).map_err(|_| TrustFailure::Import)
+}
+
+pub(crate) fn save(origin: &str, certificates: &CaCertificates) -> Result<(), TrustFailure> {
+    let path = slot(origin).ok_or(TrustFailure::Save)?;
+    save_worker_trust(&path, certificates.to_pem().as_bytes()).map_err(|_| TrustFailure::Save)
 }
 
 pub(crate) fn client(
