@@ -1,6 +1,6 @@
 # Team CLI experiments
 
-[CLI experiments](../README.md)
+[CLI experiments](../README.md) · [Merged release command timings](../startup/cli-cutover-coverage.md#merged-release-baseline)
 
 ## Installed CLI baseline
 

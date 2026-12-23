@@ -1,0 +1,7 @@
+case	index	exit	ns
+worker-restart-aged	0	0	297030666
+worker-restart-rapid	0	0	9324722458
+worker-restart-aged	1	0	292159667
+worker-restart-rapid	1	0	10286397041
+worker-restart-aged	2	0	318118125
+worker-restart-rapid	2	0	10301076583
