@@ -2508,6 +2508,14 @@ pub struct DeliveryReoffer {
     previous_generation: String,
 }
 
+/// Result of rechecking a replacement offer under the Ledger writer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeliveryReofferReservation {
+    Reserved(Task),
+    WaitingForEarlierTask,
+    Obsolete,
+}
+
 impl Storage {
     /// Find replacement candidates registered or re-reserved since the last scan.
     ///
@@ -2712,7 +2720,7 @@ impl Storage {
         generation: &str,
         credential: (&str, &[u8; 32]),
         confirm_binding: impl FnOnce() -> Result<(), LedgerError> + Send,
-    ) -> Result<Option<Task>, LedgerError> {
+    ) -> Result<DeliveryReofferReservation, LedgerError> {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let node = &candidate.destination.node_id;
@@ -2728,10 +2736,25 @@ impl Storage {
             let Some((destination, previous)) =
                 projection.delivery_reoffer_target_for(&candidate.delivery, generation)
             else {
-                return Ok(None);
+                return Ok(DeliveryReofferReservation::Obsolete);
             };
             if destination != &candidate.destination || previous != candidate.previous_generation {
-                return Ok(None);
+                return Ok(DeliveryReofferReservation::Obsolete);
+            }
+            let order = azami_formation::WindowTaskOrder::Recovery(generation);
+            if projection.has_earlier_window_task(destination, Some(&candidate.delivery), order)
+                || recovery::other_team_has_earlier_window_task(
+                    transaction.connection(),
+                    &candidate.run,
+                    destination,
+                    projection.delivery_root(&candidate.delivery),
+                    false,
+                    order,
+                    &mut HashMap::new(),
+                )
+                .await?
+            {
+                return Ok(DeliveryReofferReservation::WaitingForEarlierTask);
             }
             let previous = previous.to_owned();
             let task = projection
@@ -2750,7 +2773,7 @@ impl Storage {
             )
             .await?;
             confirm_binding()?;
-            Ok(Some(task))
+            Ok(DeliveryReofferReservation::Reserved(task))
         }
         .await;
         transaction.finish(result).await
@@ -4842,17 +4865,20 @@ async fn reoffer_unadmitted_delivery(
         Err(LedgerError::EventKindUnavailable) => return Ok(false),
         Err(error) => return Err(error),
     }
-    if projection.has_earlier_capacity_waiter(destination, Some(&delivery), None)
-        || recovery::other_team_capacity_waits(
-            transaction.connection(),
-            projection.id(),
-            destination,
-            projection.delivery_root(&delivery),
-            false,
-            None,
-            &mut HashMap::new(),
-        )
-        .await?
+    if projection.has_earlier_window_task(
+        destination,
+        Some(&delivery),
+        azami_formation::WindowTaskOrder::Replay,
+    ) || recovery::other_team_has_earlier_window_task(
+        transaction.connection(),
+        projection.id(),
+        destination,
+        projection.delivery_root(&delivery),
+        false,
+        azami_formation::WindowTaskOrder::Replay,
+        &mut HashMap::new(),
+    )
+    .await?
     {
         return Ok(false);
     }
@@ -7384,7 +7410,10 @@ async fn worker_delivery_fence_contract(url: &str) {
         || Ok(()),
     ))
     .await;
-    assert!(offer.unwrap().is_some());
+    assert!(matches!(
+        offer.unwrap(),
+        DeliveryReofferReservation::Reserved(_)
+    ));
     assert!(rows <= 1, "Task reoffer decoded {rows} history rows");
     assert_eq!(
         storage
@@ -7392,7 +7421,7 @@ async fn worker_delivery_fence_contract(url: &str) {
                 panic!("a stale reservation must not reach the live check")
             })
             .await,
-        Ok(None)
+        Ok(DeliveryReofferReservation::Obsolete)
     );
     let after_reoffer = storage.read_run_events(&run).await.unwrap();
     assert_eq!(

@@ -2874,6 +2874,7 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
         FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
         TaskId,
     };
+    use azami_storage::DeliveryReofferReservation;
     use futures_util::StreamExt as _;
 
     let storage = Arc::new(Storage::connect(database_url).await.unwrap());
@@ -3159,8 +3160,25 @@ id = 'lead'
     }
     let waiting = after.lifecycle.load_run(&run).await.unwrap().unwrap();
     assert_eq!(waiting.fenced_delivery_generation(&following), Some(old));
+    let record_handoff = async |delivery: &DeliveryId| {
+        after
+            .lifecycle
+            .record_delivery_receipt(
+                node,
+                &DeliveryCommand {
+                    delivery,
+                    command_id: &format!("received-{}", delivery.0),
+                    occurred_at: 4,
+                },
+                None,
+                DeliveryReceiptEvidence::PaneHandoff,
+            )
+            .await
+            .unwrap();
+    };
     let command = DeliveryCommand {
         delivery: &delivery_id,
+
         command_id: "upgrade-redelivery-replacement-bind",
         occurred_at: 4,
     };
@@ -3250,7 +3268,21 @@ id = 'lead'
         .iter()
         .find(|item| item.delivery == rereserved)
         .unwrap();
-    assert!(
+    assert_eq!(
+        storage
+            .reserve_delivery_reoffer(
+                candidate,
+                "competing-generation",
+                (origin, &credential),
+                || { panic!("a later Task cannot reserve before older Tasks") }
+            )
+            .await
+            .unwrap(),
+        DeliveryReofferReservation::WaitingForEarlierTask,
+    );
+    record_handoff(&following).await;
+    record_handoff(&last).await;
+    assert!(matches!(
         storage
             .reserve_delivery_reoffer(
                 candidate,
@@ -3259,9 +3291,9 @@ id = 'lead'
                 || Ok(())
             )
             .await
-            .unwrap()
-            .is_some()
-    );
+            .unwrap(),
+        DeliveryReofferReservation::Reserved(_)
+    ));
     *after.connections.recovery_clock.lock().unwrap() = Some(clock + admission_wait * 2);
     let offer = tokio::time::timeout(Duration::from_secs(3), recovery.next())
         .await
@@ -3269,6 +3301,7 @@ id = 'lead'
         .expect("the subscription must stay open")
         .unwrap();
     assert_eq!(offer.delivery_id, rereserved.0);
+    record_handoff(&rereserved).await;
 
     // The first scan has finished. Simulate a fresh registration that
     // commits afterward on an old server.
@@ -3312,23 +3345,23 @@ id = 'lead'
         .iter()
         .find(|item| item.delivery == late)
         .unwrap();
-    assert!(
+    assert!(matches!(
         storage
             .reserve_delivery_reoffer(candidate, "next-generation", (origin, &credential), || Ok(
                 ()
             ))
             .await
-            .unwrap()
-            .is_some()
-    );
-    assert!(
+            .unwrap(),
+        DeliveryReofferReservation::Reserved(_)
+    ));
+    assert_eq!(
         storage
             .reserve_delivery_reoffer(candidate, "other-generation", (origin, &credential), || Ok(
                 ()
             ))
             .await
-            .unwrap()
-            .is_none(),
+            .unwrap(),
+        DeliveryReofferReservation::Obsolete,
         "a stale scan must not overwrite a newer reservation"
     );
     let (_, candidates) = storage

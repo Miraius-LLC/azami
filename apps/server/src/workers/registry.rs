@@ -30,7 +30,9 @@ use azami_protocol::{
         WorkerResources, report_observations_request, report_observations_response,
     },
 };
-use azami_storage::{DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage};
+use azami_storage::{
+    DeliveryReoffer, DeliveryReofferReservation, LedgerError, SeatingCommitCheck, Storage,
+};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -2497,7 +2499,7 @@ impl DeliveryRecovery {
                     )
                     .await;
                 match result {
-                    Ok(Some(task)) => {
+                    Ok(DeliveryReofferReservation::Reserved(task)) => {
                         let short_reference = self
                             .lifecycle
                             .task_delivery_reference(
@@ -2568,7 +2570,10 @@ impl DeliveryRecovery {
                         });
                         return Ok(Some(offer));
                     }
-                    Ok(None) => {}
+                    Ok(DeliveryReofferReservation::WaitingForEarlierTask) => {
+                        self.candidates.push_back(candidate);
+                    }
+                    Ok(DeliveryReofferReservation::Obsolete) => {}
                     Err(LedgerError::EventKindUnavailable) => {
                         self.candidates.push_front(candidate);
                         self.gate_retry = Some(RECOVERY_RETRY_INITIAL);

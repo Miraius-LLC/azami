@@ -82,6 +82,12 @@ Azami SHALL automatically retry recoverable non-submission for an open Task usin
 - **THEN** the successor SHALL retain the original Task's place in its window's queue
 - **AND** the new subscription SHALL reoffer that successor before advancing later capacity-waiting Tasks for the same window
 
+#### Scenario: Reconnect with Tasks already reserved for the same window
+
+- **WHEN** a Worker reconnects with multiple fenced Task reservations that can be replaced for the same window
+- **THEN** the Server SHALL select them by the original Ledger registration sequence across Teams
+- **AND** a later candidate blocked by an earlier eligible Task SHALL remain pending for reevaluation on the same subscription
+
 #### Scenario: Capacity recovery has no scheduled time yet
 
 - **WHEN** a Task is waiting for automatic capacity recovery and no next check time is available

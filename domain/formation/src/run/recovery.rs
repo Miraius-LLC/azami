@@ -36,6 +36,17 @@ pub enum DeliveryRecoveryProof {
     ConfirmedNonSubmission,
 }
 
+/// Which pending intents must keep their place when offering a Task.
+#[derive(Debug, Clone, Copy)]
+pub enum WindowTaskOrder<'a> {
+    /// New Tasks wait for existing capacity deferrals.
+    Capacity,
+    /// Recovery also waits for older reservations eligible in this generation.
+    Recovery(&'a str),
+    /// A command replay checks old reservations before choosing a generation.
+    Replay,
+}
+
 impl Run {
     /// The original identity of a handoff intent.
     pub fn delivery_root(&self, delivery: &DeliveryId) -> Option<&DeliveryId> {
@@ -195,22 +206,32 @@ impl Run {
         })
     }
 
-    /// Original capacity-waiting intents for the same current window.
-    ///
-    /// Task creation has no offer generation yet and includes fenced heads.
-    /// On a subscription, a fenced head from another generation still waits
-    /// for reoffer. A head already offered in this generation is covered by
-    /// the subscription's in-flight admission wait.
-    pub fn capacity_waiting_roots<'a>(
+    /// Original identities of pending Task intents in the same window.
+    pub fn pending_window_task_roots<'a>(
         &'a self,
         destination: &'a SeatBinding,
-        generation: Option<&'a str>,
+        order: WindowTaskOrder<'a>,
     ) -> impl Iterator<Item = &'a DeliveryId> + 'a {
         self.deliveries.iter().filter_map(move |(head, state)| {
             if state.successor.is_some()
                 || !self.is_task_work_delivery(head)
                 || !state.destination.same_delivery_window(destination)
             {
+                return None;
+            }
+
+            let reserved = match order {
+                WindowTaskOrder::Recovery(generation) => {
+                    self.delivery_reoffer_target_for(head, generation).is_some()
+                }
+                WindowTaskOrder::Capacity | WindowTaskOrder::Replay => {
+                    self.delivery_reoffer_target(head).is_some()
+                }
+            };
+            if reserved && !matches!(order, WindowTaskOrder::Capacity) {
+                return self.delivery_root(head);
+            }
+            if !reserved && self.delivery_recovery_target(head).is_none() {
                 return None;
             }
 
@@ -227,30 +248,23 @@ impl Run {
                 );
                 match &ancestor.predecessor {
                     Some(parent) => id = parent,
-                    None => {
-                        return (at_capacity
-                            && (self.delivery_recovery_target(head).is_some()
-                                || self
-                                    .delivery_reoffer_target(head)
-                                    .is_some_and(|(_, offered)| generation != Some(offered))))
-                        .then_some(id);
-                    }
+                    None => return at_capacity.then_some(id),
                 }
             }
         })
     }
 
-    /// Whether a capacity-waiting intent precedes this offer in the Team.
-    pub fn has_earlier_capacity_waiter(
+    /// Whether a pending window Task precedes this offer in the Team.
+    pub fn has_earlier_window_task(
         &self,
         destination: &SeatBinding,
         before: Option<&DeliveryId>,
-        generation: Option<&str>,
+        order: WindowTaskOrder<'_>,
     ) -> bool {
         let before = before
             .and_then(|delivery| self.delivery_root(delivery))
             .map_or(usize::MAX, |root| self.deliveries[root].registered_at);
-        self.capacity_waiting_roots(destination, generation)
+        self.pending_window_task_roots(destination, order)
             .any(|root| self.deliveries[root].registered_at < before)
     }
 

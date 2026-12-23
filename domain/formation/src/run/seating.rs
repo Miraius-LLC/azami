@@ -56,7 +56,8 @@ impl SeatBinding {
         self.session_id.is_empty() && self.window_id.as_ref().is_some_and(|id| !id.is_empty())
     }
 
-    /// Match a verified window across moves, or the pane and session of a legacy seat.
+    /// Match a verified window across moves. When either binding has no window ID,
+    /// match the observed pane and session on the same Node.
     pub fn same_delivery_window(&self, other: &Self) -> bool {
         self.node_id == other.node_id
             && match (&self.window_id, &other.window_id) {

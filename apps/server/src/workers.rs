@@ -297,9 +297,11 @@ impl WorkerTransport {
             (credential.0.to_owned(), credential.1),
             admission_wait,
         );
-        // Finish a recovery read independently of the next Worker poll. With
-        // the rollback journal, parking a read mid-transaction while serving
-        // an ordinary offer could block that offer's Receipt from committing.
+        // A recovery reservation can hold the Ledger writer across an await.
+        // The Worker pauses subscription reads while settling an overflow report,
+        // which also needs the writer. Finish the reservation independently of
+        // the next stream poll so the report can acquire the writer on either backend.
+        // Start on demand and buffer at most one recovery offer.
         let (offers, receive) = tokio::sync::mpsc::channel(1);
         let start = Arc::new(tokio::sync::Notify::new());
         let demand = Arc::clone(&start);

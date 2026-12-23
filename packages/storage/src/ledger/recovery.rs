@@ -1,7 +1,7 @@
 //! Versioned recovery records and atomic successor reservation.
 
 use super::*;
-use azami_formation::DeliveryRecoveryOutcome;
+use azami_formation::{DeliveryRecoveryOutcome, WindowTaskOrder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -172,13 +172,13 @@ async fn delivery_registration_sequence(
 }
 
 // Only read the histories of other Teams with a current seat in this window.
-pub(super) async fn other_team_capacity_waits(
+pub(super) async fn other_team_has_earlier_window_task(
     mut connection: LedgerConnection<'_>,
     run: &RunId,
     destination: &SeatBinding,
     before: Option<&DeliveryId>,
     check_registration: bool,
-    generation: Option<&str>,
+    order: WindowTaskOrder<'_>,
     histories: &mut HashMap<RunId, Option<Run>>,
 ) -> Result<bool, LedgerError> {
     const SQL: &str = "SELECT gate.active, peers.team_id
@@ -191,7 +191,10 @@ pub(super) async fn other_team_capacity_waits(
               AND EXISTS (
                 SELECT 1 FROM azami_ledger_events AS event
                 WHERE event.run_id = seat.team_id
-                  AND event.event_type IN ('delivery_capacity_deferred', 'delivery_deferred')
+                  AND (
+                      event.event_type IN ('delivery_capacity_deferred', 'delivery_deferred')
+                      OR ($9 AND event.event_type = $10)
+                  )
               )
               AND (
                 (window_id IS NOT NULL AND window_id = $3)
@@ -209,6 +212,8 @@ pub(super) async fn other_team_capacity_waits(
                 .bind(check_registration)
                 .bind(GatedEventKind::DeliveryRegistered.name())
                 .bind(SCHEMA_VERSION)
+                .bind(!matches!(order, WindowTaskOrder::Capacity))
+                .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
                 .fetch_all(c)
                 .await
         }
@@ -222,6 +227,8 @@ pub(super) async fn other_team_capacity_waits(
                 .bind(check_registration)
                 .bind(GatedEventKind::DeliveryRegistered.name())
                 .bind(SCHEMA_VERSION)
+                .bind(!matches!(order, WindowTaskOrder::Capacity))
+                .bind(GatedEventKind::DeliveryFencedOfferReserved.name())
                 .fetch_all(c)
                 .await
         }
@@ -245,7 +252,7 @@ pub(super) async fn other_team_capacity_waits(
             continue;
         };
         let mut earlier = projection
-            .capacity_waiting_roots(destination, generation)
+            .pending_window_task_roots(destination, order)
             .peekable();
         let Some(before) = before else {
             if earlier.peek().is_some() {
@@ -316,8 +323,8 @@ impl Storage {
                     let root = projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone();
                     let mut candidate = DeliveryRecoveryCandidate {
                         registration_sequence,
-                        waiting_for_earlier_work: projection.has_earlier_capacity_waiter(
-                            destination, Some(&delivery), Some(generation),
+                        waiting_for_earlier_work: projection.has_earlier_window_task(
+                            destination, Some(&delivery), WindowTaskOrder::Recovery(generation),
                         ),
                         deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
@@ -327,9 +334,9 @@ impl Storage {
                         destination: destination.clone(), delivery,
                     };
                     if !candidate.waiting_for_earlier_work {
-                        candidate.waiting_for_earlier_work = other_team_capacity_waits(
+                        candidate.waiting_for_earlier_work = other_team_has_earlier_window_task(
                             tx.connection(), &candidate.run, &candidate.destination,
-                            Some(&candidate.root), false, Some(generation), &mut teams,
+                            Some(&candidate.root), false, WindowTaskOrder::Recovery(generation), &mut teams,
                         ).await?;
                     }
                     candidates.push(candidate);
@@ -377,18 +384,18 @@ impl Storage {
             // existing fenced recovery path owns an offer lost after commit.
             if projection.delivery_recovery_target(&candidate.delivery)
                 != Some(&candidate.destination)
-                || projection.has_earlier_capacity_waiter(
+                || projection.has_earlier_window_task(
                     &candidate.destination,
                     Some(&candidate.delivery),
-                    Some(generation),
+                    WindowTaskOrder::Recovery(generation),
                 )
-                || other_team_capacity_waits(
+                || other_team_has_earlier_window_task(
                     tx.connection(),
                     &candidate.run,
                     &candidate.destination,
                     Some(&candidate.root),
                     false,
-                    Some(generation),
+                    WindowTaskOrder::Recovery(generation),
                     &mut HashMap::new(),
                 )
                 .await?

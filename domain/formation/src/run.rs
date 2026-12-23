@@ -10,7 +10,9 @@ use cancellation::CancellationNotice;
 pub use cancellation::CancellationNoticeSummary;
 mod recovery;
 mod seating;
-pub use recovery::{DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary};
+pub use recovery::{
+    DeliveryRecoveryOutcome, DeliveryRecoveryProof, DeliveryRecoverySummary, WindowTaskOrder,
+};
 
 pub use seating::{SeatBinding, SeatingActor, SeatingChange, SeatingError, SeatingPlanError};
 

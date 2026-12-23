@@ -2,7 +2,9 @@ use azami_formation::{
     DeliveryId, FormationDefinition, MemberId, Report, ReportId, ReportKind, RoleId, Run, RunEvent,
     RunId, RunStart, RunTransition, SeatBinding, SeatingActor, SeatingChange, Task, TaskId,
 };
-use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
+use azami_storage::{
+    DeliveryReofferReservation, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+};
 use sqlx::{Connection, PgConnection, SqliteConnection};
 
 struct Fixture {
@@ -1110,14 +1112,14 @@ async fn canceled_assignment_rejects_input_and_replacement_offers() {
         .await
         .unwrap();
     assert!(offers.is_empty());
-    assert!(
+    assert_eq!(
         f.storage
             .reserve_delivery_reoffer(candidate, "replacement", (origin, &worker), || {
                 panic!("the stale candidate must be rejected before checking its binding")
             },)
             .await
-            .unwrap()
-            .is_none()
+            .unwrap(),
+        DeliveryReofferReservation::Obsolete
     );
     let replay = f
         .storage

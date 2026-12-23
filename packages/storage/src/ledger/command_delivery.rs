@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use azami_formation::{DeliveryDeferralReason, DeliveryId, Run, RunEvent, RunTransition};
+use azami_formation::{
+    DeliveryDeferralReason, DeliveryId, Run, RunEvent, RunTransition, WindowTaskOrder,
+};
 
 use super::{
     DeliveryReservation, FENCED_OFFER_VERSION, GatedEventKind, LedgerActor, LedgerError,
@@ -41,22 +43,23 @@ pub(super) async fn prepare_task_delivery(
         reason,
     };
     // Check registration and the current window's other seats in one read.
-    let other_team_waiting = recovery::other_team_capacity_waits(
+    let other_team_waiting = recovery::other_team_has_earlier_window_task(
         transaction.connection(),
         projection.id(),
         destination,
         None,
         kinds.insert((GatedEventKind::DeliveryRegistered.name(), SCHEMA_VERSION)),
-        None,
+        WindowTaskOrder::Capacity,
         &mut HashMap::new(),
     )
     .await?;
-    let reservation =
-        if other_team_waiting || projection.has_earlier_capacity_waiter(destination, None, None) {
-            Err(DeliveryDeferralReason::WorkerQueueFull)
-        } else {
-            reserve(destination, None)
-        };
+    let reservation = if other_team_waiting
+        || projection.has_earlier_window_task(destination, None, WindowTaskOrder::Capacity)
+    {
+        Err(DeliveryDeferralReason::WorkerQueueFull)
+    } else {
+        reserve(destination, None)
+    };
     let transition = match reservation {
         Ok((generation, fenced)) => {
             match require_active(
