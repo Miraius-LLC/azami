@@ -74,6 +74,13 @@ local authorization boundary.
 - **WHEN** the deployment removes enrolled Operator credentials
 - **THEN** the former Client status and revocation commands are refused before dispatch
 
+#### Scenario: Delete restored Node registrations in recovery mode
+
+- **WHEN** an authorized Server-local caller runs `server node delete --all` in backup recovery mode
+- **THEN** the Server revokes the restored Node registrations and closes pending approvals under the existing reset checks
+- **AND** Team history stays intact
+- **AND** outside backup recovery mode, the same invocation performs no deletion
+
 ### Requirement: Apply required Ledger schema changes at Server startup
 
 `server start` SHALL apply required schema changes for a supported Ledger
