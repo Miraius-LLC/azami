@@ -49,9 +49,18 @@ function Matches-Registration($task) {
 function Describe($task) {
     if ($null -eq $task) { return @{ registered = $false; active = $false } }
     if (!(Matches-Registration $task)) { return @{ failure = 'definition_conflict' } }
+    $state = [int]$task.State
+    $taskState = switch ($state) {
+        1 { 'disabled' }
+        2 { 'queued' }
+        3 { 'ready' }
+        4 { 'running' }
+        default { 'unknown' }
+    }
     return @{
         registered = $true
-        active = ($task.State -in 2, 4 -or $task.GetInstances(0).Count -ne 0)
+        task_state = $taskState
+        active = ($state -in 2, 4 -or $task.GetInstances(0).Count -ne 0)
         last_result = $task.LastTaskResult
     }
 }

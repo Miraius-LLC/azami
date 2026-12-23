@@ -19,7 +19,7 @@ use tokio::time::Instant;
 
 pub(crate) use control::Managed;
 use control::Runtime;
-use scheduler::{Operation, State};
+use scheduler::{Operation, State, TaskState};
 
 const ENTRY: &str = "worker-login";
 const OPERATION_BUDGET: Duration = Duration::from_secs(20);
@@ -242,25 +242,67 @@ struct Status {
 
 impl Status {
     fn write(self, mut output: impl io::Write, language: Language) -> io::Result<()> {
-        let registered = self.scheduler.registered;
-        let active = self.scheduler.active;
-        let pid = self.runtime.as_ref().map(|runtime| runtime.pid);
-        let connection = self.runtime.as_ref().map(|runtime| runtime.connection);
-        let last_result = self.scheduler.last_result;
-        if language == Language::Japanese {
-            writeln!(output, "ログオンタスク登録 {registered} / 実行中 {active}")?;
-            writeln!(output, "Worker PID {pid:?} / 接続 {connection:?}")?;
-            writeln!(output, "タスクの最終結果 {last_result:?}")?;
+        let japanese = language == Language::Japanese;
+        let (en, ja) = match self.scheduler.task_state {
+            Some(TaskState::Running) => ("Running", "実行中"),
+            Some(TaskState::Queued) => ("Queued", "開始待ち"),
+            Some(TaskState::Ready) => ("Ready", "起動可能"),
+            Some(TaskState::Disabled) => ("Disabled", "無効"),
+            None if !self.scheduler.registered => ("Not registered", "未登録"),
+            Some(TaskState::Unknown) | None => ("Unknown", "不明"),
+        };
+        if japanese {
+            writeln!(output, "タスク スケジューラのログオンタスク: {ja}")?;
         } else {
-            writeln!(
-                output,
-                "Login task registered {registered} / active {active}"
-            )?;
-            writeln!(output, "Worker PID {pid:?} / connection {connection:?}")?;
-            writeln!(output, "Last task result {last_result:?}")?;
+            writeln!(output, "Task Scheduler login task: {en}")?;
         }
         if let Some(runtime) = self.runtime {
+            if japanese {
+                writeln!(
+                    output,
+                    "Worker PID {} / 接続 {:?}",
+                    runtime.pid, runtime.connection
+                )?;
+            } else {
+                writeln!(
+                    output,
+                    "Worker PID {} / connection {:?}",
+                    runtime.pid, runtime.connection
+                )?;
+            }
             writeln!(output, "azami {} ({})", runtime.version, runtime.commit)?;
+        } else if self.scheduler.active {
+            if japanese {
+                writeln!(
+                    output,
+                    "このログオンからは Worker の PID と Server 接続を確認できません。Windows の対話ログオンで azami worker status を実行してください。"
+                )?;
+            } else {
+                writeln!(
+                    output,
+                    "The Worker PID and Server connection cannot be verified from this logon. Run azami worker status from the interactive Windows session."
+                )?;
+            }
+        }
+        if let Some(result) = self.scheduler.last_result {
+            // SCHED_S_TASK_RUNNING is a Task Scheduler status, not a Worker exit.
+            if result == 0x0004_1301 {
+                if japanese {
+                    writeln!(
+                        output,
+                        "タスク スケジューラの結果: タスクは実行中 (0x00041301)"
+                    )?;
+                } else {
+                    writeln!(
+                        output,
+                        "Task Scheduler result: Task is running (0x00041301)"
+                    )?;
+                }
+            } else if japanese {
+                writeln!(output, "タスク スケジューラの結果: {result}")?;
+            } else {
+                writeln!(output, "Task Scheduler result: {result}")?;
+            }
         }
         if let Some(path) = self.log {
             writeln!(output, "{}", path.display())?;
@@ -357,6 +399,42 @@ fn managed_start() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_login_task_reports_unverified_worker_from_another_logon() {
+        let scheduler =
+            r#"{"registered":true,"active":true,"task_state":"running","last_result":267009}"#;
+        for (language, running, unverified) in [
+            (
+                Language::English,
+                "Task Scheduler login task: Running",
+                "cannot be verified from this logon",
+            ),
+            (
+                Language::Japanese,
+                "タスク スケジューラのログオンタスク: 実行中",
+                "このログオンからは Worker の PID と Server 接続を確認できません",
+            ),
+        ] {
+            let status = Status {
+                scheduler: serde_json::from_str(scheduler).unwrap(),
+                runtime: None,
+                log: None,
+            };
+            let report = serde_json::to_value(&status).unwrap();
+            assert_eq!(report["scheduler"]["active"], true);
+            assert_eq!(report["scheduler"]["last_result"], 267009);
+            assert!(report["runtime"].is_null());
+
+            let mut output = Vec::new();
+            status.write(&mut output, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(running), "{output}");
+            assert!(output.contains(unverified), "{output}");
+            assert!(output.contains("0x00041301"), "{output}");
+            assert!(!output.contains("None"), "{output}");
+        }
+    }
 
     #[test]
     fn registration_uses_the_windows_profile_as_its_default_directory() {

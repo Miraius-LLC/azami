@@ -96,11 +96,12 @@ recorded path. The default working directory is your Windows user profile.
 For a separate Worker deployment file, pass its path with
 `azami worker --config <file> install`.
 
-Status shows whether the login task is registered and active. The Worker PID
-and connection state come from the live Worker. Check that the connection is
-`Connected` before asking a coordinator to seat a Member. When the Worker
-is unavailable, status gives the task's last result and the path to the
-Worker log.
+Status shows the Task Scheduler login task state. The Worker PID and
+connection state come from the live Worker in the same Windows logon. When
+checking from SSH, a running task can be visible even if the Worker PID and
+connection cannot be verified. Run `azami worker status` in the interactive
+Windows session and check for `Connected` before asking a coordinator to seat
+a Member.
 
 ```powershell
 azami worker restart

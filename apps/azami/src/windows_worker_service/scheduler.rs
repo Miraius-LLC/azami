@@ -28,9 +28,21 @@ struct Request<'a> {
 
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct State {
+    #[serde(skip_serializing)]
+    pub(super) task_state: Option<TaskState>,
     pub(super) registered: bool,
     pub(super) active: bool,
     pub(super) last_result: Option<i64>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TaskState {
+    Unknown,
+    Disabled,
+    Queued,
+    Ready,
+    Running,
 }
 
 #[derive(Deserialize)]
