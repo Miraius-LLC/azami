@@ -10,10 +10,10 @@ before enabling it.
 ## Decision
 
 The workspace provides the public Rust hook contract in `packages/plugin`
-and the hook runtime in `packages/core`. The bundled Herdr provider uses
-this contract to register a server startup action. The Herdr UI manifest,
-activation and installation lifecycle, and external plugin wire protocol
-remain planned.
+and the hook runtime in `packages/core`. The bundled Herdr provider
+contributes to local Worker and terminal integration. Server startup
+runs independently of the local terminal adapter. The external plugin
+wire protocol remains planned.
 
 [ADR 0018](0018-keep-azami-independent-of-host-plugins.md) decides which
 capabilities belong to a host plugin and which to Azami.

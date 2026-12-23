@@ -25,7 +25,7 @@ pub fn hook_target() -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin, SkillBundle};
+use azami_plugin::{HookRegistry, Plugin, SkillBundle};
 
 const SKILLS: [SkillBundle; 1] = [SkillBundle {
     name: "azami-herdr",
@@ -52,14 +52,7 @@ impl Plugin for HerdrPlugin {
         Box::pin(setup::discover(selection))
     }
 
-    fn register(&self, hooks: &mut dyn HookRegistry) {
-        hooks.on_server_started(
-            DEFAULT_PRIORITY,
-            Box::new(|event| {
-                tracing::info!(listen = %event.listen, "Herdr integration started");
-            }),
-        );
-    }
+    fn register(&self, _: &mut dyn HookRegistry) {}
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

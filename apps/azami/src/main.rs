@@ -1480,7 +1480,7 @@ async fn run_command(
             let check_command = readiness_retry_command(config_path);
             let config = server_copy::configure_server(config);
             build_identity::log("server");
-            let hooks = azami_core::Hooks::with_plugins(PLUGINS);
+            let hooks = azami_core::Hooks::default();
             azami_server::serve(config, &hooks).await.map_err(|error| {
                 if let Some(failure) = error
                     .get_ref()
