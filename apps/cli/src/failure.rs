@@ -291,6 +291,10 @@ pub enum Failure {
     InvalidConfiguration {
         diagnostic: String,
     },
+    ServerConfiguration {
+        diagnostic: String,
+        check_command: String,
+    },
     ServerFailed,
     LedgerUnavailable {
         cause: &'static str,
@@ -905,6 +909,9 @@ impl Failure {
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
                 }
+                Self::WorkerSavedCredentialRejected => {
+                    vec![next_command, "azami worker forget --help"]
+                }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
                 }
@@ -1157,15 +1164,10 @@ impl Failure {
             Self::WorkerEnrollmentMissing => {
                 "cli-error-worker-enrollment-missing-windows".to_owned()
             }
-            #[cfg(windows)]
-            Self::WorkerSavedCredentialRejected => {
-                "cli-error-worker-saved-credential-rejected-windows".to_owned()
-            }
             #[cfg(not(windows))]
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             #[cfg(not(windows))]
             Self::WorkerEnrollmentMissing => "cli-error-worker-enrollment-missing".to_owned(),
-            #[cfg(not(windows))]
             Self::WorkerSavedCredentialRejected => {
                 "cli-error-worker-saved-credential-rejected".to_owned()
             }
@@ -1494,7 +1496,9 @@ impl Failure {
                 );
                 format!("{message} {reason}")
             }
-            Self::InvalidConfiguration { diagnostic } | Self::AgentLaunch { diagnostic } => {
+            Self::InvalidConfiguration { diagnostic }
+            | Self::ServerConfiguration { diagnostic, .. }
+            | Self::AgentLaunch { diagnostic } => {
                 format!("{message} {diagnostic}")
             }
             Self::ReportRetry { .. } => {

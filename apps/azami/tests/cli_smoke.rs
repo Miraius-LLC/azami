@@ -2019,6 +2019,139 @@ fn migration_and_readiness_cannot_be_requested_together() {
 }
 
 #[test]
+fn server_config_preflight_reports_all_remote_upgrade_requirements_on_startup() {
+    let fixture = ServerConfigFixture::new("old-remote");
+    fixture.write(
+        "deployment.toml",
+        "listen = '127.0.0.1:7420'\nclient_token_sha256 = 'private-value-file'\nworker_pairing_link_ttl_ms = 60000\n",
+    );
+    let output = fixture
+        .azami()
+        .args([
+            "--json",
+            "server",
+            "start",
+            "--bind-address",
+            "0.0.0.0",
+            "--config",
+            "deployment.toml",
+        ])
+        .env("AZAMI_WORKER_TOKEN_SHA256", "private-value-env")
+        .output()
+        .unwrap();
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    let (identity, diagnostic) = stderr.split_once('\n').unwrap();
+    let identity: serde_json::Value = serde_json::from_str(identity).unwrap();
+    assert_eq!(identity["event"], "build_identity");
+    let report: serde_json::Value = serde_json::from_str(diagnostic).unwrap();
+    let message = report["message"].as_str().unwrap();
+    for requirement in [
+        "client_token_sha256",
+        "worker_pairing_link_ttl_ms",
+        "AZAMI_WORKER_TOKEN_SHA256",
+        "tls_cert",
+        "tls_key",
+        "enrollment_admin.runtime_directory",
+        "enrollment_admin.https_origin",
+        "enrollment_admin.bootstrap_sha256",
+        "tmpfs",
+    ] {
+        assert!(message.contains(requirement), "{requirement}: {message}");
+    }
+    assert_eq!(output.status.code(), Some(78), "{output:?}");
+    assert_eq!(report["code"], "server_configuration_invalid");
+    assert_eq!(report["retry_safe"], false);
+    assert_eq!(
+        report["next_commands"],
+        serde_json::json!([
+            "azami server check-config --config 'deployment.toml' --bind-address 0.0.0.0"
+        ])
+    );
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("private-value"));
+    }
+    assert!(!fixture.0.join("ledger.sqlite").exists());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn server_config_preflight_checks_staged_files_without_starting_the_server() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = ServerConfigFixture::new("staged");
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    fixture.write("cert.pem", &cert.cert.pem());
+    fixture.write("key.pem", &cert.signing_key.serialize_pem());
+    let runtime = fixture.0.canonicalize().unwrap().join("admin");
+    let api = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let health = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = format!(
+        "listen = '{}'\nhealth_port = {}\n",
+        api.local_addr().unwrap(),
+        health.local_addr().unwrap().port()
+    );
+    let verify = |flags: &[&str]| {
+        fixture
+            .azami()
+            .args([
+                "--json",
+                "server",
+                "check-config",
+                "--config",
+                "deployment.toml",
+            ])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    fixture.write("deployment.toml", &local);
+    let output = verify(&[]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["result"]["configuration"], "valid");
+    let remote = ["--bind-address", "0.0.0.0"];
+    let tls = format!("{local}tls_cert = 'cert.pem'\ntls_key = 'key.pem'\n");
+    fixture.write(
+        "deployment.toml",
+        &format!("{tls}[enrollment_admin]\nbootstrap_sha256 = 'private-value'\n"),
+    );
+    let output = verify(&remote);
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let message = report["message"].as_str().unwrap();
+    for key in ["runtime_directory", "https_origin", "bootstrap_sha256"] {
+        assert!(message.contains(key), "{message}");
+    }
+    assert!(!message.contains("private-value"));
+    assert_eq!(output.status.code(), Some(78));
+
+    let deployment = format!(
+        "{tls}[enrollment_admin]\nruntime_directory = {:?}\nhttps_origin = 'https://example.test'\nbootstrap_sha256 = '{}'\n",
+        runtime.to_str().unwrap(),
+        "a".repeat(64),
+    );
+    fixture.write("deployment.toml", &deployment);
+    let output = verify(&remote);
+    let report: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let message = report["message"].as_str().unwrap();
+    assert!(message.contains("runtime_directory") && message.contains("tmpfs"));
+    assert_eq!(output.status.code(), Some(78));
+    assert!(!runtime.exists());
+
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&runtime)
+        .unwrap();
+    let output = verify(&remote);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read_dir(runtime).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("deployment.toml")).unwrap(),
+        deployment
+    );
+    assert!(!fixture.0.join("ledger.sqlite").exists());
+}
+
+#[test]
 fn server_migration_loads_only_explicit_deployment_files() {
     let fixture = ServerConfigFixture::new("explicit");
     for relative in [".azami/config.toml", ".azami.toml"] {
@@ -4414,7 +4547,9 @@ mod worker_connection {
                     .unwrap();
             }
         };
-        report_panes(1, popup.is_some().then_some("verify-session"), false).await;
+        if popup.is_some() {
+            report_panes(1, Some("verify-session"), false).await;
+        }
 
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
@@ -4566,7 +4701,12 @@ mod worker_connection {
             server.abort();
             return;
         }
-        let invoke = |prefix: &[&str], name: &str, id: &str, as_operator: bool, extra: &[&str]| {
+        let invoke_at = |prefix: &[&str],
+                         name: &str,
+                         id: &str,
+                         as_operator: bool,
+                         coordinator: &str,
+                         extra: &[&str]| {
             let mut command = fixture.directory.azami();
             command
                 .env_remove("AZAMI_SERVER_URL")
@@ -4581,7 +4721,7 @@ mod worker_connection {
                     "--formation",
                     "formation.toml",
                     "--seat",
-                    "lead=lead-member@lead desk",
+                    coordinator,
                     "--command-id",
                     id,
                 ])
@@ -4591,6 +4731,75 @@ mod worker_connection {
             }
             tokio::task::spawn_blocking(move || command.output().unwrap())
         };
+
+        let invoke = |prefix: &[&str], name: &str, id: &str, as_operator, extra: &[&str]| {
+            invoke_at(
+                prefix,
+                name,
+                id,
+                as_operator,
+                "lead=lead-member@lead desk",
+                extra,
+            )
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let unobserved = tokio::time::timeout_at(
+            deadline,
+            invoke(&["--json"], "enrolled-team", "enrolled-start", false, &[]),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokio::time::timeout_at(deadline, report_panes(1, Some("verify-session"), false))
+            .await
+            .unwrap();
+        let wrong_coordinator = tokio::time::timeout_at(
+            deadline,
+            invoke_at(
+                &["--json"],
+                "enrolled-team",
+                "wrong-coordinator",
+                false,
+                "lead=lead-member@verify desk",
+                &[],
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            wrong_coordinator.status.code(),
+            Some(6),
+            "{wrong_coordinator:?}"
+        );
+        let wrong: serde_json::Value = serde_json::from_slice(&wrong_coordinator.stderr).unwrap();
+        assert_eq!(wrong["code"], "team_actor_required");
+        assert!(
+            operator
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: azami_client::start_run_id("wrong-coordinator"),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        let unavailable: serde_json::Value = serde_json::from_slice(&unobserved.stderr).unwrap();
+        assert_eq!(unavailable["code"], "client_unavailable", "{unobserved:?}");
+        assert_eq!(unavailable["retry_safe"], true);
+        assert_eq!(
+            unavailable["diagnostic"]["reason"],
+            "member_observation_unavailable"
+        );
+        assert!(
+            operator
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: azami_client::start_run_id("enrolled-start"),
+                    ..Default::default()
+                })
+                .await
+                .is_err()
+        );
+        report_panes(2, None, false).await;
 
         let pending = invoke(
             &["--json"],
@@ -4782,7 +4991,7 @@ mod worker_connection {
                 .unwrap()
                 .contains("“verify” @ “verify desk”, “observe” @ “observer desk”")
         );
-        report_panes(2, None, true).await;
+        report_panes(3, None, true).await;
         let duplicate = add_pending().await.unwrap();
         assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
         let duplicate: serde_json::Value = serde_json::from_slice(&duplicate.stderr).unwrap();
@@ -4795,7 +5004,7 @@ mod worker_connection {
             .await
             .unwrap();
         assert_eq!(unchanged.ledger_sequence, status.ledger_sequence);
-        report_panes(3, Some("verify-session"), false).await;
+        report_panes(4, Some("verify-session"), false).await;
 
         let follow_on = invoke(
             &["--json"],

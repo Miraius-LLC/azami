@@ -20,7 +20,7 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
         fs::DirBuilder::new().mode(0o700).create(path)
     }
     #[cfg(not(unix))]
-    fs::create_dir(path)
+    fs::DirBuilder::new().create(path)
 }
 
 #[derive(Serialize)]

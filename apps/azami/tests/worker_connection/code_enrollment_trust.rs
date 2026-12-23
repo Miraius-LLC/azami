@@ -4,6 +4,7 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -38,6 +39,7 @@ use azami_protocol::{
 use buffa::Message;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
+use tokio::time::timeout;
 
 use super::{FixtureCa, OPERATOR, Server, azami, import, success};
 
@@ -723,4 +725,187 @@ async fn pending_worker_join_refuses_before_redisplaying_the_code_after_changing
             == pending.expose_secret()
     );
     assert_eq!(load_worker_origin(&saved_origin).unwrap(), second.origin);
+}
+
+#[tokio::test]
+async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
+    use azami_server::enrollment_admin::{self, Request, Response};
+
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let home = scratch.path().join("requester");
+    fs::create_dir(&home).unwrap();
+    let ca = FixtureCa::new();
+    let server = Server::start(&scratch.path().join("server"), &ca, false).await;
+    let origin = &server.origin;
+    let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
+    import(&home, &bundle, origin).await;
+
+    let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
+    let stale = "fixture-worker-bearer-from-the-previous-ledger";
+    let worker = CredentialTarget::new(origin, CredentialScope::Worker).unwrap();
+    let other = CredentialTarget::new("https://127.0.0.1:1", CredentialScope::Worker).unwrap();
+    store.save_enrollment(&worker, Ok(stale.into())).unwrap();
+    store.save_enrollment(&other, Ok(stale.into())).unwrap();
+    store
+        .save_client(origin, "fixture-client-bearer".into())
+        .unwrap();
+    let client_target = CredentialTarget::new(origin, CredentialScope::Client).unwrap();
+    let saved_origin = home.join("config/azami/worker-origin");
+    azami_config::save_worker_origin(&saved_origin, origin).unwrap();
+
+    let runtime_directory = tempfile::tempdir_in("/tmp").unwrap();
+    for language in ["en", "ja"] {
+        let mut command = tokio::process::Command::from(super::azami_command(&home));
+        command
+            .kill_on_drop(true)
+            .env("XDG_RUNTIME_DIR", runtime_directory.path())
+            .args(["--lang", language]);
+        if language == "en" {
+            command.arg("--json");
+        }
+        let output = timeout(
+            Duration::from_secs(8),
+            command.args(["worker", "start"]).output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(output.status.code(), Some(12), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let json;
+        let message = if language == "en" {
+            json = serde_json::from_str::<serde_json::Value>(
+                stderr.lines().last().expect("Worker failure"),
+            )
+            .unwrap();
+            assert_eq!(json["code"], "client_authentication_failed");
+            assert_eq!(json["retry_safe"], false);
+            assert_eq!(
+                json["next_commands"],
+                serde_json::json!(["azami worker join --help", "azami worker forget --help"]),
+            );
+            json["message"].as_str().unwrap()
+        } else {
+            assert!(stderr.contains("client_authentication_failed"), "{stderr}");
+            stderr.as_str()
+        };
+        let forget = message.find("azami worker forget SERVER");
+        let join = message.find("azami worker join SERVER --code");
+        assert!(
+            forget.zip(join).is_some_and(|(forget, join)| forget < join),
+            "{message}"
+        );
+        assert!(!message.contains("azami worker pairing"), "{message}");
+        assert!(!stderr.contains(stale), "{stderr}");
+    }
+    assert!(store.resolve(&worker).unwrap().is_some());
+
+    let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal, replace: bool| {
+        let mut command = super::azami_command(home);
+        command.args(["--lang", "en", "worker", "join", origin, "--code"]);
+        if replace {
+            command.arg("--replace");
+        }
+        command
+            .stdin(terminal.slave.try_clone().unwrap())
+            .stderr(terminal.slave.try_clone().unwrap())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let replace_home = home.clone();
+    let replace_origin = origin.clone();
+    let (status, diagnostic) = tokio::task::spawn_blocking(move || {
+        let mut terminal = Terminal::new();
+        let child = spawn_join(&replace_home, &replace_origin, &terminal, true);
+        (finish(child).status, terminal.output())
+    })
+    .await
+    .unwrap();
+    assert_eq!(status.code(), Some(12), "{diagnostic}");
+    assert!(
+        diagnostic.contains("client_authentication_failed"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains(&format!("next: azami worker forget '{origin}'")),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
+    assert!(store.resolve(&worker).unwrap().is_some());
+
+    let forgotten = success(
+        azami(&home)
+            .args(["worker", "forget", &format!("{origin}/")])
+            .output()
+            .await
+            .unwrap(),
+    );
+    let next = format!("azami worker join '{origin}' --code");
+    assert_eq!(forgotten["result"]["origin"], *origin);
+    assert_eq!(forgotten["result"]["next_command"], next);
+    assert!(store.resolve(&worker).unwrap().is_none());
+    assert!(store.resolve(&other).unwrap().is_some());
+    assert!(store.resolve(&client_target).unwrap().is_some());
+    assert_eq!(
+        azami_config::load_worker_origin(&saved_origin).unwrap(),
+        *origin
+    );
+
+    let config = azami_server::Config::load(Some(&server.config), None, None).unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let fresh_home = home.clone();
+    let fresh_origin = origin.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        let mut terminal = Terminal::new();
+        let mut child = spawn_join(&fresh_home, &fresh_origin, &terminal, false);
+        let prompt = terminal.wait_output(&mut child, "Waiting for approval.");
+        let value = |prefix| {
+            prompt
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(prefix))
+                .unwrap()
+                .to_owned()
+        };
+        let code = value("Approval code ");
+        let phrase = value("Verification phrase ");
+        runtime.block_on(async {
+            let Response::Preview(preview) =
+                enrollment_admin::request(&config, Request::Preview { code })
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected an enrollment preview");
+            };
+            let approved = enrollment_admin::request(
+                &config,
+                Request::Decide {
+                    handle: preview.handle,
+                    phrase: Some(phrase),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(approved, Response::Attempt(attempt)
+                if attempt.state == azami_storage::code_enrollment::State::Approved));
+        });
+        finish(child)
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let enrolled = store.resolve(&worker).unwrap().unwrap();
+    assert!(enrolled.secret.expose_secret() != stale);
+    let worker_client = Client::new(origin, 4_000, Credential::Worker(enrolled.secret))
+        .unwrap()
+        .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
+        .unwrap();
+    assert!(
+        !worker_client
+            .inspect_worker_enrollment()
+            .await
+            .unwrap()
+            .node_id
+            .is_empty()
+    );
 }
