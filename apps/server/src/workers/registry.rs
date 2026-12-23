@@ -2042,6 +2042,7 @@ impl WorkerConnections {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn revoke(&self, node_id: &str) {
         self.nodes().remove(node_id);
     }
