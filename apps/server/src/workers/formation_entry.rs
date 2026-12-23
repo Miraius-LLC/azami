@@ -28,7 +28,6 @@ pub(super) struct RequestedEntry {
     pub(super) command_id: Option<String>,
     pub(super) payload_digest: [u8; 32],
     pub(super) reconcile_only: bool,
-    pub(super) announcement: bool,
     cli_owned: bool,
 }
 
@@ -159,7 +158,6 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
                 .try_into()
                 .map_err(|_| EntryError::InvalidScope)?,
             reconcile_only: request.reconcile_only,
-            announcement: false,
             cli_owned: false,
         })
     }
@@ -2331,7 +2329,6 @@ mod tests {
                         .then(|| "completion-command".into()),
                     payload_digest: intent.payload_digest(),
                     reconcile_only: false,
-                    announcement: false,
                     cli_owned: false,
                 },
                 origin: NAMED_ORIGIN.into(),
@@ -2675,7 +2672,6 @@ mod tests {
                 command_id: Some("command".into()),
                 payload_digest: [0; 32],
                 reconcile_only: false,
-                announcement: false,
                 cli_owned: false,
             },
             origin: "https://fixture.invalid".into(),

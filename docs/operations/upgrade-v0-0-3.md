@@ -52,7 +52,7 @@ replacement. Keep old deployment settings and backups private.
 
 If the old Worker is installed as a login service, record its
 executable, configuration, working directory and Herdr socket. Use the
-old executable to run `azami worker uninstall` and `azami worker status`.
+old executable to run `azami node delete` and `azami node show`.
 Require `installed: false`, `loaded: false`, and `pid: null` in JSON
 before continuing. Resolve uninstall errors with that same executable.
 ### Back up the Ledger for every cutover or replacement
@@ -159,7 +159,7 @@ deployment and origin continues to use its existing credentials.
 
 Install the staged server artifact and the matching Worker and CLI on
 every client host. Update launchers to `server start` and `worker start`
-and probes to `server check-ready`. For a container, keep ENTRYPOINT
+and probes to `server show`. For a container, keep ENTRYPOINT
 `["azami", "server"]` and use CMD `["start", "--bind-address", "0.0.0.0"]`
 unless the deployment supplies its own startup CMD.
 
@@ -214,7 +214,7 @@ Start the matched server and check readiness using the same configuration.
 ```sh
 azami server start --config server-v0.0.3.toml
 # In another terminal on the server host:
-azami server check-ready --config server-v0.0.3.toml
+azami server show --config server-v0.0.3.toml
 ```
 
 For containers, use the staged image and fresh database configuration to
@@ -232,7 +232,7 @@ requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAct
    import trust for its private CA if required. Request the first Client
    enrollment code at that origin. A local administrator on the Server
    approves the request. Complete enrollment and save the Client credential.
-2. Run `azami --json config explain` in the Operator terminal. Confirm
+2. Run `azami --json config show` in the Operator terminal. Confirm
    that `server_url` is the new origin and `credential_source` is
    `keyring` or `protected_file`. Then run `azami team list --operator` to
    verify an authenticated read.
@@ -268,11 +268,11 @@ configuration. Remove or update any `AZAMI_SERVER_URL` override in the
 Worker launch context, management service or wrapper, Operator terminal,
 and agent panes. The environment overrides shared files. An explicit
 setting takes precedence over the saved Worker origin, even after a
-successful `azami setup --server SERVER` or `azami worker recover SERVER`.
+successful `azami node add SERVER` or `azami node add SERVER`.
 [Configuration precedence](../configuration.md)
 
 Use the intended binary and the actual user, HOME, and XDG context on each
-host. Run `azami config explain` in each CLI context and check the
+host. Run `azami config show` in each CLI context and check the
 `server_url` value and source. For a managed Worker, verify the new
 registration uses the intended shared files and launch environment.
 Confirm the effective Worker destination after startup by matching its
@@ -333,7 +333,7 @@ restoring. Start the old server on its original origin and check readiness
 with the old binary. [Set the effective client origin](#verify-client-destinations)
 back to the original origin in the Worker and CLI contexts, including
 explicit settings and overrides. On each Worker host, run
-`azami worker recover OLD_ORIGIN` with the v0.0.2 executable under the
+`azami node add OLD_ORIGIN` with the v0.0.2 executable under the
 original user account and HOME/XDG settings. Require exit 0 before
 continuing. This verifies the preserved credential against the old server
 and restores the saved origin. If recovery fails, stop and inspect that

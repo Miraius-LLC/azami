@@ -162,9 +162,7 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
         match worker.inspect_worker_enrollment().await {
             Ok(enrollment) => Ok(Some(enrollment.node_id)),
             Err(ClientError::RemoteAuthenticationRejected) => {
-                Err(Error::ReplacementCredentialRejected {
-                    origin: self.origin.to_owned(),
-                })
+                Err(Error::ReplacementCredentialRejected)
             }
             Err(error) => Err(error.into()),
         }
@@ -179,12 +177,11 @@ impl<K: CredentialKeyring> LocalStores<'_, K> {
             self.paths.budget,
             Credential::Worker(previous.secret),
         )?;
-        worker.inspect_worker_enrollment().await?;
-        self.check_origin()?;
+        worker.member_credential_exchange().await?;
         let path = self.paths.worker()?;
         match load_worker_origin(path) {
             Ok(origin) if origin == self.origin => {}
-            Ok(_) => return Err(LocalError::WorkerOrigin.into()),
+            Ok(_) => save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 save_worker_origin(path, self.origin).map_err(|_| LocalError::Store)?;
             }
@@ -311,17 +308,7 @@ fn enrollment_save_error(
 }
 
 fn trusted_client(origin: &str, budget: u64, credential: Credential) -> Result<Client> {
-    let worker = matches!(credential, Credential::Worker(_));
-    let client = Client::new(origin, budget, credential)?;
-    let trust = if worker {
-        crate::worker_trust::load_for_worker(origin)
-    } else {
-        crate::worker_trust::load(origin)
-    }?;
-    match trust {
-        Some(ca) => Ok(client.with_private_ca(ca)?),
-        None => Ok(client),
-    }
+    Ok(Client::new(origin, budget, credential)?)
 }
 
 pub(super) async fn verify_credential(

@@ -13,7 +13,7 @@ use std::{
 };
 
 use azami_cli::{
-    Failure, Language, ServiceFailure as Error, SuccessReport, WorkerCommand, quote_shell_word,
+    Failure, Language, ServiceFailure as Error, SuccessReport, WorkerAction, quote_shell_word,
     write_json,
 };
 use azami_config::{
@@ -1862,7 +1862,7 @@ async fn describe_registration(
         plan: plan.clone(),
         codex_delivery,
         codex_repair_commands: if manifest.is_some() && codex_executable.is_none() {
-            vec!["azami worker install".into()]
+            vec!["azami node add SERVER".into()]
         } else {
             Vec::new()
         },
@@ -1889,13 +1889,13 @@ async fn describe_registration(
         linger_command: (paths.platform == Platform::Linux)
             .then(|| format!("loginctl enable-linger {}", paths.uid)),
         next_commands: if let Some(manifest) = &manifest {
-            let mut commands = vec!["azami worker status".into()];
+            let mut commands = vec!["azami node show".into()];
             if executable_available(&manifest.plan.executable) {
                 commands.push("azami worker restart".into());
             }
             commands
         } else {
-            vec!["azami worker install".into()]
+            vec!["azami node add SERVER".into()]
         },
     })
 }
@@ -2076,7 +2076,7 @@ fn write_identity(paths: &Paths, record: &str) -> Result<(), Error> {
 
 pub(super) async fn run(
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
@@ -2215,7 +2215,7 @@ pub(super) async fn setup_install(discover_adapter: bool) -> Result<Status, Fail
         &paths,
         &manager,
         None,
-        &WorkerCommand::Install {
+        &WorkerAction::Install {
             executable: None,
             working_directory: None,
         },
@@ -2232,7 +2232,7 @@ pub(super) fn setup_definition() -> Option<PathBuf> {
 
 pub(super) async fn run_with_output(
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     json: bool,
     language: Language,
     write_result: bool,
@@ -2256,11 +2256,18 @@ pub(super) async fn run_with_output(
     Ok(())
 }
 
+pub(crate) async fn remove_for_node() -> Result<Vec<PathBuf>, Failure> {
+    let paths = service_paths()?;
+    let manager = systemd::NativeManager(paths.platform);
+    let status = apply_action(&paths, &manager, None, &WorkerAction::Uninstall, None, None).await?;
+    Ok(status.retained_files)
+}
+
 async fn apply_action(
     paths: &Paths,
     manager: &impl Manager,
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     presentation: Option<(bool, Language)>,
     path: Option<&OsStr>,
 ) -> Result<Status, Failure> {
@@ -2271,24 +2278,24 @@ async fn apply_action_with_adapter(
     paths: &Paths,
     manager: &impl Manager,
     config: Option<&Path>,
-    action: &WorkerCommand,
+    action: &WorkerAction,
     presentation: Option<(bool, Language)>,
     path: Option<&OsStr>,
     discover_adapter: bool,
 ) -> Result<Status, Failure> {
-    if matches!(action, WorkerCommand::Status) {
+    if matches!(action, WorkerAction::Status) {
         return status(paths, manager).await.map_err(Failure::Service);
     }
 
     let operation = lock(paths).map_err(Failure::Service)?;
-    if !matches!(action, WorkerCommand::Restart)
+    if !matches!(action, WorkerAction::Restart)
         && read_update(paths).map_err(Failure::Service)?.is_some()
     {
         return Err(Failure::Service(Error::AdapterRestartRequired));
     }
     let mut retained_files = Vec::new();
     match action {
-        WorkerCommand::Install {
+        WorkerAction::Install {
             executable,
             working_directory,
         } => {
@@ -2466,10 +2473,21 @@ async fn apply_action_with_adapter(
                 return Ok(result);
             }
         }
-        WorkerCommand::Restart => restart_with_approved_adapter(paths, manager)
+        WorkerAction::Stop => {
+            if paths.platform == Platform::Linux {
+                systemd::stop(paths, manager)
+                    .await
+                    .map_err(Failure::Service)?;
+            } else {
+                stop_process(paths, manager, STOP_BUDGET)
+                    .await
+                    .map_err(Failure::Service)?;
+            }
+        }
+        WorkerAction::Restart => restart_with_approved_adapter(paths, manager)
             .await
             .map_err(Failure::Service)?,
-        WorkerCommand::Uninstall => {
+        WorkerAction::Uninstall => {
             retained_files = uninstall(paths, manager).await.map_err(Failure::Service)?;
         }
         _ => return Err(Failure::InvalidArguments),

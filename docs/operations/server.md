@@ -94,7 +94,7 @@ under the migration lock on a new connection or the next invocation.
 Follow the [cutover recovery procedure](upgrade-v0-0-3.md#roll-back-deliberately)
 to return to the previous Ledger and its original build.
 
-When startup or explicit migration reports
+When startup reports
 `ledger_unavailable`, use its `cause` and retry guidance to check the Ledger
 connection. See [failure codes and recovery](../conventions/cli.md#failure-codes-and-recovery).
 
@@ -110,13 +110,13 @@ release that wrote it. Select a separate empty destination for v0.0.3. For `ledg
 recover from a verified backup if the history has changed. SQLite performs
 normal journal recovery when opening a database.
 
-If a release requires an explicit migration, review its upgrade instructions
-and back up the ledger first. Use the same deployment configuration for
-migration and startup:
+Review the release upgrade instructions and back up the Ledger before replacing
+the Server. Startup applies supported migrations using that deployment's
+configuration before reporting readiness:
 
 ```sh
-azami server migrate --config server.toml
 azami server start --config server.toml
+azami server show --config server.toml
 ```
 
 ### Coordinator guide migrations in earlier development builds
@@ -166,7 +166,7 @@ activated and account for writes made since the backup.
 ### Check readiness
 
 Check readiness from the server host with
-`azami server check-ready --config server.toml`. Run the check inside the
+`azami server show --config server.toml`. Run the check inside the
 server container for container deployments. The command calls `/readyz` on
 the loopback health listener. The probe succeeds after startup while the
 server has a current Ledger reader lease and a Ledger query completes
@@ -200,13 +200,13 @@ exit code is missing, the container exit status is unknown. The current state
 of a restarted container only describes the current run.
 See [Docker's event reference](https://docs.docker.com/reference/cli/docker/system/events/).
 
-Run `check-ready` in the target server's loopback environment with its effective
+Run `azami server show` in the target server's loopback environment with its effective
 configuration. `AZAMI_HEALTH_PORT` overrides the file's `health_port`. For
 example, with the container's server configured to listen on health port 17421:
 
 ```sh
 docker exec -e AZAMI_HEALTH_PORT=17421 CONTAINER_ID \
-  azami server check-ready --config /run/azami/server.toml
+  azami server show --config /run/azami/server.toml
 ```
 
 A successful probe confirms the current lease and database response. If the
@@ -214,7 +214,7 @@ listener has already closed, inspect the server log for the shutdown reason.
 
 After a replacement, check that the Worker has reconnected and that
 the intended panes have current observations before assigning new work.
-A running process in `azami worker status` does not establish connectivity.
+A running process in `azami node show` does not establish connectivity.
 Use its log guidance to find `worker_reconnected` after
 `worker_connection_lost` for the same process and incident. Then use
 `azami --json pane list --operator` from the Operator terminal to check current
@@ -259,7 +259,7 @@ for remote databases before deploying.
 Configure [local enrollment administration](#local-enrollment-administration)
 in the same Server configuration before enrolling Workers or using the
 Formation CLI. Start with `azami server start --config server.toml`, then run
-`azami server check-ready --config server.toml` on the server host.
+`azami server show --config server.toml` on the server host.
 
 ### Diagnose a slow Ledger writer
 
@@ -309,7 +309,7 @@ omits input text, credentials, and pane contents.
 
 ## Configuration files
 
-Server startup and migration read `/etc/azami/config.toml`, then
+Server startup and inspection read `/etc/azami/config.toml`, then
 `azami/config.toml` under an absolute `XDG_CONFIG_HOME` or
 `$HOME/.config`. These files contribute listener settings from the
 version 1 `[server]` table. Existing unversioned server-only files
@@ -333,7 +333,7 @@ container's `PORT` still changes only the API listener port.
 
 Deployments using the v0.0.1 working-directory lookup should move
 `.azami/config.toml` to a protected location outside the repository and
-pass its path to both startup and migration. Verify readiness with the
+pass its path to startup. Verify readiness with the
 same file. See [repository policy](../configuration.md#repository-policy)
 for workflow and verification settings.
 
@@ -371,43 +371,25 @@ that will request or approve enrollment or connect to the Server.
    [check readiness](#check-readiness) on its host. Use the same HTTPS
    origin, including any nondefault port, on the requesting and approving
    machines. The commands below use `https://server.example.com:7420`.
-2. For a certificate issued by a trusted public CA, continue to enrollment.
-   For a private CA, set `tls_ca` to the PEM file containing the CA
-   certificate in the Server deployment configuration. On the Server host,
-   export the CA certificate with the canonical HTTPS origin.
+2. For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
+3. Prepare [the agent and Herdr](../getting-started.md). In the Worker account,
+   unset `AZAMI_TOKEN` if set and run:
 
    ```sh
-   azami server trust-export https://server.example.com:7420 --config server.toml > azami-trust.json
+   azami node add https://server.example.com:7420
    ```
-
-   Transfer the export over a trusted channel. Import it as each OS
-   account requesting or approving enrollment or connecting to the
-   Server, including the Worker service account.
-
-   ```sh
-   azami worker trust-import azami-trust.json
-   ```
-3. Prepare [the agent and Herdr](../getting-started.md). To register a Worker,
-   start code enrollment in a terminal for its own account.
-
-   ```sh
-   azami setup --server https://server.example.com:7420
-   ```
-
-   `azami setup --server https://server.example.com:7420` uses the same Node
-   enrollment. In the requesting terminal, unset `AZAMI_TOKEN` if set.
    In PowerShell use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
    Use [local enrollment administration](#local-enrollment-administration)
    on the Server host.
 
    ```sh
-   azami server admin approve --config server.toml
+   azami server node add --config server.toml
    ```
 
    Enter the code, review the origin and each requested effect, then read
    the verification phrase from the live screen of the verified requesting
-   terminal and enter it at the approval prompt. Confirm the approval and
-   let the requester finish registration.
+   terminal and enter it at the approval prompt. The matching phrase
+   approves the reviewed request and lets the requester finish registration.
 4. Start the registered Worker using one foreground or
    [managed service](../worker-service.md#install-and-inspect) path.
    From a verified agent window on that Node, check the observed panes.
@@ -525,7 +507,7 @@ terminal. Wait for `Server listening` from the current startup, then
 run the readiness probe. Stop following the log with Ctrl+C. If the
 process exits or logs a startup error before listening, investigate
 using the [startup guidance](#check-readiness).
-After a host reboot, run the `azami server check-ready` probe for your
+After a host reboot, run the `azami server show` probe for your
 startup path below from inside the running container.
 
 After readiness succeeds, set `AZAMI_SERVER_URL` in the Operator terminal
@@ -534,20 +516,10 @@ port. Use the same origin for the Worker. When publishing on loopback,
 arrange for the certificate name to reach that bind from the local
 client or use a TCP forwarder.
 
-For a private CA, set `tls_ca` to its mounted certificate path in the
-container, such as `/run/azami/tls/ca.pem`. From a shell on the Docker
-host with `AZAMI_SERVER_URL` set to the same origin, run the CLI inside
-the running Server container. Replace `CONTAINER_ID` with that container's
-ID. Save the output on the host and import it as described in
-[Worker enrollment](#connect-a-worker-on-another-machine).
-
-```sh
-docker exec CONTAINER_ID azami server trust-export "$AZAMI_SERVER_URL" \
-  --config /run/azami/server.toml > azami-trust.json
-```
+For a private CA, follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
 
 In the new profile's Node shell, run `unset AZAMI_TOKEN` before
-`azami setup --server "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
+`azami node add "$AZAMI_SERVER_URL"`. Preserve any previous launch environment
 for rollback. Approve through the local administration endpoint inside the
 running container. Once approved, run the same registration command to verify the
 saved credential, then start the registered Worker.
@@ -607,17 +579,16 @@ entry for `server` in a protected Compose override outside the checkout.
 When using an override, add its `-f` option after the base file in
 `compose_server`. Repeat the lookup before continuing.
 
-When the image is available locally and the previous server is stopped,
-follow any [explicit migration instructions](#startup-migrations) for
-that release. The migration command uses the same mounts, environment,
-and image as startup. It runs only when required by the release.
+Before stopping the previous Server, validate the deployment configuration with
+the replacement image:
 
 ```sh
-compose_server run --rm --no-deps --pull never server migrate
+compose_server run --rm --no-deps --pull never server show config
 ```
 
-Once any required migration succeeds, start the server and follow its
-log. Compose also probes readiness inside the container.
+After stopping the previous Server and verifying its backup, start the
+replacement. Startup applies supported Ledger migrations before readiness.
+Compose probes readiness inside the container.
 
 ```sh
 compose_server up -d --no-build --pull never server
@@ -627,7 +598,7 @@ compose_server logs --follow server
 After `Server listening` appears, check readiness.
 
 ```sh
-compose_server exec -T server azami server check-ready
+compose_server exec -T server azami server show
 ```
 
 ### Restore a Ledger backup
@@ -659,7 +630,7 @@ UID share this authority. Separate service UIDs are required where
 deployments need an OS-enforced account boundary.
 
 ```sh
-azami server admin approve --config server.toml
+azami server node add --config server.toml
 ```
 
 For the release container, give UID and GID 10001 a private writable
@@ -670,30 +641,27 @@ administration command inside that container. Publish only the regular
 HTTPS API. The Server fails before Ready if the private endpoint cannot
 be established.
 
-Run `azami server admin revoke-worker NODE --config server.toml` for a
-Node, or `azami server admin revoke-client CREDENTIAL_ID --config server.toml`
-for a Client. If a Client revocation response is lost, check the original
-HTTPS origin and Client credential ID with
-`azami server admin client-status ORIGIN CREDENTIAL_ID --config server.toml`.
-The status is active, revoked, or unknown.
+Use `azami server node list --config server.toml` to inspect active Nodes
+and open registration requests, `azami server node cancel ATTEMPT_ID --config server.toml`
+to cancel a registration request, and `azami server node delete NODE --config server.toml`
+to revoke a Node.
 
 ### Enrollment after Server replacement or restore
 
 Enrollment by approval code requires verified TLS and a Server administrator
 who can approve the request. A server restart expires unapproved codes by default.
-Run the same `azami setup --server SERVER` command again to
+Run the same `azami node add SERVER` command again to
 request a fresh code. Requests already approved can still complete, and
 active credentials remain valid.
 
 After deliberately creating a fresh Ledger at the same HTTPS origin,
-run `azami worker forget SERVER` on each affected Worker account. The
-command clears that origin's local Worker credential without contacting
-the Server. Follow the displayed `azami setup --server SERVER`
-command and approve the new enrollment. Restart the managed Worker
-after joining. New Receipts use the new Node's queue, and evidence for
+run `azami node delete` on each affected Worker account. The
+command removes the local login service and the saved credential for that
+origin without contacting the Server. Follow the displayed `azami node add SERVER`
+command and approve the new enrollment to restore the login service. New Receipts use the new Node's queue, and evidence for
 the previous Node remains in its own queue.
 
-Use `azami setup --server SERVER --replace` for credential replacement
+Use `azami node add SERVER --replace` for credential replacement
 on a reused Ledger when the previous credential still proves the Node.
 
 To keep unapproved codes valid across restarts or planned server
@@ -716,7 +684,7 @@ against a shared Ledger is outside the scope of the initial release.
 1. Set `enrollment_recovery_required = true` in the protected deployment
    file before starting the replacement. Set a fresh
    `enrollment_admin.bootstrap_sha256`. Keep Workers stopped.
-2. Run `azami server admin reset --config server.toml` locally. A
+2. Run `azami server node delete --all --config server.toml` locally. A
    confirmed response means the reset committed. A matching retry after
    a lost reply confirms that same reset. The reset revokes restored
    Client and Worker registrations and closes pending approvals. Team history remains in the Ledger.
@@ -825,7 +793,7 @@ docker logs --follow "$container_name"
 After `Server listening` appears, check readiness.
 
 ```sh
-docker exec "$container_name" azami server check-ready
+docker exec "$container_name" azami server show
 ```
 
 ### Replace a container or switch to a published image
@@ -838,14 +806,14 @@ docker exec "$container_name" azami server check-ready
    For the [local image](#build-and-run-from-source), use:
 
    ```sh
-   run_local_image --rm "$image_id" check-config --bind-address 0.0.0.0
+   run_local_image --rm "$image_id" show config --bind-address 0.0.0.0
    ```
 
    For Compose, use the release service with the candidate image and
    deployment inputs selected in `deployment.env`:
 
    ```sh
-   compose_server run --rm --no-deps --pull never -T server check-config --bind-address 0.0.0.0
+   compose_server run --rm --no-deps --pull never -T server show config --bind-address 0.0.0.0
    ```
 
    Correct every reported issue before stopping the old Server. A remote
@@ -855,7 +823,7 @@ docker exec "$container_name" azami server check-ready
    runtime directory to `/run/azami/admin` and mount it as a private tmpfs
    with `uid=10001,gid=10001,mode=0700`. The check reads the settings and
    validates local files without starting listeners or opening the Ledger.
-   Run `check-ready` after starting the replacement to check the live Server.
+   Run `azami server show` after starting the replacement to check the live Server.
 
    Choose the applicable replacement procedure:
    - For the [public v0.0.3 cutover](upgrade-v0-0-3.md), follow its client

@@ -30,20 +30,28 @@ would leave that authority available to older clients.
 
 ### Registration and administration
 
-Use the existing Worker code enrollment and protected storage.
-`azami setup --server SERVER` is the single requester command. A first-time
-user can start registration in one invocation on Unix or Windows with no
-role selection. Plain setup and `setup --yes` show the registration command
-when needed and apply local integrations. After approval, run plain setup
-to install any deferred Worker service. Use `azami setup --server SERVER
---replace` to rotate the saved credential and keep the existing Node.
-Remove `login`, `--with-worker`, `worker join`, Client credential loading
-and saving, and guidance that requests a Client credential. Picker
-settings and config explain report Node registration.
+After reviewing the request, the administrator authorizes it by entering
+the verification phrase from the requester's screen. The protected Server
+still verifies the phrase, request identity, expiry and attempt limits.
+Keep the requester's existing five-second minimum wait between polls.
 
-Keep `server admin approve`, `cancel`, `revoke-worker`, and `reset` on
-the existing protected socket. They control admission and revocation of
-Nodes for the running deployment. Delete `Preview`, `Decide`,
+Use the existing Worker code enrollment and protected storage.
+`azami node add SERVER` is the requester command. Its alias is `node update`.
+Plain setup shows the command and prepares local integrations. Node add
+installs or updates the login service after enrollment. HTTPS transport uses the operating system’s trust roots.
+Remove the Azami CA import and export commands and the dedicated trust
+store from operational paths. Preserve TLS hostname and certificate
+validation for registration, ordinary CLI commands and the Worker. Node show reports local
+Worker status. Node delete removes the login service, the selected
+local credential, and the saved origin. Other origins and logs remain.
+Use `--replace` to rotate the saved credential while retaining the Node ID.
+The `worker` object contains only foreground start, managed stop and restart.
+Remove login, worker join, and the old administrative command names.
+
+Use `server node list/add/delete/cancel` through the protected local socket.
+List reads active Nodes and outstanding approvals without exposing secrets.
+`delete --all` uses the existing backup-recovery reset.
+Delete `Preview`, `Decide`,
 `ApprovalStatus`, and `CancelByOperator` from the public enrollment
 service, including their route handlers and generated bindings. Delete
 the public Worker and Client revocation routes and the Client
@@ -123,8 +131,8 @@ existing authorized recipients.
 ### Coordinator announcements and protected recovery
 
 Retire the deployment-wide Operator announcement at the CLI and Server.
-Keep the seated coordinator's existing `message write --all` with the
-same recipient rules and Message delivery. Remove public Operator rebind
+Remove the cross-Team broadcast destination for seated and Operator
+senders. Keep explicit single-Team and Member destinations. Remove public Operator rebind
 and its lookup. Keep verified same-seat reconnect and its placement and
 delivery fences.
 
@@ -136,7 +144,7 @@ the old session has ended. A missing or stale source view is insufficient.
 The Ledger writer rechecks the credential and previous placement and pins
 the source and destination observations through commit. The move preserves
 the Member, Role, work, delivery fences, and gated Event version.
-Read-only reconciliation uses the original Command ID and caller binding.
+Read-only reconciliation uses the original `--command-id` and caller binding.
 A seated coordinator moves another Member using
 `member move MEMBER PANE --team TEAM` and the destination
 pane's current binding on the Member's original Node. Both forms move in

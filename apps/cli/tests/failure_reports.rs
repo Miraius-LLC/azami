@@ -5,7 +5,7 @@ use serde_json::{json, to_value};
 #[test]
 fn failure_kinds_have_stable_reports() {
     let review = "azami member add --help";
-    let retry = "azami team show --team run-1";
+    let retry = "azami team show run-1";
     let cases = [
         (
             Failure::InvalidArguments,
@@ -20,7 +20,7 @@ fn failure_kinds_have_stable_reports() {
             },
             "invalid_configuration",
             false,
-            "azami config explain",
+            "azami config show",
             78,
         ),
         (
@@ -115,12 +115,12 @@ fn formation_client_failures_share_the_exit_code_and_json_classification() {
     };
 
     let retry = "azami report --command-id report-fixture";
-    let inspect = "azami team show --team run-fixture";
+    let inspect = "azami team show run-fixture";
     for (error, next) in [
-        (InvalidConfiguration, "azami config explain"),
-        (EndpointRejected, "azami config explain"),
-        (TlsFailed, "azami config explain"),
-        (AuthenticationFailed, "azami config explain"),
+        (InvalidConfiguration, "azami config show"),
+        (EndpointRejected, "azami config show"),
+        (TlsFailed, "azami config show"),
+        (AuthenticationFailed, "azami config show"),
         (MemberCredentialRejected, "azami team show --help"),
         (ProtocolIncompatible, "azami --version"),
         (ServerErrorUnknown, "azami --version"),

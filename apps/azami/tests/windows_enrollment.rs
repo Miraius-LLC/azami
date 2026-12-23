@@ -194,21 +194,7 @@ impl Fixture {
             profile,
             server,
         };
-        let bundle = fixture.profile.path().join("trust.json");
-        fs::write(
-            &bundle,
-            serde_json::json!({"result":{"origin":fixture.peer.origin,"ca_pem":ca_pem}})
-                .to_string(),
-        )
-        .unwrap();
-        let imported = fixture
-            .command()
-            .args(["worker", "trust-import"])
-            .arg(bundle)
-            .output()
-            .await
-            .unwrap();
-        assert!(imported.status.success(), "{imported:?}");
+        fs::write(fixture.profile.path().join("trusted.pem"), ca_pem).unwrap();
         fixture
     }
 
@@ -217,6 +203,7 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
             .env("LOCALAPPDATA", root)
+            .env("SSL_CERT_FILE", root.join("trusted.pem"))
             // A matching explicit origin must not mask a missing saved origin on resume.
             .env("AZAMI_SERVER_URL", &self.peer.origin)
             .env("XDG_CONFIG_HOME", root.join("config"))
@@ -276,7 +263,7 @@ impl Fixture {
         output.connect().await.unwrap();
         let mut command = self.command();
         command
-            .args(["setup", "--server", &self.peer.origin])
+            .args(["node", "add", &self.peer.origin])
             .stdin(Stdio::from(child_input))
             .stderr(Stdio::from(child_output))
             .stdout(Stdio::null());

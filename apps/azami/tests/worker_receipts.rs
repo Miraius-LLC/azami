@@ -570,7 +570,7 @@ async fn foreground_owned_caller_cannot_write_after_relay_loss() {
     };
     let joined = timeout(
         Duration::from_secs(10),
-        cli().args(["worker", "recover", &origin]).output(),
+        cli().args(["node", "add", &origin]).output(),
     )
     .await
     .unwrap()
@@ -633,7 +633,7 @@ tool=$!
                 ;;
             before-loss|after-loss)
                 IFS= read -r team < team
-                set -- team rename --team "$team" --name "$operation" --command-id "$operation"
+                set -- team rename "$team" --name "$operation" --command-id "$operation"
                 ;;
             *) exit 1 ;;
         esac
@@ -680,7 +680,7 @@ done
             "-q",
             "-e",
             "-c",
-            r#"exec "$FIXTURE_AZAMI" --lang en agent run codex"#,
+            r#"exec "$FIXTURE_AZAMI" --lang en agent create codex"#,
             "/dev/null",
         ])
         .current_dir(root)
@@ -1406,7 +1406,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
         ] {
             let output = tokio::process::Command::new(receipt_server_binary())
                 .args(options)
-                .args(["team", "show", "--operator", "--team", &run.0])
+                .args(["team", "show", "--operator", &run.0])
                 .env("AZAMI_SERVER_URL", &origin)
                 .env("XDG_DATA_HOME", root.path().join("data"))
                 .output()
@@ -1843,7 +1843,7 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             execute_formation_entry_request::Command as EntryCommand,
             execute_formation_entry_response::Result as EntryResult,
         },
-        team_messages::{PrepareTeamMessage, SubmitTeamMessage, prepare_team_message::Destination},
+        team_messages::{PrepareTeamMessage, SubmitTeamMessage},
     };
     use sha2::{Digest, Sha256};
 
@@ -2104,16 +2104,19 @@ async fn verify_running_worker_replacement(database_url: Option<&str>, interrupt
             let digest: [u8; 32] = Sha256::digest(body).into();
             let intent = Intent::MessageWrite(digest);
             use buffa::Message as _;
+            let mut retired_destination = PrepareTeamMessage {
+                body_sha256: digest.to_vec(),
+                ..Default::default()
+            }
+            .encode_to_vec();
+            retired_destination.extend([0x90, 0x01, 1]);
             let mut retired_request = PrepareFormationEntryRequest {
                 version: 1,
                 route: i32::from(intent.route() as u8).into(),
                 payload_digest: intent.payload_digest().to_vec(),
-                message_write: PrepareTeamMessage {
-                    destination: Some(Destination::AllCoordinators(true)),
-                    body_sha256: digest.to_vec(),
-                    ..Default::default()
-                }
-                .into(),
+                message_write: PrepareTeamMessage::decode_from_slice(&retired_destination)
+                    .unwrap()
+                    .into(),
                 ..Default::default()
             }
             .encode_to_vec();

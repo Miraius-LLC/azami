@@ -34,7 +34,6 @@ pub(super) fn send(root: &Path) {
             "member",
             "--team",
             "native-fixture",
-            "--member",
             recipient,
         ])
         .stdin(Stdio::piped())

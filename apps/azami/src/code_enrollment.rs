@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use azami_cli::{EnrollmentFailure as LocalError, Failure, Language, TrustFailure};
+use azami_cli::{EnrollmentFailure as LocalError, Failure, Language};
 #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
 use azami_client::code_enrollment::{
     CodeEnrollmentApprovalStatusRequest, CodeEnrollmentPreview, DecideCodeEnrollmentRequest,
@@ -67,11 +67,9 @@ enum Error {
     #[error(transparent)]
     CredentialSave(CredentialError),
     #[error(transparent)]
-    Trust(#[from] TrustFailure),
-    #[error(transparent)]
     Registry(#[from] CodeEnrollmentError),
-    #[error("the Server rejected the previous Worker credential at {origin}")]
-    ReplacementCredentialRejected { origin: String },
+    #[error("the Server rejected the previous Worker credential")]
+    ReplacementCredentialRejected,
 }
 
 impl From<ClientError> for Error {
@@ -108,18 +106,14 @@ impl Error {
                 error,
                 resume: Some(next),
             },
-            Self::Trust(error) => Failure::Trust(error),
             Self::Registry(error) => Failure::CodeEnrollment {
                 error,
                 next,
                 approving: false,
             },
-            Self::ReplacementCredentialRejected { origin } => Failure::CodeEnrollment {
+            Self::ReplacementCredentialRejected => Failure::CodeEnrollment {
                 error: ClientError::RemoteAuthenticationRejected.into(),
-                next: format!(
-                    "azami worker forget {}",
-                    azami_cli::quote_shell_word(&origin)
-                ),
+                next: "azami node delete".into(),
                 approving: false,
             },
         }
@@ -147,16 +141,12 @@ pub(crate) fn lock_operator_store(
 
 fn registry_client(server: &str, budget: u64, needs_worker: bool) -> Result<CodeEnrollmentClient> {
     let client = CodeEnrollmentClient::new(server, budget)?;
-    let ca = crate::worker_trust::load(client.origin())?;
     let client = if cfg!(windows) && needs_worker {
         client.with_worker_inspection()
     } else {
         client
     };
-    match ca {
-        Some(ca) => Ok(client.with_private_ca(ca)?),
-        None => Ok(client),
-    }
+    Ok(client)
 }
 
 fn canonical_hint(server: &str) -> Option<String> {
@@ -169,7 +159,7 @@ pub(crate) async fn register_node(
     replace: bool,
     json: bool,
     language: Language,
-) -> std::result::Result<(), Failure> {
+) -> std::result::Result<std::fs::File, Failure> {
     Failure::reject_legacy_operator_token()?;
     #[cfg(not(windows))]
     Failure::require_local_protected_state("azami setup --help")?;
@@ -179,14 +169,25 @@ pub(crate) async fn register_node(
     );
     let scopes = Scopes::Worker;
     let run = async {
-        require_terminal(json)?;
         let paths = Paths::capture()?;
-        let client = registry_client(server, paths.budget, scopes.worker())?;
-        #[cfg(windows)]
-        client.check_capabilities().await?;
-        let origin = client.origin();
+        azami_client::Client::validate_endpoint(server)?;
+        let canonical = canonical_hint(server).ok_or(ClientError::EndpointRejected)?;
+        let origin = canonical.as_str();
         let store = CredentialStore::from_environment();
-        let _worker_lock =
+        let local = LocalStores {
+            store: &store,
+            paths: &paths,
+            origin,
+            scopes,
+        };
+        if let Err(error) = require_terminal(json)
+            && (replace
+                || store.pending_enrollment(origin)?.is_some()
+                || local.active(CredentialScope::Worker)?.is_none())
+        {
+            return Err(error);
+        }
+        let worker_lock =
             crate::worker_registration::lock_enrollment(paths.worker()?).map_err(|failure| {
                 if matches!(failure, Failure::WorkerEnrollmentBusy) {
                     LocalError::Busy
@@ -194,15 +195,19 @@ pub(crate) async fn register_node(
                     LocalError::Store
                 }
             })?;
+        let terminal = Terminal { language };
+        if !replace && store.pending_enrollment(origin)?.is_none() && local.reuse_worker().await? {
+            if !json {
+                terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
+            }
+            return Ok(worker_lock);
+        }
+        require_terminal(json)?;
         let slot = store.lock_pending_enrollment(origin)?;
         let saved = load_pending(&slot)?;
-        let local = LocalStores {
-            store: &store,
-            paths: &paths,
-            origin,
-            scopes,
-        };
-        let terminal = Terminal { language };
+        let client = registry_client(server, paths.budget, scopes.worker())?;
+        #[cfg(windows)]
+        client.check_capabilities().await?;
         let mut pending = match saved {
             Some(pending) if pending.scopes == scopes && pending.replace == replace => {
                 if !pending.may_have_completed() {
@@ -213,10 +218,6 @@ pub(crate) async fn register_node(
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
                 local.check_origin()?;
-                if !replace && local.reuse_worker().await? {
-                    terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
-                    return Ok(());
-                }
                 let replacement = local.replacement(replace).await?;
                 let pending = Pending::new(scopes, replace, replacement)?;
                 pending.save(&slot)?;
@@ -242,7 +243,7 @@ pub(crate) async fn register_node(
         terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
         terminal.effects(&active)?;
         slot.clear()?;
-        Ok(())
+        Ok(worker_lock)
     };
     run.await.map_err(|error: Error| {
         let next = if matches!(error, Error::Registry(CodeEnrollmentError::Unsupported)) {
@@ -251,7 +252,7 @@ pub(crate) async fn register_node(
             if cfg!(windows) {
                 "azami worker start".to_owned()
             } else {
-                "azami worker status".to_owned()
+                "azami node show".to_owned()
             }
         } else {
             next
@@ -448,8 +449,8 @@ pub(super) fn check_setup_registration(origin: &str) -> std::result::Result<(), 
 #[cfg(any(unix, windows))]
 fn setup_registration_failure(error: Error) -> Failure {
     let next = match error {
-        Error::Local(LocalError::Origin) => "azami config explain",
-        Error::Local(LocalError::WorkerOrigin) => "azami worker status",
+        Error::Local(LocalError::Origin) => "azami config show",
+        Error::Local(LocalError::WorkerOrigin) => "azami node show",
         _ => "azami setup",
     };
     error.failure(next.into())
@@ -849,7 +850,7 @@ async fn review_approval(
     }
     terminal.preview(&preview)?;
     let phrase = terminal.phrase().await?;
-    if phrase.expose_secret().is_empty() || !terminal.confirm().await? {
+    if phrase.expose_secret().is_empty() {
         return Err(LocalError::ApprovalPending.into());
     }
     let handle = preview.approval_handle;
@@ -890,8 +891,6 @@ trait EnrollmentTerminal {
     fn preview(&self, preview: &CodeEnrollmentPreview) -> Result<()>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     async fn phrase(&self) -> Result<SecretString>;
-    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
-    async fn confirm(&self) -> Result<bool>;
     #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
     fn approved(&self) -> Result<()>;
 }

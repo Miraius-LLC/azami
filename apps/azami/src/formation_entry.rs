@@ -800,12 +800,8 @@ fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
         error: ClientError::OutcomeUnknown,
         subcommand: "assign",
         command_id: Some(command_id.to_owned()),
-        inspect_command: team.map(|team| {
-            format!(
-                "azami team show --team={}",
-                azami_cli::quote_shell_word(team)
-            )
-        }),
+        inspect_command: team
+            .map(|team| format!("azami team show {}", azami_cli::quote_shell_word(team))),
     }
 }
 
@@ -865,7 +861,6 @@ async fn complete_task(
             subcommand,
             id,
             azami_cli::team_inspection_command(&selected.run, false),
-            &selected.run,
         )
         .for_member(&selected);
         let (task, reason) = match &command {
@@ -875,7 +870,7 @@ async fn complete_task(
         };
         let word = azami_cli::quote_shell_word;
         let mut retry = format!(
-            "azami task {subcommand} --task={} --team={} --command-id={}",
+            "azami task {subcommand} {} --team={} --command-id={}",
             word(task),
             word(&selected.run),
             word(id),
@@ -960,7 +955,7 @@ pub(super) async fn dispatch_team_mutation(
                 },
                 "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
                     inspect: format!(
-                        "azami team show --operator --team {}",
+                        "azami team show --operator {}",
                         azami_cli::quote_shell_word(&selector.run)
                     ),
                 },
@@ -1162,7 +1157,7 @@ pub(super) async fn dispatch_single_task(
                     subcommand: "assign",
                     command_id: Some(id.clone()),
                     inspect_command: Some(format!(
-                        "azami team show --team={}",
+                        "azami team show {}",
                         azami_cli::quote_shell_word(&selected.run)
                     )),
                 }
@@ -1176,7 +1171,7 @@ pub(super) async fn dispatch_single_task(
                 *result,
                 id,
                 &format!(
-                    "azami team show --team={}",
+                    "azami team show {}",
                     azami_cli::quote_shell_word(&selected.run)
                 ),
                 json,
@@ -1543,7 +1538,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
                 ..Default::default()
             },
             "create-command".into(),
-            "azami team show --team='run:fixture'",
+            "azami team show 'run:fixture'",
             json,
             Language::English,
         )
@@ -1559,7 +1554,7 @@ fn shared_task_writes_keep_inspection_context_when_stdout_fails() {
                 created_output,
                 created,
                 "create-command",
-                "azami team show --team='run:fixture'",
+                "azami team show 'run:fixture'",
             ),
         ] {
             let failure =
@@ -1640,6 +1635,23 @@ pub(super) async fn contexts(
             as_member: actor.member_id.clone(),
         })
         .collect::<Vec<_>>();
+    let positional_team_help = match intent {
+        Intent::MemberList => Some("azami member list --help"),
+        Intent::TeamShow => Some("azami team show --help"),
+        _ => None,
+    };
+    if let Some(help) = positional_team_help
+        && team.is_none()
+        && actors.len() > 1
+    {
+        let mut candidates: Vec<_> = actors.iter().map(|actor| actor.run.clone()).collect();
+        candidates.sort();
+        candidates.dedup();
+        return Err(Failure::PositionalTeamAmbiguous {
+            candidates: format_candidates(&candidates),
+            help,
+        });
+    }
     let scoped_team = if team.is_some_and(team_selector_is_name) {
         actors.first().ok_or_else(incompatible)?.run.clone()
     } else {
@@ -1761,7 +1773,7 @@ pub(super) async fn wait_reader(
     expected_placement: Option<&str>,
     wait_deadline: Instant,
     checkpoint: &mut Option<std::io::Result<super::open_wait_checkpoint::Checkpoint>>,
-) -> Result<Option<(MemberArgs, azami_client::formation_entry::ReportWaitStart)>, Failure> {
+) -> Result<(MemberArgs, azami_client::formation_entry::ReportWaitStart), Failure> {
     let open = args.tasks.is_empty();
     let first = open && expected_placement.is_none();
     let mut selected = args.actor.clone();
@@ -1777,14 +1789,9 @@ pub(super) async fn wait_reader(
             } else {
                 Intent::TaskWait { tasks: &targets }
             };
-            let Some(prepared) = prepare(&selected, intent, None, false, binding, deadline).await?
-            else {
-                return if pinned.is_some() || expected_placement.is_some() {
-                    Err(incompatible())
-                } else {
-                    Ok(None)
-                };
-            };
+            let prepared = prepare(&selected, intent, None, false, binding, deadline)
+                .await?
+                .ok_or_else(incompatible)?;
             let current = actor(&prepared)?;
             // The first Prepare resolves short selectors. Every reprepare
             // sends and checks the already pinned canonical targets.
@@ -1849,13 +1856,12 @@ pub(super) async fn wait_reader(
             prepared
                 .start_report_reader(expected_placement, request)
                 .await
-                .map(Some)
                 .map_err(Failure::MemberConnection)
         }
         .await
         .map_err(|error| task_wait_preparation_failure(error, wait_deadline));
         match attempt {
-            Ok(start) => return Ok(start.map(|start| (selected, start))),
+            Ok(start) => return Ok((selected, start)),
             Err(Failure::MemberConnection(ClientError::ProtocolIncompatible)) if open => {
                 return Err(Failure::OpenTaskWaitUnsupported);
             }
@@ -1982,7 +1988,7 @@ fn rebind_member_id(
     .ok_or_else(|| {
         let failure = Failure::RebindMemberNotFound {
             inspect: format!(
-                "azami member list --team {}",
+                "azami member list {}",
                 azami_cli::quote_shell_word(&actor.run)
             ),
         };

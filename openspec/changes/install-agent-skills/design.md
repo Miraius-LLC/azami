@@ -32,15 +32,15 @@ At seat setup, the user explicitly invokes the role skill (`/azami-member` or `/
 | --- | --- |
 | `azami skills install` | Install both role skills for each detected supported local provider, or update unchanged owned installations to this binary's bundle. |
 | `azami skills install --agent codex` / `--agent claude` | Explicit target override; both role skills still installed. |
-| `azami skills status` | Read provider/skill location, ownership, installed bundle version/hash and bundled version/hash; distinguish current, outdated, modified, foreign, duplicate and absent. |
+| `azami skills show` | Read provider/skill location, ownership, installed bundle version/hash and bundled version/hash; distinguish current, outdated, modified, foreign, duplicate and absent. |
 | `azami skills uninstall [--agent codex|claude]` | Remove only selected unchanged owned entries and owned installed entries. Default selects providers recorded in the ownership manifest, even if their executable is now absent. |
-| `azami skills show [coordinator|member]` | Offline stdout display of bundled role body; without a role show both with a short role-selection introduction. Exit zero, no installation, identity lookup or network. |
+| `azami skills read [coordinator|member]` | Offline stdout display of bundled role body; without a role show both with a short role-selection introduction. Exit zero, no installation, identity lookup or network. |
 
 Use Advanced placement with hooks; install is also the short update command. No generic `azami update` dependency. Before installation, print target providers and paths; no additional confirmation is needed for safe owned updates. If nothing is detected, return actionable guidance to select --agent; do not install blindly for unused providers. Detect executable availability or an existing provider-specific user configuration directory; a shared .agents directory alone is not evidence Codex is used. The initial version supports only the standard personal roots below. Reject configuration overrides that relocate skill discovery, custom roots, or layouts that cannot be verified, before any mutation; --agent selects a provider, not an arbitrary path.
 
-Recommend skills show instead of the unimplemented --skill. Use the same canonical role Markdown for installed bodies and show; rendering may add localized headings but not a divergent translated manual. Canonical content lives in source assets and is embedded in the executable. Installation adds only provider metadata/ownership revision, preserving identical body text. Bundle revision includes a content hash as develop binaries can share a version string.
+Recommend skills read instead of the unimplemented --skill. Use the same canonical role Markdown for installed bodies and show; rendering may add localized headings but not a divergent translated manual. Canonical content lives in source assets and is embedded in the executable. Installation adds only provider metadata/ownership revision, preserving identical body text. Bundle revision includes a content hash as develop binaries can share a version string.
 
-Companion changes in guide-seated-agents (included in this candidate): proposal stage 3 and dependency ownership; design help examples, stage-3 length/content plan and offline command; specs/agent-guidance display and availability scenarios; tasks stage 3 and availability tests. Replace --skill with skills show, point its substantive text at these two assets, and revise the single-guide length target to the per-role budget here. Stage 1 delivery and stage 2 help remain independently shippable; help mentions skills show only when implemented. ADR 0006's planned generic update wording should link to install as the concrete Azami-owned skill update flow during implementation.
+Companion changes in guide-seated-agents (included in this candidate): proposal stage 3 and dependency ownership; design help examples, stage-3 length/content plan and offline command; specs/agent-guidance display and availability scenarios; tasks stage 3 and availability tests. Replace --skill with skills read, point its substantive text at these two assets, and revise the single-guide length target to the per-role budget here. Stage 1 delivery and stage 2 help remain independently shippable; help mentions skills read only when implemented. ADR 0006's planned generic update wording should link to install as the concrete Azami-owned skill update flow during implementation.
 
 ### Placement and duplicate prevention
 
@@ -51,7 +51,7 @@ Primary documentation checked for this proposal:
 
 Install independent regular directories at `$HOME/.agents/skills/<name>` for Codex and `$HOME/.claude/skills/<name>` for Claude Code. Copy the same canonical bundle to each; do not create symlinks, a shared payload store, legacy `.codex/skills` entries, or a shared-consumer registry. Provider metadata remains explicit-only; verify its parsing on supported provider versions before release.
 
-Read-only preflight checks both standard roots when present, selected destinations and known same-name entries in the current workspace's provider search scope. Reject symlinked provider roots/path components below HOME, symlinked skill entries, linked files, shared resolved roots, custom discovery roots, legacy duplicates, repository shadowing, and uninspectable relevant paths before changing any selected target. Report the paths and a plain-language reason: “Claude Code and Codex skill folders point to the same location. Nothing was changed. Use separate standard folders, or read azami skills show instead.” Do not repair user links or configurations. Recheck destination identity before mutation to detect layout changes after preflight.
+Read-only preflight checks both standard roots when present, selected destinations and known same-name entries in the current workspace's provider search scope. Reject symlinked provider roots/path components below HOME, symlinked skill entries, linked files, shared resolved roots, custom discovery roots, legacy duplicates, repository shadowing, and uninspectable relevant paths before changing any selected target. Report the paths and a plain-language reason: “Claude Code and Codex skill folders point to the same location. Nothing was changed. Use separate standard folders, or read azami skills read instead.” Do not repair user links or configurations. Recheck destination identity before mutation to detect layout changes after preflight.
 
 Status is read-only and reports the inspected scope and unsupported layout explicitly. It cannot inspect every future repository; recommend a fresh-session menu check in the intended workspace. Special layouts are rejection tests, not supported installation variants.
 
@@ -99,9 +99,9 @@ Examples:
 
 ```sh
 azami skills install
-azami skills status
+azami skills show
 azami skills install
-azami skills show member
+azami skills read member
 azami skills uninstall
 ```
 
@@ -146,7 +146,7 @@ Implement after the Task/noun and identity prerequisites; reconcile guide-seated
 | Mode | Initial conditions | What passing proves |
 | --- | --- | --- |
 | Delivery-only (guide-seated-agents) | Fresh seat, no Azami skills installed or read, no command coaching; receive only normal delivery guidance | Delivery alone supports scope, progress and actual reports |
-| Display-only | No installed Azami skills; explicitly request and read skills show for the role | The displayed body is usable without provider skill invocation or installation |
+| Display-only | No installed Azami skills; explicitly request and read skills read for the role | The displayed body is usable without provider skill invocation or installation |
 | Installed | Standard isolated provider roots; user/harness explicitly invokes the chosen role skill | Discovery, invocation policy and the role workflow work together |
 
-Record these modes separately; installed-mode success cannot substitute for delivery-only evidence. Reuse each mode's session for a second distinct Task with different IDs/scope, then compact the conversation before another bounded Task. Verify no stale identity, scope or report body is reused. For installed mode, explicitly invoke the role again after compaction; for display mode reread skills show; for delivery-only mode use only the new delivery. Record compaction and reactivation, and whether guidance was retained or had to be recovered. If compaction cannot be exercised, mark that case unexecuted. A documented reactivation is part of the skill test, not a claim of automatic persistence; any additional coaching is a failed attempt. Keep blocked/unavailable-report cases in these representative sets, not an exhaustive cross-product.
+Record these modes separately; installed-mode success cannot substitute for delivery-only evidence. Reuse each mode's session for a second distinct Task with different IDs/scope, then compact the conversation before another bounded Task. Verify no stale identity, scope or report body is reused. For installed mode, explicitly invoke the role again after compaction; for display mode reread skills read; for delivery-only mode use only the new delivery. Record compaction and reactivation, and whether guidance was retained or had to be recovered. If compaction cannot be exercised, mark that case unexecuted. A documented reactivation is part of the skill test, not a claim of automatic persistence; any additional coaching is a failed attempt. Keep blocked/unavailable-report cases in these representative sets, not an exhaustive cross-product.

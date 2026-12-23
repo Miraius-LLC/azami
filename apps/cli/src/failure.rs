@@ -48,62 +48,6 @@ impl OperatorRead {
 }
 
 /// Failures while exporting or resolving provisioned TLS trust.
-#[derive(Clone, Copy, Debug, Error)]
-pub enum TrustFailure {
-    #[error("the server origin must use HTTPS")]
-    Origin,
-    #[error("the configured public CA could not be read")]
-    Export,
-    #[error("the trust export is unreadable or invalid")]
-    Import,
-    #[error("the provisioned Worker CA could not be saved")]
-    Save,
-    #[error("protected local state is unavailable on this platform")]
-    ProtectedStorageUnsupported,
-    #[error("the provisioned Worker CA could not be loaded")]
-    Load,
-}
-
-impl TrustFailure {
-    const fn classification(self) -> (&'static str, bool, &'static str, u8) {
-        match self {
-            Self::Origin => (
-                "trust_origin_invalid",
-                false,
-                "azami server trust-export --help",
-                2,
-            ),
-            Self::Export => (
-                "trust_export_failed",
-                false,
-                "azami server trust-export --help",
-                11,
-            ),
-            Self::Import => (
-                "trust_import_invalid",
-                false,
-                "azami worker trust-import --help",
-                11,
-            ),
-            Self::Save => (
-                "trust_save_failed",
-                true,
-                "azami worker trust-import --help",
-                74,
-            ),
-            Self::ProtectedStorageUnsupported => {
-                protected_state_classification("azami worker trust-import --help")
-            }
-            Self::Load => (
-                "trust_load_failed",
-                false,
-                "azami worker trust-import --help",
-                11,
-            ),
-        }
-    }
-}
-
 #[derive(Debug, Error)]
 pub enum CoordinatorRecoveryFailure {
     #[error("No verified replacement is available for the coordinator in this window.")]
@@ -190,7 +134,6 @@ pub enum Failure {
         inspect: String,
     },
     MemberSelection(#[from] crate::member_selection::SelectionError),
-    Trust(#[from] TrustFailure),
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,
@@ -243,6 +186,10 @@ pub enum Failure {
     ReadSeatAmbiguous {
         candidates: String,
     },
+    PositionalTeamAmbiguous {
+        candidates: String,
+        help: &'static str,
+    },
     TaskFullIdRequired {
         next: String,
     },
@@ -282,7 +229,6 @@ pub enum Failure {
         inspect_command: String,
         closing: bool,
         member_has_open_tasks: bool,
-        abandon_command: Option<String>,
         abandon_after_unix_ms: Option<i64>,
     },
     TaskReportsRead {
@@ -353,18 +299,6 @@ pub enum Failure {
         error: ClientError,
         retry_command: Option<&'static str>,
     },
-    EmptyWorkerInput {
-        next_command: &'static str,
-    },
-    WorkerStdinUnreadable {
-        next_command: &'static str,
-    },
-    WorkerInputEncoding {
-        next_command: &'static str,
-    },
-    WorkerInputTooLong {
-        next_command: &'static str,
-    },
     OperatorTokenInputCancelled {
         next_command: &'static str,
     },
@@ -373,22 +307,10 @@ pub enum Failure {
     },
     WorkerInputCancelled,
     WorkerInputFailed,
-    WorkerEnrollmentInterrupted,
-    WorkerEnrollmentOutcomeUnknown,
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerEnrollmentMissing,
     WorkerSavedCredentialRejected,
-    WorkerEnrollmentCredentialSaveFailed {
-        node_id: String,
-        revoke_command: String,
-    },
-    WorkerEnrollmentOriginSaveFailed {
-        node_id: String,
-        recover_command: String,
-        #[source]
-        error: std::io::Error,
-    },
     WorkerOriginSaveFailed(#[source] std::io::Error),
     HookInstallFailed,
     CodexHookInstallFailedAfterClaude,
@@ -583,8 +505,6 @@ pub struct FailureReport<'a> {
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_id: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<&'a str>,
@@ -675,14 +595,9 @@ impl Failure {
                 command.push_str(" --operator");
             }
             Self::TaskInputUnresolved {
-                inspect_command,
-                abandon_command,
-                ..
+                inspect_command, ..
             } => {
                 inspect_command.push_str(" --operator");
-                if let Some(command) = abandon_command {
-                    command.push_str(" --operator");
-                }
             }
             Self::RunEnd {
                 inspect_command,
@@ -702,10 +617,7 @@ impl Failure {
 
     /// Preserve the selected Member in inspection and exact-retry guidance.
     pub fn for_member(mut self, actor: &crate::MemberArgs) -> Self {
-        let inspect = format!(
-            "azami team show --team={}",
-            crate::quote_shell_word(&actor.run)
-        );
+        let inspect = format!("azami team show {}", crate::quote_shell_word(&actor.run));
         match &mut self {
             Self::RunWrite {
                 error: ClientError::OutcomeUnknown,
@@ -816,13 +728,7 @@ impl Failure {
         };
         let mut message = self.message(code, language);
         if let Some(seconds) = retry_after_seconds {
-            let blocked = matches!(
-                self,
-                Self::TaskInputUnresolved {
-                    abandon_command: Some(_),
-                    ..
-                }
-            );
+            let blocked = matches!(self, Self::TaskInputUnresolved { closing: false, .. });
             let key = match (blocked, seconds) {
                 (true, 0) => "cli-next-delivery-input-abandon-now",
                 (true, _) => "cli-next-delivery-input-abandon-in",
@@ -904,20 +810,13 @@ impl Failure {
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
-                Self::TaskInputUnresolved {
-                    abandon_command: Some(command),
-                    ..
-                } => vec![next_command, command],
                 Self::TaskWaitTimeout {
                     open: Some((_, list)),
                     ..
                 } => vec![next_command, list],
                 Self::Message(_) if next_command.is_empty() => Vec::new(),
-                Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
-                    vec![next_command, "azami worker recover --help"]
-                }
                 Self::WorkerSavedCredentialRejected => {
-                    vec![next_command, "azami worker forget --help"]
+                    vec![next_command, "azami node delete --help"]
                 }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
@@ -969,11 +868,6 @@ impl Failure {
             retry_after_seconds,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
-                _ => None,
-            },
-            node_id: match self {
-                Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. }
-                | Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some(node_id),
                 _ => None,
             },
             credential_removal: match self {
@@ -1083,10 +977,9 @@ impl Failure {
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()
             }
-            Self::TaskInputUnresolved {
-                abandon_command: Some(_),
-                ..
-            } => "cli-error-input-blocks-mutation".to_owned(),
+            Self::TaskInputUnresolved { closing: false, .. } => {
+                "cli-error-input-blocks-mutation".to_owned()
+            }
             Self::TaskInputUnresolved { closing: true, .. } => {
                 "cli-error-task-close-input-unresolved".to_owned()
             }
@@ -1101,9 +994,6 @@ impl Failure {
                 "cli-operator-token-input-cancelled".to_owned()
             }
             Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
-            Self::WorkerEnrollmentOutcomeUnknown => {
-                "cli-error-worker-enrollment-outcome-unknown".to_owned()
-            }
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
@@ -1121,9 +1011,6 @@ impl Failure {
             Self::ReportInput => "cli-error-report-input".to_owned(),
             Self::ReportInputUnreadable => "cli-error-report-input-unreadable".to_owned(),
             Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
-            Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
-            Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
-            Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
             Self::MissingFormationServerOrigin => {
@@ -1214,6 +1101,10 @@ impl Failure {
             )),
             Self::ReadSeatAmbiguous { candidates } => Some((
                 "cli-error-member-selection-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::PositionalTeamAmbiguous { candidates, .. } => Some((
+                "cli-error-positional-team-selection-candidates",
                 vec![("candidates", MessageValue::Text(candidates))],
             )),
             Self::TeamNameAmbiguous { candidates } => Some((
@@ -1319,14 +1210,6 @@ impl Failure {
                     ("budget_seconds", MessageValue::Text(budget_seconds)),
                     ("stage", MessageValue::Text(stage)),
                 ],
-            )),
-            Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. } => Some((
-                "cli-error-worker-credential-save-failed",
-                vec![("node_id", MessageValue::Text(node_id))],
-            )),
-            Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some((
-                "cli-error-worker-enrollment-origin-save-failed",
-                vec![("node_id", MessageValue::Text(node_id))],
             )),
             Self::Service(ServiceFailure::ReceiptSocketPathTooLong { path, saved }) => Some((
                 if *saved {
@@ -1529,16 +1412,16 @@ fn input_lease_remaining_seconds(deadline: i64, now: SystemTime) -> Option<u64> 
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
     if error.code() == "codex_owned_launch_required" {
-        return "azami agent run codex --help";
+        return "azami agent create codex --help";
     }
     match action {
         RecoveryAction::InspectConfiguration
         | RecoveryAction::RestoreEnrollment
-        | RecoveryAction::RestoreMember => "azami config explain",
+        | RecoveryAction::RestoreMember => "azami config show",
         RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
         _ => match error.code() {
-            "run_actor_required" | "run_not_found" => "azami config explain",
-            "ledger_event_kind_unavailable" => "azami server check-ready",
+            "run_actor_required" | "run_not_found" => "azami config show",
+            "ledger_event_kind_unavailable" => "azami server show",
             _ => help,
         },
     }
@@ -1566,7 +1449,6 @@ fn formation_write_help(subcommand: &str) -> &'static str {
         "member-restart" => "azami member move --help",
         "start" => "azami team create --help",
         "rename" => "azami team rename --help",
-        "abandon-input" => "azami team abandon-input --help",
         "assign" => "azami task create --help",
         "report" => "azami task write --help",
         "close" => "azami task close --help",
@@ -1589,12 +1471,12 @@ fn member_binding_guidance(
         Stage::ObservationMissing => (
             Reason::MemberObservationUnavailable,
             "cli-member-observation-missing",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::ObservationUnavailable(_) => (
             Reason::MemberObservationUnavailable,
             "cli-member-observation-unavailable",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::BindingChanged => (
             Reason::MemberBindingChanged,
@@ -1614,12 +1496,12 @@ fn member_binding_guidance(
         Stage::PreparationTimedOut => (
             Reason::MemberPreparationTimedOut,
             "cli-member-prepare-rpc-timeout",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::ExchangeTimedOut => (
             Reason::MemberExchangeTimedOut,
             "cli-member-exchange-rpc-timeout",
-            "azami worker status",
+            "azami node show",
         ),
         Stage::VerificationTimedOut => (
             Reason::MemberVerificationTimedOut,
@@ -1635,10 +1517,10 @@ fn client_classification<'a>(
     guidance: impl FnOnce(RecoveryAction) -> &'a str,
 ) -> (&'static str, bool, &'a str, u8) {
     let command = match error.code() {
-        "ledger_read" | "ledger_history_unreadable" => Some("azami server check-ready"),
+        "ledger_read" | "ledger_history_unreadable" => Some("azami server show"),
         "worker_retirement_pending"
         | "worker_retirement_stale"
-        | "worker_retirement_unsupported" => Some("azami worker status"),
+        | "worker_retirement_unsupported" => Some("azami node show"),
         _ => None,
     };
     if let Some(command) = command {
@@ -1652,7 +1534,7 @@ fn client_classification<'a>(
         return (
             error.code(),
             error.retry_safe(),
-            "azami server check-ready",
+            "azami server show",
             error.exit_code(),
         );
     }

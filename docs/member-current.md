@@ -9,7 +9,7 @@ failure is a typed failure, not an empty successful result.
 ```sh
 azami member show
 azami --json member show
-azami team show --team 'run:example'
+azami team show 'run:example'
 azami task list --team 'run:example'
 ```
 

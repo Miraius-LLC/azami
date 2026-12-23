@@ -22,12 +22,10 @@ pub struct MembershipContext {
 pub struct Add {
     #[command(flatten)]
     context: MembershipContext,
-    #[arg(value_name = "ROLE@LABEL", required_unless_present_any = ["add", "new_role"])]
+    #[arg(value_name = "ROLE@LABEL", required_unless_present = "new_role")]
     entries: Vec<MemberAddition>,
-    #[arg(long, value_name = "ROLE@LABEL", num_args = 1.., action = clap::ArgAction::Append)]
-    add: Vec<MemberAddition>,
     /// Create a new Role and seat its first Member. Repeat for each ROLE@LABEL.
-    #[arg(long, value_name = "ROLE@LABEL", conflicts_with_all = ["entries", "add"])]
+    #[arg(long, value_name = "ROLE@LABEL", conflicts_with = "entries")]
     new_role: Vec<MemberAddition>,
 }
 
@@ -35,10 +33,8 @@ pub struct Add {
 pub struct Delete {
     #[command(flatten)]
     context: MembershipContext,
-    #[arg(value_name = "MEMBER", required_unless_present = "member")]
+    #[arg(value_name = "MEMBER", required = true)]
     entries: Vec<String>,
-    #[arg(long, value_name = "MEMBER", num_args = 1.., action = clap::ArgAction::Append)]
-    member: Vec<String>,
 }
 
 #[derive(Args)]
@@ -104,23 +100,21 @@ impl MembershipContext {
 }
 
 impl Add {
-    pub(crate) fn command(self) -> Result<RunSubcommand, Failure> {
+    pub(crate) fn command(self) -> RunSubcommand {
         let additions = if self.new_role.is_empty() {
-            entries(self.entries, self.add)?
+            self.entries
         } else {
             self.new_role
                 .into_iter()
                 .map(MemberAddition::new_role)
                 .collect()
         };
-        Ok(self.context.command(additions, vec![], vec![]))
+        self.context.command(additions, vec![], vec![])
     }
 }
 impl Delete {
-    pub(crate) fn command(self) -> Result<RunSubcommand, Failure> {
-        Ok(self
-            .context
-            .command(vec![], entries(self.entries, self.member)?, vec![]))
+    pub(crate) fn command(self) -> RunSubcommand {
+        self.context.command(vec![], self.entries, vec![])
     }
 }
 impl Move {

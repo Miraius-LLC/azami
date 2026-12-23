@@ -135,6 +135,9 @@ fn run(home: &std::path::Path, args: &[&str]) -> (i32, String) {
         .stdin(terminal.slave.try_clone().unwrap())
         .stderr(diagnostics.slave.try_clone().unwrap())
         .stdout(Stdio::null());
+    if home.join("trusted.pem").is_file() {
+        child.env("SSL_CERT_FILE", home.join("trusted.pem"));
+    }
     let child = child.spawn().unwrap();
     let output = finish(child);
     terminal.assert_restored();
@@ -142,7 +145,7 @@ fn run(home: &std::path::Path, args: &[&str]) -> (i32, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin() {
+async fn system_roots_authenticate_handshake_and_enrollment() {
     let home = tempfile::tempdir().unwrap();
     let ca = FixtureCa::new();
     let (certificate, key) = ca.leaf(false);
@@ -160,10 +163,14 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
         (origin, task)
     };
     let (origin, server) = start();
-    let (other_port, other_server) = start();
     let home = home.path();
 
-    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
+    let old_trust = home.join("config/azami/worker-trust");
+    fs::create_dir_all(&old_trust).unwrap();
+    let fingerprint = hex::encode(Sha256::digest(&origin));
+    fs::write(old_trust.join(format!("{fingerprint}.pem")), &ca.pem).unwrap();
+
+    let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 11, "{diagnostic}");
     assert!(
         diagnostic.contains("The server TLS connection could not be verified."),
@@ -172,24 +179,8 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     assert!(calls.lock().unwrap().is_empty());
 
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(home, &bundle, &origin).await;
-    let trust = azami_config::worker_trust_path(Some(&home.join("config")), None, &origin).unwrap();
-    fs::set_permissions(&trust, fs::Permissions::from_mode(0o644)).unwrap();
-    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
-    assert_eq!(status, 11, "{diagnostic}");
-    assert!(diagnostic.contains("trust_load_failed"), "{diagnostic}");
-    assert!(calls.lock().unwrap().is_empty());
-    fs::set_permissions(&trust, fs::Permissions::from_mode(0o600)).unwrap();
-
-    let (status, diagnostic) = run(home, &["setup", "--server", &other_port]);
-    assert_eq!(status, 11, "{diagnostic}");
-    assert!(
-        diagnostic.contains("The server TLS connection could not be verified."),
-        "{diagnostic}"
-    );
-    assert!(calls.lock().unwrap().is_empty());
-
-    let (status, diagnostic) = run(home, &["setup", "--server", &format!("{origin}/")]);
+    import(home, &bundle, &origin);
+    let (status, diagnostic) = run(home, &["node", "add", &format!("{origin}/")]);
     assert_eq!(status, 9, "{diagnostic}");
     assert!(
         diagnostic.contains("client_outcome_unknown"),
@@ -197,7 +188,7 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
     assert_eq!(*calls.lock().unwrap(), [Call::Handshake, Call::Start]);
 
-    let (status, diagnostic) = run(home, &["setup", "--server", &origin]);
+    let (status, diagnostic) = run(home, &["node", "add", &origin]);
     assert_eq!(status, 5, "{diagnostic}");
 
     let (status, diagnostic) = run(home, &["approve", &origin]);
@@ -208,7 +199,6 @@ async fn imported_ca_authenticates_handshake_and_enrollment_at_the_exact_origin(
     );
 
     server.abort();
-    other_server.abort();
 }
 
 pub(super) struct FileOnly;
@@ -223,7 +213,7 @@ impl CredentialKeyring for FileOnly {
 }
 
 #[tokio::test]
-async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocation() {
+async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path().join("operator");
     fs::create_dir(&home).unwrap();
@@ -245,7 +235,7 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocatio
     let report: serde_json::Value = serde_json::from_slice(&missing.stderr).unwrap();
     assert_eq!(report["diagnostic"]["reason"], "missing_local_credential");
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
 
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
@@ -334,8 +324,8 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocatio
         azami(&home)
             .args([
                 "server",
-                "admin",
-                "revoke-worker",
+                "node",
+                "delete",
                 worker.effects[0].node_id.as_deref().unwrap(),
                 "--config",
             ])
@@ -348,24 +338,19 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_local_revocatio
         enrolled.member_credential_exchange().await.err(),
         Some(ClientError::RemoteAuthenticationRejected)
     );
-    // Inspect the locally approved Client by its immutable credential ID.
-    success(
-        azami(&home)
-            .args(["server", "admin", "revoke-client", id, "--config"])
+    for retired in ["revoke-client", "client-status"] {
+        let rejected = azami(&home)
+            .args(["server", "admin", retired, id, "--config"])
             .arg(&server.config)
             .output()
             .await
-            .unwrap(),
-    );
-    let status = success(
-        azami(&home)
-            .args(["server", "admin", "client-status", origin, id, "--config"])
-            .arg(&server.config)
-            .output()
-            .await
-            .unwrap(),
-    );
-    assert_eq!(status["result"]["status"], "revoked");
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    }
+    storage
+        .revoke_enrolled_client(origin, id, &Sha256::digest(super::BOOTSTRAP).into())
+        .await
+        .unwrap();
     let denied = cli()
         .args(["team", "list", "--operator"])
         .output()
@@ -477,7 +462,7 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
     let client = CodeEnrollmentClient::new(origin, 4_000)
         .unwrap()
         .with_private_ca(CaCertificates::from_pem(ca.pem.as_bytes()).unwrap())
@@ -502,8 +487,8 @@ async fn repeated_setup_registration_reuses_the_same_node_credential_without_a_c
             command.env_remove("AZAMI_TOKEN").args([
                 "--lang",
                 "en",
-                "setup",
-                "--server",
+                "node",
+                "add",
                 &request_origin,
             ]);
             let child = command
@@ -552,12 +537,12 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
     let second = Server::start(&scratch.path().join("second"), &ca, false).await;
     let trust = |origin: &str| serde_json::json!({"result":{"origin":origin, "ca_pem":ca.pem}});
     for server in [&first, &second] {
-        import(&home, &trust(&server.origin), &server.origin).await;
+        import(&home, &trust(&server.origin), &server.origin);
     }
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal| {
         super::azami_command(home)
-            .args(["--lang", "en", "setup", "--server", origin])
+            .args(["--lang", "en", "node", "add", origin])
             .stdin(terminal.slave.try_clone().unwrap())
             .stderr(terminal.slave.try_clone().unwrap())
             .stdout(Stdio::null())
@@ -630,6 +615,15 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
     );
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
     assert!(
+        diagnostic.contains("original registration origin"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("next: azami worker status"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("--replace"), "{diagnostic}");
+    assert!(
         store
             .pending_enrollment(&first.origin)
             .unwrap()
@@ -651,7 +645,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let server = Server::start(&scratch.path().join("server"), &ca, false).await;
     let origin = &server.origin;
     let bundle = serde_json::json!({"result":{"origin":origin,"ca_pem":ca.pem}});
-    import(&home, &bundle, origin).await;
+    import(&home, &bundle, origin);
 
     let store = CredentialStore::new(Some(home.join("data/azami/credentials")), FileOnly);
     let stale = "fixture-worker-bearer-from-the-previous-ledger";
@@ -695,15 +689,15 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
             assert_eq!(json["retry_safe"], false);
             assert_eq!(
                 json["next_commands"],
-                serde_json::json!(["azami worker join --help", "azami worker forget --help"]),
+                serde_json::json!(["azami node add --help", "azami node delete --help"]),
             );
             json["message"].as_str().unwrap()
         } else {
             assert!(stderr.contains("client_authentication_failed"), "{stderr}");
             stderr.as_str()
         };
-        let forget = message.find("azami worker forget SERVER");
-        let join = message.find("azami worker join SERVER --code");
+        let forget = message.find("azami node delete");
+        let join = message.find("azami node add SERVER");
         assert!(
             forget.zip(join).is_some_and(|(forget, join)| forget < join),
             "{message}"
@@ -715,7 +709,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let spawn_join = |home: &std::path::Path, origin: &str, terminal: &Terminal, replace: bool| {
         let mut command = super::azami_command(home);
-        command.args(["--lang", "en", "setup", "--server", origin]);
+        command.args(["--lang", "en", "node", "add", origin]);
         if replace {
             command.arg("--replace");
         }
@@ -741,7 +735,7 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
         "{diagnostic}"
     );
     assert!(
-        diagnostic.contains(&format!("next: azami worker forget '{origin}'")),
+        diagnostic.contains("next: azami node delete"),
         "{diagnostic}"
     );
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
@@ -749,21 +743,18 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
 
     let forgotten = success(
         azami(&home)
-            .args(["worker", "forget", &format!("{origin}/")])
+            .args(["node", "delete"])
             .output()
             .await
             .unwrap(),
     );
-    let next = format!("azami setup --server '{origin}'");
+    let next = format!("azami node add '{origin}'");
     assert_eq!(forgotten["result"]["origin"], *origin);
     assert_eq!(forgotten["result"]["next_command"], next);
     assert!(store.resolve(&worker).unwrap().is_none());
     assert!(store.resolve(&other).unwrap().is_some());
     assert!(store.resolve(&client_target).unwrap().is_some());
-    assert_eq!(
-        azami_config::load_worker_origin(&saved_origin).unwrap(),
-        *origin
-    );
+    assert!(!saved_origin.exists());
 
     let config = azami_server::Config::load(Some(&server.config), None, None).unwrap();
     let runtime = tokio::runtime::Handle::current();

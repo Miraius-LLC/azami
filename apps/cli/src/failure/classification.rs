@@ -80,6 +80,9 @@ impl Failure {
             Self::ReadSeatAmbiguous { .. } => {
                 ("member_selection_ambiguous", false, "azami member show", 2)
             }
+            Self::PositionalTeamAmbiguous { help, .. } => {
+                ("member_selection_ambiguous", false, help, 2)
+            }
             Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
             Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
             Self::UnseatedRead {
@@ -127,16 +130,16 @@ impl Failure {
                 ("task_wait_interrupted", true, "azami task wait --help", 130)
             }
             Self::Service(ServiceFailure::ActivationBusy) => {
-                ("service_activation_busy", true, "azami worker install", 5)
+                ("service_activation_busy", true, "azami node add SERVER", 5)
             }
             Self::Service(error @ ServiceFailure::WorkerPathEmpty) => {
-                (error.code(), false, "azami worker install", 5)
+                (error.code(), false, "azami node add SERVER", 5)
             }
             Self::Service(error @ ServiceFailure::ProviderUnavailable) => {
-                (error.code(), false, "azami worker status", 5)
+                (error.code(), false, "azami node show", 5)
             }
             Self::Service(error @ ServiceFailure::ProviderTargetUnverified) => {
-                (error.code(), false, "azami worker install --help", 5)
+                (error.code(), false, "azami node add --help", 5)
             }
             Self::Service(
                 error @ (ServiceFailure::AdapterRestartRequired
@@ -145,7 +148,7 @@ impl Failure {
             Self::Service(error @ ServiceFailure::ReceiptSocketPathTooLong { .. }) => {
                 (error.code(), false, "azami worker --help", 78)
             }
-            Self::Service(error) => (error.code(), false, "azami worker status", 5),
+            Self::Service(error) => (error.code(), false, "azami node show", 5),
             Self::MemberAddRoleExists => (
                 "member_add_role_exists",
                 false,
@@ -241,9 +244,11 @@ impl Failure {
                 formation_write_help(subcommand),
                 5,
             ),
-            Self::AgentLaunch { .. } => ("agent_launch_failed", false, "azami agent run --help", 1),
+            Self::AgentLaunch { .. } => {
+                ("agent_launch_failed", false, "azami agent create --help", 1)
+            }
             Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
-                ("invalid_configuration", false, "azami config explain", 78)
+                ("invalid_configuration", false, "azami config show", 78)
             }
             Self::ServerConfiguration { check_command, .. } => (
                 "server_configuration_invalid",
@@ -275,7 +280,7 @@ impl Failure {
                 false,
                 migration_command
                     .as_deref()
-                    .unwrap_or("azami server migrate --help"),
+                    .unwrap_or("azami server start --help"),
                 1,
             ),
             Self::ServerMigrationTimedOut { retry_command }
@@ -352,52 +357,17 @@ impl Failure {
             Self::WorkerEnrollmentMissing | Self::WorkerSavedCredentialRejected => (
                 ClientError::AuthenticationFailed.code(),
                 false,
-                "azami setup --help",
+                "azami node add --help",
                 ClientError::AuthenticationFailed.exit_code(),
-            ),
-            Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
-                "worker_credential_save_failed",
-                false,
-                revoke_command.as_str(),
-                78,
-            ),
-            Self::WorkerEnrollmentOriginSaveFailed {
-                recover_command, ..
-            } => (
-                "worker_origin_save_failed",
-                false,
-                recover_command.as_str(),
-                78,
             ),
             Self::WorkerOriginSaveFailed(_) => (
                 "worker_origin_save_failed",
                 false,
-                "azami worker recover --help",
+                "azami node add --help",
                 78,
-            ),
-            Self::WorkerEnrollmentInterrupted => (
-                "worker_enrollment_interrupted",
-                false,
-                "azami server admin revoke-worker --help",
-                130,
-            ),
-            Self::WorkerEnrollmentOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami server admin revoke-worker --help",
             ),
             Self::WorkerEnrollmentBusy => {
                 ("worker_enrollment_busy", true, "azami setup --help", 75)
-            }
-            Self::EmptyWorkerInput { next_command } => {
-                ("worker_input_empty", true, *next_command, 2)
-            }
-            Self::WorkerStdinUnreadable { next_command }
-            | Self::WorkerInputEncoding { next_command } => {
-                client_classification(ClientError::InvalidConfiguration, None, |_| *next_command)
-            }
-            Self::WorkerInputTooLong { next_command } => {
-                client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
             }
             Self::OperatorTokenInputCancelled { next_command } => {
                 ("worker_input_cancelled", true, *next_command, 130)
@@ -410,7 +380,7 @@ impl Failure {
             }
             Self::WorkerInputFailed => ("worker_input_failed", true, "azami setup --help", 74),
             Self::SetupLanguageSave { .. } => {
-                ("setup_language_save", false, "azami config explain", 78)
+                ("setup_language_save", false, "azami config show", 78)
             }
             Self::SetupTerminalRequired { next } => {
                 ("setup_terminal_required", false, next.as_str(), 2)
@@ -431,18 +401,15 @@ impl Failure {
             Self::SetupPluginSkillCleanup { next } => {
                 ("setup_plugin_skill_cleanup", false, next.as_str(), 5)
             }
-            Self::UnknownPlugin { .. } => {
-                ("unknown_plugin", false, "azami config plugin --help", 2)
-            }
+            Self::UnknownPlugin { .. } => ("unknown_plugin", false, "azami plugin --help", 2),
             Self::PluginUnavailable { .. } => {
-                ("plugin_unavailable", false, "azami config plugin --help", 5)
+                ("plugin_unavailable", false, "azami plugin --help", 5)
             }
             Self::PluginWorkerConfigMismatch { next, .. } => {
                 ("plugin_worker_config_mismatch", false, next.as_str(), 5)
             }
             Self::SetupIncomplete { .. } => ("setup_incomplete", false, "azami setup --help", 5),
 
-            Self::Trust(error) => error.classification(),
             Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
             Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
             Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),
@@ -455,17 +422,12 @@ impl Failure {
                     .as_deref()
                     .filter(|command| !command.trim().is_empty())
                     .unwrap_or("azami team show --help");
-                default_client_guidance(
-                    action,
-                    inspect,
-                    "azami config explain",
-                    "azami config explain",
-                )
+                default_client_guidance(action, inspect, "azami config show", "azami config show")
             }),
             Self::MissingOperatorCredential => (
                 "client_authentication_failed",
                 false,
-                "azami config explain",
+                "azami config show",
                 12,
             ),
             Self::OperatorCredentialSave { error, resume } => {
@@ -476,7 +438,7 @@ impl Failure {
                     }
                     CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
                         "operator_credential_save_unconfirmed",
-                        "azami config explain",
+                        "azami config show",
                         78,
                     ),
                     CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
@@ -502,7 +464,7 @@ impl Failure {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
                         "azami --version"
                     }
-                    _ => "azami config explain",
+                    _ => "azami config show",
                 })
             }
             Self::MemberPreparationTimedOut { .. } => {
@@ -539,7 +501,7 @@ impl Failure {
                     RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
                         "azami --version"
                     }
-                    RecoveryAction::InspectConfiguration => "azami config explain",
+                    RecoveryAction::InspectConfiguration => "azami config show",
                 })
             }
             Self::ReportRetry {

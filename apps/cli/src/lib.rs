@@ -40,10 +40,9 @@ pub use config::{
 };
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    CoordinatorRecoveryFailure, Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure,
+    CoordinatorRecoveryFailure, Failure, FailureReport, OperatorRead, ServiceFailure,
     WorkerRetirementReason,
 };
-pub use formation::provisioned_ca;
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddRecovery, MemberAddition,
     MemberArgs, RecordedWrite, ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id,
@@ -58,9 +57,7 @@ pub use formation::{
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_registration::{
-    node_registration_command, write_worker_forget, write_worker_recovery,
-};
+pub use worker_registration::{node_registration_command, write_node_deleted};
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -116,10 +113,10 @@ pub enum Command {
         topic: Option<String>,
     },
     /// Discover the current local Member seats.
-    #[command(subcommand, alias = "members")]
+    #[command(subcommand)]
     Member(member_current::MemberCommand),
     /// Create Tasks, read reports, cancel work, or accept results.
-    #[command(subcommand, alias = "tasks")]
+    #[command(subcommand)]
     Task(TaskCommand),
     /// Exchange private text between verified Member seats.
     #[command(subcommand)]
@@ -127,12 +124,6 @@ pub enum Command {
     /// Prepare local agent integrations and the Worker service.
     #[command(name = SETUP_COMMAND)]
     Setup {
-        /// Register the Node at this HTTPS Server origin.
-        #[arg(long, value_name = "SERVER", conflicts_with_all = ["yes", "agent"])]
-        server: Option<String>,
-        /// Replace the saved Node credential at the same origin.
-        #[arg(long, requires = "server")]
-        replace: bool,
         /// Apply the selected local setup plan without prompting.
         #[arg(short = 'y', long)]
         yes: bool,
@@ -156,7 +147,7 @@ pub enum Command {
         action: ServerCommand,
     },
     /// Manage a Team.
-    #[command(name = "team", alias = "teams")]
+    #[command(name = "team")]
     Run {
         #[command(subcommand)]
         action: formation::RunSubcommand,
@@ -168,7 +159,6 @@ pub enum Command {
         action: AgentCommand,
     },
     /// Inspect observed panes.
-    #[command(alias = "panes")]
     Pane {
         #[command(subcommand)]
         action: PaneCommand,
@@ -178,17 +168,27 @@ pub enum Command {
         #[command(subcommand)]
         action: PaneCommand,
     },
-    /// Inspect settings and manage integrations.
+    /// Inspect effective settings.
     #[command(display_order = 102)]
     Config {
         #[command(subcommand)]
         action: ConfigCommand,
+    },
+    /// Manage bundled integrations and their agent skills.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCommand,
     },
     /// Manage the enrolled Operator credential for the configured server.
     #[command(display_order = 103)]
     Operator {
         #[command(subcommand)]
         action: OperatorCommand,
+    },
+    /// Register and inspect the local Node.
+    Node {
+        #[command(subcommand)]
+        action: NodeCommand,
     },
     /// Run the enrolled Node Worker.
     #[command(display_order = 101)]
@@ -216,7 +216,7 @@ pub enum Command {
 #[derive(Subcommand)]
 pub enum AgentCommand {
     /// Launch an interactive agent under Azami in this terminal.
-    Run {
+    Create {
         runtime: ManagedAgentRuntime,
         /// Select the Team by ID for the owned Codex conversation.
         #[arg(long, value_name = "TEAM-ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
@@ -249,7 +249,6 @@ pub enum TaskCommand {
     /// Record progress or a result for a Task.
     Write(ReportArgs),
     /// Read assigned work and cancellation notices.
-    #[command(alias = "ls")]
     List(InboxArgs),
     /// Wait for a report from one or more Tasks and read its body.
     Wait(task_wait::TaskWaitArgs),
@@ -267,19 +266,20 @@ pub enum TaskCommand {
 #[derive(Subcommand)]
 pub enum HooksCommand {
     /// Install delivery receipt hooks for Claude Code and Codex.
+    #[command(aliases = ["add", "update"])]
     Install {
         /// Limit installation to this agent.
         #[arg(long, value_enum)]
         agent: Option<skills::Agent>,
     },
     /// Remove Azami delivery receipt hooks for Claude Code and Codex.
+    #[command(alias = "remove")]
     Uninstall,
 }
 
 #[derive(Subcommand)]
 pub enum PaneCommand {
     /// List observed panes before choosing seats.
-    #[command(alias = "ls")]
     List {
         /// Limit panes to this immutable machine ID.
         #[arg(long, value_parser = parse_machine_id)]
@@ -309,8 +309,23 @@ pub enum ServerCommand {
         #[arg(long, conflicts_with = "listen")]
         bind_address: Option<IpAddr>,
     },
+    /// Inspect readiness or startup configuration.
+    Show {
+        #[command(subcommand)]
+        subject: Option<ServerShowSubject>,
+    },
+    /// Administer enrolled Nodes through the private local socket.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Node {
+        #[command(subcommand)]
+        action: ServerNodeCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ServerShowSubject {
     /// Validate startup settings without starting the server.
-    CheckConfig {
+    Config {
         /// Override the configured API listener address.
         #[arg(long)]
         listen: Option<String>,
@@ -318,77 +333,86 @@ pub enum ServerCommand {
         #[arg(long, conflicts_with = "listen")]
         bind_address: Option<IpAddr>,
     },
-    /// Check the loopback readiness endpoint and exit.
-    CheckReady,
-    /// Export the deployment's public CA and exact HTTPS origin.
-    TrustExport {
-        /// HTTPS origin that Workers will use, including any nondefault port.
-        server: String,
-    },
-    /// Apply pending ledger migrations using the server's database settings.
-    Migrate,
-    /// Administer the selected server through its private local socket.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Admin {
-        #[command(subcommand)]
-        action: EnrollmentAdminCommand,
-    },
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Subcommand)]
-pub enum EnrollmentAdminCommand {
-    /// Preview and approve a live request using its verification phrase.
-    Approve,
-    /// Read the enrolled Client's current status without modifying it.
-    ClientStatus {
-        /// Canonical HTTPS origin from the self-revocation result.
-        origin: String,
-        /// Non-secret Client credential ID.
-        credential_id: String,
+pub enum ServerNodeCommand {
+    /// List active Nodes and open enrollment requests.
+    List,
+    /// Verify the request and approve its enrollment.
+    Add,
+    /// Revoke one Node, or reset restored credentials in backup recovery mode.
+    Delete {
+        #[arg(required_unless_present = "all")]
+        node: Option<String>,
+        #[arg(long, conflicts_with = "node")]
+        all: bool,
     },
-    /// Revoke a Client credential belonging to this deployment.
-    RevokeClient { credential_id: String },
-    /// Revoke a Worker Node belonging to this deployment.
-    RevokeWorker { node_id: String },
     /// Cancel a pending or approved enrollment attempt.
-    Cancel { attempt_id: String },
-    /// Reset the registry when the server is in backup recovery mode.
-    Reset,
+    Cancel {
+        #[arg(value_name = "ATTEMPT_ID")]
+        attempt: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum NodeCommand {
+    /// Register at SERVER and configure the Worker to start at login.
+    #[command(alias = "update")]
+    Add {
+        #[arg(value_name = "SERVER")]
+        server: String,
+        /// Rotate the credential of the existing Node.
+        #[arg(long)]
+        replace: bool,
+        /// Use this Worker executable for the login service.
+        #[arg(long)]
+        executable: Option<PathBuf>,
+        /// Start the login service in this directory.
+        #[arg(long)]
+        working_directory: Option<PathBuf>,
+        /// Use these Worker deployment settings for the login service.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+    /// Show local enrollment and Worker service status.
+    Show,
+    /// Remove the Worker login service and the locally saved Node credential.
+    Delete,
 }
 
 #[derive(Subcommand)]
 pub enum WorkerCommand {
-    /// Run the enrolled Node Worker.
+    /// Run the enrolled Worker in the foreground.
     Start,
-    /// Start the enrolled Worker at login or refresh its saved PATH.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    /// Stop the managed Worker and retain its service and enrollment.
+    Stop,
+    /// Restart the managed Worker.
+    Restart,
+}
+
+/// Actions shared by the platform-specific Worker service managers.
+pub enum WorkerAction {
+    Start,
+    Stop,
+    Restart,
     Install {
-        /// Preserve this executable entry for future restarts.
-        #[arg(long)]
         executable: Option<PathBuf>,
-        /// Use this absolute directory for the service process.
-        #[arg(long)]
         working_directory: Option<PathBuf>,
     },
-    /// Inspect the owned login service, its process, and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Status,
-    /// Gracefully stop and restart the owned login service.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    Restart,
-    /// Remove the owned login service, retaining enrollment and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Uninstall,
-    /// Restore the server origin using the saved Worker credential.
-    Recover { server: String },
-    /// Remove this machine's saved Worker credential for the given origin.
-    ///
-    /// After a Ledger rebuild, use this before registering a new Node.
-    /// Use setup --server SERVER --replace to keep an existing Node.
-    Forget { server: String },
-    /// Import a public CA and its HTTPS origin from a trusted export file.
-    TrustImport { file: PathBuf },
+}
+
+impl From<WorkerCommand> for WorkerAction {
+    fn from(command: WorkerCommand) -> Self {
+        match command {
+            WorkerCommand::Start => Self::Start,
+            WorkerCommand::Stop => Self::Stop,
+            WorkerCommand::Restart => Self::Restart,
+        }
+    }
 }
 
 /// The presentation language and command selected for one invocation.
@@ -519,7 +543,7 @@ fn parse_invocation(args: Vec<OsString>) -> ParsedInvocation {
                         {
                             Failure::MemberAddMixedModes
                         } else if detail.help == "azami member add --help"
-                            && detail.missing_target == Some("--add")
+                            && matches!(detail.detail.reason, DiagnosticReason::MissingArgument)
                         {
                             Failure::MemberAddMissingTarget
                         } else if let Some(flag) = detail.missing_target {
@@ -587,11 +611,11 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         "team_positional"
     };
     let team = ["run", "team", positional];
-    let task = ["task", "tasks", "task_option"];
+    let task = ["task", "tasks"];
     let member: &[&str] = match (object, verb) {
         ("member", "show") => &["positional", "member"],
-        ("member", "delete") => &["entries", "member"],
-        _ => &["member", "member_option"],
+        ("member", "delete") => &["entries"],
+        _ => &["member"],
     };
     let operator = args.try_get_one::<bool>("operator").ok().flatten() == Some(&true);
     let operator_needs_team = operator
@@ -612,7 +636,7 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
         (
             "--add",
             if (object, verb) == ("member", "add") {
-                &["entries", "add"]
+                &["entries"]
             } else {
                 &[]
             },
@@ -630,7 +654,10 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
                 .flatten()
                 .any(|value| value.to_str().is_some_and(|value| value.trim().is_empty()))
         {
-            return Err(Failure::MissingTarget { flag, help: help() });
+            return Err(Failure::MissingTarget {
+                flag: if flag == "--task" { "TASK" } else { flag },
+                help: help(),
+            });
         }
         let symbolic_show = (object, verb, flag) == ("member", "show", "--member")
             && supplied
@@ -671,10 +698,10 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
 fn validate_command(mut command: Command) -> Result<Command, Failure> {
     command = match command {
         Command::Member(member_current::MemberCommand::Add(args)) => Command::Run {
-            action: args.command()?,
+            action: args.command(),
         },
         Command::Member(member_current::MemberCommand::Delete(args)) => Command::Run {
-            action: args.command()?,
+            action: args.command(),
         },
         Command::Member(member_current::MemberCommand::Move(args)) => {
             args.validate()?;
@@ -695,23 +722,8 @@ fn validate_command(mut command: Command) -> Result<Command, Failure> {
         Command::Message(args) => args.validate()?,
         Command::Member(member_current::MemberCommand::Current(args)) => args.normalize()?,
         Command::Member(member_current::MemberCommand::List(args)) => args.normalize()?,
-        Command::Task(TaskCommand::Create(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Write(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Close(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Cancel(args)) => args.normalize_target()?,
+        Command::Task(TaskCommand::Cancel(args)) => args.normalize_authority(),
         Command::Task(TaskCommand::List(args)) => args.validate_continuation()?,
-        Command::Task(TaskCommand::Reports(args)) => args.normalize_target()?,
-        Command::Task(TaskCommand::Wait(args)) => {
-            if !args.tasks.is_empty()
-                && !args.task_option.is_empty()
-                && args.tasks != args.task_option
-            {
-                return Err(Failure::InvalidArguments);
-            }
-            if args.tasks.is_empty() {
-                args.tasks = std::mem::take(&mut args.task_option);
-            }
-        }
         _ => {}
     }
     if let Command::Task(TaskCommand::Create(create)) = &command {
@@ -731,7 +743,7 @@ mod tests {
         let command = Cli::try_parse_from([
             "azami",
             "agent",
-            "run",
+            "create",
             "codex",
             "--team",
             "run:fixture",
@@ -743,7 +755,7 @@ mod tests {
         assert!(matches!(
             command,
             Command::Agent {
-                action: AgentCommand::Run {
+                action: AgentCommand::Create {
                     runtime: ManagedAgentRuntime::Codex,
                     team: Some(team),
                     member: Some(member),
@@ -752,19 +764,20 @@ mod tests {
             } if team == "run:fixture" && member == "member-2"
         ));
         assert!(
-            Cli::try_parse_from(["azami", "agent", "run", "codex", "--member", "member-2",])
+            Cli::try_parse_from(["azami", "agent", "create", "codex", "--member", "member-2",])
                 .is_err()
         );
+        assert!(Cli::try_parse_from(["azami", "agent", "run", "codex"]).is_err());
     }
 
     #[test]
     fn directory_and_member_reads_keep_targets_separate_from_authority() {
         for args in [
             vec!["azami", "team", "list"],
-            vec!["azami", "teams", "ls", "--operator"],
+            vec!["azami", "team", "list", "--operator"],
             vec!["azami", "member", "show", "coordinator"],
             vec!["azami", "member", "list", "run:a"],
-            vec!["azami", "members", "ls", "--team", "run:a", "--operator"],
+            vec!["azami", "member", "list", "run:a", "--operator"],
         ] {
             assert!(
                 parse_invocation(args.into_iter().map(OsString::from).collect())
@@ -791,15 +804,69 @@ mod tests {
     }
 
     #[test]
+    fn local_node_credential_actions_reject_unused_worker_config() {
+        for args in [
+            [
+                "azami",
+                "worker",
+                "trust-import",
+                "trust.json",
+                "--config",
+                "worker.toml",
+            ],
+            [
+                "azami",
+                "worker",
+                "--config",
+                "worker.toml",
+                "trust-import",
+                "trust.json",
+            ],
+            [
+                "azami",
+                "worker",
+                "forget",
+                "https://example.test",
+                "--config",
+                "worker.toml",
+            ],
+            [
+                "azami",
+                "worker",
+                "--config",
+                "worker.toml",
+                "forget",
+                "https://example.test",
+            ],
+        ] {
+            assert!(
+                parse_invocation(args.into_iter().map(OsString::from).collect())
+                    .command
+                    .is_err(),
+                "{args:?}"
+            );
+        }
+        assert!(
+            Cli::try_parse_from([
+                "azami",
+                "worker",
+                "join",
+                "https://example.test",
+                "--code",
+                "TEST"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn setup_and_enrollment_guide_examples_parse() {
         assert!(Cli::try_parse_from(["azami", "approve", "https://example.invalid"]).is_err());
         for example in [
             "azami setup",
             "azami setup --yes",
-            "azami setup --server https://server.example.com:7420",
-            "azami server trust-export https://server.example.com:7420 --config server.toml",
-            "azami worker trust-import azami-trust.json",
-            "azami setup --server https://server.example.com:7420 --replace",
+            "azami node add https://server.example.com:7420",
+            "azami node add https://server.example.com:7420 --replace",
             "azami --json pane list --operator",
         ] {
             Cli::try_parse_from(example.split_whitespace())
@@ -811,7 +878,7 @@ mod tests {
     fn pane_inventory_has_explicit_operator_and_id_only_machine_filter() {
         for args in [
             vec!["azami", "pane", "list"],
-            vec!["azami", "panes", "ls", "--operator"],
+            vec!["azami", "pane", "list", "--operator"],
         ] {
             let parsed = Cli::try_parse_from(args).unwrap();
             assert!(matches!(parsed.command, Command::Pane { .. }));
@@ -836,14 +903,11 @@ mod tests {
     }
 
     #[test]
-    fn stage_one_object_paths_and_hidden_aliases() {
+    fn canonical_object_paths_replace_plural_and_list_aliases() {
         for args in [
             vec!["azami", "member", "show"],
-            vec!["azami", "members", "show"],
             vec!["azami", "task", "list"],
-            vec!["azami", "tasks", "ls"],
             vec!["azami", "pane", "list"],
-            vec!["azami", "panes", "ls"],
         ] {
             assert!(Cli::try_parse_from(args.clone()).is_ok(), "{args:?}");
         }
@@ -854,10 +918,28 @@ mod tests {
             vec!["azami", "report"],
             vec!["azami", "inbox"],
             vec!["azami", "task", "reports"],
-            vec!["azami", "members"],
-            vec!["azami", "tasks", "rm"],
         ] {
             assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
+        for (object, plural) in [
+            ("team", "teams"),
+            ("member", "members"),
+            ("task", "tasks"),
+            ("pane", "panes"),
+        ] {
+            for args in [
+                ["azami", plural, "list"],
+                ["azami", plural, "ls"],
+                ["azami", object, "ls"],
+                ["azami", "help", plural],
+            ] {
+                assert!(
+                    parse_invocation(args.into_iter().map(OsString::from).collect())
+                        .command
+                        .is_err(),
+                    "{args:?}"
+                );
+            }
         }
         let mut cli = Cli::command();
         let help = cli.render_long_help().to_string();
@@ -870,7 +952,7 @@ mod tests {
     fn stage_one_member_batches_normalize_once_and_reject_mixing() {
         for args in [
             vec!["azami", "member", "add", "builder@a", "reviewer@b"],
-            vec!["azami", "members", "delete", "member-2", "member-3"],
+            vec!["azami", "member", "delete", "member-2", "member-3"],
             vec![
                 "azami",
                 "member",
@@ -904,10 +986,10 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
         }
-        let cli =
+        assert!(
             Cli::try_parse_from(["azami", "member", "add", "builder@a", "--add", "builder@b"])
-                .unwrap();
-        assert!(validate_command(cli.command).is_err());
+                .is_err()
+        );
     }
 
     #[test]
@@ -1032,12 +1114,13 @@ mod tests {
     }
 
     #[test]
-    fn stage_one_targets_are_explicit_and_equal_spellings_agree() {
+    fn task_targets_are_positional_and_required_for_destructive_commands() {
         for args in [
             vec!["azami", "team", "close"],
             vec!["azami", "task", "close"],
             vec!["azami", "task", "create", "--summary", "work"],
             vec!["azami", "task", "close", "task:a", "--task", "task:b"],
+            vec!["azami", "task", "close", "task:a", "--task", "task:a"],
             vec!["azami", "team", "close", "run:a", "--team", "run:b"],
         ] {
             let parsed = Cli::try_parse_from(args.clone())
@@ -1046,11 +1129,9 @@ mod tests {
             assert!(parsed.is_none(), "{args:?}");
         }
         for args in [
-            vec!["azami", "team", "close", "run:a", "--team", "run:a"],
-            vec!["azami", "task", "close", "task:a", "--task", "task:a"],
-            vec![
-                "azami", "task", "wait", "--task", "task:a", "--task", "task:b",
-            ],
+            vec!["azami", "team", "close", "run:a"],
+            vec!["azami", "task", "close", "task:a"],
+            vec!["azami", "task", "wait", "task:a", "task:b"],
         ] {
             assert!(validate_command(Cli::try_parse_from(args).unwrap().command).is_ok());
         }
@@ -1067,11 +1148,8 @@ mod tests {
             assert!(Cli::try_parse_from(args).is_err());
         }
         for (args, member_mode) in [
-            (vec!["azami", "team", "show", "--team", "run:a"], true),
-            (
-                vec!["azami", "team", "show", "--team", "run:a", "--operator"],
-                false,
-            ),
+            (vec!["azami", "team", "show", "run:a"], true),
+            (vec!["azami", "team", "show", "run:a", "--operator"], false),
         ] {
             let Command::Run { action } =
                 validate_command(Cli::try_parse_from(args).unwrap().command).unwrap()
@@ -1146,19 +1224,9 @@ mod tests {
     #[test]
     fn member_add_rejects_other_seating_operations_in_either_order() {
         for args in [
-            vec!["azami", "member", "add", "--add", "review@pane"],
-            vec![
-                "azami",
-                "member",
-                "add",
-                "--team",
-                "run:a",
-                "--add",
-                "review@pane",
-            ],
-            vec![
-                "azami", "member", "add", "--add", "one@a", "two@b", "--add", "three@c",
-            ],
+            vec!["azami", "member", "add", "review@pane"],
+            vec!["azami", "member", "add", "--team", "run:a", "review@pane"],
+            vec!["azami", "member", "add", "one@a", "two@b", "three@c"],
         ] {
             assert!(Cli::try_parse_from(args).is_ok());
         }
@@ -1168,21 +1236,21 @@ mod tests {
             vec!["--reseat", "one=two"],
             vec!["--new-role", "new@pane"],
         ] {
-            let prefix = ["azami", "member", "add", "--add", "review@pane"];
+            let prefix = ["azami", "member", "add", "review@pane"];
             assert!(Cli::try_parse_from(prefix.into_iter().chain(extra.iter().copied())).is_err());
             assert!(
                 Cli::try_parse_from(
                     ["azami", "member", "add"]
                         .into_iter()
                         .chain(extra)
-                        .chain(["--add", "review@pane"])
+                        .chain(["review@pane"])
                 )
                 .is_err()
             );
         }
         for args in [
             vec!["azami", "member", "add", "--as-member"],
-            vec!["azami", "run", "seat", "--add", "review@pane"],
+            vec!["azami", "run", "seat", "review@pane"],
             vec!["azami", "run", "seat", "--as-member", "--add"],
             vec!["azami", "member", "add", "--seat", "review@pane"],
             vec!["azami", "run", "seat", "--as-member", "review@pane"],
@@ -1192,10 +1260,9 @@ mod tests {
     }
 
     #[test]
-    fn repeated_add_groups_preserve_role_and_label_order() {
+    fn positional_add_batch_preserves_role_and_label_order() {
         let parsed = Cli::try_parse_from([
-            "azami", "member", "add", "--add", "third@c", "first@a", "--add", "fourth@d",
-            "second@b",
+            "azami", "member", "add", "third@c", "first@a", "fourth@d", "second@b",
         ])
         .unwrap();
         let Command::Run {
@@ -1262,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_service_actions_are_platform_scoped_and_keep_enrollment_separate() {
+    fn node_manages_enrollment_and_worker_manages_runtime() {
         assert!(
             Cli::try_parse_from([
                 "azami",
@@ -1273,10 +1340,72 @@ mod tests {
             ])
             .is_ok()
         );
-        for action in ["install", "status", "restart", "uninstall"] {
-            assert_eq!(
+        for action in ["stop", "restart"] {
+            assert!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
-                cfg!(any(target_os = "macos", target_os = "linux", windows))
+                "{action}"
+            );
+        }
+        for action in [
+            "install",
+            "status",
+            "uninstall",
+            "recover",
+            "forget",
+            "revoke",
+            "trust-import",
+        ] {
+            assert!(
+                Cli::try_parse_from(["azami", "worker", action]).is_err(),
+                "{action}"
+            );
+        }
+        for args in [
+            vec!["node", "add", "https://example.invalid"],
+            vec!["node", "show"],
+            vec!["node", "delete"],
+        ] {
+            assert!(Cli::try_parse_from(["azami"].into_iter().chain(args)).is_ok());
+        }
+        for args in [
+            vec![
+                "node",
+                "add",
+                "trust",
+                "fixture.json",
+                "--config",
+                "worker.toml",
+            ],
+            vec![
+                "node",
+                "delete",
+                "https://example.invalid",
+                "--config",
+                "worker.toml",
+            ],
+            vec!["node", "add", "https://example.invalid", "--code", "TEST"],
+            vec!["node", "add", "https://example.invalid", "--service"],
+            vec!["node", "delete", "https://example.invalid"],
+            vec!["node", "add", "trust", "fixture.json"],
+            vec![
+                "node",
+                "add",
+                "https://example.invalid",
+                "--ca",
+                "fixture.pem",
+            ],
+        ] {
+            assert!(
+                parse_invocation(
+                    ["azami"]
+                        .into_iter()
+                        .chain(args.iter().copied())
+                        .map(OsString::from)
+                        .collect()
+                )
+                .command
+                .is_err(),
+                "{args:?}"
             );
         }
         assert!(
@@ -1334,7 +1463,6 @@ mod tests {
                 "create",
                 "--team",
                 "run-1",
-                "--member",
                 "reviewer",
                 "--summary",
                 "Review",
@@ -1346,7 +1474,6 @@ mod tests {
                 "write",
                 "--team",
                 "run-1",
-                "--task",
                 "assignment-1",
                 "--kind",
                 "result",
@@ -1359,7 +1486,7 @@ mod tests {
                 "--after",
                 "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:7",
             ],
-            &["team", "show", "--team", "run-1"],
+            &["team", "show", "run-1"],
         ];
         for args in cases {
             let argv = std::iter::once("azami").chain(args.iter().copied());
@@ -1400,7 +1527,7 @@ mod tests {
             assert_eq!(
                 commands,
                 [
-                    "azami member add --add review@review-pane",
+                    "azami member add review@review-pane",
                     "azami member add --new-role docs@docs-pane",
                 ],
             );
@@ -1464,9 +1591,7 @@ mod tests {
             Cli::try_parse_from(prefix.into_iter().chain(["--assignment", "assignment:old"]))
                 .is_err()
         );
-        assert!(
-            Cli::try_parse_from(prefix.into_iter().chain(["--task", "assignment:old"])).is_ok()
-        );
+        assert!(Cli::try_parse_from(prefix.into_iter().chain(["assignment:old"])).is_ok());
     }
 
     #[test]
@@ -1796,7 +1921,7 @@ mod noun_command_tests {
         Cli::command().debug_assert();
         for args in [
             vec!["pane", "list"],
-            vec!["team", "show", "--team", "run:fixture"],
+            vec!["team", "show", "run:fixture"],
             vec!["server", "start", "--bind-address", "0.0.0.0"],
             vec![
                 "server",
@@ -1806,15 +1931,31 @@ mod noun_command_tests {
                 "--listen",
                 "127.0.0.1:7420",
             ],
-            vec!["server", "check-ready", "--config", "with spaces.toml"],
-            vec!["server", "migrate", "--config", "with spaces.toml"],
+            vec!["server", "show", "--config", "with spaces.toml"],
+            vec![
+                "server",
+                "show",
+                "config",
+                "--config",
+                "with spaces.toml",
+                "--bind-address",
+                "0.0.0.0",
+            ],
+            vec!["server", "show", "trust", "https://example.test"],
             vec!["worker", "start", "--config", "with spaces.toml"],
-            vec!["setup", "--server=https://example.test"],
+            vec!["node", "add", "https://example.test"],
+            vec!["node", "update", "https://example.test"],
+            vec!["node", "show"],
+            vec!["node", "delete"],
+            vec!["server", "node", "list"],
+            vec!["server", "node", "delete", "node:fixture"],
+            vec!["server", "node", "delete", "--all"],
+            vec!["worker", "stop"],
             vec!["hooks", "install"],
             vec!["hooks", "uninstall"],
             vec!["task", "list", "--team", "fixture"],
             vec![
-                "task", "write", "--team", "fixture", "--task", "fixture", "--kind", "result",
+                "task", "write", "--team", "fixture", "fixture", "--kind", "result",
             ],
             vec!["hook-receipt"],
         ] {
@@ -1830,12 +1971,15 @@ mod noun_command_tests {
             vec!["run", "panes"],
             vec!["server"],
             vec!["server", "--check-ready"],
+            vec!["server", "check-ready"],
+            vec!["server", "check-config"],
+            vec!["server", "trust-export", "https://example.test"],
             vec!["server", "--listen", "127.0.0.1:7420"],
             vec!["worker"],
             vec!["install", "hooks"],
             vec!["uninstall", "hooks"],
-            vec!["server", "check-ready", "--listen", "127.0.0.1:7420"],
-            vec!["server", "migrate", "--bind-address", "0.0.0.0"],
+            vec!["server", "show", "--listen", "127.0.0.1:7420"],
+            vec!["server", "migrate"],
             vec!["server", "start", "--", "--json"],
         ] {
             let error = Cli::try_parse_from(["azami"].into_iter().chain(args.iter().copied()))
@@ -1905,8 +2049,7 @@ mod noun_command_tests {
         let default = instruction("CMD ");
         for cmd in [
             default,
-            vec!["migrate".into()],
-            vec!["check-ready".into()],
+            vec!["show".into()],
             vec!["start".into(), "--listen".into(), "0.0.0.0:8320".into()],
         ] {
             assert!(Cli::try_parse_from(entry.iter().cloned().chain(cmd)).is_ok());
@@ -1922,7 +2065,7 @@ mod noun_command_tests {
         assert_eq!(probe[0], "CMD");
         assert!(Cli::try_parse_from(&probe[1..]).is_ok());
         let workflow = include_str!("../../../.github/workflows/server-image-check.yml");
-        assert!(workflow.contains("docker exec azami-smoke-api azami server check-ready"));
+        assert!(workflow.contains("docker exec azami-smoke-api azami server show"));
         assert!(!workflow.contains("--check-ready"));
     }
 }

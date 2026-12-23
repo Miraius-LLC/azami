@@ -1415,7 +1415,7 @@ fn settings(
         rows.push((
             t("herdr-picker-endpoint"),
             settings.endpoint.unwrap_or("—").to_owned(),
-            settings.endpoint_source.unwrap_or("azami config explain"),
+            settings.endpoint_source.unwrap_or("azami config show"),
         ));
         rows.push((
             t("herdr-picker-language"),
@@ -1424,7 +1424,7 @@ fn settings(
             } else {
                 lang
             },
-            settings.language_source.unwrap_or("azami config explain"),
+            settings.language_source.unwrap_or("azami config show"),
         ));
         if settings.node_registered {
             rows.push((t("herdr-picker-authority"), t("herdr-picker-node"), ""));
@@ -1512,10 +1512,7 @@ fn settings(
             canvas.line(
                 p,
                 explain_row,
-                &format!(
-                    "{}  azami config explain",
-                    t("herdr-picker-explain-settings")
-                ),
+                &format!("{}  azami config show", t("herdr-picker-explain-settings")),
                 Ink::Muted,
             )?;
         }

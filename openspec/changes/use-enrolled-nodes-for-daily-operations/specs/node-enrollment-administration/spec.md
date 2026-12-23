@@ -7,39 +7,72 @@ credential administration on the Server host.
 
 ### Requirement: Register an ordinary machine once
 
-The CLI SHALL use `azami setup --server SERVER` as the single machine
+The CLI SHALL use `azami node add SERVER` as the single machine
 registration entry. The registration requests only the Worker scope.
 Plain setup SHALL display the command when registration is needed and
 SHALL create no request. The CLI SHALL reject `login`, `--with-worker`,
 and `worker join` and remove the former Client credential selection and
 storage paths. Credential replacement SHALL require
-`azami setup --server SERVER --replace`.
+`azami node add SERVER --replace`.
 
 #### Scenario: Register and restart
 
-- **WHEN** a new requester completes one Server-approved registration using `setup --server`
+- **WHEN** a new requester completes one Server-approved registration using `node add`
 - **THEN** it can start or restart the Worker on the same Node without selecting or storing a Client credential
 - **AND** plain setup displays the registration command when needed and creates no registration request
-- **AND** repeating `setup --server` verifies the saved Node without requesting a new approval
+- **AND** repeating `node add` verifies the saved Node without requesting a new approval
+
+#### Scenario: Reject unused local credential options
+
+- **WHEN** a caller supplies an obsolete trust-import form, a destination to `node delete`, or supplies the retired `worker join --code` command
+- **THEN** the CLI rejects the invocation before reading that file or changing local state
+
+#### Scenario: Register with a private CA
+
+- **WHEN** the caller uses `node add SERVER` for a valid HTTPS Server whose private CA is trusted by the operating system
+- **THEN** the same enrollment command verifies TLS using the system trust roots
+- **AND** an untrusted CA or mismatched certificate cannot authorize enrollment
+
+### Requirement: Manage the local Node
+
+`node add SERVER` and `node update SERVER` SHALL enroll the Node and
+configure its Worker to start at login. `node show` SHALL report local
+status. `node delete` SHALL remove the local login service and the
+selected Node credential in one invocation.
+
+#### Scenario: Remove the local Node
+
+- **WHEN** the caller runs `node delete`
+- **THEN** the CLI removes the owned login service before clearing the selected credential and origin
+- **AND** if service removal fails, the credential and origin remain available for a retry
+
+#### Scenario: Stop the Worker
+
+- **WHEN** the caller uses `worker stop` on an owned service
+- **THEN** the process stops while the local service definition and enrollment remain available
 
 ### Requirement: Administer enrollment on the Server host
 
-Approval, privileged inspection of approval state, revocation,
-administrative cancellation, and recovery reset SHALL use the protected
-local Server administration entry point. The public service SHALL
-remove enrollment `Preview`, `Decide`, `ApprovalStatus`, and
-`CancelByOperator` RPCs and remote Worker and Client revocation routes,
-including the Client self-identification endpoint. Public requester
-operations SHALL keep their requester-only proof and origin checks.
+The `server node` commands SHALL use the protected local Server
+administration entry point. The list command SHALL expose only active
+Node metadata and open approval metadata. Public requester operations
+SHALL keep their requester-only proof and origin checks.
 
 #### Scenario: Use the local administrator
 
 - **WHEN** the Server administrator approves a new Node or revokes a credential
 - **THEN** the existing protected local entry point performs the requested operation without an Operator credential
 
+#### Scenario: Approve a reviewed registration once
+
+- **WHEN** the administrator reviews the requester's origin, Node, and scope and enters the matching verification phrase from the requester's live screen
+- **THEN** entry of that phrase authorizes the reviewed request in one step
+- **AND** an empty or incorrect phrase grants no authority
+- **AND** the existing expiration, attempt limits, and five-second polling floor apply
+
 #### Scenario: Retire public administration addresses
 
-- **WHEN** a remote peer calls a former public approval, approval-status, administrative cancellation, or revocation address
+- **WHEN** a remote peer calls the former `Preview`, `Decide`, `ApprovalStatus`, or `CancelByOperator` RPC, a remote revocation route, or the Client self-identification endpoint
 - **THEN** the address has no registered operation and the Ledger records no effect
 
 #### Scenario: An approval from before the authority cutover is still incomplete
@@ -48,24 +81,21 @@ operations SHALL keep their requester-only proof and origin checks.
 - **THEN** that request grants no credential and a fresh request requires local administrator approval
 - **AND** an already active Node can use its saved credential
 
-### Requirement: Retire deployment-wide Operator announcements
+### Requirement: Retire cross-Team announcements
 
-The CLI and shared Formation entry SHALL remove the deployment-wide
-Operator announcement and its lookup. A seated coordinator SHALL retain
-`message write --all` with its existing authorization, audience, and
-Delivery rules.
+The CLI and shared Formation entry SHALL remove the cross-Team broadcast
+destination for every sender. Explicit single-Team and Member destinations
+SHALL remain available under their existing authorization.
 
-Recorded Operator Messages SHALL remain readable.
+#### Scenario: A sender uses the retired broadcast form
 
-#### Scenario: The coordinator sends to other coordinators
+- **WHEN** a caller uses `--all`, `--all-coordinators`, or the former broadcast destination on the wire
+- **THEN** the request records no Message
 
-- **WHEN** the current verified coordinator uses `message write --all`
-- **THEN** the existing member-scoped announcement is recorded and delivered under its original recipient rules
+#### Scenario: An earlier announcement was recorded
 
-#### Scenario: The deployment-wide announcement is absent
-
-- **WHEN** a peer submits the former Operator announcement intent
-- **THEN** the Server provides no route that records a Message for that intent
+- **WHEN** an authorized caller reads a recorded announcement or looks up its Command ID
+- **THEN** the original result remains readable without adding a Message
 
 ### Requirement: Remove privileged Operator coordinator rebind
 
@@ -84,7 +114,7 @@ delivery evidence.
 #### Scenario: The original coordinator seat cannot be proved
 
 - **WHEN** a caller loses the original seat and continuity cannot be established
-- **THEN** the CLI explains the failed continuity check and directs the caller to `member move` when a current replacement window is available
+- **THEN** the CLI explains the failed continuity check and directs the caller to `member move MEMBER` from a current replacement window
 - **AND** the reconnect attempt transfers no placement or delivery authority
 
 ### Requirement: Move a coordinator to the current enrolled window
@@ -93,7 +123,7 @@ delivery evidence.
 current destination, require evidence that the original session has ended,
 and recheck the credential, observations, and original placement at the
 Ledger writer. The move SHALL preserve the Member, Role, work, and delivery
-fences. The Command ID SHALL permit read-only lookup for the same caller.
+fences. The original `--command-id` SHALL permit read-only lookup for the same caller.
 The move SHALL take one invocation without a preview or confirmation code.
 
 #### Scenario: The original session has ended
@@ -108,9 +138,9 @@ The move SHALL take one invocation without a preview or confirmation code.
 
 ### Requirement: Move another Member by pane ID
 
-A seated coordinator SHALL be able to move another Member in one invocation
-using `member move MEMBER PANE --team TEAM`. The destination
-SHALL be a verified pane on the Member's original Node. `bind` and `rebind`
+A seated coordinator SHALL be able to move another Member in one
+`member move` invocation with an explicit destination pane. The
+destination SHALL be a verified pane on the Member's original Node. `bind` and `rebind`
 SHALL use the same command and argument rules.
 
 #### Scenario: An explicitly selected pane is eligible

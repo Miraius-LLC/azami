@@ -64,8 +64,8 @@ and the [plugin installation and update lifecycle](../adr/0006-plugins.md#instal
 
 Use a dedicated Herdr pane with a connected, enrolled Worker. On Linux
 and macOS, select the owned conversation with
-`azami agent run codex --team TEAM-ID`. On Windows, run
-`azami agent run codex`. On Windows 11 x64, start the Worker with
+`azami agent create codex --team TEAM-ID`. On Windows, run
+`azami agent create codex`. On Windows 11 x64, start the Worker with
 `azami worker start` as a standard user in a separate pane in the same Herdr
 session. When the pane reports that the conversation is ready, use the
 Formation picker from a separate coordinator seat on Linux or macOS to
@@ -80,7 +80,7 @@ record a turn-start Receipt. Windows continues to use the manual tools. See
 the [automatic Delivery qualification](../../openspec/changes/deliver-tasks-to-owned-codex/tasks.md).
 
 If the pane has more than one Member placement, launch it with
-`azami agent run codex --team TEAM-ID --member MEMBER-ID` and seat that
+`azami agent create codex --team TEAM-ID --member MEMBER-ID` and seat that
 launch. The first successful selection fixes the placement until you exit.
 A restarted conversation needs a fresh seating selection.
 
@@ -97,32 +97,32 @@ conversation use. The [current release workflow](../release.md#release-assets)
 publishes Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
-   the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
+   the CA certificate from the Server administrator and follow [the system trust step](../getting-started.md#register-with-a-live-approval-code).
    Use the HTTPS origin covered by the certificate. A Server with a publicly
-   trusted certificate needs no trust import.
+   trusted certificate needs no additional setup.
 2. Replace `https://server.example.com:7420` in both commands with your
    Server's verified HTTPS origin. Unset any inherited `AZAMI_TOKEN` in the
    requesting terminal. The approving terminal uses the authority configured
    for that HTTPS origin. Run
-   `azami setup --server https://server.example.com:7420`. Ask the
+   `azami node add https://server.example.com:7420`. Ask the
    Operator to run `azami approve https://server.example.com:7420` and compare
    the origin and verification phrase with your live terminal. Keep the
    code and phrase out of shell history.
 3. Run `azami worker start` in that pane and leave it running. To restart it,
    run the same command with the saved enrollment.
 4. In a dedicated pane in the same Windows Herdr session, run
-   `azami agent run codex`. On Linux or macOS, prepare a vacant agent window
+   `azami agent create codex`. On Linux or macOS, prepare a vacant agent window
    for the coordinator on an enrolled Worker with the Herdr picker enabled.
    Once the Windows conversation is ready, follow
    [Create a Team from Picker](#create-a-team-from-picker) from that
    coordinator window. Assign the Windows pane to a Member Role and keep
    the Team ID shown by Picker.
-5. From the coordinator seat, run `azami team show --team TEAM_ID` and find
+5. From the coordinator seat, run `azami team show TEAM_ID` and find
    the Member ID for the Windows pane's Role. Create a Task for that Member
    and keep the returned `result.task_id`.
 
    ```sh
-   azami --json task create --team TEAM_ID --member MEMBER_ID \
+   azami --json task create --team TEAM_ID MEMBER_ID \
      --summary 'Calculate 2 + 2.' --acceptance 'Report the sum.' \
      --command-id windows-first-task
    ```
@@ -219,7 +219,7 @@ when its config directory is writable. For Claude Code, check
 `$CLAUDE_CONFIG_DIR/azami-hook-receipt-error.log` (defaulting to
 `~/.claude/azami-hook-receipt-error.log`). For Codex, check
 `$CODEX_HOME/azami-hook-receipt-error.log` (defaulting to
-`~/.codex/azami-hook-receipt-error.log`). Run `azami worker status`
+`~/.codex/azami-hook-receipt-error.log`). Run `azami node show`
 and inspect the Worker logs. A missing acknowledgement can accompany a
 saved Receipt. The diagnostic excludes the prompt, session ID and
 correlation token. See
@@ -231,7 +231,7 @@ If Claude starts a different conversation in the window,
 Azami can show the replacement once its native session is verified.
 Use explicit placement recovery when the new conversation has no
 verified link to the seated conversation.
-If the new conversation cannot be verified, check `azami worker status`
+If the new conversation cannot be verified, check `azami node show`
 and the foreground Claude window's native delivery setup. A temporary
 socket outage can pause native input while an already verified,
 unchanged seat continues to read and write.
@@ -256,11 +256,9 @@ for that Delivery. A socket write leaves the handoff outcome unknown
 until a matching Receipt or explicit reconciliation resolves it.
 Silence alone does not make resending safe.
 If the input remains unresolved after the input lease and grace period,
-the current coordinator can record the reason with `azami team abandon-input` from their verified seat.
-Use the original Team and Delivery IDs, and a reason that describes the
-missing evidence. If a Result is already recorded, the coordinator can
-then close that same Task. Abandonment preserves the Result and records
-the unknown input outcome without creating a Receipt.
+the Server records the unknown outcome on its maintenance pass and notifies
+the original sender. This preserves any Result and leaves the Task open.
+Check Team status to see whether the input was settled before closing the Task.
 
 For a hook that ran, look for `hook_receipt_intake_failed` in the Worker
 diagnostics. The stage distinguishes reading the report, verifying the
@@ -363,8 +361,8 @@ foreground attachment before using a prompt.
 
 ## Start Codex with a dedicated App Server
 
-On macOS or Linux, run `azami agent run codex` in a Herdr pane.
-Use `azami agent run codex -- resume THREAD_ID` to reopen a conversation
+On macOS or Linux, run `azami agent create codex` in a Herdr pane.
+Use `azami agent create codex -- resume THREAD_ID` to reopen a conversation
 in any foreground terminal.
 Azami starts a private listener and closes it with the terminal session.
 Herdr is optional for launch. Azami currently uses Herdr observation to
@@ -374,7 +372,7 @@ If an external `SIGSTOP` leaves Codex's display or input modes active, run
 
 ## Start a fresh Claude Code conversation in the same terminal
 
-Start the terminal with `azami agent run claude`, or use the Azami Herdr
+Start the terminal with `azami agent create claude`, or use the Azami Herdr
 plugin's **Open managed Claude Code** action. Claude Code uses the current
 directory and its normal settings and saved history.
 
@@ -425,7 +423,7 @@ Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
 The picker is for human operation. To read Teams as an Operator, first run
-`azami setup --server SERVER` in a terminal under the account that runs Herdr. Use
+`azami node add SERVER` in a terminal under the account that runs Herdr. Use
 the same HTTPS origin in Herdr's effective Azami configuration. Reopen the
 picker after enrollment. Opening the picker only reads, and any Operator
 write offered in the picker requires a person to confirm with a key
@@ -468,7 +466,7 @@ falls back to English.
 
 Press R on the result screen to check Message delivery. A failed delivery
 leaves the Team and its seats in place. The coordinator can read
-`azami skills show coordinator` directly.
+`azami skills read coordinator` directly.
 
 ### Auto Title coexistence
 
@@ -496,9 +494,9 @@ for the receiving pane's steps.
 
 ## Bundled role skills
 
-`azami skills show member` or `azami skills show coordinator` prints the bundled
+`azami skills read member` or `azami skills read coordinator` prints the bundled
 English instructions offline. Omit the role to read both. The same source assets
-are installed by `azami skills install`; `azami skills status` compares installed
+are installed by `azami skills install`; `azami skills show` compares installed
 and bundled content revisions, even when their version strings match.
 
 Install detects Codex or Claude Code from an executable on PATH or its personal
@@ -516,7 +514,7 @@ coordinator runs `azami team create NAME --operator` with the Formation file and
 initial seats. Azami resolves its configured credential. If that credential is
 unavailable, give the Operator the complete command and ask them once to run it.
 Never look for, request, display or transfer credentials. Reinvoke the role or
-reread `skills show` after losing context or conversation compaction.
+reread `skills read` after losing context or conversation compaction.
 
 Run `azami skills install` again to update unchanged owned files. Keep local edits
 by leaving them installed without updating; to update, move the edited directory
@@ -530,7 +528,7 @@ default. Azami reads that file, including a symlink to a regular file, and
 installs in `~/.agents/skills`.
 If skill setup reports that `CODEX_HOME` cannot be used, point it to the
 existing Codex directory you want to use, or unset it to use the default.
-Check the resulting layout with `azami skills status`.
+Check the resulting layout with `azami skills show`.
 Automatic installation skips disabled Codex role skills, warns with the
 effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.
@@ -540,7 +538,7 @@ and current-workspace shadowing are rejected for the selected providers before
 installation. Checks cover their standard personal roots and the current
 directory's ancestors through the repository
 root, not every future workspace or cloud distribution. Use separate standard
-folders or `skills show`; check the menu once in the intended fresh provider session.
+folders or `skills read`; check the menu once in the intended fresh provider session.
 Mutations lock each selected root and recheck hashes. Finish manual editing before
 updating because editors do not participate in the lock. Updates and uninstall
 rename the whole installed directory into
@@ -549,7 +547,7 @@ outside provider discovery. The timestamp is UTC Unix milliseconds.
 Edits detected in the renamed directory keep it out of cleanup. Changed parents stop
 the operation. Skill locations on a different disk/filesystem from HOME backups
 are unsupported: rename fails without deleting files or falling back to copying.
-Keep both locations on the same filesystem, or read `azami skills show` instead.
+Keep both locations on the same filesystem, or read `azami skills read` instead.
 
 Replacement files and their ownership manifest are staged together under `new`
 in that same unique directory, then published with one rename. Interrupted staging
@@ -579,7 +577,7 @@ has a new Delivery ID linked to the original Task Delivery. The Worker retries
 automatically through the existing native Codex queue or Claude Code socket.
 Readiness checks do not enqueue or submit text.
 
-Use `azami team show --team <team> --json` or the corresponding
+Use `azami team show <team> --json` or the corresponding
 `azami task list --team <team> --all --json` to inspect `delivery_recovery`.
 Waiting, retrying, recovered, blocked and uncertain are distinct. The original
 `deferred_deliveries` count is historical; current recovery counts are separate.

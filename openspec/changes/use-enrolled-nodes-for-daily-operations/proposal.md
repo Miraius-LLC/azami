@@ -16,14 +16,12 @@ credential can also approve or revoke a Worker remotely.
 - Scope the unseated view to the requesting Node's windows and Teams whose
   original creation is attributable to that Node. Use the same reads in the
   CLI and Picker.
-- Use `azami setup --server SERVER` as the single Node registration command.
-  Setup displays that command. Remove `login --with-worker` and
-  `worker join`.
+- Use `azami node add SERVER` as the single Node registration command.
+  Setup displays that command. Remove `login --with-worker` and `worker join`.
 - Keep approval, revocation, and reset on the protected Server
   administration entry point. Use enrolled Node authority for
-  `member move` from the destination window.
-  Preserve the seated coordinator’s `--all` and retire the public Operator
-  announcement and rebind.
+  `member move MEMBER` from the destination window.
+  Retire cross-Team broadcasts and public Operator rebind.
 - **BREAKING** Ship Server, Worker, and CLI together. Remove the Operator
   credential selection, retired CLI forms, and public administration RPCs
   and HTTP routes. Keep reads of authorized retained Team records, Member

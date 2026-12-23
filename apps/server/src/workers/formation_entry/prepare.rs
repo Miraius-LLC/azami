@@ -193,7 +193,7 @@ impl WorkerTransport {
         };
         if let Some(message) = request.message_write.into_option() {
             use crate::workers::team_messages::{message_destination, message_error};
-            use azami_storage::messages::{AnnouncementAudience, MessageEntryIntent};
+            use azami_storage::messages::MessageEntryIntent;
 
             let body = message
                 .body_sha256
@@ -203,16 +203,9 @@ impl WorkerTransport {
             if scope.payload_digest != Intent::MessageWrite(body).payload_digest() {
                 return Err(EntryError::InvalidScope.rpc_error());
             }
-            let seat_absent = |binding: &SeatBinding| self.announcement_seat_absent(binding);
             let intent = match &scope.command_id {
                 Some(id) if message.destination.is_none() => MessageEntryIntent::Resume(id.clone()),
-                None => MessageEntryIntent::Fresh(message_destination(
-                    message.destination,
-                    AnnouncementAudience {
-                        response_limit: connectrpc::service::DEFAULT_MAX_MESSAGE_SIZE,
-                        seat_absent: &seat_absent,
-                    },
-                )?),
+                None => MessageEntryIntent::Fresh(message_destination(message.destination)?),
                 Some(_) => return Err(EntryError::InvalidScope.rpc_error()),
             };
             return self
@@ -235,6 +228,11 @@ impl WorkerTransport {
                         Ok((placement.clone(), ()))
                     },
                     |placement, (), command_id, announcement| {
+                        if announcement {
+                            return Err(ConnectError::failed_precondition(
+                                "message_destination_unavailable",
+                            ));
+                        }
                         #[cfg(test)]
                         if let Some(update) = self
                             .before_message_observation_recheck
@@ -248,7 +246,6 @@ impl WorkerTransport {
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
                         scope.command_id = Some(command_id.clone());
-                        scope.announcement = announcement;
                         let mut response = self.prepare_observed_scope(
                             scope,
                             vec![placement],

@@ -68,7 +68,7 @@ fn codex_config_blocks_install_and_reports_config_separately_from_file_state() {
     ));
     assert!(!c.home.join(".agents").exists());
     assert!(!c.home.join(".claude").exists());
-    let status = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    let status = c.run(SkillsCommand::Show, |_, _, _| {}).unwrap();
     let disabled: Vec<_> = status
         .iter()
         .filter(|entry| entry.disabled_by_codex)
@@ -111,7 +111,7 @@ fn codex_config_uses_last_match_and_preserves_disabled_installed_skills() {
             ..
         })
     ));
-    let status = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    let status = c.run(SkillsCommand::Show, |_, _, _| {}).unwrap();
     assert!(
         status
             .iter()
@@ -136,10 +136,8 @@ fn codex_config_ignores_other_skills_keys() {
     fs::create_dir(&c.codex_home).unwrap();
     let settings = "[skills]\ninclude_instructions = false\nmax_context_tokens = 256\nbundled = { enabled = false }\nfuture_key = true\n";
     fs::write(&config, settings).unwrap();
-    c.run(SkillsCommand::Status, |_, _, _| {
-        panic!("unexpected warning")
-    })
-    .unwrap();
+    c.run(SkillsCommand::Show, |_, _, _| panic!("unexpected warning"))
+        .unwrap();
     assert_eq!(install(&c).unwrap().len(), 4);
     assert_eq!(fs::read_to_string(config).unwrap(), settings);
 }
@@ -155,10 +153,7 @@ fn codex_config_warns_and_ignores_malformed_rules() {
         let config = c.codex_home.join("config.toml");
         fs::create_dir(&c.codex_home).unwrap();
         fs::write(&config, settings).unwrap();
-        for command in [
-            SkillsCommand::Status,
-            SkillsCommand::Install { agent: None },
-        ] {
+        for command in [SkillsCommand::Show, SkillsCommand::Install { agent: None }] {
             let mut warnings = 0;
             let entries = c
                 .run(command, |agent, path, notice| {
@@ -193,7 +188,7 @@ fn codex_config_skips_rules_with_both_or_neither_selector() {
     .unwrap();
     let mut warnings = 0;
     let entries = c
-        .run(SkillsCommand::Status, |_, _, notice| {
+        .run(SkillsCommand::Show, |_, _, notice| {
             if notice == Notice::IgnoredCodexConfig {
                 warnings += 1;
             }
@@ -610,7 +605,7 @@ fn older_empty_skill_backups_are_ignored_without_deleting_them() {
     })
     .unwrap();
     assert_eq!(notices.as_slice(), std::slice::from_ref(&retained));
-    let entries = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    let entries = c.run(SkillsCommand::Show, |_, _, _| {}).unwrap();
     let member = entries
         .iter()
         .find(|entry| entry.agent == Agent::Codex && entry.skill == "azami-member")
@@ -635,7 +630,7 @@ fn foreign_or_modified_targets_block_all_mutation() {
             .is_err()
     );
     assert!(p.join("extra").exists());
-    let e = c.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    let e = c.run(SkillsCommand::Show, |_, _, _| {}).unwrap();
     assert!(e.iter().any(|e| e.state == "modified"));
 }
 #[test]
@@ -696,7 +691,7 @@ fn same_version_content_revision_updates() {
     manifest["revision"] = "previous".into();
     fs::write(&p, serde_json::to_vec(&manifest).unwrap()).unwrap();
     assert!(
-        c.run(SkillsCommand::Status, |_, _, _| {})
+        c.run(SkillsCommand::Show, |_, _, _| {})
             .unwrap()
             .iter()
             .any(|e| e.state == "outdated")
@@ -719,7 +714,7 @@ fn held_lock_prevents_another_mutation_and_status_is_read_only() {
         .unwrap();
     lock.lock().unwrap();
     assert!(matches!(install(&c), Err(SkillsError::Busy(_))));
-    assert!(c.run(SkillsCommand::Status, |_, _, _| {}).is_ok());
+    assert!(c.run(SkillsCommand::Show, |_, _, _| {}).is_ok());
 }
 #[cfg(unix)]
 #[test]
@@ -818,7 +813,7 @@ fn interrupted_staging_is_preserved_and_install_starts_fresh() {
                 );
             }
             assert!(
-                c.run(SkillsCommand::Status, |_, _, _| {})
+                c.run(SkillsCommand::Show, |_, _, _| {})
                     .unwrap()
                     .iter()
                     .all(|e| e.state == "current")
@@ -968,10 +963,10 @@ fn all_bundled_commands_parse_after_task_cutover() {
             ["member", "move", _, "--fresh", ..] if !unix_agents => {
                 Some(ErrorKind::UnknownArgument)
             }
-            ["agent", "run", ..] if !unix_agents && !cfg!(windows) => {
+            ["agent", "create", ..] if !unix_agents && !cfg!(windows) => {
                 Some(ErrorKind::InvalidSubcommand)
             }
-            ["agent", "run", "claude", ..] if cfg!(windows) => Some(ErrorKind::InvalidValue),
+            ["agent", "create", "claude", ..] if cfg!(windows) => Some(ErrorKind::InvalidValue),
             _ => None,
         };
         if let Some(expected) = expected_error {
@@ -996,7 +991,7 @@ fn cross_device_error_explains_supported_alternative() {
     );
     assert_eq!(
         error.classification(),
-        ("skills_layout_unsupported", false, "azami skills show", 2)
+        ("skills_layout_unsupported", false, "azami skills read", 2)
     );
     assert!(
         error
@@ -1044,12 +1039,12 @@ fn declared_bundle_installs_and_uninstalls_without_joining_the_core_inventory() 
                 .unwrap();
         assert_eq!(record["plugin"], "fixture");
     }
-    let core = context.run(SkillsCommand::Status, |_, _, _| {}).unwrap();
+    let core = context.run(SkillsCommand::Show, |_, _, _| {}).unwrap();
     assert_eq!(core.len(), 4);
     assert!(core.iter().all(|entry| entry.skill != DECLARED_NAME));
     let mut help = Vec::new();
     execute_to(
-        SkillsCommand::Show { role: None },
+        SkillsCommand::Read { role: None },
         true,
         Language::English,
         &mut help,

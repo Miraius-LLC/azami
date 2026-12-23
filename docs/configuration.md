@@ -4,7 +4,7 @@ Command examples use v0.0.3. For v0.0.2, use the
 [versioned configuration guide](https://github.com/Miraius-LLC/azami/blob/v0.0.2/docs/configuration.md).
 
 Use the user file for personal settings and the repository file for
-settings shared with contributors. Run `azami config explain` to see
+settings shared with contributors. Run `azami config show` to see
 which settings the CLI resolved and where they came from.
 
 ## User settings
@@ -33,15 +33,19 @@ health_port = 7421
 Inspect the settings with either form:
 
 ```sh
-azami config explain
-azami config explain --json
+azami config show
+azami config show --json
 ```
 
 The CLI displays the selected value and its source. For the example,
 `lang` comes from the user file unless a higher-priority input, such as
 `AZAMI_LANG`, overrides it. The JSON form places settings under
 `result.settings`. The command resolves local CLI settings and repository
-policy without contacting the server. To trace a Worker or Member
+policy without contacting the server. The `hooks.claude.user_settings`
+and `hooks.codex.user_settings` entries show the state of Azami's hook
+entries in the selected user settings files and identify their source.
+The inspection leaves the files unchanged and omits hook command text.
+To trace a Worker or Member
 provider socket, follow [the Herdr endpoint lookup](#share-the-local-herdr-endpoint).
 
 Set the client origin with `server_url` in the user or system file.
@@ -52,7 +56,7 @@ credentials, paths beyond the root slash, queries, and fragments. An
 explicit port must be in the range 1–65535. The
 [key registry](../openspec/changes/add-shared-config/keys.md) lists which
 keys each layer accepts. If a shared file is invalid, correct the version,
-key, or value at the reported position and rerun `azami config explain`.
+key, or value at the reported position and rerun `azami config show`.
 
 ### Set the client unary deadline
 
@@ -61,7 +65,7 @@ deadline for unary calls. Give it a positive duration in milliseconds.
 When the setting is omitted, calls eligible for replay use 30 seconds
 and other calls use 10 seconds. The deadline covers the handshake and
 any backoff, retry, or Report credential refresh for that call.
-`azami config explain` shows the configured value or the 30-second
+`azami config show` shows the configured value or the 30-second
 default for replayable calls. The Server uses a separate budget for
 [startup migrations](operations/server.md#startup-migrations).
 
@@ -81,7 +85,7 @@ affected invocation.
    deployment file. Account for environment and argument overrides,
    including `AZAMI_DATABASE_URL`, and identify the effective database,
    listener and TLS settings. Confirm the Worker origin separately.
-   When no URL is configured, Worker start and `azami config explain`
+   When no URL is configured, Worker start and `azami config show`
    use the saved `worker-origin`.
 2. Preserve the effective database setting. If a global layer supplied
    it, move that winning value to the protected explicit deployment file
@@ -96,7 +100,7 @@ affected invocation.
    original files private with the matching deployment and Ledger
    [for rollback](operations/upgrade-v0-0-3.md#roll-back-deliberately).
    Move supported global Server keys such as `listen`, `health_port`,
-   `tls_cert`, `tls_key` and `tls_ca` into `[server]` in the same layer.
+   `tls_cert` and `tls_key` into `[server]` in the same layer.
    Then add integer `version = 1` at the root of each converted file.
    Leave `server_url` unset for a Worker that relies on its saved origin.
 4. Resolve the settings again in the same context before starting the
@@ -127,25 +131,22 @@ protected directory with mode `0700` and files with mode `0600`.
 Use the same account, data directory, and effective origin to read the
 saved credential from a new process.
 
-Run `azami setup --server SERVER` to register the Node at the exact HTTPS origin.
+Run `azami node add SERVER` to register the Node at the exact HTTPS origin.
 Ask the Server administrator to approve the request. Running the registration command again
 verifies the saved Node. Explicit Operator commands use any existing
 Client credential even with redirected input. Use separate OS accounts
 when isolating access to a retained Client credential.
 
-`azami --json config explain` reports the Node credential kind in
+`azami --json config show` reports the Node credential kind in
 `result.credential_source` without exposing its value, location, or ID.
 On headless Linux, `protected_file` identifies the user-owned file fallback.
 If a Keychain save fails, read the reported operation and OSStatus. Restore
 access to the Keychain or Secret Service and resume the same enrollment.
 
 `azami operator forget` removes the saved Client for the effective origin.
-A Server administrator can revoke a Client on the Server with
-`azami server admin revoke-client CREDENTIAL_ID --config server.toml`.
-Forgetting does not revoke it.
 
 Workers have their own saved credentials from
-`azami setup --server SERVER`. Start the Worker with the same account
+`azami node add SERVER`. Start the Worker with the same account
 and profile used for enrollment. See the
 [Server enrollment procedure](operations/server.md#connect-a-worker-on-another-machine).
 
@@ -170,7 +171,7 @@ and existing seats.
 
 Deleting the key or file leaves the saved name in place. To remove the name,
 set `display_name = ""`, restart the Worker, and confirm the seat shows only its
-Node ID in `azami team show --team TEAM`. Anyone who can read the seat can see
+Node ID in `azami team show TEAM`. Anyone who can read the seat can see
 its saved name while the Worker is offline. Keep secrets and internal machine
 names out of the setting.
 
@@ -210,19 +211,19 @@ With no explicit selection, Azami prefers a listener at `herdr/herdr.sock`.
 If that socket is definitively unavailable and a listener responds at
 `herdr/sessions/main/herdr.sock`, Azami selects `main`. If neither is
 listening, Azami keeps the unnamed path so the Worker can wait for Herdr.
-Setup and worker install verify the selected endpoint with a read-only
+Setup and node add SERVER verify the selected endpoint with a read-only
 Herdr request.
 
 ### Saved PATH and Codex delivery
 
-`azami worker install` saves the invoking terminal's absolute PATH entries
+`azami node add SERVER` saves the invoking terminal's absolute PATH entries
 in order. It discards empty and relative entries and adds no working-directory
 fallback. The service saves only allowed, non-secret environment values.
 LaunchAgent and systemd Workers can find Codex and its dependencies, such as
 Node.js, without reading shell profiles. Install refuses a PATH with no usable
 absolute entries.
 
-Run `azami worker install` from a terminal whose PATH can run Codex. It saves
+Run `azami node add SERVER` from a terminal whose PATH can run Codex. It saves
 a changed PATH without stopping the Worker. Run `azami worker restart` to
 apply the PATH to a running Worker. A stopped Worker uses it on its next start.
 The saved socket and other service settings stay in place.
@@ -244,7 +245,7 @@ Put a repository file in one of these locations at the Git root:
 - `.config/azami.toml`
 - `.azami.toml`
 
-Use only one. If both exist, `azami config explain` reports the two
+Use only one. If both exist, `azami config show` reports the two
 paths and exits with status 78. An absent file leaves the other
 configuration sources in effect. Keep personal `lang` in the user file.
 
@@ -264,6 +265,6 @@ full_suite = "check"
 ```
 
 Replace `check` with the full-suite entry point registered by your
-repository. From the repository, run `azami config explain` to see the
+repository. From the repository, run `azami config show` to see the
 resolved `shipping.checks.full_suite` value and its source. This command
 shows the policy without running any checks.

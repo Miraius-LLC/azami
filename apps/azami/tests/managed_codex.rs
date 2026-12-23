@@ -87,7 +87,7 @@ fn codex_fixture_supervisor() {
     let child = Command::new("/bin/sh")
         .args([
             "-c",
-            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent run codex -- fixture"#,
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
         ])
         .process_group(0)
         .spawn()

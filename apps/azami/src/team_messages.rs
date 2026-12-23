@@ -252,41 +252,31 @@ async fn send(
     let scope = team.map_or_else(String::new, |team| {
         format!(" --team={}", quote_shell_word(team))
     });
-    let (destination, inspect) = if args.all_coordinators {
-        (
-            Destination::AllCoordinators(true),
-            "azami team list".to_owned(),
-        )
-    } else {
-        match args.destination.as_deref() {
-            Some("coordinator") => (
-                Destination::OwnCoordinator(true),
-                "azami member show".to_owned(),
-            ),
-            Some("member") => (
-                if let Some(member) = &args.member_id {
-                    Destination::OwnExactMemberId(member.clone())
-                } else {
-                    Destination::OwnMemberId(
-                        args.recipient().expect("checked recipient").to_owned(),
-                    )
-                },
-                format!("azami member list{scope}"),
-            ),
-            Some(target) => {
-                let destination = if team_selector_is_name(target) {
-                    Destination::CoordinatorTeamName(target.into())
-                } else {
-                    Destination::CoordinatorTeamId(target.into())
-                };
-                (
-                    destination,
-                    format!("azami message write coordinator{scope}"),
-                )
-            }
-            None => {
-                return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
-            }
+    let (destination, inspect) = match args.destination.as_deref() {
+        Some("coordinator") => (
+            Destination::OwnCoordinator(true),
+            "azami member show".to_owned(),
+        ),
+        Some("member") => (
+            match args.recipient().expect("checked recipient") {
+                (member, true) => Destination::OwnExactMemberId(member.to_owned()),
+                (member, false) => Destination::OwnMemberId(member.to_owned()),
+            },
+            format!("azami member list{scope}"),
+        ),
+        Some(target) => {
+            let destination = if team_selector_is_name(target) {
+                Destination::CoordinatorTeamName(target.into())
+            } else {
+                Destination::CoordinatorTeamId(target.into())
+            };
+            (
+                destination,
+                format!("azami message write coordinator{scope}"),
+            )
+        }
+        None => {
+            return Err(message_failure(MessageCallError::InvalidInput, WRITE_HELP));
         }
     };
     let team_address = matches!(
@@ -330,10 +320,10 @@ async fn send(
                     failure.team_address = false;
                 }
             } else if args.destination.as_deref() == Some("member")
-                && args.member_id.is_none()
+                && args.recipient().is_some_and(|(_, exact)| !exact)
                 && let Some((scope, candidates)) = message_recipient_candidates(team).await
             {
-                failure.next = format!("azami member list --team={}", quote_shell_word(&scope));
+                failure.next = format!("azami member list {}", quote_shell_word(&scope));
                 failure.candidates = candidates;
             }
             return Err(Failure::Message(failure));
@@ -380,10 +370,14 @@ async fn same_team_recipient_hint(team: &str, target: &str) -> Option<String> {
             .iter()
             .map(|(member, role)| (member.as_str(), role.as_str(), (member, role))),
     )?;
-    let recipient = if member == target {
-        format!("--member-id={}", quote_shell_word(member))
+    let recipient = if member == target || role.starts_with("id=") {
+        format!("id={}", quote_shell_word(member))
     } else if role.starts_with('-') {
-        format!("--member={}", quote_shell_word(role))
+        return Some(format!(
+            "azami message write member --team={} -- {}",
+            quote_shell_word(&team),
+            quote_shell_word(role)
+        ));
     } else {
         quote_shell_word(role)
     };

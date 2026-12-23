@@ -10,7 +10,7 @@ fn missing_local_pane_is_failure_without_operator_fallback() {
         vec!["member", "show", "coordinator"],
         vec!["task", "list"],
         vec!["member", "add", "helper@pane", "--team", "run:x"],
-        vec!["task", "write", "--task", "task:x", "--kind", "result"],
+        vec!["task", "write", "task:x", "--kind", "result"],
         vec!["task", "write", "--kind", "result"],
         vec!["task", "read"],
         vec!["team", "show"],

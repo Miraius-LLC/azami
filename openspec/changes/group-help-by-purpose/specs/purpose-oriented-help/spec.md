@@ -42,7 +42,7 @@ flags SHALL be -v and --version; -V SHALL NOT be a version alias.
 ### Requirement: Finish with agent next steps
 
 Help SHALL end with For agents / エージェントの方へ, directing coordinators to
-azami skills show coordinator, Members to azami skills show member and callers
+azami skills read coordinator, Members to azami skills read member and callers
 with unknown seats to azami member show. It SHALL say already loaded relevant
 skills need not be reread.
 

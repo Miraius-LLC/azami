@@ -339,7 +339,6 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
                 "create",
                 "--team",
                 run,
-                "--member",
                 "reviewer",
                 "--summary",
                 marker,

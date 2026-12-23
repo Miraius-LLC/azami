@@ -23,7 +23,7 @@ Run `check-ready` in the target server's loopback environment with its effective
 
 ```sh
 docker exec -e AZAMI_HEALTH_PORT=17421 CONTAINER_ID \
-  azami server check-ready --config /run/azami/server.toml
+  azami server show --config /run/azami/server.toml
 ```
 
 Substitute the target container ID, actual port, and in-container configuration path. The override applies only to the probe process.

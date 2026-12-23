@@ -7,6 +7,7 @@ if (!container || !origin) throw new Error("Expected the Server container and HT
 
 const environment = [
   "-e", "HOME=/fixture/state",
+  "-e", "SSL_CERT_FILE=/fixture/ca.pem",
   "-e", "XDG_CONFIG_HOME=/fixture/state/config",
   "-e", "XDG_DATA_HOME=/fixture/state/data",
   "-e", `AZAMI_SERVER_URL=${origin}`,
@@ -37,34 +38,30 @@ async function checked(args: string[]) {
 
 async function check() {
   const config = "/fixture/server.toml";
-  const trust = await checked(["server", "trust-export", origin, "--config", config]);
-  const trustPath = "/fixture/state/trust.json";
-  const copy = Bun.spawnSync(
-    ["docker", "exec", "-i", container, "sh", "-c", 'umask 077; cat > "$1"', "sh", trustPath],
-    { stdin: new TextEncoder().encode(trust), stdout: "ignore", stderr: "pipe" },
-  );
-  if (copy.exitCode !== 0) throw new Error("Could not stage the CA export for import");
-  await checked(["worker", "trust-import", trustPath]);
-  const first = await enroll(["setup", "--server", origin], ["server", "admin", "approve", "--config", config]);
+  const first = await enroll(["node", "add", origin], ["server", "node", "add", "--config", config]);
   const [, node] = await first.expect(/Register Worker Node ([A-Za-z0-9:_-]+)\./);
-  await first.complete();
+  // The Server container has no login service manager. Verify the saved
+  // enrollment independently by connecting a foreground Worker below.
+  await first.expect(/service_manager_unavailable/);
+  await first.complete(5);
   console.log("Node enrollment succeeded");
 
   const restart = Bun.spawnSync(["docker", "restart", "--timeout", "12", container], { timeout: 20_000 });
   if (restart.exitCode !== 0) throw new Error("Server restart failed");
   for (let attempt = 0; ; attempt++) {
-    if ((await run(["server", "check-ready", "--config", config])).exit === 0) break;
+    if ((await run(["server", "show", "--config", config])).exit === 0) break;
     if (attempt === 30) throw new Error("Server did not become ready after restart");
     await Bun.sleep(1_000);
   }
-  const registration = terminal(["setup", "--server", origin]);
+  const registration = terminal(["node", "add", origin]);
   await registration.expect(/Registration is ready/);
-  await registration.complete();
+  await registration.expect(/service_manager_unavailable/);
+  await registration.complete(5);
   const worker = terminal(["worker", "start"]);
   await worker.expect(/Worker connected and running\./);
   worker.input("\u0003");
   await worker.complete();
-  await checked(["server", "admin", "revoke-worker", node, "--config", config]);
+  await checked(["server", "node", "delete", node, "--config", config]);
   const refused = await run(["--json", "worker", "start"]);
   const denial = JSON.parse(refused.stderr.trim().split("\n").at(-1)!);
   if (refused.exit !== 12 || denial.diagnostic?.reason !== "remote_credential_rejected") {

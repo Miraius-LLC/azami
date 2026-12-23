@@ -28,8 +28,8 @@ implementation.
 ### One foreground client owns the conversation
 
 Use a dedicated local Herdr pane as the terminal for a foreground Azami
-command. A launch command such as `azami agent run codex` or
-`azami agent run agy` can reuse the existing entry where its semantics
+command. A launch command such as `azami agent create codex` or
+`azami agent create agy` can reuse the existing entry where its semantics
 fit. The launch owns one provider process, its stdio streams and one
 conversation. An existing pane or detached process cannot be adopted.
 Use the chosen working directory and the provider's ordinary configuration,
