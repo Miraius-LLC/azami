@@ -25,7 +25,8 @@ LaunchAgent and removes its fixture credential.
 
 The recorded binaries preceded the CLI rename and both used
 `worker status`. The current fixture uses that spelling for the
-pinned control and `node show` for the current candidate.
+pinned control and `node show` for the current candidate. It maps
+the two renamed recovery commands before comparing their JSON.
 
 ```sh
 run-heavy-check -- env AZAMI_STATUS_TRIAL_BASELINE="$BASELINE" \

@@ -227,5 +227,14 @@ fn comparable(mut status: Value) -> Value {
         .as_object_mut()
         .unwrap()
         .remove("provider_observed_at_unix_ms");
+    for key in ["next_commands", "codex_repair_commands"] {
+        for command in status[key].as_array_mut().unwrap() {
+            match command.as_str() {
+                Some("azami worker status") => *command = "azami node show".into(),
+                Some("azami worker install") => *command = "azami node add SERVER".into(),
+                _ => {}
+            }
+        }
+    }
     status
 }
