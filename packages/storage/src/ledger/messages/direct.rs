@@ -583,6 +583,7 @@ pub enum DirectMessageOutcome<'a> {
     CodexNotLoaded,
     CodexStillNotLoaded,
     HandedOff,
+    OwnedMessageReceived,
     CodexQueued,
     CodexAwaitingPickup,
     NotHandedOff(&'a str),
@@ -1540,7 +1541,9 @@ impl Storage {
             DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::CodexStillNotLoaded => {
                 (Some(CODEX_THREAD_MISSING), None, false)
             }
-            DirectMessageOutcome::HandedOff => (None, None, false),
+            DirectMessageOutcome::HandedOff | DirectMessageOutcome::OwnedMessageReceived => {
+                (None, None, false)
+            }
             DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
                 (None, Some(CODEX_QUEUED), false)
             }
@@ -1571,6 +1574,8 @@ impl Storage {
                 sqlx::query_as::<_, (String, Option<bool>)>(
                     "UPDATE azami_direct_deliveries AS d SET state = $2,
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
+                         started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
+                                  ELSE started_ms END,
                          reason = CASE WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
@@ -1610,6 +1615,10 @@ impl Storage {
                 .bind(matches!(
                     outcome,
                     DirectMessageOutcome::ReportNotSubmitted(_)
+                ))
+                .bind(matches!(
+                    outcome,
+                    DirectMessageOutcome::OwnedMessageReceived
                 ))
                 .fetch_optional(conn)
             })?;

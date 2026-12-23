@@ -25,6 +25,7 @@ struct DirectOffer {
     outcome: Option<DirectOfferOutcome>,
     retry_ready: bool,
     codex_waiting: bool,
+    owned_message: bool,
     expiry: Option<DirectOfferExpiry>,
     withdrawn: bool,
     superseded_windows: HashSet<String>,
@@ -77,6 +78,7 @@ pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) window_id: Option<String>,
     pub(in crate::workers) session: Option<String>,
     pub(in crate::workers) native_claude: bool,
+    pub(in crate::workers) owned_message_revision: Option<String>,
     foreground_launch: Option<String>,
 }
 
@@ -201,14 +203,14 @@ impl WorkerConnections {
     ) -> Option<HashMap<String, DirectWindow>> {
         let nodes = self.nodes();
         let node = nodes.get(node_id)?;
-        if !node
-            .connection
-            .as_ref()
-            .is_some_and(Connection::supports_direct)
-            || !node.projection.is_current()
-        {
+        let connection = node.connection.as_ref()?;
+        if !connection.supports_direct() || !node.projection.is_current() {
             return None;
         }
+        let owned_messages = connection
+            .capabilities
+            .iter()
+            .any(|capability| capability == azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY);
         Some(
             node.projection
                 .panes()
@@ -218,11 +220,29 @@ impl WorkerConnections {
                         .session
                         .as_ref()
                         .filter(|session| !session.continuity_only);
+                    let owned = observation
+                        .owned_codex()
+                        .filter(|launch| owned_messages && launch.message_delivery_supported)
+                        .and_then(|launch| {
+                            let binding = SeatBinding {
+                                node_id: node_id.to_owned(),
+                                pane_id: observation.pane_id.clone(),
+                                session_id: launch.session(),
+                                window_id: observation.window_id.clone(),
+                            };
+                            let revision = super::owned_offer_revision(&binding, &pane.revision)?;
+                            Some((binding.session_id, revision))
+                        });
+                    let (session_id, owned_message_revision) = match owned {
+                        Some((session, revision)) => (Some(session), Some(revision)),
+                        None => (session.map(|session| session.session_id.clone()), None),
+                    };
                     (
                         observation.pane_id.clone(),
                         DirectWindow {
                             window_id: observation.window_id.clone(),
-                            session: session.map(|session| session.session_id.clone()),
+                            session: session_id,
+                            owned_message_revision,
                             native_claude: session.is_some_and(|session| {
                                 session.agent_runtime_id.as_deref() == Some("claude-code")
                             }),
@@ -373,6 +393,7 @@ impl WorkerConnections {
             let pane = offer.pane_id.clone();
             let session = offer.expected_session_id.clone();
             let window_id = offer.window_id.clone();
+            let owned_message = offer.owned_message_placement.is_some();
             let codex_retry = !offer.recovery_check_id.is_empty();
             let reference = uuid::Uuid::new_v4().to_string();
             offer.direct_offer_reference = Some(reference.clone());
@@ -397,6 +418,7 @@ impl WorkerConnections {
                 current.outcome = None;
                 current.retry_ready = false;
                 current.codex_waiting = codex_retry;
+                current.owned_message = owned_message;
                 current.expiry = expiry;
                 current.withdrawn = false;
             }
@@ -484,6 +506,21 @@ impl WorkerConnections {
         Err(ConnectError::failed_precondition(
             "direct_delivery_offer_unavailable",
         ))
+    }
+
+    pub(in crate::workers) fn is_owned_message_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        reference: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref()?.offered.get(delivery))
+            .is_some_and(|offer| {
+                offer.owned_message && offer.reference.as_deref() == Some(reference)
+            })
     }
 
     pub(in crate::workers) fn finish_direct_offer(

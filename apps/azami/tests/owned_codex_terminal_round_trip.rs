@@ -43,6 +43,7 @@ const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
 const BUSY_PROMPT: &str = "Hold the fixture model response";
 const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
+const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";
 const IDLE: &str = "Ctrl+D";
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -54,6 +55,7 @@ struct BusyTurn {
     entered: Notify,
     release: Notify,
     received: Notify,
+    idle_received: Notify,
 }
 
 async fn response(
@@ -70,7 +72,9 @@ async fn response(
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>();
-    if user_text.iter().any(|text| text.contains(BUSY_MESSAGE)) {
+    if user_text.iter().any(|text| text.contains(IDLE_MESSAGE)) {
+        busy.idle_received.notify_one();
+    } else if user_text.iter().any(|text| text.contains(BUSY_MESSAGE)) {
         busy.received.notify_one();
     } else if user_text.contains(&BUSY_PROMPT) {
         busy.entered.notify_one();
@@ -968,6 +972,35 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     assert_eq!(receipts(&storage, &team_id).await, first_receipts);
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
+        let idle = fixture
+            .step(
+                &mut lead,
+                "IDLE-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(IDLE_MESSAGE),
+            )
+            .await;
+        timeout(TIMEOUT, busy.idle_received.notified())
+            .await
+            .expect("an idle owned window starts a turn with the Message");
+        let idle_delivery = format!(
+            "delivery:{}",
+            idle["result"]["message_id"].as_str().unwrap()
+        );
+        until("one durable idle Message receipt", async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                &storage,
+                &idle_delivery,
+            )
+            .await
+            .unwrap();
+            (count == 1).then_some(())
+        })
+        .await;
+        assert_eq!(
+            count_user_input(&fixture.profile.join("sessions"), IDLE_MESSAGE),
+            1
+        );
         let previous = fs::read_to_string(fixture.root.join("worker.log")).unwrap();
         reviewer
             .terminal
@@ -995,15 +1028,30 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         timeout(TIMEOUT, busy.received.notified())
             .await
             .expect("the real Codex receives the Message body");
+        let delivery_id = format!("delivery:{message_id}");
+        until("one durable Message receipt", async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                &storage,
+                &delivery_id,
+            )
+            .await
+            .unwrap();
+            (count == 1).then_some(())
+        })
+        .await;
+        assert_eq!(
+            count_user_input(&fixture.profile.join("sessions"), BUSY_MESSAGE),
+            1
+        );
     }
 
-    fn count_task_turns(directory: &Path) -> usize {
+    fn count_user_input(directory: &Path, needle: &str) -> usize {
         fs::read_dir(directory)
             .unwrap()
             .map(|entry| {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    return count_task_turns(&path);
+                    return count_user_input(&path, needle);
                 }
                 fs::read_to_string(path)
                     .unwrap()
@@ -1019,7 +1067,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
                                 .any(|part| {
                                     part["text"]
                                         .as_str()
-                                        .is_some_and(|text| text.contains(TASK))
+                                        .is_some_and(|text| text.contains(needle))
                                 })
                     })
                     .count()
@@ -1027,7 +1075,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .sum()
     }
 
-    assert_eq!(count_task_turns(&fixture.profile.join("sessions")), 1);
+    assert_eq!(count_user_input(&fixture.profile.join("sessions"), TASK), 1);
 }
 
 async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: &str) {
