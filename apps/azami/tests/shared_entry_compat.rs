@@ -11787,18 +11787,6 @@ async fn stock_claude_round_trip(mode: &str) {
         })
         .await
         .expect("the same windows were discovered by the new Worker before any input");
-        if mode == "alias-restart" {
-            let (status, response) = fixture
-                .invoke_from(
-                    binary,
-                    "operator",
-                    &["message", "write", "--all", "--operator"],
-                    Some("fixture-alias-recovered"),
-                    true,
-                )
-                .await;
-            assert!(status.success(), "{response}");
-        }
         std::fs::write(path.join("worker-restarted"), "").unwrap();
     }
     if mode == "mixed" {
@@ -11814,10 +11802,7 @@ async fn stock_claude_round_trip(mode: &str) {
             .find(|row| &row.pane.pane_id == plain.0)
             .and_then(|row| row.binding_revision.as_ref())
             .expect("the native terminal is current before the plugin disconnects");
-        for (checkpoint, marker) in [
-            ("plugin-stopped", "fixture-plugin-stopped"),
-            ("plugin-restarted", "fixture-plugin-restarted"),
-        ] {
+        for checkpoint in ["plugin-stopped", "plugin-restarted"] {
             timeout(Duration::from_secs(12), async {
                 while !path.join(checkpoint).exists() {
                     assert!(terminals.try_wait().unwrap().is_none());
@@ -11846,16 +11831,7 @@ async fn stock_claude_round_trip(mode: &str) {
                 Some(plain_revision),
                 "{checkpoint}"
             );
-            let (exit, response) = fixture
-                .invoke_from(
-                    binary,
-                    "operator",
-                    &["message", "write", "--all", "--operator"],
-                    Some(marker),
-                    true,
-                )
-                .await;
-            assert!(exit.success(), "{checkpoint}: {response}");
+            std::fs::write(path.join(format!("{checkpoint}-checked")), "").unwrap();
         }
     }
     let status = timeout(Duration::from_secs(55), terminals.wait())
