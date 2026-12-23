@@ -668,7 +668,7 @@ impl Storage {
     pub async fn append_prepared_task_fenced_delivery(
         &self,
         entry: &NewLedgerEvent,
-        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
+        checks: super::TaskOfferChecks<'_>,
         mut reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -687,7 +687,7 @@ impl Storage {
                 content: None,
                 reserve_delivery: Some(super::DeliveryReservation {
                     reserve: &mut reserve,
-                    order_probe,
+                    checks,
                 }),
                 close_lease: None,
             },

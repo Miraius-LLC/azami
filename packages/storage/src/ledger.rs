@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use azami_formation::{
@@ -907,8 +908,13 @@ impl Storage {
         ) -> Result<(String, bool), DeliveryDeferralReason>
         + Send,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        self.append_task_fenced_delivery_ordered(entry, expected, None, reserve)
-            .await
+        self.append_task_fenced_delivery_ordered(
+            entry,
+            expected,
+            TaskOfferChecks::default(),
+            reserve,
+        )
+        .await
     }
 
     /// Issue a fenced Task using the Worker's current publication order.
@@ -916,7 +922,7 @@ impl Storage {
         &self,
         entry: &NewLedgerEvent,
         expected: &SeatBinding,
-        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
+        checks: TaskOfferChecks<'_>,
         mut reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -933,7 +939,7 @@ impl Storage {
                 content: None,
                 reserve_delivery: Some(DeliveryReservation {
                     reserve: &mut reserve,
-                    order_probe,
+                    checks,
                 }),
                 close_lease: None,
             },
@@ -3499,9 +3505,17 @@ type ReserveTaskOffer<'a> = dyn FnMut(&SeatBinding, Option<&str>) -> Result<(Str
     + Send
     + 'a;
 
+/// Server evidence for ordering and tracking a Task's fenced publication.
+#[derive(Clone, Copy, Default)]
+pub struct TaskOfferChecks<'a> {
+    pub order_probe: Option<azami_formation::WindowTaskProbe<'a>>,
+    /// Set when a transaction is about to commit a new input fence.
+    pub fence_commit: Option<&'a AtomicBool>,
+}
+
 struct DeliveryReservation<'a> {
     reserve: &'a mut ReserveTaskOffer<'a>,
-    order_probe: Option<azami_formation::WindowTaskProbe<'a>>,
+    checks: TaskOfferChecks<'a>,
 }
 
 /// Classify the transaction's original Delivery destination using Server evidence.
@@ -3830,6 +3844,13 @@ async fn append_command_with_admission(
         return Err(LedgerError::InvalidCommand);
     }
 
+    let fence_commit = match &write {
+        CommandWrite::BoundMember {
+            reserve_delivery: Some(reservation),
+            ..
+        } => reservation.checks.fence_commit,
+        _ => None,
+    };
     // Serialize command lookup, validation, and insertion with every ledger writer.
     let mut transaction = crate::ledger::ledger_write!(storage).await?;
     let mut commit_guard = None;
@@ -3932,6 +3953,23 @@ async fn append_command_with_admission(
         let _ = committed;
         false
     };
+    // Mark only a new fence, once all checks have passed and before handing
+    // COMMIT to either this request or the task holding its admission guard.
+    if let Some(fence_commit) = fence_commit
+        && match &outcome {
+            Ok(CommandAppend::TaskReplay {
+                reoffer: Ok(true), ..
+            }) => true,
+            Ok(CommandAppend::Recorded(result, false)) => result
+                .projection
+                .fenced_delivery_generation(&DeliveryId(format!("delivery:{command}")))
+                .is_some(),
+            _ => false,
+        }
+    {
+        fence_commit.store(true, Ordering::Release);
+    }
+
     let outcome = match outcome {
         Ok(CommandAppend::TaskReplay {
             mut recorded,
@@ -4905,7 +4943,7 @@ async fn reoffer_unadmitted_delivery(
             TransitionError::DeliveryOfferGenerationMismatch,
         ));
     }
-    let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.order_probe);
+    let order = azami_formation::WindowTaskOrder::Recovery(&generation, reserve.checks.order_probe);
     if projection.has_earlier_window_task(destination, Some(&delivery), order)
         || recovery::other_team_has_earlier_window_task(
             transaction.connection(),

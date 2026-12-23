@@ -30,7 +30,7 @@ use azami_protocol::azami::v1::{
 };
 use azami_protocol::owned_session::ExternalSession;
 use azami_protocol::start_run_id;
-use azami_storage::{LedgerError, SeatingAdmission};
+use azami_storage::{LedgerError, SeatingAdmission, TaskOfferChecks};
 use connectrpc::{
     ConnectError, ErrorDetail, RequestContext, Response, ServiceResult, handler::FnHandler,
 };
@@ -1003,9 +1003,18 @@ pub(super) async fn create_task_with_authority(
     };
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
     let order_probe = workers.task_order_probe();
+    let fence_commit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let checks = TaskOfferChecks {
+        order_probe: Some(&order_probe),
+        fence_commit: Some(&fence_commit),
+    };
     let reserve = |destination: &SeatBinding, previous_generation: Option<&str>| {
-        let reserved =
-            workers.reserve_tracked_task_offer(&delivery, destination, previous_generation)?;
+        let reserved = workers.reserve_tracked_task_offer(
+            &delivery,
+            destination,
+            previous_generation,
+            Some(Arc::clone(&fence_commit)),
+        )?;
         let capability = (reserved.generation.clone(), true);
         reservation = Some((reserved, destination.clone()));
         Ok(capability)
@@ -1013,24 +1022,13 @@ pub(super) async fn create_task_with_authority(
     let result = match admission {
         Some(admission) => {
             lifecycle
-                .create_task_with_entry(
-                    &command,
-                    &principal,
-                    task,
-                    Some(&order_probe),
-                    reserve,
-                    admission,
-                )
+                .create_task_with_entry(&command, &principal, task, checks, reserve, admission)
                 .await
         }
         None => {
             lifecycle
                 .create_task_with_fenced_delivery_ordered(
-                    &command,
-                    &principal,
-                    task,
-                    Some(&order_probe),
-                    reserve,
+                    &command, &principal, task, checks, reserve,
                 )
                 .await
         }
@@ -1045,14 +1043,7 @@ pub(super) async fn create_task_with_authority(
         Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
             (*projection, None, true, None)
         }
-        Err(error) => {
-            if !matches!(&error, RunCommandError::Ledger(LedgerError::CommitUnknown))
-                && let Some((reserved, _)) = &mut reservation
-            {
-                reserved.retain_generation_on_drop();
-            }
-            return Err(command_error(error));
-        }
+        Err(error) => return Err(command_error(error)),
     };
     let id = projection
         .delivery_binding(&delivery)
@@ -1067,21 +1058,12 @@ pub(super) async fn create_task_with_authority(
         );
     }
     let offer_uncertain = commit_unknown || reoffer_error == Some(LedgerError::CommitUnknown);
-    // A retry can reserve queue space without changing its current fence.
-    let reservation = reservation.and_then(|(mut reserved, destination)| {
-        let publish = projection.delivery_is_pending(&delivery)
-            && (offer_uncertain
-                || (reoffer_error.is_none()
-                    && projection.fenced_delivery_generation(&delivery)
-                        == Some(&reserved.generation)));
-        if publish {
-            Some((reserved, destination))
-        } else {
-            reserved.retain_generation_on_drop();
-            None
-        }
-    });
-    let dispatch = if let Some((reserved, destination)) = reservation {
+    let dispatch = if let Some((reserved, destination)) = reservation
+        && projection.delivery_is_pending(&delivery)
+        && (offer_uncertain
+            || (reoffer_error.is_none()
+                && projection.fenced_delivery_generation(&delivery) == Some(&reserved.generation)))
+    {
         // Bind and BeginDeliveryInput check this Delivery's persisted reservation
         // before input, including when COMMIT could not be acknowledged here.
         let member = &projection

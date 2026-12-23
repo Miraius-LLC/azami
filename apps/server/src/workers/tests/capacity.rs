@@ -934,12 +934,16 @@ async fn reconnect_order(url: &str, case: ReconnectOrder) {
                         touching: vec![],
                         acceptance: vec!["Deliver once".into()],
                     },
-                    Some(&transport.connections.task_order_probe()),
+                    azami_storage::TaskOfferChecks {
+                        order_probe: Some(&transport.connections.task_order_probe()),
+                        ..Default::default()
+                    },
                     |destination, previous| {
                         let reserved = transport.connections.reserve_tracked_task_offer(
                             &first,
                             destination,
                             previous,
+                            None,
                         )?;
                         let generation = reserved.generation.clone();
                         reservation = Some(reserved);

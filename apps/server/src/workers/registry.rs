@@ -120,14 +120,6 @@ pub(crate) struct TaskOfferReservation {
     permit: mpsc::OwnedPermit<Delivery>,
 }
 
-impl TaskOfferReservation {
-    pub(crate) fn retain_generation_on_drop(&mut self) {
-        if let Some(publication) = &mut self.publication {
-            publication.retire_if_unpublished = false;
-        }
-    }
-}
-
 /// Keeps the delivery in the subscription's ordering state until it is queued
 /// or the reservation is dropped. It does not own a Ledger lock.
 struct TaskPublication {
@@ -136,7 +128,7 @@ struct TaskPublication {
     generation: String,
     delivery: Option<DeliveryId>,
     binding: Arc<SeatBinding>,
-    retire_if_unpublished: bool,
+    fence_commit: Option<Arc<AtomicBool>>,
 }
 
 // A canceled attempt may still be unwinding after a new attempt claimed the slot.
@@ -146,7 +138,11 @@ impl Drop for TaskPublication {
         else {
             return;
         };
-        if self.retire_if_unpublished {
+        if self
+            .fence_commit
+            .as_ref()
+            .is_some_and(|fence| fence.load(Ordering::Acquire))
+        {
             // A committed fence can only be recovered by another generation.
             connections.request_disconnect(&self.node, &self.generation);
             return;
@@ -1054,13 +1050,13 @@ impl WorkerConnections {
         delivery: &DeliveryId,
         destination: &SeatBinding,
         previous: Option<&str>,
+        fence_commit: Option<Arc<AtomicBool>>,
     ) -> Result<TaskOfferReservation, DeliveryDeferralReason> {
         let mut reservation = self.reserve_task_offer(destination, previous)?;
         let mut publication = self
             .track_task_publication(delivery, destination, &reservation.generation)
             .ok_or(DeliveryDeferralReason::WorkerUnavailable)?;
-        // The request may disappear while the writer is committing the fence.
-        publication.retire_if_unpublished = true;
+        publication.fence_commit = fence_commit;
         reservation.publication = Some(publication);
         Ok(reservation)
     }
@@ -1083,7 +1079,7 @@ impl WorkerConnections {
             generation: generation.to_owned(),
             delivery: Some(delivery.clone()),
             binding,
-            retire_if_unpublished: false,
+            fence_commit: None,
         })
     }
 
@@ -1320,7 +1316,7 @@ impl WorkerConnections {
         {
             Ok((_, recipient)) => {
                 if let Some(publication) = &mut publication {
-                    publication.retire_if_unpublished = false;
+                    publication.fence_commit = None;
                 }
                 if let Some(recipient) = recipient {
                     wake(recipient);

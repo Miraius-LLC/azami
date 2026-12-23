@@ -8,7 +8,7 @@ use azami_formation::{
 };
 use azami_storage::{
     ClosureRecipient, LedgerActor, LedgerCommandResult, LedgerError, MemberWriteAdmission,
-    NewLedgerEvent,
+    NewLedgerEvent, TaskOfferChecks,
 };
 use thiserror::Error;
 
@@ -452,8 +452,14 @@ impl RunLifecycle {
         ) -> Result<(String, bool), DeliveryDeferralReason>
         + Send,
     ) -> Result<LedgerCommandResult, RunCommandError> {
-        self.create_task_with_fenced_delivery_ordered(command, principal, task, None, reserve)
-            .await
+        self.create_task_with_fenced_delivery_ordered(
+            command,
+            principal,
+            task,
+            TaskOfferChecks::default(),
+            reserve,
+        )
+        .await
     }
 
     /// Issue a fenced Task using the Worker's current publication order.
@@ -462,7 +468,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         task: Task,
-        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
+        checks: TaskOfferChecks<'_>,
         reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -490,7 +496,7 @@ impl RunLifecycle {
         event.actor.expected_placement_event = principal.placement_event().map(str::to_owned);
         match self
             .storage
-            .append_task_fenced_delivery_ordered(&event, binding, order_probe, reserve)
+            .append_task_fenced_delivery_ordered(&event, binding, checks, reserve)
             .await
         {
             Err(LedgerError::DeliveryTransition(
@@ -1096,7 +1102,7 @@ impl RunLifecycle {
         command: &RunCommand<'_>,
         principal: &RunPrincipal,
         task: Task,
-        order_probe: Option<azami_formation::WindowTaskProbe<'_>>,
+        checks: TaskOfferChecks<'_>,
         reserve: impl FnMut(
             &SeatBinding,
             Option<&str>,
@@ -1118,7 +1124,7 @@ impl RunLifecycle {
         );
         match self
             .storage
-            .append_prepared_task_fenced_delivery(&entry, order_probe, reserve, admission)
+            .append_prepared_task_fenced_delivery(&entry, checks, reserve, admission)
             .await
         {
             Err(LedgerError::DeliveryTransition(

@@ -37,8 +37,8 @@ pub use ledger::writer_history::HistoryEvents;
 pub use ledger::{
     ActiveMemberSeat, CancellationOffer, CommittedDeliveryInput, DeliveryRecoveryCandidate,
     DeliveryReoffer, DeliveryReofferReservation, LedgerActor, LedgerCommandResult, LedgerError,
-    LedgerEvent, MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries,
-    seating_event_id,
+    LedgerEvent, MessageNoticeOffer, NewLedgerEvent, SeatingCommand, TaskOfferChecks,
+    seating_entries, seating_event_id,
 };
 pub use ledger::{ClosureRecipient, FormationNotice, messages};
 pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};
