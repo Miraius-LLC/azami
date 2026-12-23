@@ -182,3 +182,40 @@ done
 sh "$fixture/select-delay.sh" "$ev/summary.tsv" "$RESULTS"/delay-cohort-*.tsv \
     > "$RESULTS/delay-selected.tsv"
 ```
+
+### December 16 census comparison
+
+Use the instrumented CLI from the latency attribution trial. Pick the
+latest existing Message from the live read-only inbox before timing.
+The runner checks that both forms returned that ID in every sample.
+The ID and Message body remain private.
+
+```sh
+message=$("$delay_cli" --lang en message read --team "$TEAM" --history --page-size 1 --json |
+    jq -er '.result.messages[0].message_id')
+rustc --edition=2024 "$fixture/run-message-read-comparison.rs" -o "$RESULTS/run-message-read-comparison"
+run-heavy-check -- "$RESULTS/run-message-read-comparison" "$delay_cli" "$TEAM" "$message" \
+    > "$RESULTS/message-read-comparison.private"
+```
+
+For the isolated PostgreSQL seating cohort, apply `instrument-fixture.sh`
+and `instrument-census-seed.sh` to the disposable source checkout before
+compiling `cli_smoke`. The second overlay reuses the historical seed and
+starts three connected Workers with 24 historical registrations per
+Node. It adapts the seed to the current writer API and uses the first
+Member's actual seeded binding. The measured commands run add, move,
+and delete in the historical argument order. A warm-up and 12 samples
+per command use the same 11,800 starting Events and seven-second unary
+budget as the historical base. Other foreground commands from the old
+census are outside the targeted run.
+
+```sh
+run-heavy-check -- env AZAMI_LATENCY_MODE=member-census sh "$fixture/run-isolated.sh" \
+    "$delay_cli" "$probe" "$DOCKER_CONTEXT" 12 "$RESULTS/census-current-members"
+```
+
+For both cohorts retain only the numeric TSV rows and the allowlisted
+`DELAY_SAMPLE` and `DELAY_PHASE` lines. Retain `CENSUS_SEED` for the
+seating run. Use `summarize.sh` for timing and count the `connection`
+and `rpc` markers per sample. The tests only write to the disposable
+harness databases.

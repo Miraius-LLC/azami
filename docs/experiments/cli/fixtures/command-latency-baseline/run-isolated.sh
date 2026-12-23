@@ -72,6 +72,12 @@ case "$mode" in
         sample_backend sqlite "$name" || sqlite=$?
         sample_backend postgres "$name" || postgres=$?
         ;;
+    member-census)
+        export AZAMI_LATENCY_CENSUS=1 AZAMI_DELAY_PROFILE=1
+        sample_backend postgres postgres_coordinator_assigns_and_assignee_reads_and_reports_from_verified_panes --ignored
+        test "$(wc -l < "$output/postgres.tsv")" -eq 40
+        exit
+        ;;
     *) exit 2 ;;
 esac
 test "$(wc -l < "$output/sqlite.tsv")" -gt 1
