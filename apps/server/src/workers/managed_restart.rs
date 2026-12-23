@@ -426,7 +426,10 @@ mod tests {
 
     #[tokio::test]
     async fn managed_restart_rolls_back_when_the_replacement_observation_becomes_continuity_only() {
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
         storage
             .migrate(azami_storage::MigrationMode::Explicit)
             .await
@@ -434,18 +437,13 @@ mod tests {
         let _reader = storage.register_ledger_reader().await.unwrap();
         let origin = "http://127.0.0.1:8000";
         let token = [2; 32];
-        storage
-            .create_worker_pairing("node", origin, &[1; 32], Duration::from_secs(60))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(origin, &[1; 32], &token)
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, "node", origin, &token)
             .await
             .unwrap();
         let transport = WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,

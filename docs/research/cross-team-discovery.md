@@ -57,7 +57,7 @@ The infrastructure and Azami teams' actual origins, database arrangements, and s
 - The current public creation path is `CreateAssignment`/Task creation, not arbitrary send. It authorizes the current coordinator and an assignee seated in that same Run (`packages/application/src/authorization.rs:116`). The server creates and dispatches the associated Delivery and Message (`apps/server/src/run_commands.rs:440`, `:513`). Operator status/seating authority does not itself grant Task creation authority.
 - Domain Delivery registration requires an open Task and that Task assignee's current binding (`domain/formation/src/run.rs:726`). Worker rendering requires Run/Member/Task context and includes a result-report command (`apps/worker/src/delivery.rs:988`).
 - Native submission already handles Codex queue and Claude socket routing after identity verification (`apps/worker/src/delivery.rs:1141`). Codex process completion alone is recorded as uncertain (`apps/worker/src/delivery.rs:1184`).
-- The reusable `azami-message` adapter accepts text, destination, correlation key, and deadline; authorization, retry policy, and durable records belong to its caller (`packages/message/src/lib.rs:19`, `:43`). It is a library contract, not a public cross-team messaging endpoint.
+- At the time of this study, `azami-message` also defined a transport-independent handoff adapter. The adapter was later removed after its last callers were found in tests. The package still owns [correlation markers for delivered text](../../packages/message/src/lib.rs).
 
 ### Gap description (inference from these contracts, not a design)
 

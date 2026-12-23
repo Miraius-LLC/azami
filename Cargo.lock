@@ -387,6 +387,7 @@ version = "0.0.3-dev"
 dependencies = [
  "axum",
  "axum-server",
+ "azami-agent-runtime",
  "azami-application",
  "azami-cli",
  "azami-client",
@@ -429,6 +430,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-width",
+ "url",
  "uuid",
  "widestring",
  "winsafe",
@@ -499,6 +501,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "webpki-roots",
+ "winsafe",
 ]
 
 [[package]]
@@ -591,6 +594,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "winsafe",

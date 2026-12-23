@@ -203,13 +203,20 @@ impl Popup {
                     result.unwrap();
                 }
             }
-            let count = self.terminal.read(&mut buffer).unwrap_or_else(|error| {
-                panic!(
+            let count = match self.terminal.read(&mut buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(count) => count,
+                Err(error) => panic!(
                     "popup ended before {expected}: {error}; {}",
                     String::from_utf8_lossy(&output)
-                )
-            });
-            assert!(count > 0);
+                ),
+            };
+            assert!(
+                count > 0,
+                "popup reached EOF before {expected:?}, status {:?}, terminal output: {:?}",
+                self.child.try_wait().unwrap(),
+                String::from_utf8_lossy(&output)
+            );
             output.extend_from_slice(&buffer[..count]);
             let rendered = String::from_utf8_lossy(&output);
             if let Some(start) = rendered.rfind("\x1b[2J") {
@@ -449,8 +456,9 @@ pub(super) async fn exercise(
     assert!(refreshed.contains("demo") && refreshed.contains("lead"));
     popup.press(b"E\r");
     tokio::task::block_in_place(|| popup.frame(review));
-    let lost =
-        proxy.map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
+    let lost = proxy
+        .filter(|_| ja)
+        .map(|proxy| proxy.hold_next("POST /azami.v1.FormationService/StartRun ".into()));
     popup.press(b"c");
     if let Some(lost) = lost {
         tokio::time::timeout(Duration::from_secs(5), lost.arrived)
@@ -526,10 +534,12 @@ pub(super) async fn exercise(
     assert!(offer.message.coordinator_guide_team_name.is_none());
     if guide != Guide::Supported {
         let mut command = fixture.directory.azami();
-        command
-            .env("AZAMI_SERVER_URL", &fixture.origin)
-            .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
-            .args(["message", "write", "--all", "--operator"]);
+        command.env("AZAMI_SERVER_URL", &fixture.origin).args([
+            "message",
+            "write",
+            "--all",
+            "--operator",
+        ]);
         let output = tokio::process::Command::from(command)
             .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
             .output()
@@ -686,8 +696,66 @@ pub(super) async fn exercise(
         tokio::task::block_in_place(|| seated.ready_pane("test desk"));
         seated.press(b"\x1b[Andocs\r\x1b[Bntest\r\r");
         tokio::task::block_in_place(|| seated.frame("Review seats to add"));
+        let lost = proxy
+            .expect("the supported English fixture has a response proxy")
+            .hold_next("POST /azami.v1.FormationService/ApplySeatingPlan ".into());
         seated.press(b"c");
+        tokio::time::timeout(Duration::from_secs(5), lost.arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        lost.forward.send(()).unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), lost.responded)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.contains(" 200 "), "{response}");
+        let unconfirmed =
+            tokio::task::block_in_place(|| seated.frame("Seating result is unconfirmed."));
+        assert!(
+            unconfirmed.contains("check the same command"),
+            "{unconfirmed}"
+        );
+        assert!(
+            !unconfirmed.contains("azami member add --team"),
+            "{unconfirmed}"
+        );
+        drop(lost.return_response);
+        let committed = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(committed.seated_roles, 4);
+        change_addition_window(true);
+        let lookup = proxy
+            .unwrap()
+            .hold_next("POST /azami.v1.FormationService/ReadPickerView ".into());
+        seated.press(b"c");
+        tokio::time::timeout(Duration::from_secs(5), lookup.arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        lookup.forward.send(()).unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(5), lookup.responded)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(read.contains(" 200 "), "{read}");
+        lookup.return_response.send(()).unwrap();
         tokio::task::block_in_place(|| seated.frame("Seats added."));
+        let reconciled = operator
+            .read_run_status(ReadRunStatusRequest {
+                run_id: listed[0].team_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(reconciled.seated_roles, committed.seated_roles);
+        assert_eq!(reconciled.ledger_sequence, committed.ledger_sequence);
+        change_addition_window(false);
         let mut added_seats =
             collect_notices(&mut deliveries, &["lead-pane", "docs-pane", "test-pane"]).await;
         let delta = added_seats.remove("lead-pane").unwrap();
@@ -764,7 +832,6 @@ pub(super) async fn exercise(
             let mut command = fixture.directory.azami();
             command
                 .env("AZAMI_SERVER_URL", &fixture.origin)
-                .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
                 .args(operator_args);
             tokio::process::Command::from(command)
                 .output()
@@ -1139,15 +1206,13 @@ pub(super) async fn exercise_read_guards(
     );
     drop(changing);
 
-    use std::os::unix::fs::PermissionsExt as _;
     let stub = fixture.directory.0.join("slow-git");
     std::fs::create_dir(&stub).unwrap();
-    std::fs::write(
+    crate::executable_fixture::write_executable(
         stub.join("git"),
         "#!/bin/sh\n: > \"$0.started\"\nexec /bin/sleep 15\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(stub.join("git"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let git_started = stub.join("git.started");
     let path =
         std::env::join_paths(std::iter::once(stub).chain(std::env::split_paths(&path))).unwrap();
@@ -1854,20 +1919,17 @@ pub(super) async fn exercise_legacy_language(
 
     let mut deliveries = worker.subscribe_deliveries().await.unwrap();
     let mut command = fixture.directory.azami();
-    command
-        .env("AZAMI_SERVER_URL", &fixture.origin)
-        .env(azami_config::CLIENT_TOKEN_ENV, super::OPERATOR)
-        .args([
-            "--lang",
-            "en",
-            "member",
-            "add",
-            "--operator",
-            "--team",
-            &team.run_id,
-            "--add",
-            "verify@verify desk",
-        ]);
+    command.env("AZAMI_SERVER_URL", &fixture.origin).args([
+        "--lang",
+        "en",
+        "member",
+        "add",
+        "--operator",
+        "--team",
+        &team.run_id,
+        "--add",
+        "verify@verify desk",
+    ]);
     let added = tokio::process::Command::from(command)
         .output()
         .await

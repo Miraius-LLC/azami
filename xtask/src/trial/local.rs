@@ -86,6 +86,21 @@ struct Trial {
     operator_enrollment: Option<(PathBuf, String)>,
 }
 
+fn binary_digest(mut file: impl Read) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let size = match file.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if size == 0 {
+            return Ok(hex(&hash.finalize()));
+        }
+        hash.update(&buffer[..size]);
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -305,17 +320,7 @@ impl Trial {
             ));
         }
         let binary = self.root.join("target/debug/azami");
-        let mut file = fs::File::open(&binary)?;
-        let mut hash = Sha256::new();
-        let mut buffer = [0; 65536];
-        loop {
-            let n = file.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buffer[..n]);
-        }
-        self.identity["sha256"] = json!(hex(&hash.finalize()));
+        self.identity["sha256"] = json!(binary_digest(fs::File::open(&binary)?)?);
         self.identity["binary"] = json!(binary);
         // Preserve the observed source state; fail if a concurrent edit changed it.
         let after_head = self.git(&["rev-parse", "HEAD"])?;
@@ -660,6 +665,27 @@ pub fn run() -> ExitCode {
 mod tests {
     use super::*;
     #[test]
+    fn interrupted_binary_read_preserves_the_bytes_already_hashed() {
+        struct InterruptOnce(bool);
+        impl Read for InterruptOnce {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    Ok(0)
+                } else {
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+            }
+        }
+
+        let contents = b"trial executable";
+        let interrupted = (&contents[..7]).chain(InterruptOnce(false));
+        assert_eq!(
+            binary_digest(interrupted.chain(&contents[7..])).unwrap(),
+            hex(&Sha256::digest(contents))
+        );
+    }
+
+    #[test]
     fn runtime_environment_is_a_closed_allowlist() {
         let root = Path::new("/tmp/trial-test");
         let env = environment(root);
@@ -746,14 +772,13 @@ mod tests {
         fs::create_dir(root.path().join("work")).unwrap();
         let origin = "https://localhost:34567";
         let cli = root.path().join("azami");
-        fs::write(
+        super::executable_fixture::write_executable(
             &cli,
             format!(
                 "#!/bin/sh\n[ \"$*\" = '--json operator forget' ] && [ \"$AZAMI_SERVER_URL\" = '{origin}' ] || exit 2\nexit {forget_exit}\n",
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let mut trial = Trial {
             root: root.path().to_owned(),
             repo: root.path().to_owned(),
@@ -933,3 +958,7 @@ mod late_stop_tests {
         assert_eq!(exit, 0);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

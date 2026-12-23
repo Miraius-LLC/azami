@@ -54,9 +54,6 @@ pub fn valid_coordinator_guide_team_id(id: &str) -> bool {
 /// Capability for handling fixed coordinator guides on the Message notice stream.
 pub const WORKER_COORDINATOR_GUIDE_CAPABILITY: &str = "worker.coordinator-guide";
 
-/// Capability for exchanging a scoped pairing input for an enrolled credential.
-pub const ENROLLMENT_CAPABILITY: &str = "auth.enrollment";
-
 /// Capability for short-code enrollment with approval and proof-bound completion.
 pub const CODE_ENROLLMENT_CAPABILITY: &str = "auth.code-enrollment";
 
@@ -72,6 +69,8 @@ pub const WORKER_OBSERVATIONS_CAPABILITY: &str = "worker.observations";
 pub const WORKER_OWNED_OBSERVATIONS_CAPABILITY: &str = "worker.owned-launch-observations";
 /// This Worker can deliver Tasks through a verified owned Codex exchange.
 pub const WORKER_OWNED_DELIVERY_CAPABILITY: &str = "worker.owned-task-delivery";
+/// This Worker can deliver Messages through a verified owned Codex exchange.
+pub const WORKER_OWNED_MESSAGE_CAPABILITY: &str = "worker.owned-message-delivery";
 
 /// This Worker participates in the deployment that retires stock Codex authority.
 pub const WORKER_OWNED_CODEX_CAPABILITY: &str = "worker.owned-codex";
@@ -142,9 +141,6 @@ pub const ENROLLED_TEAM_CREATE_CAPABILITY: &str = "formation.enrolled-team-creat
 /// Atomic Role and seat additions using version 3 seating intents.
 pub const ROLE_ADDITION_CAPABILITY: &str = "formation.role-addition";
 
-/// Sensitive response header carrying the credential issued by enrollment.
-pub const ENROLLMENT_CREDENTIAL_HEADER: &str = "azami-enrollment-credential";
-
 // Sensitive response header carrying a Member credential issued to a Worker.
 pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 
@@ -163,7 +159,7 @@ pub const FORMATION_PREPARATION_HEADER: &str = "azami-formation-preparation";
 /// Authenticated instance marker for distinguishing rejected proofs after replacement.
 pub const FORMATION_ISSUER_HEADER: &str = "azami-formation-issuer";
 
-/// Fixed rejection from the Ledger reader gate before the RPC handler runs.
+/// Fixed refusal before command execution when Ledger read access cannot be confirmed.
 pub const LEDGER_READER_UNAVAILABLE: &str = "ledger_reader_unavailable";
 
 /// Sensitive, issuer-local credential for the prepared Task wait reader.

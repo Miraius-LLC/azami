@@ -1,19 +1,20 @@
 ## ADDED Requirements
 
-### Requirement: Inspect a seated Team close by its original Command ID
+### Requirement: Preserve the original Command ID after an unconfirmed Team close
 
-After an unconfirmed Team close from a verified Member seat, the CLI SHALL
-offer a read-only reconciliation command scoped to the original Team,
-Command ID and caller. The command SHALL return the recorded close or an
-unconfirmed outcome without creating a close or requiring Operator authority.
+After an unconfirmed Team close, the CLI SHALL offer Team inspection and
+provide the exact repeat command with the original Team, Command ID and
+authority. The failure SHALL remain unsafe for automatic retry. Repeating a
+recorded close with the same authorized request SHALL return its original
+result without creating another close.
 
 #### Scenario: The Coordinator loses the response after Close
 
 - **WHEN** a Team close from the Coordinator's seat commits but its response is lost
-- **THEN** the suggested command confirms the recorded close using the original Command ID from the same seat
+- **THEN** the CLI offers Team inspection and an exact repeat using the original Command ID from the same seat
+- **AND** the repeat confirms the recorded close without recording another Close
 
-#### Scenario: No Close can be confirmed for the specified Command ID
+#### Scenario: The Operator loses the response
 
-- **WHEN** the Coordinator runs the reconciliation command and the CLI cannot confirm a recorded Close for the specified Command ID
-- **THEN** the CLI returns an unconfirmed outcome
-- **AND** reconciliation leaves the Team's state unchanged
+- **WHEN** an explicit Operator close returns an unconfirmed outcome
+- **THEN** both suggested commands retain explicit Operator authority

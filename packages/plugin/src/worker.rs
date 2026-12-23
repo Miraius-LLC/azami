@@ -108,6 +108,16 @@ pub trait TerminalHost: Send + Sync {
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Option<PaneObservation>, HostUnavailable>>;
 
+    /// Wait briefly for a session reported to one target. The result is an observation hint.
+    fn wait_for_session<'a>(
+        &'a self,
+        _target: &'a TargetId,
+        _agent: &'a str,
+        _session: &'a str,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(std::future::ready(false))
+    }
+
     /// Read raw pane and session facts without native qualification.
     fn inventory<'a>(
         &'a self,
@@ -227,6 +237,21 @@ pub trait WorkerServiceAdapter: Send + Sync {
     ) -> HostFuture<'a, Result<bool, HostUnavailable>>;
 }
 
+/// A direct Message for the verified owner of a live conversation.
+pub struct OwnedMessageSubmission<'a> {
+    pub target: &'a TargetId,
+    pub window: &'a str,
+    pub session: &'a str,
+    pub generation: &'a str,
+    pub team: &'a str,
+    pub member: &'a str,
+    pub placement: &'a str,
+    pub reference: &'a str,
+    pub body: &'a str,
+    pub read_only: bool,
+    pub deadline: std::time::Instant,
+}
+
 /// An active provider's observation and guarded submission services.
 pub trait WorkerHost: Send + Sync {
     /// Start a new subscription with its initial snapshot.
@@ -243,6 +268,14 @@ pub trait WorkerHost: Send + Sync {
     /// Whether this host verifies the local owner, pane, logon and tool channel.
     fn supports_owned_observations(&self) -> bool {
         false
+    }
+
+    /// Submit through the live owner channel, without an alternate input route.
+    fn submit_owned_message<'a>(
+        &'a self,
+        _message: OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        Box::pin(std::future::ready(SubmissionOutcome::Unavailable))
     }
 
     /// Observe one target for ordinary Member authorization.
@@ -288,6 +321,15 @@ pub trait WorkerHost: Send + Sync {
         _identity: &'a NativeSessionIdentity,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
         Box::pin(std::future::ready(Err(HostUnavailable)))
+    }
+
+    /// Match a hook from an isolated Codex launch. None leaves ordinary providers in charge.
+    fn native_codex_hook_matches<'a>(
+        &'a self,
+        _peer: u32,
+        _session: &'a str,
+    ) -> HostFuture<'a, Option<bool>> {
+        Box::pin(std::future::ready(None))
     }
 
     /// Find a listener specific to a verified window and session, if the provider owns one.
@@ -432,6 +474,13 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         (**self).supports_owned_observations()
     }
 
+    fn submit_owned_message<'a>(
+        &'a self,
+        message: OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, SubmissionOutcome> {
+        (**self).submit_owned_message(message)
+    }
+
     fn member_binding_at<'a>(
         &'a self,
         target: &'a TargetId,
@@ -458,6 +507,14 @@ impl<T: WorkerHost + ?Sized> WorkerHost for std::sync::Arc<T> {
         identity: &'a NativeSessionIdentity,
     ) -> HostFuture<'a, Result<bool, HostUnavailable>> {
         (**self).native_session_is_foreground(identity)
+    }
+
+    fn native_codex_hook_matches<'a>(
+        &'a self,
+        peer: u32,
+        session: &'a str,
+    ) -> HostFuture<'a, Option<bool>> {
+        (**self).native_codex_hook_matches(peer, session)
     }
 
     fn native_socket_for_window<'a>(
@@ -691,6 +748,11 @@ pub trait ObservationUpdates: Send {
         false
     }
 
+    /// Whether more changes from the current coherent refresh are ready.
+    fn refresh_has_pending_changes(&self) -> bool {
+        false
+    }
+
     /// Ownership verified for this exact pane by this subscription.
     /// EOF or loss of the verified channel must cause an ordered change.
     fn owned_launch(&self, _target: &TargetId) -> Option<OwnedLaunch> {
@@ -704,6 +766,11 @@ pub trait ObservationUpdates: Send {
 
     /// The verified foreground process for the last reported pane.
     fn qualified_foreground_process(&self, _target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        None
+    }
+
+    /// The native conversation belonging to the same verified foreground report.
+    fn foreground_claude_conversation(&self, _target: &TargetId) -> Option<&str> {
         None
     }
 
@@ -721,6 +788,8 @@ pub struct OwnedLaunch {
     pub connection_generation: std::sync::Arc<str>,
     /// Whether the verified owner negotiated the local Task Delivery exchange.
     pub task_delivery_supported: bool,
+    /// Whether the verified owner can accept a direct Message.
+    pub message_delivery_supported: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -740,6 +809,8 @@ pub struct PaneObservation {
     pub target: TargetId,
     /// The opaque identity of this window for its lifetime.
     pub window_id: Option<String>,
+    /// An opaque, Node-local grouping for display, when the host reports one.
+    pub workspace_id: Option<String>,
     pub label: Option<String>,
     pub session: Option<SessionObservation>,
 }
@@ -760,6 +831,8 @@ pub struct SessionObservation {
 pub enum ObservationChange {
     PaneUpdated(PaneObservation),
     PaneRemoved(TargetId),
+    /// A native observer verified hangup on this exact terminal instance.
+    NativeWindowClosed(TargetId),
 }
 
 /// Why a subscription requires a new snapshot.

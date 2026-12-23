@@ -7,6 +7,8 @@ use azami_protocol::azami::v1::{
 };
 use futures_util::StreamExt as _;
 
+mod cancellation_notice_replay;
+mod capacity;
 mod owned_cutover;
 mod owned_seating;
 mod unreadable_team;
@@ -20,6 +22,45 @@ fn worker_clock_error_is_unavailable() {
         error.message.as_deref(),
         Some("Worker registration is unavailable")
     );
+}
+
+#[tokio::test]
+async fn direct_offer_expiry_uses_db_remaining_time_and_a_full_attempt() {
+    let connections = Arc::new(WorkerConnections::new(azami_config::worker_lease_timeout(
+        None,
+    )));
+    connections.connect(
+        "node",
+        "generation",
+        WorkerResources::default(),
+        vec![
+            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+            azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let _subscription = connections.subscribe("node", "generation").unwrap();
+    let sampled_at = Instant::now();
+    let delivery_id = "delivery:message:expires";
+    connections.send_direct(
+        "node",
+        "generation",
+        "placement".into(),
+        Delivery {
+            delivery_id: delivery_id.into(),
+            window_id: Some("window".into()),
+            ..Default::default()
+        },
+        // The database epoch can differ from the Server's wall clock.
+        Some(registry::DirectOfferExpiry::new(1_010, 1_000, sampled_at)),
+    );
+    let placement =
+        || connections.direct_offer_placement("node", "generation", delivery_id, "window", None);
+    let budget = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get());
+    let cutoff = sampled_at + Duration::from_millis(10) + connections.lease_timeout + budget;
+    connections.codex_waits("node", "generation", cutoff);
+    assert!(placement().unwrap().is_some());
+    connections.codex_waits("node", "generation", cutoff + Duration::from_millis(1));
+    assert!(placement().is_err());
 }
 
 #[tokio::test]
@@ -95,17 +136,24 @@ async fn legacy_direct_outcomes_require_an_unambiguous_window() {
 
 #[tokio::test]
 async fn offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
-    task_offer_deferrals("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    task_offer_deferrals(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_offer_deferrals_distinguish_observation_loss_from_a_binding_change() {
-    let url = azami_storage::test_fixtures::task_offer_fixture_url().await;
-    task_offer_deferrals(&url).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    task_offer_deferrals(url).await;
 }
 
 async fn task_offer_deferrals(url: &str) {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, RunCommand, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, RunTransition, SeatingActor, SeatingChange, Task,
@@ -414,7 +462,7 @@ id = 'worker'
     observe(9, "session-a");
     let (task, reservation) = create_task("unconfirmed-deferral").await;
     observe(10, "session-b");
-    let unavailable_storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let unavailable_storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     let dispatch = connections
         .dispatch_task_offer(
             &RunLifecycle::new(Arc::new(unavailable_storage)),
@@ -511,6 +559,9 @@ id = 'worker'
 
 #[tokio::test]
 async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{
         EnrolledCreate, FormationDefinition, RoleId, RunStart, SeatingActor, SeatingChange,
@@ -519,7 +570,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
     use azami_protocol::azami::v1::ObservationSnapshot;
     use report_observations_request::Report;
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -529,21 +580,13 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
     let workers = WorkerConnections::new(Duration::from_secs(30));
     let origin = "https://fixture.example";
     let source_digest = [12; 32];
-    for (node, pairing, credential) in [
+    for (node, _pairing, credential) in [
         ("source", [11; 32], source_digest),
         ("remote", [21; 32], [22; 32]),
     ] {
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(30))
+        azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
             .await
             .unwrap();
-        assert_eq!(
-            storage
-                .redeem_worker_pairing(origin, &pairing, &credential)
-                .await
-                .unwrap(),
-            WorkerPairingOutcome::Enrolled(node.into())
-        );
     }
     let connect = |node: &str, generation: &str| {
         workers.connect(
@@ -597,6 +640,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                         "source",
                         (origin, &source_digest),
                         &[("remote".into(), "pane".into())],
+                        None,
                     )
                     .await
                     .unwrap()
@@ -665,7 +709,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     workers
                         .check_seating_bindings(&targets)
                         .map_err(|_| LedgerError::TargetSessionIneligible)?;
-                    Ok((guard, false))
+                    Ok((guard, false, None))
                 },
                 None,
             )
@@ -677,6 +721,9 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
 
 #[tokio::test]
 async fn picker_observations_confirm_an_atomic_start_and_seating() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_protocol::azami::v1::{
         ApplySeatingPlanRequest, FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC,
         FORMATION_SERVICE_READ_PICKER_VIEW_SPEC, FORMATION_SERVICE_START_RUN_SPEC,
@@ -686,7 +733,7 @@ async fn picker_observations_confirm_an_atomic_start_and_seating() {
     };
     use azami_storage::MigrationMode;
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));
@@ -1149,7 +1196,6 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
     assert_eq!(
         peer.capabilities,
         [
-            azami_protocol::ENROLLMENT_CAPABILITY,
             WORKER_CONNECTION_CAPABILITY,
             WORKER_OBSERVATIONS_CAPABILITY,
             azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY,
@@ -1168,6 +1214,9 @@ fn worker_peer_omits_member_exchange_for_an_unsupported_ledger() {
 
 #[tokio::test]
 async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{
         FormationDefinition, RoleId, RunStart, SeatBinding, SeatingActor, SeatingChange,
@@ -1182,7 +1231,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         StartRunRequest, StartRunResponse,
     };
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -1207,7 +1256,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let run = RunId("run:member-fixture".into());
@@ -2748,13 +2797,17 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
 
 #[tokio::test]
 async fn replacement_server_reoffers_committed_delivery_without_assignment_retry() {
-    replacement_server_reoffers_delivery("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    replacement_server_reoffers_delivery(sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL database"]
 async fn postgres_replacement_server_reoffers_committed_delivery_without_assignment_retry() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     replacement_server_reoffers_delivery(&url).await;
 }
 
@@ -2776,27 +2829,17 @@ async fn replacement_server_reoffers_delivery(database_url: &str) {
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
     };
     let node = "upgrade-redelivery-node";
     let origin = "https://upgrade-redelivery.example";
-    let pairing = digest("upgrade-redelivery-pairing-fixture");
+
     let credential = digest("upgrade-redelivery-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing, &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
 
     let before = make_transport();
     let run = RunId("upgrade-redelivery-run".into());
@@ -3264,27 +3307,76 @@ async fn wait_for_recovery_admission(
 
 #[tokio::test]
 async fn receipt_rpc_replays_an_existing_receipt_after_reconnect() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Receipt, "sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: true,
+        },
+        sqlite_fixture.url(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn receipt_rpc_records_the_first_handoff_receipt_after_reconnect() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: false,
+        },
+        sqlite_fixture.url(),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn deferral_rpc_requires_the_original_admission_and_replays_it_once() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput, "sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::NoInput, sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
 async fn input_rpc_distinguishes_assignment_closure_from_run_end() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure, "sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::Closure, sqlite_fixture.url()).await;
 }
 
 #[tokio::test]
 async fn compact_receipts_require_the_registered_bind_admission_for_either_id() {
-    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt, "sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_worker_rpc(DeliveryWorkerRpcCase::CompactReceipt, sqlite_fixture.url()).await;
+}
+
+#[tokio::test]
+async fn one_abandon_attempt_leaves_old_input_unresolved_after_server_uptime() {
+    old_unresolved_input_after_server_uptime(false).await;
+}
+
+#[tokio::test]
+async fn retry_after_reported_deadline_abandons_old_input_on_the_same_server() {
+    old_unresolved_input_after_server_uptime(true).await;
+}
+
+async fn old_unresolved_input_after_server_uptime(retry: bool) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let url = format!("sqlite://{}", file.path().display());
+    delivery_worker_rpc(DeliveryWorkerRpcCase::ExpiredInput { retry }, &url).await;
 }
 
 enum DeliveryWorkerRpcCase {
-    Receipt,
+    Receipt { recorded_before_disconnect: bool },
     CompactReceipt,
+    ExpiredInput { retry: bool },
     NoInput,
     Closure,
 }
@@ -3309,7 +3401,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let authority = digest("fixture-handshake-bootstrap");
     let key = [42; 32];
     storage
-        .configure_enrollment_registry(Some(&authority), None, None, Some(&key), false)
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
         .await
         .unwrap();
     let node =
@@ -3317,7 +3409,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let run = RunId("run".into());
@@ -3446,6 +3538,125 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         )
         .await
         .unwrap();
+    if let DeliveryWorkerRpcCase::ExpiredInput { retry } = case {
+        use azami_application::RunCommandError;
+        use azami_formation::TransitionError;
+
+        let admission = storage
+            .append_delivery_input_admission(
+                &delivery,
+                &node,
+                DeliveryInputBinding {
+                    generation: "before",
+                    expected_session_id: &binding.session_id,
+                    bind_event_id: &bind_event_id,
+                },
+                transport.delivery_input_timing.millis(),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        const TWO_DAYS_MS: i64 = 2 * 24 * 60 * 60 * 1_000;
+        azami_storage::test_fixtures::backdate_fixture_input_admission(
+            &storage,
+            &admission,
+            TWO_DAYS_MS,
+        )
+        .await
+        .unwrap();
+
+        let restarted = WorkerTransport::new(
+            Arc::new(Storage::connect(url).await.unwrap()),
+            Duration::from_secs(30),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
+            crate::config::TokenHashes::default(),
+        );
+        let cancel = async || {
+            restarted
+                .lifecycle
+                .cancel_task(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "cancel",
+                        occurred_at: 4,
+                    },
+                    &coordinator,
+                    task.clone(),
+                    "The Task is no longer needed".into(),
+                )
+                .await
+        };
+        assert!(matches!(
+            cancel().await,
+            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputUnresolved { delivery: blocked }
+            ))) if blocked == delivery
+        ));
+        // The restarted registry is already about 19 hours old when the
+        // previous admission is checked for the first time.
+        let first_check = Instant::now() + Duration::from_secs(19 * 60 * 60);
+        let abandon = async |elapsed_ms| {
+            let at = first_check + Duration::from_millis(elapsed_ms);
+            restarted
+                .lifecycle
+                .abandon_delivery_input(
+                    &RunCommand {
+                        run: &run,
+                        command_id: "abandon",
+                        occurred_at: 0,
+                    },
+                    &coordinator,
+                    delivery.clone(),
+                    "The recipient window closed".into(),
+                    |id, admitted, deadline, now| {
+                        assert_eq!(deadline - admitted, 6_001);
+                        assert!(now - admitted >= TWO_DAYS_MS);
+                        let result = restarted
+                            .connections
+                            .confirm_input_lease(id, admitted, deadline, now, at);
+                        if let Err(LedgerError::DeliveryTransition(
+                            TransitionError::DeliveryInputLeaseActive { abandon_after_ms },
+                        )) = &result
+                        {
+                            assert_eq!(*abandon_after_ms - now, 6_002 - elapsed_ms as i64);
+                        }
+                        result
+                    },
+                )
+                .await
+        };
+        assert!(matches!(
+            abandon(0).await,
+            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputLeaseActive { .. }
+            )))
+        ));
+        if !retry {
+            let projection = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
+            assert!(projection.has_unresolved_delivery_input(&delivery));
+            assert!(projection.delivery_receipts(&delivery).is_empty());
+            assert!(matches!(
+                cancel().await,
+                Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                    TransitionError::DeliveryInputUnresolved { .. }
+                )))
+            ));
+            return;
+        }
+        restarted
+            .connections
+            .connect(&node, "replacement", WorkerResources::default(), vec![]);
+        assert!(matches!(
+            abandon(6_000).await,
+            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
+                TransitionError::DeliveryInputLeaseActive { .. }
+            )))
+        ));
+        assert_eq!(abandon(6_002).await.unwrap(), delivery,);
+        cancel().await.unwrap();
+        return;
+    }
     let router = Arc::clone(&transport).router(false);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = reqwest::Client::builder()
@@ -3859,14 +4070,14 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     }
     if compact {
         let outsider = "fixture-unrelated-worker";
-        storage
-            .create_worker_pairing("outsider", &origin, &[2; 32], Duration::from_secs(60))
-            .await
-            .unwrap();
-        storage
-            .redeem_worker_pairing(&origin, &[2; 32], &digest(outsider))
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            "outsider",
+            &origin,
+            &digest(outsider),
+        )
+        .await
+        .unwrap();
         transport
             .connections
             .connect("outsider", "before", WorkerResources::default(), Vec::new());
@@ -3942,10 +4153,24 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert!(server.await.unwrap_err().is_cancelled());
         return;
     }
-    let first = received("before").await.unwrap();
-    assert_eq!(first.status(), StatusCode::OK);
-    let first =
-        RecordDeliveryReceiptResponseOwnedView::decode(first.bytes().await.unwrap()).unwrap();
+    let first = if matches!(
+        case,
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: true
+        }
+    ) {
+        let response = received("before")
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let receipt =
+            RecordDeliveryReceiptResponseOwnedView::decode(response.bytes().await.unwrap())
+                .unwrap();
+        Some(receipt.view().event_id.to_owned())
+    } else {
+        None
+    };
 
     transport
         .connections
@@ -3999,24 +4224,46 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .unwrap()
             .contains("worker_delivery_connection_expired")
     );
-    let retry = received("after").await.unwrap();
-    assert_eq!(retry.status(), StatusCode::OK);
-    let retry =
-        RecordDeliveryReceiptResponseOwnedView::decode(retry.bytes().await.unwrap()).unwrap();
-    assert_eq!(first.view().event_id, retry.view().event_id);
+    if first.is_none() {
+        let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert!(projection.delivery_receipts(&delivery).is_empty());
+    }
+    let received_on_replacement = async || {
+        let response = received("after").await.unwrap().error_for_status().unwrap();
+        let receipt =
+            RecordDeliveryReceiptResponseOwnedView::decode(response.bytes().await.unwrap())
+                .unwrap();
+        receipt.view().event_id.to_owned()
+    };
+    let recorded = received_on_replacement().await;
+    if let Some(first) = first {
+        assert_eq!(first, recorded);
+    }
+    assert_eq!(received_on_replacement().await, recorded);
     let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
     let [stored] = projection.delivery_receipts(&delivery) else {
         panic!("only one receipt should remain in the ledger");
     };
-    assert_eq!(stored.event_id, first.view().event_id);
+    assert_eq!(stored.event_id, recorded);
+    assert_eq!(
+        stored.stage,
+        azami_formation::DeliveryReceiptStage::Received
+    );
+    assert_eq!(
+        stored.source,
+        azami_formation::DeliveryReceiptSource::Worker
+    );
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
-async fn legacy_pairing_routes_reject_unregistered_callers() {
+async fn legacy_pairing_routes_are_unavailable() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     let storage = Arc::new(
-        Storage::open_ledger("sqlite://:memory:", azami_storage::MigrationMode::Explicit)
+        Storage::open_ledger(sqlite_fixture.url(), azami_storage::MigrationMode::Explicit)
             .await
             .unwrap(),
     );
@@ -4035,7 +4282,7 @@ async fn legacy_pairing_routes_reject_unregistered_callers() {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(10),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let server = tokio::spawn(async move {
@@ -4063,17 +4310,10 @@ async fn legacy_pairing_routes_reject_unregistered_callers() {
                 .headers()
                 .contains_key("azami-enrollment-credential")
         );
-        if path == "/worker/pairing" {
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        } else {
-            assert_eq!(response.status(), StatusCode::OK);
-            let reply: azami_protocol::azami::v1::EnrollResponse =
-                connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
-            assert!(matches!(
-                reply.outcome,
-                Some(azami_protocol::azami::v1::enroll_response::Outcome::Rejection(_))
-            ));
-        }
+        assert!(matches!(
+            response.status(),
+            StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED
+        ));
     }
     assert_eq!(
         storage
@@ -4088,10 +4328,13 @@ async fn legacy_pairing_routes_reject_unregistered_callers() {
 
 #[tokio::test]
 async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observation() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_protocol::azami::v1::{ObservationSnapshot, WorkerHandshake};
     use tokio::sync::{Notify, RwLock};
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -4100,21 +4343,21 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let credential = "fixture-reconnect-worker";
-    storage
-        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[51; 32], &digest(credential))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(credential),
+    )
+    .await
+    .unwrap();
     let (phase, view) = watch::channel(ServerPhase::Ready);
     let active = Arc::new(RwLock::new(()));
     let transport = Arc::new(
         WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,
@@ -4272,11 +4515,14 @@ async fn handshake_held_before_drain_cannot_replace_an_admitted_reads_observatio
 
 #[tokio::test]
 async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use azami_application::{InitialSeating, SeatingCommand};
     use azami_formation::{FormationDefinition, RunStart, SeatingActor, SeatingChange};
     use azami_protocol::azami::v1::ObservationSnapshot;
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -4285,18 +4531,18 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let worker_token = "member-discovery-replacement-fixture";
-    storage
-        .create_worker_pairing("node", &origin, &[51; 32], Duration::from_secs(30))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&origin, &[51; 32], &digest(worker_token))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &storage,
+        "node",
+        &origin,
+        &digest(worker_token),
+    )
+    .await
+    .unwrap();
     let transport = Arc::new(WorkerTransport::new(
         storage,
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes {
             client: None,
             worker: None,
@@ -4442,7 +4688,10 @@ async fn member_discovery_during_replacement_waits_only_for_a_verified_seat() {
 
 #[tokio::test]
 async fn member_discovery_rejects_observation_changes_during_storage_read() {
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage
         .migrate(azami_storage::MigrationMode::Explicit)
         .await
@@ -4546,23 +4795,35 @@ async fn member_discovery_rejects_observation_changes_during_storage_read() {
 
 #[tokio::test]
 async fn deferred_capacity_burst_recovers_once_on_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", false, 7, RecoveryCompletion::Normal).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(sqlite_fixture.url(), false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_successor_without_outcome_does_not_block_the_same_connection() {
-    deferred_capacity_burst("sqlite://:memory:", true, 7, RecoveryCompletion::Normal).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(sqlite_fixture.url(), true, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_candidates_after_a_completed_page_are_not_stranded() {
-    deferred_capacity_burst("sqlite://:memory:", false, 39, RecoveryCompletion::Normal).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    deferred_capacity_burst(sqlite_fixture.url(), false, 39, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     deferred_capacity_burst(
-        "sqlite://:memory:",
+        sqlite_fixture.url(),
         false,
         7,
         RecoveryCompletion::ExpireCheck,
@@ -4572,8 +4833,11 @@ async fn deferred_ready_commit_survives_check_expiry_on_the_same_connection() {
 
 #[tokio::test]
 async fn sqlite_recovery_cancellation_waits_for_the_node_gate() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     deferred_capacity_burst(
-        "sqlite://:memory:",
+        sqlite_fixture.url(),
         false,
         7,
         RecoveryCompletion::Disconnect,
@@ -4584,7 +4848,8 @@ async fn sqlite_recovery_cancellation_waits_for_the_node_gate() {
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_recovery_cancellation_waits_for_the_node_gate() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_RECOVERY_CANCEL_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Disconnect).await;
 }
 
@@ -4616,7 +4881,7 @@ async fn deferred_capacity_burst(
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
     };
@@ -4627,21 +4892,11 @@ async fn deferred_capacity_burst(
     };
     let node = &format!("deferred-capacity-node{suffix}");
     let origin = "https://deferred-capacity.example";
-    let pairing = digest("deferred-capacity-pairing-fixture");
+
     let credential = digest("deferred-capacity-fixture");
-    assert!(
-        storage
-            .create_worker_pairing(node, origin, &pairing, Duration::from_secs(60))
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        storage
-            .redeem_worker_pairing(origin, &pairing, &credential)
-            .await
-            .unwrap(),
-        WorkerPairingOutcome::Enrolled(node.into())
-    );
+    azami_storage::test_fixtures::seed_enrolled_worker(&storage, node, origin, &credential)
+        .await
+        .unwrap();
 
     let before = make_transport();
     let run = RunId(format!("deferred-capacity-run{suffix}"));
@@ -5307,14 +5562,16 @@ id = 'lead'
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_deferred_capacity_burst_recovers_once() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     deferred_capacity_burst(&url, false, 7, RecoveryCompletion::Normal).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_task_reoffers_require_recovery_capability() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     deferred_capacity_burst(&url, true, 7, RecoveryCompletion::Normal).await;
 }
 
@@ -5323,19 +5580,26 @@ async fn replacement_server_discovers_unreserved_cancellation_notice() {
     use azami_protocol::azami::v1::DeliveryAction;
 
     for action in [DeliveryAction::FencedHandOff, DeliveryAction::HandOff] {
-        cancellation_notice_worker("sqlite://:memory:", Some(action)).await;
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        cancellation_notice_worker(sqlite_fixture.url(), Some(action)).await;
     }
 }
 
 #[tokio::test]
 async fn cancellation_notice_is_deferred_for_an_older_worker() {
-    cancellation_notice_worker("sqlite://:memory:", None).await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    cancellation_notice_worker(sqlite_fixture.url(), None).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_cancellation_notice_is_deferred_for_an_older_worker() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     cancellation_notice_worker(&url, None).await;
 }
 
@@ -5360,7 +5624,7 @@ async fn cancellation_notice_worker(
         WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
         )
     };
@@ -5642,7 +5906,8 @@ async fn prepared_write_completes_before_waiting_revocation_on_sqlite() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 #[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
 async fn postgres_prepared_write_completes_before_waiting_revocation() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_ENTRY_LOCKS_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     prepared_write_and_revocation(Storage::connect(&url).await.unwrap()).await;
 }
 
@@ -5684,7 +5949,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::new(storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let binding = SeatBinding {
@@ -5763,6 +6028,16 @@ async fn prepared_write_and_revocation(storage: Storage) {
     let _subscription = connect_commit_recovery_fixture(&transport, &binding, "generation");
     let expected = discovery_revision(&transport.connections, &binding).unwrap();
 
+    let operator = [119; 32];
+    azami_storage::test_fixtures::seed_enrolled_client(
+        &transport.storage,
+        "revoking-client",
+        origin,
+        &operator,
+    )
+    .await
+    .unwrap();
+
     let (writer_entered, entered) = tokio::sync::oneshot::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
     let writer = tokio::spawn({
@@ -5837,14 +6112,10 @@ async fn prepared_write_and_revocation(storage: Storage) {
         .unwrap();
     let revoker = tokio::spawn({
         let transport = Arc::clone(&transport);
+        let origin = origin.to_owned();
         async move {
             transport
-                .revoke(
-                    &WorkerManagement::authorize(crate::worker_access::WorkerPrincipal::Operator)
-                        .unwrap(),
-                    "fixture-node",
-                    None,
-                )
+                .revoke_registered_worker("fixture-node", &origin, &operator)
                 .await
         }
     });
@@ -6187,25 +6458,23 @@ async fn rejected_worker_display_name_write_leaves_heartbeat_and_delivery_availa
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    for (node, pairing, credential) in [
+    for (node, _pairing, credential) in [
         ("first-node", [71; 32], "fixture-first-worker"),
         ("second-node", [72; 32], "fixture-second-worker"),
     ] {
-        assert!(
-            storage
-                .create_worker_pairing(node, &origin, &pairing, Duration::from_secs(60))
-                .await
-                .unwrap()
-        );
-        storage
-            .redeem_worker_pairing(&origin, &pairing, &digest(credential))
-            .await
-            .unwrap();
+        azami_storage::test_fixtures::seed_enrolled_worker(
+            &storage,
+            node,
+            &origin,
+            &digest(credential),
+        )
+        .await
+        .unwrap();
     }
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     transport.connections.connect_generation(
@@ -6339,7 +6608,6 @@ async fn enroll_handshake_fixture_worker(
                 origin,
                 source: "local",
                 code_key: key,
-                legacy_client: None,
             },
             operation,
         )
@@ -6385,4 +6653,734 @@ async fn enroll_handshake_fixture_worker(
     };
     assert_eq!(attempt.state, State::Active);
     attempt.effects.into_iter().next().unwrap().node_id.unwrap()
+}
+
+async fn subscribe_on_test_router(
+    http: &reqwest::Client,
+    origin: &str,
+    bearer: &str,
+    generation: Option<&str>,
+) -> reqwest::Response {
+    let request = SubscribeDeliveriesRequest {
+        connection_generation: generation.map(str::to_owned),
+        ..Default::default()
+    };
+    let bytes = connectrpc::codec::encode_proto(&request).unwrap();
+    http.post(format!(
+        "{origin}/azami.v1.WorkerService/SubscribeDeliveries"
+    ))
+    .bearer_auth(bearer)
+    .header("content-type", "application/connect+proto")
+    .header("connect-protocol-version", "1")
+    .body(connectrpc::envelope::Envelope::data(bytes).encode())
+    .send()
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn native_router_requires_all_capabilities_and_preserves_late_receipts() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    native_router_capability_contract(sqlite_fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_native_router_requires_all_capabilities_and_preserves_late_receipts() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
+    native_router_capability_contract(&url).await;
+}
+
+async fn native_router_capability_contract(url: &str) {
+    use azami_application::{InitialSeating, RunCommand, SeatingCommand};
+    use azami_formation::{
+        FormationDefinition, RoleId, RunStart, RunTransition, SeatingActor, SeatingChange, Task,
+        TaskId,
+    };
+    use azami_protocol::{
+        WORKER_NATIVE_INPUT_CAPABILITIES,
+        azami::v1::{
+            BeginDeliveryInputResponse, DeliveryAction, DeliveryReceipt, HandshakeResponse,
+            ObservationSnapshot, RecordDeliveryReceiptResponse, WorkerHandshake,
+        },
+    };
+    use connectrpc::{
+        codec::{decode_proto, encode_proto},
+        envelope::Envelope,
+    };
+
+    let storage = Arc::new(
+        Storage::open_ledger(url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let bearer = "fixture-native-router-enrolled-worker";
+    let authority = digest("fixture-handshake-bootstrap");
+    let key = [42; 32];
+    storage
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
+        .await
+        .unwrap();
+    let node = enroll_handshake_fixture_worker(&storage, &origin, &key, authority, bearer).await;
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+        crate::config::TokenHashes::default(),
+    ));
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+    let post = |rpc: &str| {
+        http.post(format!("{origin}/azami.v1.{rpc}"))
+            .bearer_auth(bearer)
+            .header("content-type", "application/proto")
+            .header("connect-protocol-version", "1")
+    };
+
+    let binding = SeatBinding {
+        window_id: None,
+        node_id: node.clone(),
+        pane_id: "pane".into(),
+        session_id: "session".into(),
+    };
+    let run = RunId("run:native-router-fixture".into());
+    let role = RoleId("coordinator".into());
+    let member = MemberId("member".into());
+    transport.lifecycle.start_with_seating(
+        &SeatingCommand {
+            run: &run, command_id: "start-native-router", occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: "fixture-operator".into() },
+        },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'native-router'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n"
+                ).unwrap(),
+                definition_digest: "fixture-digest".into(), azami_version: "0.0.3".into(),
+                policy_version: "1".into(), enrolled_create: None,
+            },
+            operator_id: "fixture-operator".into(), communication_tag: None, source_run: None,
+            seats: vec![SeatingChange::Add {
+                role: role.clone(), member: member.clone(), binding: binding.clone(),
+            }],
+        },
+        |_| true,
+    ).await.unwrap();
+    let coordinator = RunPrincipal::Member {
+        placement_event: None,
+        run: run.clone(),
+        member: member.clone(),
+        role,
+        binding: binding.clone(),
+    };
+    let connect = async |capabilities: Vec<&str>| {
+        let reply = post("HandshakeService/Handshake")
+            .body(
+                encode_proto(&HandshakeRequest {
+                    peer: PeerCompatibility {
+                        version: 1,
+                        minimum_supported_version: 1,
+                        capabilities: capabilities
+                            .into_iter()
+                            .chain([WORKER_CONNECTION_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY])
+                            .map(str::to_owned)
+                            .collect(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    worker: WorkerHandshake {
+                        heartbeat_interval_ms: 500,
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let worker = reply
+            .worker
+            .into_option()
+            .expect("authenticated generation");
+        assert_eq!(worker.node_id, node);
+        let generation = worker.generation;
+        let stream = subscribe_on_test_router(&http, &origin, bearer, Some(&generation)).await;
+        assert_eq!(stream.status(), StatusCode::OK);
+        for (method, request) in [
+            (
+                "WorkerHeartbeat",
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: generation.clone(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+            (
+                "ReportObservations",
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: generation.clone(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: binding.pane_id.clone(),
+                                session: ObservedSession {
+                                    session_id: binding.session_id.clone(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+        ] {
+            post(&format!("WorkerService/{method}"))
+                .body(request)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        (generation, stream)
+    };
+    let issue = async |command_id: &str, legacy_generation: Option<&str>| {
+        let task = TaskId(format!("task:{command_id}"));
+        let mut reservation = None;
+        transport
+            .lifecycle
+            .create_task_with_fenced_delivery(
+                &RunCommand {
+                    run: &run,
+                    command_id,
+                    occurred_at: 2,
+                },
+                &coordinator,
+                Task {
+                    id: task.clone(),
+                    member: member.clone(),
+                    summary: "Check the fixture".into(),
+                    touching: Vec::new(),
+                    acceptance: vec!["Return the Result".into()],
+                },
+                |destination, previous| {
+                    if let Some(generation) = legacy_generation {
+                        return Ok((generation.to_owned(), false));
+                    }
+                    let next = transport
+                        .connections
+                        .reserve_task_offer(destination, previous)?;
+                    let result = (next.generation.clone(), true);
+                    reservation = Some(next);
+                    Ok(result)
+                },
+            )
+            .await
+            .unwrap();
+        if let Some(reservation) = reservation {
+            let offer = crate::run_commands::task_offer(
+                &run,
+                command_id,
+                &task.0,
+                &member.0,
+                &binding,
+                "Check the fixture".into(),
+            );
+            assert!(matches!(
+                transport
+                    .connections
+                    .dispatch_task_offer(&transport.lifecycle, reservation, offer, |_| {})
+                    .await,
+                super::registry::TaskOfferDispatch::Queued
+            ));
+        }
+        DeliveryId(format!("delivery:{command_id}"))
+    };
+
+    let (original_generation, mut native_stream) =
+        connect(WORKER_NATIVE_INPUT_CAPABILITIES.to_vec()).await;
+    let mut frames = Vec::new();
+    for command in ["router-admitted", "router-pending"] {
+        let delivery = issue(command, None).await;
+        let offer = loop {
+            let mut bytes = axum::body::Bytes::copy_from_slice(&frames);
+            if let Some(frame) = Envelope::decode_bytes_with_limit(&mut bytes, 1024 * 1024).unwrap()
+            {
+                assert!(!frame.is_end_stream());
+                frames = bytes.to_vec();
+                break decode_proto::<Delivery>(&frame.data).unwrap();
+            }
+            frames.extend(
+                native_stream
+                    .chunk()
+                    .await
+                    .unwrap()
+                    .expect("an input-capable offer"),
+            );
+        };
+        assert_eq!(offer.delivery_id, delivery.0);
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::FencedHandOff));
+        let projection = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            projection.fenced_delivery_generation(&delivery),
+            Some(original_generation.as_str())
+        );
+    }
+    let admitted = DeliveryId("delivery:router-admitted".into());
+    let pending = DeliveryId("delivery:router-pending".into());
+    let token_digest = [7; 32];
+    let bind_request = |delivery: &DeliveryId, generation: &str| BindDeliverySessionRequest {
+        command_id: format!("bind:{}", delivery.0),
+        delivery_id: delivery.0.clone(),
+        session_id: binding.session_id.clone(),
+        native_session_id: Some("native-session".into()),
+        token_digest: token_digest.to_vec(),
+        connection_generation: generation.into(),
+        ..Default::default()
+    };
+    let bind = post("WorkerService/BindDeliverySession")
+        .body(encode_proto(&bind_request(&admitted, &original_generation)).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let bind: BindDeliverySessionResponse = decode_proto(&bind.bytes().await.unwrap()).unwrap();
+    assert!(!bind.event_id.is_empty());
+    let begin = |delivery: &DeliveryId, generation: &str, event: &str| {
+        post("WorkerService/BeginDeliveryInput")
+            .body(
+                encode_proto(&BeginDeliveryInputRequest {
+                    delivery_id: delivery.0.clone(),
+                    expected_session_id: binding.session_id.clone(),
+                    connection_generation: generation.into(),
+                    bind_event_id: event.to_owned(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+    };
+    let reply = begin(&admitted, &original_generation, &bind.event_id)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let reply: BeginDeliveryInputResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+    assert!(!reply.admission_event_id.is_empty());
+
+    let legacy = issue("router-unfenced", Some(&original_generation)).await;
+    let legacy_bind = post("WorkerService/BindDeliverySession")
+        .body(encode_proto(&bind_request(&legacy, &original_generation)).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let legacy_bind: BindDeliverySessionResponse =
+        decode_proto(&legacy_bind.bytes().await.unwrap()).unwrap();
+    let history = storage.read_run_events(&run).await.unwrap();
+    let refusal = begin(&legacy, &original_generation, &legacy_bind.event_id)
+        .await
+        .unwrap();
+    assert_eq!(refusal.status(), StatusCode::BAD_REQUEST);
+    let error: serde_json::Value = serde_json::from_slice(&refusal.bytes().await.unwrap()).unwrap();
+    assert_eq!(error["code"], "failed_precondition");
+    assert_eq!(
+        error["message"],
+        LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::DeliveryOfferGenerationMismatch
+        )
+        .code()
+    );
+    assert_eq!(storage.read_run_events(&run).await.unwrap(), history);
+
+    // The unadmitted offer would be eligible for a fenced reoffer to a
+    // capable replacement. Capture the Ledger before any new handshake.
+    let before_reconnect = history;
+    let assert_pending = async |replacement: &str| {
+        let current = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        assert_eq!(
+            current.fenced_delivery_generation(&pending),
+            Some(original_generation.as_str())
+        );
+        assert_eq!(
+            current.delivery_reoffer_target_for(&pending, replacement),
+            Some((&binding, original_generation.as_str())),
+        );
+    };
+    let expect_refusal = async |reply: reqwest::Response, message: &str| {
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        let error: serde_json::Value =
+            serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            error["code"],
+            connectrpc::ErrorCode::FailedPrecondition.as_str()
+        );
+        assert_eq!(error["message"], message);
+    };
+    drop(native_stream);
+
+    for missing in WORKER_NATIVE_INPUT_CAPABILITIES {
+        let capabilities = WORKER_NATIVE_INPUT_CAPABILITIES
+            .into_iter()
+            .filter(|given| *given != missing)
+            .collect();
+        let (generation, mut stream) = connect(capabilities).await;
+        assert_ne!(generation, original_generation);
+        assert_pending(&generation).await;
+        assert!(
+            matches!(
+                transport.connections.reserve_task_offer(&binding, None),
+                Err(DeliveryDeferralReason::WorkerIncompatible)
+            ),
+            "{missing}"
+        );
+        expect_refusal(
+            begin(&pending, &generation, &bind.event_id).await.unwrap(),
+            "Worker Delivery input capability required",
+        )
+        .await;
+        if missing == WORKER_DELIVERY_RECEIPTS_CAPABILITY {
+            let reply = post("WorkerService/BindDeliverySession")
+                .body(encode_proto(&bind_request(&pending, &generation)).unwrap())
+                .send()
+                .await
+                .unwrap();
+            expect_refusal(reply, "worker_delivery_receipts_unsupported").await;
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), stream.chunk())
+                .await
+                .is_err(),
+            "common Subscribe should remain open without an offer when missing {missing}"
+        );
+        assert_eq!(
+            storage.read_run_events(&run).await.unwrap(),
+            before_reconnect,
+            "{missing}"
+        );
+    }
+
+    let (receipt_generation, mut receipt_stream) =
+        connect(vec![WORKER_DELIVERY_RECEIPTS_CAPABILITY]).await;
+    assert_pending(&receipt_generation).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), receipt_stream.chunk())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        storage.read_run_events(&run).await.unwrap(),
+        before_reconnect
+    );
+    let late = || {
+        post("WorkerService/RecordDeliveryReceipt")
+            .body(
+                encode_proto(&RecordDeliveryReceiptRequest {
+                    command_id: "fixture-late-receipt".into(),
+                    connection_generation: Some(receipt_generation.clone()),
+                    require_input_admission: true,
+                    receipt: DeliveryReceipt {
+                        delivery_id: admitted.0.clone(),
+                        stage: ReceiptStage::TurnStarted.into(),
+                        source: ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                        session_id: "native-session".into(),
+                        token_digest: token_digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+    };
+    let first: RecordDeliveryReceiptResponse = decode_proto(
+        &late()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let replay: RecordDeliveryReceiptResponse = decode_proto(
+        &late()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first.event_id, replay.event_id);
+    let after_late = storage.read_run_events(&run).await.unwrap();
+    assert_eq!(
+        &after_late[..before_reconnect.len()],
+        before_reconnect.as_slice()
+    );
+    let [event] = &after_late[before_reconnect.len()..] else {
+        panic!("expected exactly one late Receipt Event");
+    };
+    assert_eq!(
+        event.entry.command_id.as_deref(),
+        Some("fixture-late-receipt")
+    );
+    assert_eq!(event.entry.event_id, first.event_id);
+    assert!(matches!(&event.entry.event.transition,
+        RunTransition::RecordDeliveryReceipt { delivery, .. } if delivery == &admitted));
+    assert_pending(&receipt_generation).await;
+
+    issue("router-manual", None).await;
+    let current = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+    assert!(current.task(&TaskId("task:router-manual".into())).is_some());
+    let manual = storage.read_run_events(&run).await.unwrap();
+    assert!(manual[after_late.len()..].iter().all(|event| !matches!(
+        event.entry.event.transition,
+        RunTransition::ReserveFencedDeliveryOffer { .. }
+            | RunTransition::ReserveDeliveryOffer { .. }
+    )));
+    drop(receipt_stream);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+async fn sqlite_baseline_accepts_worker_modes_without_observations() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    baseline_accepts_worker_modes_without_observations(sqlite_fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_baseline_accepts_worker_modes_without_observations() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
+    baseline_accepts_worker_modes_without_observations(&url).await;
+    delivery_worker_rpc(
+        DeliveryWorkerRpcCase::Receipt {
+            recorded_before_disconnect: false,
+        },
+        &url,
+    )
+    .await;
+}
+
+async fn baseline_accepts_worker_modes_without_observations(url: &str) {
+    use azami_protocol::azami::v1::{HandshakeResponse, WorkerHandshake};
+    use connectrpc::{
+        codec::{decode_proto, encode_proto},
+        envelope::Envelope,
+    };
+
+    let storage = Arc::new(
+        Storage::open_ledger(url, azami_storage::MigrationMode::Explicit)
+            .await
+            .unwrap(),
+    );
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    let authority = digest("fixture-handshake-bootstrap");
+    let key = [42; 32];
+    storage
+        .configure_enrollment_registry(Some(&authority), Some(&key), false)
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let transport = Arc::new(WorkerTransport::new(
+        Arc::clone(&storage),
+        Duration::from_secs(30),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
+        crate::config::TokenHashes::default(),
+    ));
+    let router = Arc::clone(&transport).router(false);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+        .unwrap();
+
+    for (suffix, operating_system, optional) in [
+        ("generation", "windows", None),
+        (
+            "no-observation",
+            "linux",
+            Some(WORKER_DELIVERY_RECEIPTS_CAPABILITY),
+        ),
+    ] {
+        let uuid = uuid::Uuid::new_v4().simple().to_string();
+        let bearer = format!("baseline-{suffix}-{uuid}");
+        let node =
+            enroll_handshake_fixture_worker(&storage, &origin, &key, authority, &bearer).await;
+        let post = |method: &str| {
+            http.post(format!("{origin}/azami.v1.{method}"))
+                .bearer_auth(&bearer)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+        };
+
+        let mut request = HandshakeRequest {
+            peer: PeerCompatibility {
+                version: 1,
+                minimum_supported_version: 1,
+                capabilities: optional.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            }
+            .into(),
+            worker: WorkerHandshake {
+                heartbeat_interval_ms: 500,
+                resources: WorkerResources {
+                    operating_system: Some(operating_system.into()),
+                    ..Default::default()
+                }
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let handshake = |request: &HandshakeRequest| {
+            post("HandshakeService/Handshake")
+                .body(encode_proto(request).unwrap())
+                .send()
+        };
+
+        let reply = handshake(&request).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let Some(handshake_response::Outcome::Rejection(rejection)) = reply.outcome else {
+            panic!("a Worker missing the connection capability must be rejected");
+        };
+        assert_eq!(
+            rejection.code.as_known(),
+            Some(handshake_rejection::Code::IncompatibleVersion)
+        );
+        assert_eq!(rejection.next_command, "azami update");
+        assert!(reply.worker.is_unset());
+        assert!(
+            transport
+                .connections
+                .with_active_projection(&node, |_, _| ())
+                .is_none()
+        );
+
+        request
+            .peer
+            .as_option_mut()
+            .expect("peer")
+            .capabilities
+            .insert(0, WORKER_CONNECTION_CAPABILITY.to_owned());
+        let reply = handshake(&request)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply: HandshakeResponse = decode_proto(&reply.bytes().await.unwrap()).unwrap();
+        let worker = reply.worker.into_option().unwrap();
+        assert_eq!(worker.node_id, node);
+        assert!(!worker.generation.is_empty());
+
+        post("WorkerService/WorkerHeartbeat")
+            .body(
+                encode_proto(&WorkerHeartbeatRequest {
+                    connection_generation: worker.generation.clone(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let reply = subscribe_on_test_router(&http, &origin, &bearer, None).await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        let mut body = reply.bytes().await.unwrap();
+        let size = body.len();
+        let terminal = Envelope::decode_bytes_with_limit(&mut body, size)
+            .unwrap()
+            .expect("one terminal envelope");
+        assert!(terminal.is_end_stream());
+        assert!(body.is_empty(), "no Delivery frames should be returned");
+        let error: serde_json::Value = serde_json::from_slice(&terminal.data).unwrap();
+        assert_eq!(
+            error["error"]["code"],
+            connectrpc::ErrorCode::FailedPrecondition.as_str()
+        );
+
+        let observation = post("WorkerService/ReportObservations")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: worker.generation.clone(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::default())),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert!(!observation.status().is_success());
+        assert!(
+            observation
+                .text()
+                .await
+                .unwrap()
+                .contains("worker_observations_unsupported")
+        );
+        if operating_system == "linux" {
+            let stream =
+                subscribe_on_test_router(&http, &origin, &bearer, Some(&worker.generation)).await;
+            assert_eq!(stream.status(), StatusCode::OK);
+            post("WorkerService/WorkerHeartbeat")
+                .body(
+                    encode_proto(&WorkerHeartbeatRequest {
+                        connection_generation: worker.generation.clone(),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            drop(stream);
+        }
+    }
+    server.abort();
 }

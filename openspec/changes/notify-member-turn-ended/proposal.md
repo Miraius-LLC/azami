@@ -2,30 +2,37 @@
 
 ## Why
 
-A coordinator can wait indefinitely when the window of a Member with open
-Tasks disappears. Start with that observable loss. A turn ending without a
-Report is a separate follow-up.
+Unfinished work can become invisible when its window disappears, a Task
+recovery check goes unanswered, or a Member finishes a turn without a
+Report. A notice can itself go undelivered while the coordinator has no
+seat or route.
 
 ## What Changes
 
-- First, send one direct Message after current observations confirm that
-  a seated window with unfinished work disappeared. Name the Member and
-  Tasks and show how to start recovery. Use the Team's language.
-- Later, consider a direct Message for the first qualifying verified turn
-  end since the latest Report on the same Team and Task.
-- Keep the Task and its seat as they were. Use the existing Message
-  record, Command ID, and direct delivery route across terminal providers.
+- Stage 1 makes confirmed window loss and undelivered notices visible.
+  It preserves the existing Herdr path and verifies window loss in
+  ordinary terminals. The current coordinator and Team Operator can
+  inspect outstanding notice outcomes through Team status.
+- Stage 2 reports an unanswered Task recovery check that the Server
+  actually published. It leaves normal capacity and placement waits
+  on their existing recovery paths.
+- Stage 3 reports verified turn completion without a new Report. Start
+  with owned Codex and enable other configurations only with evidence of
+  final turn completion and Report correlation.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `member-turn-end-notice`: Coordinator notices for confirmed window loss,
-  with a separate follow-up for unreported turn completion.
+- `member-turn-end-notice`: Coordinator notices for confirmed window
+  loss, unanswered Task recovery checks, and verified turn completion
+  without a Report.
 
 ## Impact
 
-The first stage uses the existing observation and direct Message paths.
-The turn-end follow-up may change hook installation and intake. The first
-stage needs no new hook, periodic observation pass, per-turn request, or
-Ledger migration.
+Reuse the existing Message, Command ID and direct delivery contracts.
+Stage 1 keeps supplemental evidence only across gaps in the existing
+notice records. Stage 2 uses one deadline claim in the existing recovery
+check lifecycle.
+Stage 3 uses verified provider events. Implementation proceeds in stage
+order after design review.

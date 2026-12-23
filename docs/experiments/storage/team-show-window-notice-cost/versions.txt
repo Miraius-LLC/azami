@@ -1,0 +1,8 @@
+Linux 7.3.6-3-cachyos x86_64
+プロセス ID 554551 の現在の親和性リスト: 8-11
+AMD Ryzen 9 9955HX 16-Core Processor
+postgres (PostgreSQL) 19.0
+1.5.0
+A 9bad9e9f8e084ac62d8c3068c1b43327f8d529e13ecd719eb0f74d48fea811c7
+B 2d0b8e379fddfd493af949d6e27f93be49f43dec3a2daa3ef2cbb5d84499fdd6
+seed c0a7f0faa22f9107bbbe5ced76379e1bf978491d4f49916924683ceb54bdefbe

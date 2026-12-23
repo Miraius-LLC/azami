@@ -1,0 +1,2 @@
+{"result":"delivered","samples":1,"milliseconds":{"launch":0,"observed":397.115,"seated":427.815,"sent":444.304,"delivery":727.109},"matchingLoopbackRequests":1,"externalInference":0}
+{"cleanup":"closed isolated pane/server, stopped child processes and removed runtime and credentials"}

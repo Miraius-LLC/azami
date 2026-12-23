@@ -23,15 +23,6 @@ service HandshakeService {
   rpc Handshake(HandshakeRequest) returns (HandshakeResponse);
 }
 
-// Exchanges a scoped pairing input for a protected credential.
-// Advertised as auth.enrollment.
-service EnrollmentService {
-  // A negotiated caller presents the pairing input as an Authorization bearer.
-  // A successful response carries the new credential in the sensitive
-  // Azami-Enrollment-Credential response header. Redact both headers.
-  rpc Enroll(EnrollRequest) returns (EnrollResponse);
-}
-
 // Streams Deliveries to Workers and accepts Receipts and observations.
 service WorkerService {
   // Open an outbound subscription from a Worker to the server.
@@ -116,6 +107,9 @@ message ReportDirectDeliveryOutcomeRequest {
   CodexDeliveryCheck codex_check = 7;
   // Echo the reference of the direct offer being acknowledged.
   optional string direct_offer_reference = 8;
+  // False ends the original offer. True keeps a Codex INPUT_UNKNOWN offer
+  // available for history checks on this subscription. Older Workers omit it.
+  optional bool reconciliation_pending = 9;
 }
 
 message CodexDeliveryCheck {
@@ -141,6 +135,8 @@ enum DirectDeliveryOutcome {
   DIRECT_DELIVERY_OUTCOME_INPUT_UNKNOWN = 3;
   // A Message is queued in Codex and still needs pickup evidence.
   DIRECT_DELIVERY_OUTCOME_CODEX_AWAITING_PICKUP = 7;
+  // A verified owned conversation consumed the Message on its provider stream.
+  DIRECT_DELIVERY_OUTCOME_OWNED_MESSAGE_RECEIVED = 8;
 }
 
 enum DirectDeliveryRoute {
@@ -410,38 +406,6 @@ enum EnrollmentScope {
   ENROLLMENT_SCOPE_WORKER = 2;
 }
 
-message EnrollRequest {
-  // The server validates this requested scope against the pairing input.
-  EnrollmentScope scope = 1;
-}
-
-message EnrollResponse {
-  oneof outcome {
-    Enrollment enrolled = 1;
-    EnrollmentRejection rejection = 2;
-  }
-}
-
-message Enrollment {
-  // The scope granted by the server.
-  EnrollmentScope scope = 1;
-
-  // Stable server-assigned Node ID. Present only for Worker enrollment.
-  optional string node_id = 2;
-}
-
-message EnrollmentRejection {
-  enum Code {
-    CODE_UNSPECIFIED = 0;
-    CODE_PAIRING_INVALID = 1;
-    CODE_PAIRING_EXPIRED = 2;
-    CODE_PAIRING_REVOKED = 3;
-    CODE_SCOPE_MISMATCH = 4;
-  }
-
-  Code code = 1;
-}
-
 // Compatibility information sent by a client or Worker before any other RPC.
 message HandshakeRequest {
   // The caller's supported version range and advertised capabilities.
@@ -659,6 +623,9 @@ message ReportObservationsRequest {
   // subsequent report. A retry sends the same sequence and payload.
   uint64 sequence = 2;
 
+  // A verified native terminal hangup. Only valid with pane_removed_id.
+  bool native_window_closed = 7;
+
   oneof report {
     // Replaces the view. An empty snapshot records that no panes are present.
     ObservationSnapshot snapshot = 3;
@@ -688,6 +655,9 @@ message ObservedPane {
 
   // Opaque provider identity for this window's lifetime across conversations.
   optional string window_id = 4;
+
+  // Opaque display grouping within this Node. It grants no seat authority.
+  optional string workspace_id = 5;
 }
 
 message ObservedSession {
@@ -720,6 +690,8 @@ message OwnedLaunchObservation {
   OwnedLaunchProvider provider = 2;
   // The verified local exchange for this launch supports Task Delivery.
   bool task_delivery_supported = 3;
+  // This verified owner can receive ordinary Messages.
+  bool message_delivery_supported = 4;
 }
 
 enum OwnedLaunchProvider {
@@ -814,7 +786,7 @@ message Delivery {
   // Current display name of the destination Team, when available.
   string destination_team_name = 13;
 
-  // Present only for a work Task offered to the verified owned launch.
+  // Identifies the binding revision for a Task or Message offered to the verified owned launch.
   optional string owned_binding_revision = 14;
 
   // Required for direct handoff. The Worker checks the live window before input.
@@ -827,6 +799,8 @@ message Delivery {
 
   // Identifies this direct offer, independent of its reusable hook reference.
   optional string direct_offer_reference = 18;
+  // Committed placement checked by the owned Message relay before input.
+  optional string owned_message_placement = 19;
 }
 
 message SeatingNotice {
@@ -1425,6 +1399,17 @@ message ReadRunStatusResponse {
   optional string close_unresolved_input = 37;
   // Captured with the Close readiness and seats in this status.
   optional uint64 closure_seating_revision = 38;
+  repeated WindowLossNotice window_loss_notices = 39;
+}
+
+// A notice's delivery evidence or its retained pre-addressing facts.
+message WindowLossNotice {
+  string notice_id = 1;
+  string state = 2;
+  int64 observed_ms = 3;
+  optional string member_id = 4;
+  optional uint64 task_count = 5;
+  repeated string task_ids = 6;
 }
 
 // A verified Member's recipients in the selected Team.
@@ -1905,6 +1890,13 @@ message MemberRebindCandidate {
   optional string label = 3;
   string short_session_id = 4;
   string target = 5;
+  repeated RebindCandidateSeat other_team_seats = 6;
+}
+
+message RebindCandidateSeat {
+  string team_id = 1;
+  optional string team_name = 2;
+  string member_id = 3;
 }
 
 message MemberRebindPreview {

@@ -52,8 +52,28 @@ and Windows stays manual.
   correlated Receipt, Task list and Result, then coordinator read and
   close. Verify a deferred Task starts when idle without a user nudge.
   Check stock Codex and Claude Code traffic alongside manual panes.
+  On macOS also run the
+  [ordinary terminal fixture](../../../apps/azami/tests/owned_codex_terminal_round_trip.rs)
+  with the terminal plugin excluded and a foreground Worker.
 
 ## 3. Stage B: qualify workflow parity
+
+- [ ] 3.0 Deliver ordinary Messages through the existing owner Ready/Submit
+  exchange on the existing direct Message path. Keep the exact window,
+  owned session, placement and generation through offer, pre-write and
+  settlement. Reuse the existing outcome and reconciliation paths. Exercise
+  missing capabilities, stale or replaced windows and turns, loss before
+  or during the provider write, duplicate offers and lost acknowledgments.
+- [ ] 3.0.1 Use the isolated
+  [real Codex fixture](../../../apps/azami/tests/owned_codex_terminal_round_trip.rs)
+  with Codex 0.180.0. Prove failure before the change. Hold the model's
+  response while a separate seat writes the Message, require an input
+  attempt before releasing the response, and verify that the full body
+  is consumed once in the original turn with one Receipt. Check an idle
+  owned window too. Run the same acceptance on Unix and standard-user
+  Windows 11 with the real provider and a local synthetic model. Verify
+  shared suspend-aware deadlines and zero provider writes after expiry
+  on Windows. Preserve Task and managed Codex acceptance.
 
 - [ ] 3.1 Keep the Task open while the Member asks a question and the
   coordinator answers through existing Messages. The reply wakes the

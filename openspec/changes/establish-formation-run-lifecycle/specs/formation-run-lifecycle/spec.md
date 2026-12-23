@@ -597,11 +597,32 @@ as unknown after the lease and grace period.
 - **WHEN** the Operator attempts to abandon it
 - **THEN** the server waits the full recorded period from its first observation of that admission
 
+#### Scenario: An unresolved admission blocks a command
+
+- **WHEN** the Server refuses abandonment while the input reservation or grace period is still active
+- **THEN** the CLI explains the wait, reports the remaining seconds, and supplies the exact abandon-input command to run again
+- **AND** if cancellation or seat removal is blocked by unresolved input, the CLI identifies the Delivery and explains when to record an unknown outcome if a Receipt still cannot be confirmed
+- **AND** the CLI SHALL preserve the original command's rejection and authority, and the Server SHALL check the same persisted and monotonic deadlines before any abandonment
+
 #### Scenario: A Worker resumes after its input permit expires
 
 - **GIVEN** a Worker received a one-time input permit
 - **WHEN** the host resumes after the permit elapsed during suspend
 - **THEN** the Worker does not call the native adapter and can report definite non-submission
+
+#### Scenario: A native write resumes after its input permit expires
+
+- **WHEN** a native socket, stdio, or WebSocket input write or flush resumes
+- **THEN** the Worker SHALL verify the same input permit against the suspend-aware deadline before writing again
+- **AND** expiry SHALL close the connection without appending the rest of the frame
+- **AND** the Worker SHALL report definitive non-submission only when no input bytes were written
+- **AND** a partial write SHALL leave the original admission unresolved for read-only reconciliation
+
+#### Scenario: An admission commits before its reply is available
+
+- **WHEN** a committed input admission is visible before the Begin reply completes
+- **THEN** the Server SHALL already have its monotonic observation
+- **AND** an earlier rolled-back admission SHALL NOT determine the lifetime of a later permit
 
 #### Scenario: A late receipt follows an unknown outcome
 

@@ -8,8 +8,9 @@ result = "Fixture checks cover Role order, draft retention, cancellation, confir
 reason = "The same draft interaction can be exercised before the Run and observation APIs are connected."
 +++
 
-Run `cargo test --locked -p azami-cli --test formation_picker` to reproduce
-the fixture checks. A confirmed draft crosses the client boundary once.
+At `924633d33`, `cargo test --locked -p azami-cli --test formation_picker` ran
+the original fixture checks. The current Herdr picker has its own fixture
+checks in `plugins/herdr/src/picker/tests.rs`. A confirmed draft crosses the client boundary once.
 The fixture covers keyboard inputs at the draft boundary, including a
 repeated confirmation after a lost response. The eventual adapter owns
 the mapping from a draft to the server's Run commands and revisions.

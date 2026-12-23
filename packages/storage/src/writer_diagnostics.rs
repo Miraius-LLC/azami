@@ -60,6 +60,8 @@ impl WriterDiagnostics {
         if let Some(started) = &self.acquisition_started {
             let _ = started.send(timer.started_at);
         }
+        #[cfg(test)]
+        let _ = TEST_WRITER_ACQUIRING.try_with(|acquiring| acquiring.notify_one());
         match operation.await {
             Ok(acquired) => {
                 let granted_at = Instant::now();
@@ -79,6 +81,7 @@ impl WriterDiagnostics {
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static TEST_WRITER_HOLD: std::cell::Cell<Duration>;
+    pub(crate) static TEST_WRITER_ACQUIRING: std::sync::Arc<tokio::sync::Notify>;
 }
 
 pub(super) struct WriterHold(Timer);
@@ -393,13 +396,15 @@ pub(crate) mod tests {
     #[tokio::test]
     #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
     async fn postgres_writer_diagnostics_distinguish_wait_and_hold() {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         verify_backend(Storage::connect(&url).await.unwrap()).await;
     }
 
     #[tokio::test]
     async fn sqlite_reader_lease_shares_writer_diagnostics() {
-        let mut storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let mut storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage
             .migrate(crate::MigrationMode::Explicit)
             .await

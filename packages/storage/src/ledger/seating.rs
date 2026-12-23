@@ -169,6 +169,7 @@ pub(super) async fn validate_seating(
                         entry: Some(index),
                         role: Some(id.clone()),
                         task: None,
+                        blocking_delivery: None,
                         reason: SeatingError::Conflict,
                     }));
                 }

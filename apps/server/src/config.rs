@@ -17,26 +17,43 @@ pub(crate) type TokenHash = [u8; 32];
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TokenHashes {
+    #[cfg(test)]
     pub(crate) client: Option<TokenHash>,
+    #[cfg(test)]
     pub(crate) worker: Option<TokenHash>,
 }
 
-impl TokenHashes {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.client.is_none() && self.worker.is_none()
-    }
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ConfigurationIssue {
+    #[error("Remove the retired setting {0} from the Server TOML. Use approval codes to enroll.")]
+    RetiredSetting(&'static str),
+    #[error("Unset the retired environment variable {0}. Use approval codes to enroll.")]
+    RetiredEnvironment(&'static str),
+    #[error("Configure both tls_cert and tls_key (or AZAMI_TLS_CERT and AZAMI_TLS_KEY).")]
+    TlsPair,
+    #[error("Could not load tls_cert and tls_key. Check the PEM files and their permissions.")]
+    TlsFiles,
+    #[error("Set enrollment_admin.https_origin to the public HTTPS origin used by requesters.")]
+    EnrollmentOrigin,
+    #[error(
+        "Set enrollment_admin.bootstrap_sha256 to the 64-digit hexadecimal SHA-256 digest of the separate bootstrap credential."
+    )]
+    EnrollmentBootstrap,
+    #[error(
+        "Set enrollment_admin.runtime_directory to a canonical absolute directory owned by the Server account with mode 0700. For the release image, mount a writable tmpfs there with uid=10001,gid=10001,mode=0700."
+    )]
+    EnrollmentDirectory,
+    #[error("Supply the enrollment deployment file with --config or AZAMI_CONFIG.")]
+    EnrollmentDeployment,
+    #[error("Local enrollment administration requires Linux or macOS.")]
+    EnrollmentPlatform,
+    #[error("Code enrollment and recovery require an enrollment_admin table.")]
+    EnrollmentAuthority,
 }
 
-fn parse_token_hash(value: Option<String>) -> io::Result<Option<TokenHash>> {
-    value
-        .map(|value| {
-            let mut hash = [0; 32];
-            hex::decode_to_slice(value, &mut hash)
-                .map_err(|_| invalid("A bearer token hash must be 64 hexadecimal digits"))?;
-            Ok(hash)
-        })
-        .transpose()
-}
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "))]
+pub struct ServerConfigurationError(Vec<ConfigurationIssue>);
 
 pub struct Config {
     pub(crate) formation_notice_renderer: Option<crate::FormationNoticeRenderer>,
@@ -50,6 +67,10 @@ pub struct Config {
     pub(crate) database_url: Option<SecretString>,
     pub(crate) tls: Option<(PathBuf, PathBuf)>,
     tls_ca: Option<PathBuf>,
+    pub(crate) issues: Vec<ConfigurationIssue>,
+    pub(crate) enrollment_configured: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) enrollment_runtime_directory: Option<PathBuf>,
     pub(crate) token_hashes: TokenHashes,
     enrollment_code_key: Option<TokenHash>,
     pub(crate) enrollment_admin: Option<EnrollmentAdmin>,
@@ -71,16 +92,9 @@ impl Config {
 }
 
 /// Render a same-Team notice in the product's communication catalog.
-pub type WindowTaskNoticeRenderer = fn(
-    Option<&str>,
-    &azami_formation::RunId,
-    &azami_formation::MemberId,
-    &[&azami_formation::TaskId],
-) -> Option<String>;
+pub use azami_storage::messages::WindowTaskNoticeRenderer;
 
 pub(crate) struct EnrollmentAdmin {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(crate) runtime_directory: PathBuf,
     pub(crate) origin: String,
     pub(crate) bootstrap: TokenHash,
 }
@@ -158,6 +172,17 @@ impl Config {
         listen: Option<String>,
         bind_address: Option<IpAddr>,
     ) -> io::Result<Self> {
+        let mut config = Self::load_for_startup(path, listen, bind_address)?;
+        config.reject_configuration_issues()?;
+        Ok(config)
+    }
+
+    /// Read configuration for a startup check that can report related issues together.
+    pub fn load_for_startup(
+        path: Option<&Path>,
+        listen: Option<String>,
+        bind_address: Option<IpAddr>,
+    ) -> io::Result<Self> {
         let explicit_path = match path {
             Some(path) => Some(path.to_owned()),
             None => env_value("AZAMI_CONFIG")?.map(PathBuf::from),
@@ -173,9 +198,19 @@ impl Config {
             user.as_deref(),
             explicit_path.as_deref(),
         )?;
-        let mut config = Self::resolve(file, listen, bind_address, env_value)?;
+        let mut config = Self::resolve_settings(file, listen, bind_address, env_value)?;
         config.deployment_file = explicit_path;
         Ok(config)
+    }
+
+    pub(crate) fn reject_configuration_issues(&mut self) -> io::Result<()> {
+        if self.issues.is_empty() {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            ServerConfigurationError(std::mem::take(&mut self.issues)),
+        ))
     }
 
     /// The deployment file selected by the command line or AZAMI_CONFIG.
@@ -204,10 +239,7 @@ impl Config {
     }
 
     pub(crate) fn enrollment_authority(&self) -> Option<TokenHash> {
-        match &self.enrollment_admin {
-            Some(admin) => Some(admin.bootstrap),
-            None => self.token_hashes.client,
-        }
+        self.enrollment_admin.as_ref().map(|admin| admin.bootstrap)
     }
 
     /// Whether the original server environment supplied the Ledger URL.
@@ -221,12 +253,26 @@ impl Config {
         self.tls_ca.as_deref()
     }
 
+    #[cfg(test)]
     fn resolve(
         file: ServerFileConfig,
         listen: Option<String>,
         bind_address: Option<IpAddr>,
         env: impl Fn(&'static str) -> io::Result<Option<String>>,
     ) -> io::Result<Self> {
+        let mut config = Self::resolve_settings(file, listen, bind_address, env)?;
+        config.reject_configuration_issues()?;
+        Ok(config)
+    }
+
+    fn resolve_settings(
+        file: ServerFileConfig,
+        listen: Option<String>,
+        bind_address: Option<IpAddr>,
+        env: impl Fn(&'static str) -> io::Result<Option<String>>,
+    ) -> io::Result<Self> {
+        use ConfigurationIssue as Issue;
+
         let port = env("PORT")?.as_deref().map(parse_port).transpose()?;
         let listen = listen
             .or(env("AZAMI_LISTEN")?)
@@ -244,46 +290,45 @@ impl Config {
         }
         let cert = env("AZAMI_TLS_CERT")?.map(PathBuf::from).or(file.tls_cert);
         let key = env("AZAMI_TLS_KEY")?.map(PathBuf::from).or(file.tls_key);
+        let mut issues = Vec::new();
         let tls = match (cert, key) {
             (Some(cert), Some(key)) => Some((cert, key)),
             (None, None) => None,
-            _ => return Err(invalid("Configure both the TLS certificate and key")),
+            _ => {
+                issues.push(Issue::TlsPair);
+                None
+            }
         };
-        let client_token = env("AZAMI_CLIENT_TOKEN_SHA256")?.or(file.client_token_sha256);
-        let worker_token = env("AZAMI_WORKER_TOKEN_SHA256")?.or(file.worker_token_sha256);
-        let token_hashes = TokenHashes {
-            client: parse_token_hash(client_token)?,
-            worker: parse_token_hash(worker_token)?,
-        };
-        if let (Some(client), Some(worker)) = (token_hashes.client, token_hashes.worker)
-            && client == worker
-        {
-            return Err(invalid(
-                "Configure separate client and worker bearer tokens",
-            ));
+        for (name, present) in [
+            ("client_token_sha256", file.client_token_sha256.is_some()),
+            ("worker_token_sha256", file.worker_token_sha256.is_some()),
+            (
+                "worker_pairing_link_ttl_ms",
+                file.worker_pairing_link_ttl_ms.is_some(),
+            ),
+        ] {
+            if present {
+                issues.push(Issue::RetiredSetting(name));
+            }
         }
-        let enrollment_admin = file.enrollment_admin.map(|admin| {
-            if !cfg!(any(target_os = "linux", target_os = "macos")) {
-                return Err(invalid("Local enrollment administration requires Linux or macOS"));
+        for name in ["AZAMI_CLIENT_TOKEN_SHA256", "AZAMI_WORKER_TOKEN_SHA256"] {
+            if env(name)?.is_some() {
+                issues.push(Issue::RetiredEnvironment(name));
             }
-            let origin = azami_config::canonical_worker_origin(&admin.https_origin)
-                .filter(|origin| origin.starts_with("https://"))
-                .ok_or_else(|| invalid("Set enrollment_admin.https_origin to the public HTTPS origin"))?;
-            if !admin.runtime_directory.is_absolute() || tls.is_none() {
-                return Err(invalid("Local enrollment administration requires TLS and an absolute runtime directory"));
-            }
-            let bootstrap = parse_token_hash(Some(admin.bootstrap_sha256))?
-                .ok_or_else(|| invalid("Set enrollment_admin.bootstrap_sha256"))?;
-            if [token_hashes.client, token_hashes.worker].contains(&Some(bootstrap)) {
-                return Err(invalid("Use a different bootstrap authority from the legacy Client and Worker credentials"));
-            }
-            Ok(EnrollmentAdmin {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                runtime_directory: admin.runtime_directory,
-                origin,
-                bootstrap,
-            })
-        }).transpose()?;
+        }
+        let enrollment_configured = file.enrollment_admin.is_some();
+        let enrollment_runtime_directory = file
+            .enrollment_admin
+            .as_ref()
+            .and_then(|admin| admin.runtime_directory.as_ref())
+            .filter(|directory| directory.is_absolute())
+            .cloned();
+        if enrollment_configured && enrollment_runtime_directory.is_none() {
+            issues.push(Issue::EnrollmentDirectory);
+        }
+        let enrollment_admin = file
+            .enrollment_admin
+            .and_then(|admin| resolve_enrollment(*admin, &mut issues));
         let enrollment_code_key = file
             .enrollment_code_key
             .map(|value| {
@@ -295,17 +340,15 @@ impl Config {
             })
             .transpose()?;
         let enrollment_recovery_required = file.enrollment_recovery_required.unwrap_or(false);
-        if (enrollment_code_key.is_some() || enrollment_recovery_required)
-            && (tls.is_none() || (enrollment_admin.is_none() && token_hashes.client.is_none()))
-        {
-            return Err(invalid(
-                "Code enrollment and recovery require TLS and a configured enrollment authority",
-            ));
+        let enrollment_required = enrollment_code_key.is_some() || enrollment_recovery_required;
+        if enrollment_required && !enrollment_configured {
+            issues.push(Issue::EnrollmentAuthority);
         }
-        if enrollment_recovery_required && token_hashes.worker.is_some() {
-            return Err(invalid(
-                "Remove the static Worker token before starting enrollment recovery",
-            ));
+        if (enrollment_required || enrollment_configured)
+            && tls.is_none()
+            && !issues.contains(&Issue::TlsPair)
+        {
+            issues.push(Issue::TlsPair);
         }
         let database_url_override = env("AZAMI_DATABASE_URL")?;
         let database_url_from_environment = database_url_override.is_some();
@@ -317,11 +360,10 @@ impl Config {
             Some("1") => true,
             Some(_) => return Err(invalid("AZAMI_REQUIRE_POSTGRES must be 0 or 1")),
         };
-        let credential_lifetimes = ServerCredentialLifetimes::resolve(
-            file.member_credential_ttl_ms,
-            file.worker_pairing_link_ttl_ms,
-        )
-        .ok_or_else(|| invalid("A server credential lifetime is outside its supported range"))?;
+        let credential_lifetimes =
+            ServerCredentialLifetimes::resolve(file.member_credential_ttl_ms).ok_or_else(|| {
+                invalid("A server credential lifetime is outside its supported range")
+            })?;
         Ok(Self {
             deployment_file: None,
             formation_notice_renderer: None,
@@ -334,7 +376,11 @@ impl Config {
             database_url,
             tls,
             tls_ca: file.tls_ca,
-            token_hashes,
+            issues,
+            enrollment_configured,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            enrollment_runtime_directory,
+            token_hashes: TokenHashes::default(),
             enrollment_code_key,
             enrollment_admin,
             enrollment_recovery_required,
@@ -387,6 +433,36 @@ impl Config {
     }
 }
 
+fn resolve_enrollment(
+    admin: azami_config::EnrollmentAdminConfig,
+    issues: &mut Vec<ConfigurationIssue>,
+) -> Option<EnrollmentAdmin> {
+    use ConfigurationIssue as Issue;
+
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        issues.push(Issue::EnrollmentPlatform);
+    }
+    let origin = admin
+        .https_origin
+        .as_deref()
+        .and_then(azami_config::canonical_worker_origin)
+        .filter(|origin| origin.starts_with("https://"));
+    if origin.is_none() {
+        issues.push(Issue::EnrollmentOrigin);
+    }
+    let bootstrap = admin.bootstrap_sha256.as_deref().and_then(|value| {
+        let mut hash = [0; 32];
+        hex::decode_to_slice(value, &mut hash).ok().map(|()| hash)
+    });
+    if bootstrap.is_none() {
+        issues.push(Issue::EnrollmentBootstrap);
+    }
+    Some(EnrollmentAdmin {
+        origin: origin?,
+        bootstrap: bootstrap?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,11 +473,9 @@ mod tests {
             .unwrap()
             .credential_lifetimes();
         assert_eq!(defaults.member_credential().as_secs(), 30 * 60);
-        assert_eq!(defaults.worker_pairing_link().as_secs(), 20 * 60);
 
         let file = ServerFileConfig {
             member_credential_ttl_ms: Some(1000),
-            worker_pairing_link_ttl_ms: Some(2000),
             ..ServerFileConfig::default()
         };
         let config = Config::resolve(file, None, None, |_| Ok(None)).unwrap();
@@ -412,24 +486,12 @@ mod tests {
                 .as_millis(),
             1000
         );
-        assert_eq!(
-            config
-                .credential_lifetimes()
-                .worker_pairing_link()
-                .as_millis(),
-            2000
-        );
 
-        for file in [
-            ServerFileConfig {
-                member_credential_ttl_ms: Some(0),
+        for ttl in [0, 7_200_001] {
+            let file = ServerFileConfig {
+                member_credential_ttl_ms: Some(ttl),
                 ..ServerFileConfig::default()
-            },
-            ServerFileConfig {
-                worker_pairing_link_ttl_ms: Some(7_200_001),
-                ..ServerFileConfig::default()
-            },
-        ] {
+            };
             assert!(Config::resolve(file, None, None, |_| Ok(None)).is_err());
         }
     }
@@ -456,6 +518,41 @@ mod tests {
     }
 
     #[test]
+    fn static_credentials_are_rejected_without_exposing_their_values() {
+        for name in ["AZAMI_CLIENT_TOKEN_SHA256", "AZAMI_WORKER_TOKEN_SHA256"] {
+            for value in ["", "fixture-private-value"] {
+                let result = Config::resolve(ServerFileConfig::default(), None, None, |key| {
+                    Ok((key == name).then(|| value.to_owned()))
+                });
+                let error = result.err().expect("retired settings must fail");
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                assert!(error.get_ref().unwrap().is::<ServerConfigurationError>());
+                assert!(!error.to_string().contains("fixture-private-value"));
+            }
+        }
+        for file in [
+            ServerFileConfig {
+                worker_pairing_link_ttl_ms: Some(2_000),
+                ..ServerFileConfig::default()
+            },
+            ServerFileConfig {
+                client_token_sha256: Some("fixture-private-value".into()),
+                ..ServerFileConfig::default()
+            },
+            ServerFileConfig {
+                worker_token_sha256: Some("fixture-private-value".into()),
+                ..ServerFileConfig::default()
+            },
+        ] {
+            let error = Config::resolve(file, None, None, |_| Ok(None))
+                .err()
+                .unwrap();
+            assert!(error.get_ref().unwrap().is::<ServerConfigurationError>());
+            assert!(!error.to_string().contains("fixture-private-value"));
+        }
+    }
+
+    #[test]
     fn server_settings_preserve_file_layers_and_environment_overrides() {
         let directory =
             std::env::temp_dir().join(format!("azami-server-config-layers-{}", std::process::id()));
@@ -463,14 +560,7 @@ mod tests {
         let system = directory.join("system.toml");
         let user = directory.join("user.toml");
         let deployment = directory.join("deployment.toml");
-        let token = "ab".repeat(32);
-        std::fs::write(
-            &system,
-            format!(
-                "listen = 'localhost:7100'\nhealth_port = 7101\nclient_token_sha256 = '{token}'"
-            ),
-        )
-        .unwrap();
+        std::fs::write(&system, "listen = 'localhost:7100'\nhealth_port = 7101").unwrap();
         std::fs::write(
             &user,
             "version = 1\nlang = 'ja'\n[server]\nlisten = '127.0.0.1:7200'",
@@ -495,7 +585,6 @@ mod tests {
         .unwrap();
         assert_eq!(config.listen, "localhost:7400");
         assert_eq!(config.health_port, 7101);
-        assert_eq!(config.token_hashes.client, Some([0xab; 32]));
         assert_eq!(
             config
                 .credential_lifetimes()

@@ -59,12 +59,12 @@ was uncontrolled. An earlier measurement established the platform's
 768-byte `LedgerEvent` size and verified that the exact-capacity
 fixture had zero spare Event slots after warming.
 
-The [runner](history-weight/run.py) uses the
+The [runner](../../../xtask/src/experiments/native/history.rs) uses the
 [previous fixture overlays](exact-history-capacity/), including their
 cache-state sampling and 80,000-Event seed. Build the
 [allocation sampler](history-weight/sample.c) with
 `cc -O2 -fPIC -shared -pthread sample.c -o heap.so`, then run
-`python3 run.py /path/to/pg/bin /path/to/probe-server ./heap.so`.
+`cargo xtask experiment history-weight /path/to/pg/bin /path/to/probe-server /path/to/heap.so`.
 It records quiescent live arena and mapped allocation bytes from
 `malloc_info`. The probe subtracts reported free arena space from
 arena size and includes live mapped allocations. Startup subtraction

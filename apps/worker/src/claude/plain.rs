@@ -17,30 +17,40 @@ use azami_plugin::{
         ObservationUpdates,
     },
 };
-use tokio::{net::UnixStream, sync::Notify};
+use tokio::sync::Notify;
 
-use super::terminal::TerminalWindow;
+use super::{LocalClaudeStart, terminal::TerminalWindow};
 use azami_plugin::claude_process::{
-    ProcessConversation, claude_process_config, claude_process_config_in_home, parent_process,
-    process_ids, process_stamp, read_claude_registration, verify_claude_peer,
-    verify_registered_socket, worker_effective_uid,
+    ProcessConversation, RegisteredConversation, claude_process_config,
+    claude_process_config_in_home, connect_claude_peer, parent_process, process_ids, process_stamp,
+    worker_effective_uid,
 };
 
 #[derive(Clone, Default)]
 pub(super) struct PlainClaude {
+    pub(super) owned: Arc<
+        std::sync::OnceLock<
+            tokio::sync::watch::Receiver<
+                std::collections::BTreeMap<String, azami_plugin::worker::OwnedLaunch>,
+            >,
+        >,
+    >,
     configs: Arc<Mutex<HashSet<PathBuf>>>,
     configured: Option<PathBuf>,
     home: Option<PathBuf>,
+    pub(super) codex_root: Option<PathBuf>,
     current: Arc<Mutex<HashMap<TargetId, Route>>>,
     changed: Arc<Notify>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Route {
+    claude: Option<(TerminalWindow, ProcessConversation)>,
     identity: NativeSessionIdentity,
     config: PathBuf,
     path: PathBuf,
-    conversation: ProcessConversation,
+    pid: u32,
+    start: NonZeroU64,
     socket_file: (u64, u64),
 }
 
@@ -49,7 +59,12 @@ impl Route {
         PaneObservation {
             target: self.identity.target.clone(),
             window_id: Some(self.identity.target.0.clone()),
-            label: Some(format!("Claude Code ({})", self.conversation.pid)),
+            workspace_id: None,
+            label: Some(if self.identity.agent_label == "codex" {
+                format!("Codex ({})", self.pid)
+            } else {
+                format!("Claude Code ({})", self.pid)
+            }),
             session: Some(SessionObservation {
                 window_rebind_verified: false,
                 id: self.identity.binding.clone(),
@@ -60,45 +75,65 @@ impl Route {
     }
 
     async fn verify_peer(&self) -> Result<(), NativeRouteRejection> {
-        let peer = UnixStream::connect(&self.path)
-            .await
-            .map_err(|_| NativeRouteRejection::SocketConnectFailed)?;
+        if self.identity.agent_label == "codex" {
+            return crate::native_input::codex_only_loaded(&self.socket(), &self.identity.id)
+                .await
+                .then_some(())
+                .ok_or(NativeRouteRejection::CodexThreadMissing);
+        }
         let uid = worker_effective_uid().ok_or(NativeRouteRejection::WorkerIdentityUnavailable)?;
-        verify_claude_peer(&peer, self.conversation.pid, uid)
+        connect_claude_peer(&self.path, self.pid, uid)
+            .await?
+            .map(|_| ())
+            .ok_or(NativeRouteRejection::SocketMissing)
     }
 
     fn socket(&self) -> NativeSocket {
         NativeSocket {
             path: self.path.clone(),
-            process_id: self.conversation.pid,
+            process_id: self.pid,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            process_generation: self.conversation.generation,
+            process_generation: self.start,
             #[cfg(target_os = "macos")]
             identity: self.identity.clone(),
         }
     }
 }
 
+fn codex_route(launch: super::native_codex::Route) -> Option<Route> {
+    Some(Route {
+        claude: None,
+        config: launch.socket.path.parent()?.to_owned(),
+        path: launch.socket.path,
+        pid: launch.socket.process_id,
+        start: launch.socket.process_generation,
+        identity: launch.identity,
+        socket_file: (0, 0),
+    })
+}
+
 fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     let start = process_stamp(pid, uid)?.0;
-    let target = TargetId(TerminalWindow::foreground(pid, uid)?.id());
-    let (registration, modified) = read_claude_registration(config, pid, uid).ok()?;
-    let path = registration.messaging_socket_path.as_ref()?;
-    let socket_file = verify_registered_socket(&registration, modified, path, uid).ok()?;
-    if process_stamp(pid, uid)?.0 != start {
-        return None;
-    }
+    let window = TerminalWindow::foreground(pid, uid)?;
+    let target = TargetId(window.id());
+    let registered = RegisteredConversation::read(config, pid, start, None, uid).ok()?;
+    let (path, socket_file) = registered.required_socket().ok()?;
 
     Some(Route {
+        claude: Some((window, registered.conversation.clone())),
         identity: NativeSessionIdentity {
-            binding: SessionId(target.0.clone()),
+            binding: SessionId(format!(
+                "claude:tty:{pid}:{start}:{}",
+                registered.conversation.session_id
+            )),
             agent_label: "claude".into(),
-            id: registration.session_id.clone(),
+            id: registered.conversation.session_id.clone(),
             target,
         },
         config: config.to_owned(),
-        path: path.clone(),
-        conversation: registration.conversation(start),
+        path: path.to_owned(),
+        pid,
+        start,
         socket_file,
     })
 }
@@ -137,6 +172,14 @@ pub(super) async fn calling_identity(
 }
 
 impl PlainClaude {
+    #[cfg(test)]
+    pub(super) fn from_test_config(config: PathBuf) -> Self {
+        Self {
+            configured: Some(config),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn new() -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -153,9 +196,12 @@ impl PlainClaude {
         }
     }
 
-    pub(super) async fn refresh(&self, session: String, peer: u32) {
-        if let Ok(Some((config, _))) =
-            tokio::task::spawn_blocking(move || caller_route(peer, &session)).await
+    pub(super) async fn refresh(&self, observation: LocalClaudeStart) {
+        if let Ok(Some(config)) = tokio::task::spawn_blocking(move || {
+            let uid = worker_effective_uid()?;
+            session_start_config(&observation, uid)
+        })
+        .await
         {
             self.configs
                 .lock()
@@ -178,10 +224,11 @@ impl PlainClaude {
                     .filter(|pid| TerminalWindow::attached(*pid, uid))
                     .filter_map(|pid| {
                         let config = claude_process_config_in_home(pid, &home)?;
-                        let (registration, modified) =
-                            read_claude_registration(&config, pid, uid).ok()?;
-                        let path = registration.messaging_socket_path.as_deref()?;
-                        verify_registered_socket(&registration, modified, path, uid).ok()?;
+                        let (generation, _) = process_stamp(pid, uid)?;
+                        RegisteredConversation::read(&config, pid, generation, None, uid)
+                            .ok()?
+                            .required_socket()
+                            .ok()?;
                         Some(config)
                     })
                     .collect::<HashSet<_>>(),
@@ -199,6 +246,7 @@ impl PlainClaude {
     async fn routes(&self) -> Result<HashMap<TargetId, Route>, HostUnavailable> {
         let learned = self.configs.clone();
         let configured = self.configured.clone();
+        let codex_root = self.codex_root.clone();
         tokio::task::spawn_blocking(move || {
             let mut configs = learned.lock().expect("Claude configuration paths").clone();
             configs.extend(configured);
@@ -237,13 +285,21 @@ impl PlainClaude {
                         }
                         std::collections::hash_map::Entry::Occupied(entry) => {
                             let existing: &Route = entry.get();
-                            if existing.conversation.pid != route.conversation.pid
-                                || existing.conversation.generation != route.conversation.generation
-                            {
+                            if existing.pid != route.pid || existing.start != route.start {
                                 ambiguous.insert(entry.key().clone());
                             }
                         }
                     }
+                }
+            }
+            for codex in codex_root
+                .iter()
+                .flat_map(|root| super::native_codex::routes(root))
+                .filter_map(codex_route)
+            {
+                let target = codex.identity.target.clone();
+                if routes.insert(target.clone(), codex).is_some() {
+                    ambiguous.insert(target);
                 }
             }
             if !missing.is_empty() {
@@ -268,7 +324,9 @@ impl PlainClaude {
         let candidates = self.routes().await?;
         let mut verified = HashMap::with_capacity(candidates.len());
         for (target, route) in candidates {
-            if previous.get(&target) == Some(&route) || route.verify_peer().await.is_ok() {
+            if (route.identity.agent_label != "codex" && previous.get(&target) == Some(&route))
+                || route.verify_peer().await.is_ok()
+            {
                 verified.insert(target, route);
             }
         }
@@ -279,22 +337,58 @@ impl PlainClaude {
         Ok(verified)
     }
 
+    fn owned_panes(&self) -> HashMap<TargetId, azami_plugin::worker::OwnedLaunch> {
+        self.owned
+            .get()
+            .map(|launches| {
+                launches
+                    .borrow()
+                    .iter()
+                    .filter(|(target, _)| target.starts_with("tty:"))
+                    .map(|(target, launch)| (TargetId(target.clone()), launch.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn observe(
         &self,
     ) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
         Box::pin(async move {
             self.recover_configs().await?;
             let routes = self.verified_routes(&HashMap::new()).await?;
-            let panes = routes.values().map(Route::pane).collect();
+            let owned = self.owned_panes();
+            let panes = observed_panes(&routes, &owned).into_values().collect();
+            #[cfg(target_os = "linux")]
+            let hangups = routes
+                .iter()
+                .filter_map(|(target, route)| {
+                    terminal_hangup(route).map(|watch| (target.clone(), watch))
+                })
+                .collect();
             Ok(ObservationSubscription {
                 initial: ObservationSnapshot { panes },
                 updates: Box::new(Updates {
                     host: self.clone(),
+                    #[cfg(target_os = "linux")]
+                    hangups,
                     routes,
+                    owned,
+                    changed: self.owned.get().cloned(),
                     pending: VecDeque::new(),
                 }),
             })
         })
+    }
+
+    pub(super) fn window_evidence(
+        &self,
+        target: &TargetId,
+    ) -> Option<(super::window_pins::Leader, ProcessConversation)> {
+        let routes = self.current.lock().expect("Claude routes");
+        let route = routes.get(target)?;
+        let (window, conversation) = route.claude.as_ref()?;
+        Some((window.leader(), conversation.clone()))
     }
 
     pub(super) fn identities(&self) -> Vec<NativeSessionIdentity> {
@@ -321,11 +415,13 @@ impl PlainClaude {
             .ok_or(Rejection::SocketMissing)?;
         let current = tokio::task::spawn_blocking(move || {
             let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-            let current = route(&known.config, known.conversation.pid, uid)
-                .ok_or(Rejection::ForegroundChanged)?;
-            if current.conversation.generation != known.conversation.generation
-                || current.identity.target != known.identity.target
-            {
+            let current = if known.identity.agent_label == "codex" {
+                super::native_codex::at(&known.config).and_then(codex_route)
+            } else {
+                route(&known.config, known.pid, uid)
+            }
+            .ok_or(Rejection::ForegroundChanged)?;
+            if current.start != known.start || current.identity.target != known.identity.target {
                 return Err(Rejection::ForegroundChanged);
             }
             Ok(current)
@@ -336,16 +432,106 @@ impl PlainClaude {
     }
 }
 
+impl LocalClaudeStart {
+    pub(crate) async fn capture(session: String, mut pid: u32) -> Option<Self> {
+        tokio::task::spawn_blocking(move || {
+            let uid = worker_effective_uid()?;
+            for _ in 0..8 {
+                let (start, parent) = process_stamp(pid, uid)?;
+                let candidate = Self {
+                    pid,
+                    start,
+                    session: session.clone(),
+                };
+                if session_start_config(&candidate, uid).is_some() {
+                    return Some(candidate);
+                }
+                pid = parent;
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
+
+fn session_start_config(observation: &LocalClaudeStart, uid: u32) -> Option<PathBuf> {
+    let LocalClaudeStart {
+        pid,
+        start,
+        session,
+    } = observation;
+    if process_stamp(*pid, uid)?.0 != *start {
+        return None;
+    }
+    TerminalWindow::foreground(*pid, uid)?;
+    let config = claude_process_config(*pid)?;
+    let registered = RegisteredConversation::read(&config, *pid, *start, None, uid).ok()?;
+    (registered.conversation.session_id == *session).then_some(config)
+}
+
+fn observed_panes(
+    routes: &HashMap<TargetId, Route>,
+    owned: &HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
+) -> HashMap<TargetId, PaneObservation> {
+    let mut panes: HashMap<_, _> = routes
+        .iter()
+        .map(|(target, route)| (target.clone(), route.pane()))
+        .collect();
+    for (target, launch) in owned {
+        let reference = hex::encode(launch.id);
+        panes.insert(
+            target.clone(),
+            PaneObservation {
+                target: target.clone(),
+                window_id: Some(target.0.clone()),
+                workspace_id: None,
+                label: Some(format!("Codex ({})", &reference[..8])),
+                session: Some(SessionObservation {
+                    id: SessionId(azami_client::OwnedSessionProvider::Codex.session_id(&reference)),
+                    agent_label: Some("codex".into()),
+                    activity: None,
+                    window_rebind_verified: false,
+                }),
+            },
+        );
+    }
+    panes
+}
+
 struct Updates {
     host: PlainClaude,
+    #[cfg(target_os = "linux")]
+    hangups: HashMap<TargetId, super::terminal::TerminalHangup>,
     routes: HashMap<TargetId, Route>,
+    owned: HashMap<TargetId, azami_plugin::worker::OwnedLaunch>,
+    changed: Option<
+        tokio::sync::watch::Receiver<
+            std::collections::BTreeMap<String, azami_plugin::worker::OwnedLaunch>,
+        >,
+    >,
     pending: VecDeque<ObservationChange>,
 }
 
+#[cfg(target_os = "linux")]
+fn terminal_hangup(route: &Route) -> Option<super::terminal::TerminalHangup> {
+    let uid = worker_effective_uid()?;
+    let (window, conversation) = route.claude.as_ref()?;
+    super::terminal::TerminalHangup::open(*window, conversation.pid, uid)
+}
+
 impl ObservationUpdates for Updates {
+    fn owned_launch(&self, target: &TargetId) -> Option<azami_plugin::worker::OwnedLaunch> {
+        self.owned.get(target).cloned()
+    }
+
     fn qualified_foreground_process(&self, target: &TargetId) -> Option<(u32, NonZeroU64)> {
+        if self.owned.contains_key(target) {
+            return None;
+        }
         let route = self.routes.get(target)?;
-        Some((route.conversation.pid, route.conversation.generation))
+        route.claude.as_ref().map(|_| (route.pid, route.start))
     }
 
     fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
@@ -356,6 +542,12 @@ impl ObservationUpdates for Updates {
                 }
                 tokio::select! {
                     () = self.host.changed.notified() => {}
+                    change = async {
+                        match &mut self.changed {
+                            Some(changed) => changed.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => if change.is_err() { self.changed = None; },
                     () = tokio::time::sleep(Duration::from_millis(500)) => {}
                 }
                 let next = self
@@ -363,19 +555,46 @@ impl ObservationUpdates for Updates {
                     .verified_routes(&self.routes)
                     .await
                     .map_err(|_| ContinuityLost::Gap)?;
+                #[cfg(target_os = "linux")]
+                {
+                    self.hangups.retain(|target, watch| {
+                        if watch.closed() {
+                            self.pending
+                                .push_back(ObservationChange::NativeWindowClosed(target.clone()));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    for (target, route) in &next {
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.hangups.entry(target.clone())
+                            && let Some(watch) = terminal_hangup(route)
+                        {
+                            entry.insert(watch);
+                        }
+                    }
+                }
+                let owned = self.host.owned_panes();
+                let previous = observed_panes(&self.routes, &self.owned);
+                let current = observed_panes(&next, &owned);
                 self.pending.extend(
-                    self.routes
+                    previous
                         .keys()
-                        .filter(|id| !next.contains_key(*id))
+                        .filter(|id| !current.contains_key(*id))
                         .cloned()
                         .map(ObservationChange::PaneRemoved),
                 );
                 self.pending.extend(
-                    next.iter()
-                        .filter(|(id, current)| self.routes.get(*id) != Some(current))
-                        .map(|(_, route)| ObservationChange::PaneUpdated(route.pane())),
+                    current
+                        .into_iter()
+                        .filter(|(id, pane)| {
+                            previous.get(id) != Some(pane) || self.owned.get(id) != owned.get(id)
+                        })
+                        .map(|(_, pane)| ObservationChange::PaneUpdated(pane)),
                 );
                 self.routes = next;
+                self.owned = owned;
             }
         })
     }
@@ -384,6 +603,47 @@ impl ObservationUpdates for Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn startup_hook_learns_a_configuration_after_observation_subscribes() {
+        let host = PlainClaude::default();
+        let mut subscription = host.observe().await.unwrap();
+        assert!(subscription.initial.panes.is_empty());
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let config = directory.path();
+        std::fs::create_dir(config.join("sessions")).unwrap();
+        let socket = config.join("session.sock");
+        let mut terminal = crate::test_terminal::TerminalPeer::spawn_with_config(
+            "accept",
+            Some(&socket),
+            Some(config),
+        );
+        let pid = terminal.ready()[0];
+        let session = "5181e7a3-b2e9-4b9c-bded-360f158dbaaa";
+        std::fs::write(
+            config.join(format!("sessions/{pid}.json")),
+            serde_json::json!({"pid": pid, "sessionId": session, "messagingSocketPath": socket})
+                .to_string(),
+        )
+        .unwrap();
+
+        assert!(host.routes().await.unwrap().is_empty());
+        assert!(
+            LocalClaudeStart::capture("0f919a62-c170-4906-ae84-95dd553181cc".into(), pid)
+                .await
+                .is_none()
+        );
+        let observation = LocalClaudeStart::capture(session.into(), pid)
+            .await
+            .unwrap();
+        host.refresh(observation).await;
+        let change = tokio::time::timeout(Duration::from_secs(2), subscription.updates.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(change, ObservationChange::PaneUpdated(pane)
+            if pane.session.as_ref().is_some_and(|observed| observed.id.0.ends_with(session))));
+    }
 
     #[tokio::test]
     async fn removed_learned_config_directories_stop_accumulating() {
@@ -418,70 +678,23 @@ mod tests {
             resource::{UsageWho, getrusage},
             time::TimeValLike as _,
         };
-        use std::{
-            io::{BufRead as _, BufReader, Write as _},
-            process::{Command, Stdio},
-            time::Instant,
-        };
+        use std::time::Instant;
 
         const PASSES: usize = 100;
         const WINDOWS: usize = 30;
         let directory = tempfile::tempdir_in("/tmp").unwrap();
-        let script = r#"
-import json
-import os
-from pathlib import Path
-import pty
-import signal
-import socket
-import sys
-import time
-
-root, count = Path(sys.argv[1]), int(sys.argv[2])
-sessions = root / "sessions"
-sessions.mkdir()
-terminals = []
-try:
-    for index in range(count):
-        pid, terminal = pty.fork()
-        if pid == 0:
-            endpoint = root / f"{index}.sock"
-            with socket.socket(socket.AF_UNIX) as listener:
-                listener.bind(str(endpoint))
-                listener.listen()
-                (sessions / f"{os.getpid()}.json").write_text(json.dumps({
-                    "pid": os.getpid(), "sessionId": f"fixture-{index}",
-                    "messagingSocketPath": str(endpoint)
-                }))
-                while True:
-                    peer, _ = listener.accept()
-                    peer.close()
-        terminals.append((pid, terminal))
-    deadline = time.monotonic() + 10
-    while len(list(sessions.iterdir())) != count:
-        if time.monotonic() >= deadline:
-            raise RuntimeError("registrations incomplete")
-        time.sleep(0.01)
-    print("ready", flush=True)
-    sys.stdin.buffer.read(1)
-finally:
-    for pid, terminal in terminals:
-        os.kill(pid, signal.SIGTERM)
-        os.waitpid(pid, 0)
-        os.close(terminal)
-"#;
-        let mut fixture = Command::new("python3")
-            .args(["-c", script])
-            .arg(directory.path())
-            .arg(WINDOWS.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut input = fixture.stdin.take().unwrap();
-        let mut output = BufReader::new(fixture.stdout.take().unwrap());
-        let mut ready = String::new();
-        output.read_line(&mut ready).unwrap();
+        let sessions = directory.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let mut terminals = Vec::new();
+        for index in 0..WINDOWS {
+            let socket = directory.path().join(format!("{index}.sock"));
+            let mut terminal = crate::test_terminal::TerminalPeer::spawn("accept", Some(&socket));
+            let pid = terminal.ready()[0];
+            std::fs::write(sessions.join(format!("{pid}.json")), serde_json::json!({
+                "pid": pid, "sessionId": format!("fixture-{index}"), "messagingSocketPath": socket
+            }).to_string()).unwrap();
+            terminals.push(terminal);
+        }
 
         let host = PlainClaude {
             configs: Arc::new(Mutex::new(HashSet::from([directory.path().to_owned()]))),
@@ -512,10 +725,10 @@ finally:
             assert_eq!(current, target.identity);
         }
         let targeted = (cpu() - before, started.elapsed().as_micros());
-        input.write_all(b"\n").unwrap();
-        drop(input);
-        assert!(fixture.wait().unwrap().success());
-        assert_eq!(ready.trim(), "ready");
+        for mut terminal in terminals {
+            drop(terminal.input());
+            assert!(terminal.child.wait().unwrap().success());
+        }
         assert_eq!(warm.len(), WINDOWS);
         println!(
             "windows={WINDOWS} passes={PASSES} cpu_us_wall_us scans={scans:?} targeted={targeted:?}"

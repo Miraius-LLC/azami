@@ -13,7 +13,11 @@ mod protected_file;
 mod resolve;
 mod schema;
 mod verification;
+#[cfg(windows)]
+mod windows_worker_service;
 mod worker_deployment;
+#[cfg(windows)]
+pub use windows_worker_service::WindowsWorkerServiceState;
 
 use std::{
     error::Error,
@@ -41,9 +45,9 @@ pub use resolve::{
 };
 pub use schema::{
     CheckMode, CheckRule, CheckSelection, ClientConfig, DeliveryConfig, DeliveryInputTiming,
-    FormationSelection, Guidance, LanguagePolicy, LocalPolicy, RepositoryConfig,
-    RepositoryShipping, ReviewPolicy, ServerConfig, ServerCredentialLifetimes, ServerFileConfig,
-    ShippingDefaults, SystemConfig, UserConfig, WorkerAdapterConfig,
+    EnrollmentAdminConfig, FormationSelection, Guidance, LanguagePolicy, LocalPolicy,
+    RepositoryConfig, RepositoryShipping, ReviewPolicy, ServerConfig, ServerCredentialLifetimes,
+    ServerFileConfig, ShippingDefaults, SystemConfig, UserConfig, WorkerAdapterConfig,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use toml::Spanned;

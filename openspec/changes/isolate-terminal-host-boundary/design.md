@@ -676,9 +676,10 @@ are current on the enrolled connection, before any Team exists.
 Advertisement has no acting authority. Preserve the enrolled unseated
 creation path in the [CLI conventions](../../../docs/conventions/cli.md)
 and the scope of [ADR 0011](../../../docs/adr/0011-seated-run-authority.md).
-The foreground launch sends its local caller proof through the existing
-enrolled Worker path to list eligible vacant targets and create a new
-Team. Use the saved enrollment origin and existing enrolled creation,
+The CLI obtains its current launch from the local Worker before it lists
+eligible vacant targets or creates a new Team. The Server checks the
+enrolled Worker and the current observation for that launch. Use the
+saved enrollment origin and existing enrolled creation,
 vacancy and Command ID reconciliation paths. The caller supplies no
 Operator credential or additional approval.
 
@@ -693,6 +694,14 @@ Worker; the source is scoped to creation and lookup of its original
 Command ID. It grants no access to existing Teams, Worker revocation
 or Ledger administration. Preserve explicit Operator creation as a
 separate existing entry point.
+
+On Unix, the launch registers the stable controlling-terminal target
+through the same private Worker channel as the owned tools. The Worker
+matches the kernel peer to the native launcher and relates the CLI
+caller to its live provider process. It publishes the owned observation
+independently of any terminal adapter. The existing preparation carries
+the current Worker generation and uses the existing owned commit fence.
+The tool channel still supplies its restricted actor selection.
 
 Each subsequent CLI invocation proves its caller through the native
 launch channel and uses the existing Server, Team, role, placement
@@ -739,11 +748,12 @@ creation.
 | Verified lead descendant | `azami task read "$TASK_ID" --team first-review` and verify the Result body. |
 | Verified lead descendant | `azami task close "$TASK_ID" --team first-review` and verify the Task is closed. |
 
-Before successful creation, while both targets are still vacant, submit
-the same creation shape from a separate shell without caller proof.
-Use a fresh Team name and Command ID with the observed target
-references. Require a typed caller-proof refusal with no Team, seats,
-Events or Command range created. Also reject a different coordinator target or
+Before successful creation, while both targets are still vacant, invoke
+the same CLI command from a separate shell outside the owned launch.
+Verify that the invocation fails and leaves the Ledger unchanged. This
+exercises local caller discovery. The Server trusts the enrolled Worker
+credential within the OS-user boundary in [ADR 0003](../../../docs/adr/0003-protocol-transport-and-auth.md)
+and checks the live observation, placement and revision. Also reject a different coordinator target or
 an occupied participant in initial seating. A stale launch, another
 Team or placement, and an MCP attempt to act as coordinator each fail
 without a new Ledger effect.

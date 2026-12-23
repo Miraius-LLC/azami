@@ -1,9 +1,7 @@
-#[cfg(target_os = "macos")]
-use azami_plugin::claude_process::macos_process_generation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use azami_plugin::claude_process::{
     ProcessConversation, claude_process_config, process_arguments, process_stamp,
-    read_claude_registration, verify_claude_peer, verify_registered_socket, worker_effective_uid,
+    qualify_foreground, worker_effective_uid,
 };
 use std::{
     env,
@@ -81,6 +79,8 @@ impl HerdrWorkerProvider {
             refresh: Arc::default(),
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             owned: std::sync::OnceLock::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            codex_thread: None,
         })
     }
 }
@@ -187,6 +187,9 @@ fn connect_socket(path: &Path) -> rustix::io::Result<()> {
     connect(&stream, &address)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type CodexThreadProbe = for<'a> fn(&'a NativeSocket) -> HostFuture<'a, Option<String>>;
+
 /// A local Herdr host observing its selected session.
 pub struct HerdrWorkerHost {
     socket: Mutex<Arc<PathBuf>>,
@@ -194,9 +197,19 @@ pub struct HerdrWorkerHost {
     refresh: Arc<tokio::sync::Notify>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     owned: std::sync::OnceLock<tokio::sync::watch::Receiver<crate::observation::PaneLaunches>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    codex_thread: Option<CodexThreadProbe>,
 }
 
 impl HerdrWorkerHost {
+    /// Supply the application's native App Server probe for dedicated windows.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[must_use]
+    pub fn with_codex_thread_probe(mut self, probe: CodexThreadProbe) -> Self {
+        self.codex_thread = Some(probe);
+        self
+    }
+
     pub(crate) fn socket_path(&self) -> Arc<PathBuf> {
         self.socket.lock().expect("Herdr socket path").clone()
     }
@@ -210,28 +223,36 @@ impl HerdrWorkerHost {
         selected
     }
 
-    /// Resolve one selected target for a Member command.
-    ///
-    /// # Errors
-    /// Returns an error if the provider observation cannot be read.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub async fn member_session(
-        &self,
-        target: &azami_plugin::TargetId,
-        caller: Option<&str>,
-    ) -> Result<Option<azami_plugin::SessionId>, HostUnavailable> {
-        let caller =
-            caller.map(|id| crate::observation::claude_identity(target, id.to_owned()).binding);
-        self.member_binding_at(target, caller.as_ref()).await
-    }
-    /// Compare a Claude Code caller session with a Herdr observation binding.
-    pub fn matches_claude_session(binding: &azami_plugin::SessionId, session: &str) -> bool {
-        crate::observation::matches_claude_session(binding, session)
+    /// Translate a caller's native conversation to the existing Herdr binding.
+    pub fn claude_member_binding(session: &str) -> azami_plugin::SessionId {
+        crate::observation::claude_binding(session)
     }
 }
 
 fn no_input(reason: NonSubmissionReason) -> SubmissionOutcome {
     SubmissionOutcome::DefinitiveNonSubmission(reason)
+}
+
+/// Resolve the inherited Herdr hint only when the plugin can verify the caller's pane.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub async fn current_unix_pane() -> Option<(std::path::PathBuf, TargetId)> {
+    let socket = std::path::PathBuf::from(std::env::var_os("HERDR_SOCKET_PATH")?);
+    let pane = TargetId(
+        std::env::var("HERDR_PANE_ID")
+            .ok()
+            .filter(|id| !id.is_empty())?,
+    );
+    let foreground = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        crate::observation::terminal_foreground(&socket, &pane),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    foreground
+        .pids
+        .contains(&std::process::id())
+        .then_some((socket, pane))
 }
 
 fn handed_off() -> SubmissionOutcome {
@@ -362,66 +383,10 @@ impl WorkerHost for HerdrWorkerHost {
         identity: &'a NativeSessionIdentity,
         window_id: &'a str,
     ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
-        Box::pin(async move {
-            use NativeRouteRejection as Rejection;
-            let Some(directory) = codex_launch_directory(window_id) else {
-                return Ok(None);
-            };
-            match tokio::fs::symlink_metadata(&directory).await {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Ok(metadata) if metadata.is_dir() => {}
-                _ => return Err(Rejection::SocketPermissions),
-            }
-            let path = directory.join("app.sock");
-            let processes =
-                crate::observation::foreground_processes(&self.socket_path(), &identity.target)
-                    .await?;
-            let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-            let expected_address = format!("unix://{}", path.display());
-            let mut client = None;
-            let mut listener = None;
-            for process in processes.iter().filter(|process| process.name == "codex") {
-                let (stamp, parent) =
-                    process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
-                let args = process_arguments(process.pid).ok_or(Rejection::ProcessUnavailable)?;
-                let candidate = (process.pid, stamp, parent);
-                let matched = if dedicated_codex_socket(&args).as_deref() == Some(path.as_path()) {
-                    &mut client
-                } else if args.get(1).is_some_and(|arg| arg == "app-server")
-                    && args.get(2).is_some_and(|arg| arg == "--listen")
-                    && args
-                        .get(3)
-                        .is_some_and(|arg| arg == expected_address.as_str())
-                {
-                    &mut listener
-                } else {
-                    continue;
-                };
-                if matched.replace(candidate).is_some() {
-                    return Err(Rejection::ForegroundMultiple);
-                }
-                if process_stamp(process.pid, uid) != Some((stamp, parent)) {
-                    return Err(Rejection::ProcessGenerationMismatch);
-                }
-            }
-            let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
-                (client, listener)
-            else {
-                return Err(Rejection::ForegroundMismatch);
-            };
-            if parent != listener_parent || process_stamp(parent, uid).is_none() {
-                return Err(Rejection::ForegroundMismatch);
-            }
-            Ok(Some(NativeSocket {
-                path,
-                process_id,
-                process_generation,
-                #[cfg(target_os = "macos")]
-                identity: identity.clone(),
-            }))
-        })
+        Box::pin(async move { window_codex_socket(&self.socket_path(), identity, window_id).await })
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn receipt_session_match<'a>(
         &'a self,
         session_id: &'a str,
@@ -576,51 +541,133 @@ impl WorkerHost for HerdrWorkerHost {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn claude_socket(process_id: u32) -> Option<PathBuf> {
-    use std::{collections::BTreeSet, fs, os::unix::fs::FileTypeExt};
-
-    let descriptors = fs::read_dir(format!("/proc/{process_id}/fd")).ok()?;
-    let inodes: BTreeSet<_> = descriptors
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter_map(|link| {
-            let inode = link.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?;
-            inode.parse::<u64>().ok()
-        })
-        .collect();
-    let sockets = fs::read_to_string("/proc/net/unix").ok()?;
-    let candidates: BTreeSet<_> = sockets
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let inode = fields.nth(6)?.parse().ok()?;
-            let path = Path::new(fields.next()?);
-            if fields.next().is_some() || !inodes.contains(&inode) || !path.is_absolute() {
-                return None;
-            }
-            let directory = path.parent()?.file_name()?.to_str()?;
-            let name = path.file_stem()?.to_str()?;
-            let numeric =
-                |value: &str| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
-            if !(directory == "cc-socks"
-                || directory.strip_prefix("cc-socks-").is_some_and(numeric))
-                || path.extension()?.to_str()? != "sock"
-                || name.parse::<u32>().ok()? != process_id
-                || !fs::symlink_metadata(path).ok()?.file_type().is_socket()
-            {
-                return None;
-            }
-            Some(path.to_path_buf())
-        })
-        .collect();
-    if candidates.len() != 1 {
-        return None;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn window_codex_socket(
+    socket: &Path,
+    identity: &NativeSessionIdentity,
+    window_id: &str,
+) -> Result<Option<NativeSocket>, NativeRouteRejection> {
+    use NativeRouteRejection as Rejection;
+    let expected = codex_launch_directory(window_id).map(|directory| directory.join("app.sock"));
+    let processes = crate::observation::foreground_processes(socket, &identity.target).await?;
+    let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
+    let mut ordinary = false;
+    let mut client = None;
+    let mut listener = None;
+    for process in processes.iter().filter(|process| process.name == "codex") {
+        let (stamp, parent) =
+            process_stamp(process.pid, uid).ok_or(Rejection::ProcessUnavailable)?;
+        let args = process_arguments(process.pid)
+            .filter(|args| args.first().is_some_and(|name| !name.is_empty()))
+            .ok_or(Rejection::ProcessUnavailable)?;
+        if process_stamp(process.pid, uid) != Some((stamp, parent)) {
+            return Err(Rejection::ProcessGenerationMismatch);
+        }
+        let (path, matched) = if args.get(1).is_some_and(|arg| arg == "app-server") {
+            let path = args
+                .get(2)
+                .filter(|arg| *arg == "--listen")
+                .and_then(|_| args.get(3)?.to_str())
+                .and_then(dedicated_codex_address);
+            (path, &mut listener)
+        } else {
+            let path = codex_remote_socket(&args)?;
+            ordinary |= path.is_none();
+            (path, &mut client)
+        };
+        let Some(path) = path else {
+            continue;
+        };
+        if Some(path) != expected.as_deref() {
+            return Err(Rejection::ForegroundMismatch);
+        }
+        if matched.replace((process.pid, stamp, parent)).is_some() {
+            return Err(Rejection::ForegroundMultiple);
+        }
     }
-    candidates.into_iter().next()
+    if client.is_none() && listener.is_none() {
+        return if ordinary {
+            Ok(None)
+        } else {
+            Err(Rejection::ForegroundEmpty)
+        };
+    }
+    let path = expected.ok_or(Rejection::ForegroundMismatch)?;
+    let directory = path.parent().ok_or(Rejection::ForegroundMismatch)?;
+    for (candidate, is_directory) in [(directory, true), (path.as_path(), false)] {
+        let metadata = if is_directory {
+            tokio::fs::symlink_metadata(candidate).await
+        } else {
+            tokio::fs::metadata(candidate).await
+        };
+        match metadata {
+            Ok(metadata) if is_directory && metadata.is_dir() => {}
+            Ok(metadata) if !is_directory && metadata.file_type().is_socket() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Rejection::SocketMissing);
+            }
+            _ => return Err(Rejection::SocketPermissions),
+        }
+    }
+    let (Some((_, _, parent)), Some((process_id, process_generation, listener_parent))) =
+        (client, listener)
+    else {
+        return Err(Rejection::ForegroundMismatch);
+    };
+    if ordinary || parent != listener_parent || process_stamp(parent, uid).is_none() {
+        return Err(Rejection::ForegroundMismatch);
+    }
+    Ok(Some(NativeSocket {
+        path,
+        process_id,
+        process_generation,
+        #[cfg(target_os = "macos")]
+        identity: identity.clone(),
+    }))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
+pub(crate) async fn dedicated_codex_socket(
+    terminal_socket: &Path,
+    target: &TargetId,
+    window_id: &str,
+) -> Result<Option<NativeSocket>, NativeRouteRejection> {
+    use NativeRouteRejection as Rejection;
+
+    let Some(directory) = codex_launch_directory(window_id) else {
+        return Ok(None);
+    };
+    match tokio::fs::symlink_metadata(&directory).await {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(metadata) if metadata.is_dir() => {}
+        _ => return Err(Rejection::SocketPermissions),
+    }
+    let identity = NativeSessionIdentity {
+        target: target.clone(),
+        binding: azami_plugin::SessionId(String::new()),
+        agent_label: "codex".into(),
+        id: String::new(),
+    };
+    let Some(socket) = window_codex_socket(terminal_socket, &identity, window_id).await? else {
+        return Err(Rejection::ForegroundMismatch);
+    };
+    let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
+    let (generation, guardian) =
+        process_stamp(socket.process_id, uid).ok_or(Rejection::ProcessUnavailable)?;
+    let guardian_args = process_arguments(guardian).ok_or(Rejection::ProcessUnavailable)?;
+    if generation != socket.process_generation
+        || guardian_args
+            .get(1)
+            .is_none_or(|arg| arg != "--azami-codex-guardian")
+        || guardian_args.get(2).map(Path::new) != Some(directory.as_path())
+    {
+        return Err(Rejection::ForegroundMismatch);
+    }
+    Ok(Some(socket))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn codex_launch_directory(window_id: &str) -> Option<PathBuf> {
     let prefix = window_id.get(..32)?;
     (window_id.len() == 64 && window_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| Path::new("/tmp").join(format!("azami-codex-{prefix}")))
@@ -639,17 +686,32 @@ pub async fn codex_launch_directory_at(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
-    let args = arguments.get(1..)?;
-    let args = args.split(|arg| arg == "--").next()?;
-    let path = args
-        .windows(2)
-        .find_map(|pair| (pair[0] == "--remote").then(|| pair[1].to_str()).flatten())
-        .or_else(|| {
-            args.iter()
-                .find_map(|arg| arg.to_str()?.strip_prefix("--remote="))
-        })?;
-    let path = Path::new(path.strip_prefix("unix://")?);
+fn codex_remote_socket(
+    arguments: &[std::ffi::OsString],
+) -> Result<Option<&Path>, NativeRouteRejection> {
+    let mut args = arguments.iter().skip(1).take_while(|arg| *arg != "--");
+    let mut socket = None;
+    while let Some(arg) = args.next() {
+        let endpoint = if arg == "--remote" {
+            args.next().and_then(|value| value.to_str())
+        } else if let Some(value) = arg.as_encoded_bytes().strip_prefix(b"--remote=") {
+            std::str::from_utf8(value).ok()
+        } else {
+            continue;
+        };
+        let path = endpoint
+            .and_then(dedicated_codex_address)
+            .ok_or(NativeRouteRejection::ForegroundMismatch)?;
+        if socket.replace(path).is_some() {
+            return Err(NativeRouteRejection::ForegroundMismatch);
+        }
+    }
+    Ok(socket)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dedicated_codex_address(address: &str) -> Option<&Path> {
+    let path = Path::new(address.strip_prefix("unix://")?);
     (path.is_absolute()
         && path.file_name()? == "app.sock"
         && path
@@ -657,27 +719,28 @@ fn dedicated_codex_socket(arguments: &[std::ffi::OsString]) -> Option<PathBuf> {
             .file_name()?
             .to_str()?
             .starts_with("azami-codex-"))
-    .then(|| path.to_owned())
+    .then_some(path)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[tokio::test]
-async fn an_ordinary_codex_window_does_not_ask_for_foreground_processes() {
+async fn codex_launch_identity_survives_an_unavailable_endpoint() {
     use sha2::{Digest, Sha256};
+    use std::{os::unix::fs::DirBuilderExt as _, process::Stdio};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
     let socket = fixture.path().join("herdr.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    listener.set_nonblocking(true).unwrap();
+    let herdr = tokio::net::UnixListener::bind(&socket).unwrap();
     let host = HerdrWorkerHost {
         socket: Mutex::new(Arc::new(socket)),
         default_socket: None,
         refresh: Arc::default(),
         owned: Default::default(),
+        codex_thread: None,
     };
-    let target = azami_plugin::TargetId("pane".into());
     let identity = NativeSessionIdentity {
-        target,
+        target: azami_plugin::TargetId("pane".into()),
         binding: azami_plugin::SessionId("binding".into()),
         agent_label: "codex".into(),
         id: "session".into(),
@@ -685,33 +748,125 @@ async fn an_ordinary_codex_window_does_not_ask_for_foreground_processes() {
     let window = hex::encode(Sha256::digest(
         fixture.path().as_os_str().as_encoded_bytes(),
     ));
-    assert!(!codex_launch_directory(&window).unwrap().exists());
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            host.native_socket_for_window(&identity, &window)
-        )
+    let directory = codex_launch_directory(&window).unwrap();
+    let path = directory.join("app.sock");
+    let address = format!("unix://{}", path.display());
+
+    // Use live child arguments and process generations, as a Herdr pane would.
+    std::fs::write(fixture.path().join("app-server"), "read -r unused\n").unwrap();
+    let client = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "read -r unused", "codex", "--remote", &address])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let foreign_client = tokio::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "read -r unused",
+            "codex",
+            "--remote=unix:///tmp/external-codex.sock",
+        ])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let listener = tokio::process::Command::new("/bin/sh")
+        .current_dir(fixture.path())
+        .args(["app-server", "--listen", &address])
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let inspect = |pids: Vec<u32>| {
+        let (herdr, host, identity, window) = (&herdr, &host, &identity, &window);
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let response = async {
+                    let (stream, _) = herdr.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut request = String::new();
+                    stream.read_line(&mut request).await.unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+                    assert_eq!(request["method"], "pane.process_info");
+                    let processes = pids.iter()
+                        .map(|pid| json!({"pid": pid, "name": "codex"}))
+                        .collect::<Vec<_>>();
+                    let reply = json!({
+                        "id": request["id"], "result": {"type": "pane_process_info", "process_info": {
+                            "pane_id": "pane", "foreground_processes": processes
+                        }}
+                    });
+                    stream.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                };
+                let observed = host.native_socket_for_window(identity, window);
+                tokio::pin!(observed);
+                let result = tokio::select! {
+                    result = &mut observed => result,
+                    () = response => observed.await,
+                };
+                // Process arguments can be temporarily unavailable on macOS.
+                if result != Err(NativeRouteRejection::ProcessUnavailable) {
+                    return result;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
         .await
         .unwrap()
-        .unwrap()
-        .is_none()
+        }
+    };
+
+    use NativeRouteRejection as Rejection;
+    let dedicated = [client.id().unwrap(), listener.id().unwrap()];
+    assert_eq!(
+        inspect(dedicated.to_vec()).await,
+        Err(Rejection::SocketMissing)
     );
     assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
+        inspect(vec![foreign_client.id().unwrap()]).await,
+        Err(Rejection::ForegroundMismatch)
     );
+    assert_eq!(inspect(vec![std::process::id()]).await, Ok(None));
+
+    struct RemoveDirectory(PathBuf);
+    impl Drop for RemoveDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0.join("app.sock"));
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let cleanup = RemoveDirectory(directory);
+    let server = tokio::net::UnixListener::bind(&path).unwrap();
+    let selected = inspect(dedicated.to_vec()).await.unwrap().unwrap();
+    assert_eq!(selected.path, path);
+    assert_eq!(selected.process_id, dedicated[1]);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        inspect(dedicated.to_vec()).await,
+        Err(Rejection::SocketMissing)
+    );
+    let reopened = tokio::net::UnixListener::bind(&path).unwrap();
+    assert_eq!(inspect(dedicated.to_vec()).await, Ok(Some(selected)));
+    drop((server, reopened, cleanup));
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[test]
-fn codex_dedicated_socket_requires_the_launcher_path() {
+fn codex_distinguishes_an_explicit_remote_from_an_ordinary_launch() {
     let parse = |args: &[&str]| {
-        dedicated_codex_socket(
+        codex_remote_socket(
             &args
                 .iter()
                 .map(std::ffi::OsString::from)
                 .collect::<Vec<_>>(),
         )
+        .map(|socket| socket.map(Path::to_owned))
     };
     assert_eq!(
         parse(&[
@@ -721,22 +876,34 @@ fn codex_dedicated_socket_requires_the_launcher_path() {
             "resume",
             "thread"
         ]),
-        Some(PathBuf::from("/tmp/azami-codex-one/app.sock"))
+        Ok(Some(PathBuf::from("/tmp/azami-codex-one/app.sock")))
     );
     assert_eq!(
         parse(&["codex", "--remote=unix:///tmp/azami-codex-two/app.sock"]),
-        Some(PathBuf::from("/tmp/azami-codex-two/app.sock"))
+        Ok(Some(PathBuf::from("/tmp/azami-codex-two/app.sock")))
     );
     for args in [
         vec!["codex", "--no-daemon"],
-        vec!["codex", "--remote", "unix:///tmp/shared.sock"],
         vec![
             "codex",
             "--",
             "--remote=unix:///tmp/azami-codex-one/app.sock",
         ],
     ] {
-        assert!(parse(&args).is_none());
+        assert_eq!(parse(&args), Ok(None));
+    }
+    for args in [
+        vec!["codex", "--remote", "unix:///tmp/shared.sock"],
+        vec!["codex", "--remote=ws://127.0.0.1:9090"],
+        vec!["codex", "--remote"],
+        vec!["codex", "--remote="],
+        vec![
+            "codex",
+            "--remote=unix:///tmp/azami-codex-one/app.sock",
+            "--remote=unix:///tmp/azami-codex-two/app.sock",
+        ],
+    ] {
+        assert_eq!(parse(&args), Err(NativeRouteRejection::ForegroundMismatch));
     }
 }
 
@@ -747,6 +914,7 @@ fn verify_claude_registry(
     socket: &Path,
     expected_session: &str,
 ) -> Result<(), NativeRouteRejection> {
+    use azami_plugin::claude_process::{read_claude_registration, verify_registered_socket};
     use std::os::unix::fs::MetadataExt as _;
     let uid = std::fs::symlink_metadata(socket)
         .map_err(|_| NativeRouteRejection::ObservationUnavailable)?
@@ -816,236 +984,39 @@ async fn resolve_claude_at(
     root: &Path,
     process_config: impl FnOnce(u32) -> Option<PathBuf> + Send + 'static,
 ) -> Result<ClaudeObservation, NativeRouteRejection> {
-    use NativeRouteRejection as Rejection;
-    use tokio::net::UnixStream;
-
-    #[cfg(target_os = "macos")]
-    let uid = worker_effective_uid().ok_or(Rejection::WorkerIdentityUnavailable)?;
-    #[cfg(target_os = "linux")]
-    let uid = UnixStream::pair()
-        .and_then(|(stream, _)| stream.peer_cred())
-        .map_err(|_| Rejection::WorkerIdentityUnavailable)?
-        .uid();
-
-    let mut observed = claude_foreground(herdr, target, root, uid).await?;
-    let pid = observed.pid;
-    let (config, registration, modified) = tokio::task::spawn_blocking(move || {
-        let config = process_config(pid).ok_or(Rejection::ObservationUnavailable)?;
-        let (registration, modified) = read_claude_registration(&config, pid, uid)?;
-        Ok::<_, Rejection>((config, registration, modified))
-    })
-    .await
-    .map_err(|_| Rejection::ObservationUnavailable)??;
-    let path = observed.path.clone().or_else(|| {
-        registration
-            .messaging_socket_path
-            .clone()
-            .filter(|path| std::fs::symlink_metadata(path).is_ok())
-    });
-    let mut socket_file = None;
-    let peer = if let Some(path) = &path {
-        socket_file = Some(verify_registered_socket(
-            &registration,
-            modified,
-            path,
-            uid,
-        )?);
-        match UnixStream::connect(path).await {
-            Ok(stream) => {
-                verify_claude_peer(&stream, pid, uid)?;
-                Some(stream)
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
-                ) =>
-            {
-                None
-            }
-            Err(_) => return Err(Rejection::SocketConnectFailed),
-        }
-    } else {
-        None
-    };
-    if claude_foreground(herdr, target, root, uid).await? != observed {
-        return Err(Rejection::ForegroundChanged);
-    }
-    observed.path.clone_from(&path);
-    let confirmed = tokio::task::spawn_blocking(move || {
-        let (confirmed, modified) = read_claude_registration(&config, pid, uid)?;
-        if confirmed != registration {
-            return Err(Rejection::ForegroundChanged);
-        }
-        if let Some(path) = path.as_deref()
-            && Some(verify_registered_socket(&confirmed, modified, path, uid)?) != socket_file
-        {
-            return Err(Rejection::SocketChanged);
-        }
-        Ok(confirmed)
-    })
-    .await
-    .map_err(|_| Rejection::ObservationUnavailable)??;
-    if let Some(stream) = &peer {
-        verify_claude_peer(stream, pid, uid)?;
-    }
+    let observed = qualify_foreground(
+        || crate::observation::foreground_processes(herdr, target),
+        root,
+        process_config,
+    )
+    .await?;
+    let registered = observed.registered;
+    let conversation = registered.conversation;
     Ok(ClaudeObservation {
-        conversation: confirmed.conversation(observed.generation),
-        identity: crate::observation::claude_identity(target, confirmed.session_id),
-        foreground: observed,
-        continuity_only: peer.is_none(),
+        identity: crate::observation::claude_identity(target, conversation.session_id.clone()),
+        foreground: ClaudeForeground {
+            pid: conversation.pid,
+            generation: conversation.generation,
+            path: registered.socket,
+        },
+        conversation,
+        continuity_only: observed.continuity_only,
     })
-}
-
-#[cfg(target_os = "linux")]
-async fn claude_foreground(
-    herdr: &Path,
-    target: &azami_plugin::TargetId,
-    _root: &Path,
-    uid: u32,
-) -> Result<ClaudeForeground, NativeRouteRejection> {
-    use NativeRouteRejection as Rejection;
-    use std::os::unix::fs::MetadataExt as _;
-    let mut candidates = crate::observation::foreground_processes(herdr, target)
-        .await?
-        .into_iter()
-        .filter(|process| process.name == "claude" && process.pid != 0);
-    let pid = candidates
-        .next()
-        .ok_or(Rejection::ForegroundIdentityMismatch)?
-        .pid;
-    if candidates.next().is_some() {
-        return Err(Rejection::ForegroundMultiple);
-    }
-    let dir = PathBuf::from(format!("/proc/{pid}"));
-    if std::fs::metadata(&dir)
-        .map_err(|_| Rejection::ProcessUnavailable)?
-        .uid()
-        != uid
-    {
-        return Err(Rejection::ProcessUidMismatch);
-    }
-    let (generation, _) = process_stamp(pid, uid).ok_or(Rejection::ProcessUnavailable)?;
-    Ok(ClaudeForeground {
-        pid,
-        generation,
-        path: claude_socket(pid),
-    })
-}
-
-#[cfg(target_os = "macos")]
-async fn claude_foreground(
-    herdr: &Path,
-    target: &azami_plugin::TargetId,
-    root: &Path,
-    uid: u32,
-) -> Result<ClaudeForeground, NativeRouteRejection> {
-    use NativeRouteRejection as Rejection;
-
-    let processes = crate::observation::foreground_processes(herdr, target).await?;
-    if processes.is_empty() {
-        return Err(Rejection::ForegroundEmpty);
-    }
-    let mut candidate = None;
-    for agent in processes.into_iter().filter(|process| process.pid != 0) {
-        let path = match private_macos_socket_path(root, agent.pid, uid) {
-            Ok(path) => Some(path),
-            Err(Rejection::SocketMissing)
-                if agent.name == "claude"
-                    || claude_process_config(agent.pid).is_some_and(|config| {
-                        read_claude_registration(&config, agent.pid, uid).is_ok()
-                    }) =>
-            {
-                None
-            }
-            Err(Rejection::SocketMissing) => continue,
-            Err(error) => return Err(error),
-        };
-        if candidate.replace((agent, path)).is_some() {
-            return Err(Rejection::ForegroundMultiple);
-        }
-    }
-    let (agent, path) = candidate.ok_or(Rejection::SocketMissing)?;
-    let generation = macos_process_identity(agent.pid, &agent.name, uid)?;
-    Ok(ClaudeForeground {
-        pid: agent.pid,
-        generation,
-        path,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn bsd_process_name(name: &[std::ffi::c_char; 16]) -> Option<String> {
-    let bytes = name.map(|byte| byte.to_ne_bytes()[0]);
-    std::ffi::CStr::from_bytes_until_nul(&bytes)
-        .ok()?
-        .to_str()
-        .ok()
-        .map(str::to_owned)
-}
-
-#[cfg(target_os = "macos")]
-fn macos_process_identity(
-    pid: u32,
-    name: &str,
-    uid: u32,
-) -> Result<std::num::NonZeroU64, NativeRouteRejection> {
-    use proc_pidinfo::{Pid, ProcBSDInfo, proc_pidinfo};
-
-    let unavailable = NativeRouteRejection::ProcessUnavailable;
-    if pid == 0 || i32::try_from(pid).is_err() {
-        return Err(unavailable);
-    }
-    let info = proc_pidinfo::<ProcBSDInfo>(Pid(pid))
-        .map_err(|_| unavailable)?
-        .ok_or(unavailable)?;
-    if name.is_empty()
-        || info.pbi_pid.0 != pid
-        || bsd_process_name(&info.pbi_comm).as_deref() != Some(name)
-    {
-        return Err(NativeRouteRejection::ForegroundIdentityMismatch);
-    }
-    if info.pbi_uid != uid {
-        return Err(NativeRouteRejection::ProcessUidMismatch);
-    }
-    macos_process_generation(&info).ok_or(unavailable)
-}
-
-#[cfg(target_os = "macos")]
-fn private_macos_socket_path(
-    root: &Path,
-    pid: u32,
-    uid: u32,
-) -> Result<PathBuf, NativeRouteRejection> {
-    use std::{
-        fs,
-        io::ErrorKind,
-        os::unix::fs::{FileTypeExt, MetadataExt},
-    };
-
-    if pid == 0 {
-        return Err(NativeRouteRejection::ProcessUnavailable);
-    }
-    let metadata = |path: &Path| {
-        fs::symlink_metadata(path).map_err(|err| match err.kind() {
-            ErrorKind::NotFound => NativeRouteRejection::SocketMissing,
-            _ => NativeRouteRejection::SocketMetadataUnavailable,
-        })
-    };
-    let directory = metadata(root)?;
-    if !directory.is_dir() || directory.uid() != uid || directory.mode() & 0o077 != 0 {
-        return Err(NativeRouteRejection::SocketPermissions);
-    }
-    let path = root.join(format!("{pid}.sock"));
-    let entry = metadata(&path)?;
-    if !entry.file_type().is_socket() || entry.uid() != uid || entry.mode() & 0o077 != 0 {
-        return Err(NativeRouteRejection::SocketPermissions);
-    }
-    Ok(path)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl TerminalHost for HerdrWorkerHost {
+    fn wait_for_session<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        agent: &'a str,
+        session: &'a str,
+    ) -> HostFuture<'a, bool> {
+        Box::pin(async move {
+            crate::observation::wait_for_session(&self.socket_path(), target, agent, session).await
+        })
+    }
+
     fn supports_owned_observations(&self) -> bool {
         WorkerHost::supports_owned_observations(self)
     }
@@ -1069,7 +1040,7 @@ impl TerminalHost for HerdrWorkerHost {
         Box::pin(crate::observation::observe_qualified(
             self.observation_socket(),
             Arc::clone(&self.refresh),
-            (qualifier, self.owned.get().cloned()),
+            (qualifier, self.owned.get().cloned(), self.codex_thread),
         ))
     }
 
@@ -1077,14 +1048,29 @@ impl TerminalHost for HerdrWorkerHost {
         &'a self,
         target: &'a TargetId,
     ) -> HostFuture<'a, Result<Option<PaneObservation>, HostUnavailable>> {
-        Box::pin(async move { crate::observation::raw_pane_at(&self.socket_path(), target).await })
+        Box::pin(async move {
+            let socket = self.socket_path();
+            let mut pane = crate::observation::raw_pane_at(&socket, target).await?;
+            if let Some(pane) = &mut pane {
+                crate::observation::qualify_dedicated_codex(
+                    &socket,
+                    pane,
+                    self.codex_thread,
+                    crate::observation::snapshot_deadline(),
+                )
+                .await;
+            }
+            Ok(pane)
+        })
     }
 
     fn inventory<'a>(
         &'a self,
         target: Option<&'a TargetId>,
     ) -> HostFuture<'a, Result<TerminalInventory, HostUnavailable>> {
-        Box::pin(async move { crate::observation::inventory(&self.socket_path(), target).await })
+        Box::pin(async move {
+            crate::observation::inventory(&self.socket_path(), target, self.codex_thread).await
+        })
     }
 
     fn stamped_foreground<'a>(
@@ -1103,7 +1089,9 @@ mod tests {
     use std::{num::NonZeroU64, time::Duration};
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use azami_plugin::claude_process::{ReceiptHookCaller, receipt_hook_caller};
+    use azami_plugin::claude_process::{
+        ReceiptHookCaller, read_claude_registration, receipt_hook_caller,
+    };
     use azami_plugin::{SessionId, TargetId};
 
     use super::*;
@@ -1388,11 +1376,19 @@ mod tests {
         let herdr = UnixListener::bind(&herdr_path).unwrap();
         let pid = std::process::id();
         let path = root.join(format!("{pid}.sock"));
+        let offline_path = root.join("offline.sock");
+        let _offline = close_socket.then(|| {
+            let offline = bind_without_listening(&offline_path);
+            fs::set_permissions(&offline_path, fs::Permissions::from_mode(0o600)).unwrap();
+            offline
+        });
         let registry = directory.path().join("sessions");
         fs::create_dir(&registry).unwrap();
         fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
-        let extra_pid = pid + 1;
-        let mut sockets = [pid, extra_pid]
+        // Synthetic helpers must stay outside the OS PID range. Another
+        // parallel test can register a real Claude process with a nearby PID.
+        let extra_pid = u32::MAX - 7;
+        let sockets = [pid, extra_pid]
             .into_iter()
             .zip(socket_modes.iter().copied())
             .map(|(id, mode)| {
@@ -1429,7 +1425,7 @@ mod tests {
                         };
                         observations += 1;
                         let mut processes = vec![serde_json::json!({
-                            "pid": pid, "name": bsd_process_name(&agent_info.pbi_comm).unwrap()
+                            "pid": pid, "name": std::ffi::CStr::from_bytes_until_nul(&agent_info.pbi_comm.map(|byte| byte.to_ne_bytes()[0])).unwrap().to_str().unwrap()
                         })];
                         processes.extend(helpers.iter().enumerate().map(|(index, name)| {
                             serde_json::json!({"pid": extra_pid + u32::try_from(index).unwrap(), "name": name})
@@ -1504,7 +1500,8 @@ mod tests {
                         assert_eq!(window.session.as_ref(), Some(&selected.identity.binding));
                     }
                     if close_socket {
-                        sockets.clear();
+                        // Prebind before registration so its socket timestamp remains valid.
+                        fs::rename(&offline_path, &path).unwrap();
                         let config = directory.path().to_path_buf();
                         let observed = resolve_claude_at(&herdr_path, &target, &root, move |_| Some(config)).await?;
                         assert_eq!(observed.identity, selected.identity);
@@ -1521,80 +1518,6 @@ mod tests {
         assert_eq!(selected.process_id, pid);
         assert_eq!(selected.path, path);
         Ok(selected)
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_socket_requires_private_owned_directory_and_socket() {
-        use std::{
-            fs,
-            os::unix::{fs::PermissionsExt, net::UnixListener},
-        };
-
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
-        let root = temp.path().join("cc-socks");
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        let pid = std::process::id();
-        let uid = worker_effective_uid().unwrap();
-        let path = root.join(format!("{pid}.sock"));
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid),
-            Err(NativeRouteRejection::SocketMissing)
-        );
-        let listener = UnixListener::bind(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(private_macos_socket_path(&root, pid, uid), Ok(path.clone()));
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid ^ 1),
-            Err(NativeRouteRejection::SocketPermissions)
-        );
-        assert_eq!(
-            private_macos_socket_path(&root, 0, uid),
-            Err(NativeRouteRejection::ProcessUnavailable)
-        );
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid),
-            Err(NativeRouteRejection::SocketPermissions)
-        );
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
-        drop(listener);
-        fs::remove_file(&path).unwrap();
-        let decoy = temp.path().join("decoy.sock");
-        let _decoy = UnixListener::bind(&decoy).unwrap();
-        std::os::unix::fs::symlink(&decoy, &path).unwrap();
-        assert_eq!(
-            private_macos_socket_path(&root, pid, uid),
-            Err(NativeRouteRejection::SocketPermissions)
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_generation_comes_from_the_named_process_owned_by_the_worker() {
-        use proc_pidinfo::{ProcBSDInfo, proc_pidinfo_self};
-
-        let info = proc_pidinfo_self::<ProcBSDInfo>().unwrap().unwrap();
-        let pid = std::process::id();
-        let name = bsd_process_name(&info.pbi_comm).unwrap();
-        let generation = macos_process_identity(pid, &name, info.pbi_uid).unwrap();
-        assert_eq!(
-            macos_process_identity(pid, &name, info.pbi_uid),
-            Ok(generation)
-        );
-        assert_eq!(
-            macos_process_identity(pid, &name, info.pbi_uid ^ 1),
-            Err(NativeRouteRejection::ProcessUidMismatch)
-        );
-        assert_eq!(
-            macos_process_identity(pid, "different-name", info.pbi_uid),
-            Err(NativeRouteRejection::ForegroundIdentityMismatch)
-        );
-        assert_eq!(
-            macos_process_identity(0, &name, info.pbi_uid),
-            Err(NativeRouteRejection::ProcessUnavailable)
-        );
     }
 
     #[test]
@@ -1634,7 +1557,7 @@ mod tests {
         std::fs::write(&main, "").unwrap();
         assert_eq!(resolve(None), Ok(default.clone()));
         std::fs::remove_file(&main).unwrap();
-        let main_listener = UnixListener::bind(&main).unwrap();
+        let _main_listener = UnixListener::bind(&main).unwrap();
         assert_eq!(resolve(None), Ok(main.clone()));
         std::fs::write(&default, "").unwrap();
         assert_eq!(resolve(None), Ok(main.clone()));
@@ -1642,12 +1565,25 @@ mod tests {
         let explicit = directory.join("custom.sock");
         assert_eq!(resolve(Some(&explicit)), Ok(explicit.clone()));
 
-        let default_listener = UnixListener::bind(&default).unwrap();
+        let _default_listener = UnixListener::bind(&default).unwrap();
         assert_eq!(resolve(None), Ok(default.clone()));
-        drop(default_listener);
-        assert_eq!(resolve(None), Ok(main));
-        drop(main_listener);
+
+        std::fs::remove_file(&default).unwrap();
+        let _refused_default = bind_without_listening(&default);
+        assert_eq!(resolve(None), Ok(main.clone()));
+        std::fs::remove_file(&main).unwrap();
+        let _refused_main = bind_without_listening(&main);
         assert_eq!(resolve(None), Ok(default));
+    }
+
+    // A concurrent spawn can inherit the listener before close-on-exec is
+    // set. Bind without listening so refusal does not depend on FD cleanup.
+    fn bind_without_listening(path: &Path) -> std::os::fd::OwnedFd {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, socket};
+
+        let endpoint = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+        bind(&endpoint, &SocketAddrUnix::new(path).unwrap()).unwrap();
+        endpoint
     }
 
     #[test]
@@ -1748,43 +1684,83 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn unmarked_receipt_callers_use_the_nearest_agent_in_either_nesting_order() {
-        use std::{
-            io::{BufRead as _, BufReader},
-            os::unix::fs::{DirBuilderExt as _, symlink},
-            process::{Command, Stdio},
+    fn receipt_ancestry_fixture_child() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let Some(position) = std::env::var_os("AZAMI_TEST_HERDR_RECEIPT_POSITION") else {
+            return;
         };
+        let root = std::env::var_os("CLAUDE_CONFIG_DIR").unwrap();
+        let pid = std::process::id();
+        let record = Path::new(&root)
+            .join("sessions")
+            .join(format!("{pid}.json"));
+        if let Some(inner) = std::env::var_os("AZAMI_TEST_HERDR_RECEIPT_INNER") {
+            if position == "outer" || position == "outer-only" {
+                std::fs::write(
+                    &record,
+                    serde_json::json!({"pid": pid, "sessionId": "claude-session"}).to_string(),
+                )
+                .unwrap();
+            }
+            assert!(
+                Command::new(inner)
+                    .args([
+                        "--exact",
+                        "worker::tests::receipt_ancestry_fixture_child",
+                        "--nocapture"
+                    ])
+                    .env_remove("AZAMI_TEST_HERDR_RECEIPT_INNER")
+                    .stdin(Stdio::inherit())
+                    .stdout(Stdio::inherit())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        } else {
+            if position == "inner" {
+                std::fs::write(
+                    &record,
+                    serde_json::json!({"pid": pid, "sessionId": "claude-session"}).to_string(),
+                )
+                .unwrap();
+            } else if position == "outer-only" {
+                std::fs::write(&record, "{").unwrap();
+            }
+            println!("receipt-fixture={pid}");
+            std::io::stdout().flush().unwrap();
+            assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn unmarked_receipt_callers_use_the_nearest_agent_in_either_nesting_order() {
+        use std::{
+            os::unix::fs::{DirBuilderExt as _, symlink},
+            process::Stdio,
+        };
+
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
 
         let directory = tempfile::tempdir().unwrap();
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(directory.path().join("sessions"))
             .unwrap();
-        let shell = Path::new("/bin/sh");
+        let executable = std::env::current_exe().unwrap();
         let codex = directory.path().join("codex");
         let claude = directory.path().join("claude");
-        symlink(shell, &codex).unwrap();
-        symlink(shell, &claude).unwrap();
-        let outer_script = r#"
-            if [ "$CLAUDE_POSITION" = outer ] || [ "$CLAUDE_POSITION" = outer-only ]; then
-                printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
-            fi
-            "$@"
-            status=$?
-            exit "$status"
-        "#;
-        let inner_script = r#"
-            if [ "$CLAUDE_POSITION" = inner ]; then
-                printf '{"pid":%s,"sessionId":"claude-session"}\n' "$$" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
-            elif [ "$CLAUDE_POSITION" = outer-only ]; then
-                printf '{' > "$CLAUDE_CONFIG_DIR/sessions/$$.json" || exit
-            fi
-            printf '%s\n' "$$"
-            read -r line || :
-        "#;
-
+        symlink(&executable, &codex).unwrap();
+        symlink(&executable, &claude).unwrap();
         for (position, outer, inner, expected) in [
-            ("outer", shell, codex.as_path(), ReceiptHookCaller::Codex),
+            (
+                "outer",
+                executable.as_path(),
+                codex.as_path(),
+                ReceiptHookCaller::Codex,
+            ),
             (
                 "inner",
                 codex.as_path(),
@@ -1804,25 +1780,42 @@ mod tests {
                 ReceiptHookCaller::Unknown,
             ),
         ] {
-            let mut process = Command::new(outer)
+            let mut process = tokio::process::Command::new(outer)
                 .env("CLAUDE_CONFIG_DIR", directory.path())
-                .env("CLAUDE_POSITION", position)
-                .args(["-c", outer_script, "outer-agent"])
-                .arg(inner)
-                .args(["-c", inner_script])
+                .env("AZAMI_TEST_HERDR_RECEIPT_POSITION", position)
+                .env("AZAMI_TEST_HERDR_RECEIPT_INNER", inner)
+                .args([
+                    "--exact",
+                    "worker::tests::receipt_ancestry_fixture_child",
+                    "--nocapture",
+                ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
+                .kill_on_drop(true)
                 .spawn()
                 .unwrap();
-            let mut pid = String::new();
-            BufReader::new(process.stdout.take().unwrap())
-                .read_line(&mut pid)
-                .unwrap();
-            let pid = pid.trim().parse().unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            let mut output = BufReader::new(process.stdout.take().unwrap()).lines();
+            let pid = tokio::time::timeout_at(deadline, async {
+                while let Some(line) = output.next_line().await.unwrap() {
+                    if let Some(pid) = line.trim().strip_prefix("receipt-fixture=") {
+                        return pid.parse::<u32>().unwrap();
+                    }
+                }
+                panic!("the inner fixture exited before reporting its PID");
+            })
+            .await
+            .expect("the inner fixture did not report its PID before the deadline");
             let matching = receipt_hook_caller(pid, "claude-session");
             let unrelated = receipt_hook_caller(pid, "unrelated");
             drop(process.stdin.take());
-            assert!(process.wait().unwrap().success());
+            assert!(
+                tokio::time::timeout_at(deadline, process.wait())
+                    .await
+                    .expect("the Receipt fixture did not exit before the deadline")
+                    .unwrap()
+                    .success()
+            );
             assert_eq!(matching, expected);
             assert_eq!(
                 unrelated,

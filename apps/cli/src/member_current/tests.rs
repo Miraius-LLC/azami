@@ -30,7 +30,7 @@ fn zero_one_many_and_language_independent_json() {
         if seats.is_empty() {
             assert_eq!(
                 result["next_commands"],
-                serde_json::json!(["azami member show"])
+                serde_json::json!(["azami help team"])
             );
             assert!(
                 result["guidance"]
@@ -60,6 +60,10 @@ fn zero_one_many_and_language_independent_json() {
         assert!(en.contains(english), "{en}");
         assert!(ja.contains(japanese), "{ja}");
         assert_eq!(en.matches("next:").count(), seats.len().max(1));
+        if seats.is_empty() {
+            assert!(en.contains("next: azami help team"), "{en}");
+            assert!(ja.contains("next: azami help team"), "{ja}");
+        }
     }
 }
 #[test]

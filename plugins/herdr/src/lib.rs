@@ -17,6 +17,14 @@ mod worker;
 #[cfg(unix)]
 pub use worker::{HerdrSocketError, HerdrWorkerHost, HerdrWorkerProvider, herdr_socket_path};
 
+/// Read the target of a hook launched from a Herdr pane.
+#[cfg(unix)]
+pub fn hook_target() -> Option<String> {
+    std::env::var("HERDR_PANE_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+}
+
 use azami_plugin::{DEFAULT_PRIORITY, HookRegistry, Plugin, SkillBundle};
 
 const SKILLS: [SkillBundle; 1] = [SkillBundle {
@@ -55,7 +63,7 @@ impl Plugin for HerdrPlugin {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use worker::codex_launch_directory_at;
+pub use worker::{codex_launch_directory_at, current_unix_pane};
 
 #[cfg(all(test, unix))]
 fn report_latency(name: &str, mut samples: Vec<u128>) {

@@ -7,6 +7,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 ## Records
 
 - [Everyday Server after writer history reuse](everyday-writer-history-reuse.md)
+- [Fixed waits in Server delivery and report reads](fixed-wait-survey.md)
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
 - [PostgreSQL CLI smoke timeout during input abandonment](postgresql-cli-smoke-input-abandonment-timeout.md)
 - [Report recovery across Server replacement](report-recovery-deadline.md)
@@ -21,7 +22,10 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Accept eight Tasks on one Worker subscription | Adopted | Eight initial offers in all three pairs; median simulated handoff wait fell from 14.07 s to 28.56 ms. | [Record](../server/eight-task-worker-burst.md) |
+| 2026-12-21 | Latency | Resume the ninth through twelfth Tasks on capacity release | Adopted | All four overflow offers skipped scheduled recovery in each pair; median simulated handoff wait fell from 8.06 s to 45.39 ms. | [Record](../server/eight-task-worker-burst.md#capacity-wake-twelve-tasks) |
 | 2026-12-21 | Latency | Skip the Team close wait without recipient subscriptions | Adopted | With no recipient subscription, the Ledger gap fell from 5,003–5,005 ms to 2–3 ms across nine samples per build. A subscribed recipient retained the existing wait. | [Record](../server/team-close-notice-wait.md#results-for-skipping-the-unsubscribed-wait) |
+| 2026-12-21 | Latency | Attribute Worker admission waits to seated-window reads | Adopted | Skipping the seat read for unchanged Snapshots cut paired admission-wait p95 by 9.23–9.53 ms, beyond the 1.04 ms A/A spread. | [Record](../server/worker-observation-admission.md) |
 | 2026-12-20 | Latency | Measure the everyday direct delivery migration with 80,000 Events | Adopted | PostgreSQL 19 preserved the 0015 history and backfilled all 1,000 current seats in each 80,000-Event sample. | [Record](../server/everyday-direct-migration.md) |
 | 2026-12-20 | Latency | Observe slow Ledger writes before and after writer history reuse | Adopted | Writer waits and holds longer than one second fell from 8.76 to 1.05 per minute after startup. They did not disappear. | [Record](../server/everyday-writer-history-reuse.md#slow-writes) |
 | 2026-12-20 | Diagnosis | Avoid replaying an unchanged Team while a reoffer waits for admission | Adopted | Unchanged reoffer polling loaded zero full histories on both backends, down from 63 per simulated minute. | [Record](../server/reoffer-admission-wait-replay.md) |
@@ -44,6 +48,9 @@ Experiments for `apps/server` and its interfaces with Workers.
 | 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
 | 2026-12-21 | Memory | Measure exact Event vector capacity in the Linux Server | On hold | Warm RSS fell 22.77–24.44 MiB in both Linux pairs, beyond the 1.43 MiB baseline width. Recommend integration. | [Record](../server/exact-history-capacity.md#memory) |
 | 2026-12-21 | Latency | Compare cold and warm reads with exact Event vector capacity | On hold | Cold and warm read-time differences stayed inside the baseline width and the response bytes matched. | [Record](../server/exact-history-capacity.md#reads) |
+| 2026-12-21 | Diagnosis | Measure fixed waits in Server delivery and report reads | On hold | Four recovery intervals follow fixed timers. The five-second open report hold also accepts Reports from future Tasks by contract. | [Record](../server/fixed-wait-survey.md#results) |
+| 2026-12-21 | Latency | Wake eligible recovery and Message offers between scans | On hold | The Ready result wake is retained. Review found a Worker capacity issue in accelerated notices and required one bounded, registration-ordered recovery scan. | [Record](../server/fixed-wait-survey.md#linux-wake-comparison) |
+| 2026-12-21 | Latency | Wake a committed first Message notice through the Worker | On hold | Median write to provider input fell from 929.5 to 51.5 ms. The pacing change waits for Worker capacity accounting. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
 | 2026-12-21 | Memory | Calibrate retained Ledger history weight against live allocations | On hold | Two text weights plus one Event slot cover observed live allocations. The 93,000-Event regression warms all 29 Teams without repeated full reads. | [Record](../server/history-weight.md) |
 | 2026-12-20 | Latency | Discover deferred Tasks with an evidence index | On hold | The initial candidate scheduled all 16 samples in 10–31 ms. Review found that a fenced reoffer history read could still delay dispatch. | [Record](../server/deferred-recovery-index.md#recovery-schedule-latency) |
 | 2026-12-20 | Latency | Repeat recovery schedule timing after dispatch review | On hold | The reviewed candidate scheduled all 16 samples in 10–22 ms. Integration and deployment are pending. | [Record](../server/deferred-recovery-index.md#recovery-dispatch-review) |
@@ -70,6 +77,9 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Compare recovery wakes using a shared Cargo build target | Stopped | Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts. | [Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt) |
+| 2026-12-21 | Latency | Warm the recovery wake comparison on macOS | Stopped | The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up. | [Record](../server/fixed-wait-survey.md#stopped-macos-warm-up) |
+| 2026-12-21 | Latency | Start the first Message fixture through the Bun shim | Stopped | The scripted provider did not accept warm-up input before the fixture deadline. No intervals were recorded. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
 | 2026-12-20 | Latency | Time a recovery subscription without the full native capability set | Stopped | The fixture omitted the Receipt capability. The Server did not open the recovery stream, so the samples cannot compare discovery speed. | [Record](../server/deferred-recovery-index.md#invalid-attempts) |
 | 2026-12-20 | Diagnosis | Prepare file-backed deferred recovery samples | Stopped | The first fixture exited before collecting samples because the SQLite file URL was incomplete. | [Record](../server/deferred-recovery-scan.md#invalid-file-url) |
 | 2026-12-15 | Latency | Qualify command recovery with 67-operation Server swaps | Stopped | Three local samples passed. The isolated TLS runner stopped before its workload because PostgreSQL Server executables were absent. | [Record](../server/develop-server-swap-stage-one.md#67-operation-qualification) |
@@ -89,6 +99,12 @@ Experiments for `apps/server` and its interfaces with Workers.
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
 - **Compare cold and warm reads with exact Event vector capacity** — Repeat the matched read workload if ordinary latency variation obscures the result. ([Record](../server/exact-history-capacity.md#reads))
+- **Measure fixed waits in Server delivery and report reads** — Repeat the same SQLite fixtures with five samples per case after changing a wake or terminal-state condition. ([Record](../server/fixed-wait-survey.md#results))
+- **Compare recovery wakes using a shared Cargo build target** — Repeat the same fixture with distinct build targets and verify both binary identity and test inventory before timing. ([Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt))
+- **Warm the recovery wake comparison on macOS** — Repeat the full paired SQLite workload on macOS if platform-dependent timing needs to be established. ([Record](../server/fixed-wait-survey.md#stopped-macos-warm-up))
+- **Wake eligible recovery and Message offers between scans** — Recheck the recovery timings after preserving scan order and retest notices after adding Worker capacity accounting. ([Record](../server/fixed-wait-survey.md#linux-wake-comparison))
+- **Wake a committed first Message notice through the Worker** — Repeat the fixture after constraining notice offers to available Worker slots and confirm at least four pending notices do not cause capacity retries. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
+- **Start the first Message fixture through the Bun shim** — Run both arms with the actual Bun executable, which succeeded in the subsequent matched comparison. ([Record](../server/fixed-wait-survey.md#first-message-through-the-worker))
 - **Calibrate retained Ledger history weight against live allocations** — Repeat with a dedicated disposable fixture matching the live Event mix and text-length distribution. ([Record](../server/history-weight.md))
 - **Explain the close delay without a delivery subscription** — Repeat the same Operator close and original Command ID in a disposable Ledger. Reopen timeout attribution if exit 9 occurs without a reply drop, or reconsider the ordering if post-close handoff is required and verified after seat removal. ([Record](../server/team-close-notice-wait.md))
 - **Discover deferred Tasks with an evidence index** — Repeat the same two- and 15-second reconnect cohorts if schedule latency reaches two seconds on either backend. ([Record](../server/deferred-recovery-index.md#recovery-schedule-latency))

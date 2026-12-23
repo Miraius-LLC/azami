@@ -1,5 +1,6 @@
 use azami_cli::{
-    Failure, MemberAddition, MemberArgs, added_member_id, enrolled_create_id, member_add_intent,
+    Failure, MemberAddRecovery, MemberAddition, MemberArgs, added_member_id, enrolled_create_id,
+    member_add_intent,
 };
 use azami_client::{
     ApplySeatingPlanRequest, ClientError, DiscoveredMemberSeat, ReadPickerViewRequest,
@@ -251,6 +252,9 @@ impl Team {
             .position(|(binding, _)| binding == target)
         {
             self.choices.remove(index);
+            if self.choices.is_empty() {
+                self.new_roles = false;
+            }
             false
         } else if !self.new_roles
             && let Some(role) = self
@@ -384,8 +388,30 @@ impl Team {
                 formation_notice_language: Some(language.tag().into()),
                 ..Default::default()
             },
+            inputs: intent,
             attempted: false,
+            failure: None,
         })
+    }
+
+    pub(super) async fn recorded(
+        &self,
+        enrolled: &Enrolled,
+        addition: &Addition,
+    ) -> Result<bool, Failure> {
+        let configuration = MemberConfiguration::for_pane(self.origin.pane.clone())?;
+        let client = enrolled
+            .member_client(&configuration.resolve()?, &self.actor, &self.origin)
+            .await?;
+        let intent = addition
+            .request
+            .seating_intent
+            .as_deref()
+            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
+        addition
+            .recovery(&self.actor)
+            .confirmed(&client, intent)
+            .await
     }
 
     pub(super) async fn confirm(
@@ -450,5 +476,84 @@ impl ClosureReview {
 pub(super) struct Addition {
     pub(super) rows: Vec<(String, String, String, azami_plugin_herdr::picker::Activity)>,
     request: ApplySeatingPlanRequest,
+    inputs: Vec<MemberAddition>,
     pub(super) attempted: bool,
+    pub(super) failure: Option<Failure>,
+}
+
+impl Addition {
+    pub(super) fn recovery<'a>(&'a self, actor: &'a MemberArgs) -> MemberAddRecovery<'a> {
+        MemberAddRecovery {
+            actor,
+            operator: false,
+            additions: &self.inputs,
+            command_id: &self.request.command_id,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azami_client::{RunMemberOverview, RunMemberStatus};
+    use azami_plugin::{SessionId, TargetId};
+
+    #[test]
+    fn removing_the_last_new_role_allows_selecting_a_vacant_role() {
+        let mut team = Team {
+            actor: MemberArgs {
+                run: "run:team".into(),
+                as_member: "lead".into(),
+            },
+            origin: crate::MemberConnectionBinding {
+                origin: "http://127.0.0.1:7420".into(),
+                pane: TargetId("lead-pane".into()),
+                session: SessionId("lead-session".into()),
+                owned_generation: String::new(),
+            },
+            status: ReadRunStatusResponse {
+                vacant_role_ids: vec!["review".into()],
+                member_overview: Some(RunMemberOverview {
+                    members: vec![RunMemberStatus {
+                        member_id: "lead".into(),
+                        is_coordinator: Some(true),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            },
+            revision: Some("revision".into()),
+            choices: Vec::new(),
+            new_roles: false,
+        };
+        let binding = Binding {
+            node: "node".into(),
+            pane: "pane".into(),
+            session: "session".into(),
+            revision: "pane-revision".into(),
+            window_id: None,
+        };
+        let pane = Pane {
+            node: binding.node.clone(),
+            id: binding.pane.clone(),
+            label: "Review window".into(),
+            state: super::super::PaneState::Ready,
+            binding: Some(binding.clone()),
+            activity: Default::default(),
+            agent: None,
+            group: None,
+            place: Default::default(),
+            source: false,
+        };
+
+        assert!(team.set_new_role(&pane, "temporary"));
+        assert_eq!(team.selected(&binding), Some("temporary"));
+        assert!(!team.toggle(&pane));
+        assert_eq!(team.selected(&binding), None);
+
+        assert!(!team.toggle(&pane));
+        assert_eq!(team.selected(&binding), Some("review"));
+    }
 }

@@ -1,7 +1,6 @@
 //! Client setup and command arguments for Formation operations.
 
 use std::{
-    ffi::OsString,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -41,7 +40,7 @@ use crate::{
 
 /// Build the shared client for a Formation invocation acting as the Operator.
 ///
-/// Use the selected invocation credential for the resolved server.
+/// Select the locally enrolled Client credential for the resolved server.
 ///
 /// # Errors
 ///
@@ -50,21 +49,12 @@ use crate::{
 pub fn operator_client<K: CredentialKeyring>(
     settings: &ResolvedSettings<'_>,
     credentials: &CredentialStore<K>,
-    stdin: Option<&mut dyn Read>,
-    environment_token: Option<OsString>,
-    interactive: bool,
 ) -> Result<Client, Failure> {
     formation_client(
         settings,
         |origin| {
-            #[cfg(not(unix))]
-            if stdin.is_some() {
-                provisioned_ca(origin)?;
-            }
             let credential = CredentialTarget::new(origin, CredentialScope::Client)
-                .and_then(|target| {
-                    credentials.resolve(&target, stdin, environment_token, interactive)
-                })
+                .and_then(|target| credentials.resolve(&target))
                 .map_err(|error| match error {
                     azami_config::CredentialError::ProtectedStorageUnsupported => {
                         Failure::LocalProtectedStateUnsupported {
@@ -115,31 +105,25 @@ pub fn provisioned_ca(origin: &str) -> Result<Option<CaCertificates>, crate::Tru
     let home = azami_config::user_home_from(|key| std::env::var_os(key));
     let path = worker_trust_path(xdg.as_deref().map(Path::new), home.as_deref(), origin);
     #[cfg(windows)]
-    {
-        for slot in path
-            .into_iter()
-            .chain(azami_config::windows_worker_trust_path(origin))
-        {
+    let path = {
+        if let Some(slot) = path {
             azami_config::confirm_worker_trust_absent(&slot)
                 .map_err(|_| crate::TrustFailure::ProtectedStorageUnsupported)?;
         }
-        Ok(None)
-    }
-    #[cfg(not(windows))]
-    {
-        let Some(path) = path else {
-            return Ok(None);
-        };
-        azami_config::load_worker_trust(&path)
-            .map_err(|error| match error {
-                azami_config::CredentialError::ProtectedStorageUnsupported => {
-                    crate::TrustFailure::ProtectedStorageUnsupported
-                }
-                _ => crate::TrustFailure::Load,
-            })?
-            .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
-            .transpose()
-    }
+        azami_config::windows_worker_trust_path(origin)
+    };
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    azami_config::load_worker_trust(&path)
+        .map_err(|error| match error {
+            azami_config::CredentialError::ProtectedStorageUnsupported => {
+                crate::TrustFailure::ProtectedStorageUnsupported
+            }
+            _ => crate::TrustFailure::Load,
+        })?
+        .map(|pem| CaCertificates::from_pem(&pem).map_err(|_| crate::TrustFailure::Load))
+        .transpose()
 }
 
 fn formation_client(
@@ -889,9 +873,22 @@ impl RecoveryOutput<'_> {
         let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
         let reason = escape_terminal_text(reason_code, false);
         let attempt = self.attempt_count.to_string();
-        let next = self
+        let time = self
             .next_retry_at_unix_ms
             .map_or_else(|| "—".into(), |time| time.to_string());
+        let next = if self.next_retry_at_unix_ms.is_none()
+            && self.state == "waiting"
+            && reason_code == "worker_at_capacity"
+        {
+            render_run_message(language, "cli-delivery-recovery-capacity", &[])
+        } else {
+            render_run_message(
+                language,
+                "cli-delivery-recovery-next",
+                &[("time", MessageValue::Text(&time))],
+            )
+        }
+        .unwrap_or(time);
         let values = [
             ("task", MessageValue::Text(&task)),
             ("delivery", MessageValue::Text(&delivery)),
@@ -900,7 +897,12 @@ impl RecoveryOutput<'_> {
             ("reason", MessageValue::Text(&reason)),
             ("next", MessageValue::Text(&next)),
         ];
-        let message = render_run_message(language, "cli-delivery-recovery", &values)
+        let message_key = if reason_code == "report_recorded_input_unconfirmed" {
+            "cli-task-list-reported-input-unconfirmed"
+        } else {
+            "cli-delivery-recovery"
+        };
+        let message = render_run_message(language, message_key, &values)
             .unwrap_or_else(|| format!("{task}: {}", self.state));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
         let guidance = match (self.state, reason_code) {
@@ -1019,9 +1021,21 @@ fn render_status(
     language: Language,
 ) -> Result<(), Failure> {
     #[derive(Serialize)]
+    struct WindowNotice<'a> {
+        notice_id: &'a str,
+        state: &'a str,
+        observed_ms: i64,
+        member_id: Option<&'a str>,
+        task_count: Option<u64>,
+        task_ids: &'a [String],
+    }
+
+    #[derive(Serialize)]
     struct Status<'a> {
         member_overview: serde_json::Value,
         cancellation_notices: Vec<NoticeOutput<'a>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        window_loss_notices: Vec<WindowNotice<'a>>,
         delivery_recovery: Vec<RecoveryOutput<'a>>,
         waiting_recoveries: u64,
         blocked_recoveries: u64,
@@ -1063,6 +1077,18 @@ fn render_status(
             .cancellation_notices
             .iter()
             .map(NoticeOutput::from)
+            .collect(),
+        window_loss_notices: result
+            .window_loss_notices
+            .iter()
+            .map(|notice| WindowNotice {
+                notice_id: &notice.notice_id,
+                state: &notice.state,
+                observed_ms: notice.observed_ms,
+                member_id: notice.member_id.as_deref(),
+                task_count: notice.task_count,
+                task_ids: &notice.task_ids,
+            })
             .collect(),
         delivery_recovery: result
             .delivery_recovery
@@ -1194,6 +1220,34 @@ fn render_status(
     }
     if let Some(cancellation) = &status.latest_task_cancellation {
         cancellation.write(&mut output, language)?;
+    }
+    for notice in &status.window_loss_notices {
+        let label = render_run_message(
+            language,
+            "cli-window-loss-notice",
+            &[
+                ("id", MessageValue::Text(notice.notice_id)),
+                ("state", MessageValue::Text(notice.state)),
+            ],
+        );
+        if let Some(label) = label {
+            writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
+        }
+        if let (Some(member), Some(count)) = (notice.member_id, notice.task_count) {
+            let count = count.to_string();
+            let tasks = notice.task_ids.join(", ");
+            if let Some(detail) = render_run_message(
+                language,
+                "cli-window-loss-pending-work",
+                &[
+                    ("member", MessageValue::Text(member)),
+                    ("count", MessageValue::Text(&count)),
+                    ("tasks", MessageValue::Text(&tasks)),
+                ],
+            ) {
+                writeln!(output, "  {detail}").map_err(Failure::OutputFailed)?;
+            }
+        }
     }
     for notice in &status.cancellation_notices {
         notice.write(&mut output, language)?;
@@ -1744,18 +1798,47 @@ impl CloseArgs {
     }
 }
 
+fn abandon_input_command(team: &str, delivery: &str, command: &str, reason: &str) -> String {
+    format!(
+        "azami team abandon-input --team={} --delivery={} --command-id={} --reason={}",
+        quote_shell_word(team),
+        quote_shell_word(delivery),
+        quote_shell_word(command),
+        quote_shell_word(reason)
+    )
+}
+
 pub fn task_completion_failure(
     error: TaskCompletionError,
     subcommand: &'static str,
     command_id: &str,
     inspect_command: String,
+    team: &str,
 ) -> Failure {
     match error {
-        TaskCompletionError::UnresolvedInput { delivery_id } => Failure::TaskInputUnresolved {
+        TaskCompletionError::UnresolvedInput {
             delivery_id,
-            inspect_command,
-            closing: subcommand == "close",
-        },
+            abandon_after_unix_ms,
+            member_has_open_tasks,
+        } => {
+            let closing = subcommand == "close";
+            let abandon_command = (!closing).then(|| {
+                abandon_input_command(
+                    team,
+                    &delivery_id,
+                    &new_command_id("abandon-input"),
+                    "Input outcome remains unknown after checking Team status",
+                )
+            });
+            Failure::TaskInputUnresolved {
+                delivery_id,
+                inspect_command,
+                closing,
+                abandon_command,
+                abandon_after_unix_ms,
+                member_has_open_tasks,
+            }
+        }
         TaskCompletionError::Client(error) => Failure::RunWrite {
             error,
             subcommand,
@@ -1866,10 +1949,14 @@ impl CancelArgs {
         });
         let request = self.prepare_request();
         let id = request.command_id.clone();
-        let result = client
-            .cancel_task(request)
-            .await
-            .map_err(|error| task_completion_failure(error, "cancel", &id, inspect.clone()))?;
+        let result = client.cancel_task(request).await.map_err(|error| {
+            let failure = task_completion_failure(error, "cancel", &id, inspect.clone(), &self.run);
+            if self.operator {
+                failure.for_operator()
+            } else {
+                failure
+            }
+        })?;
         Self::write_result(
             output,
             result,
@@ -2012,7 +2099,7 @@ impl TaskReportsArgs {
             };
         }
         let mut command = Self::first_page_command(request);
-        if !request.page_token.is_empty() {
+        if !error.explicitly_requires_team_actor() && !request.page_token.is_empty() {
             command.push_str(" --page-token=");
             command.push_str(&quote_shell_word(&request.page_token));
         }
@@ -2584,6 +2671,111 @@ pub fn member_add_intent(
     intent.to_string().into_bytes()
 }
 
+/// The original authority and inputs used to look up an add-only seating command.
+pub struct MemberAddRecovery<'a> {
+    pub actor: &'a MemberArgs,
+    pub operator: bool,
+    pub additions: &'a [MemberAddition],
+    pub command_id: &'a str,
+}
+
+impl MemberAddRecovery<'_> {
+    fn retry_command(&self) -> String {
+        let mut command = format!(
+            "azami member add --team={} --command-id={}",
+            quote_shell_word(&self.actor.run),
+            quote_shell_word(self.command_id),
+        );
+        if self.operator {
+            command.push_str(" --operator");
+        }
+        for item in self.additions {
+            let flag = if item.creates_role {
+                "--new-role"
+            } else {
+                "--add"
+            };
+            let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
+            command.push_str(&format!(" {flag}={pair}"));
+        }
+        command
+    }
+
+    /// Report a seating failure with the same-command guidance used by the CLI.
+    pub fn failure(&self, error: ClientError) -> Failure {
+        let failure = run_write_failure(error, "member-add", self.command_id, &self.actor.run);
+        let failure = if self.operator {
+            failure.for_operator()
+        } else {
+            failure
+        };
+        failure.with_same_command_retry(self.retry_command(), false)
+    }
+
+    async fn read_view(
+        &self,
+        client: &Client,
+        team_name: Option<String>,
+        intent: &[u8],
+    ) -> Result<ReadPickerViewResponse, Failure> {
+        client
+            .read_picker_view(ReadPickerViewRequest {
+                run_id: team_name.is_none().then(|| self.actor.run.clone()),
+                team_name,
+                seating_command_id: Some(self.command_id.into()),
+                seating_intent: Some(intent.to_vec()),
+                ..Default::default()
+            })
+            .await
+            .map_err(|error| {
+                if error.code() == "team_name_not_found" {
+                    Failure::TeamNameNotFound {
+                        operator: self.operator,
+                    }
+                } else {
+                    self.failure(error)
+                }
+            })
+    }
+
+    /// Look up the original command without resolving current panes or writing seats.
+    pub async fn confirmed(&self, client: &Client, intent: &[u8]) -> Result<bool, Failure> {
+        let view = self.read_view(client, None, intent).await?;
+        if view.committed_seating_run_id.is_none() {
+            return Ok(false);
+        }
+        self.recorded_additions(&view)
+            .map(|_| true)
+            .ok_or_else(|| self.failure(ClientError::OutcomeUnknown))
+    }
+
+    fn additions_from_seats(&self, seats: &[azami_client::PickerSeat]) -> Option<Vec<AddedMember>> {
+        self.additions
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let member_id = added_member_id(self.command_id, index, &item.role);
+                let seat = seats
+                    .iter()
+                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)?;
+                Some(AddedMember {
+                    role_id: item.role.clone(),
+                    member_id,
+                    node_id: seat.node_id.clone(),
+                    pane_id: seat.pane_id.clone(),
+                })
+            })
+            .collect()
+    }
+
+    fn recorded_additions(&self, view: &ReadPickerViewResponse) -> Option<Vec<AddedMember>> {
+        if view.committed_seating_run_id.as_deref() != Some(self.actor.run.as_str()) {
+            return None;
+        }
+        self.additions_from_seats(&view.seating.as_option()?.seats)
+    }
+}
+
 impl MemberAddArgs {
     fn intent(&self) -> Result<Vec<u8>, Failure> {
         let invalid = || Failure::InvalidSeatingSelection {
@@ -2610,59 +2802,13 @@ impl MemberAddArgs {
         Ok(intent)
     }
 
-    fn retry_command(&self, id: &str) -> String {
-        let mut command = format!(
-            "azami member add --team={} --command-id={}",
-            quote_shell_word(&self.actor.run),
-            quote_shell_word(id),
-        );
-        if self.operator {
-            command.push_str(" --operator");
+    fn recovery<'a>(&'a self, id: &'a str) -> MemberAddRecovery<'a> {
+        MemberAddRecovery {
+            actor: &self.actor,
+            operator: self.operator,
+            additions: &self.additions,
+            command_id: id,
         }
-        for item in &self.additions {
-            let flag = if item.creates_role {
-                "--new-role"
-            } else {
-                "--add"
-            };
-            let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
-            command.push_str(&format!(" {flag}={pair}"));
-        }
-        command
-    }
-
-    fn additions_from_seats(
-        &self,
-        id: &str,
-        seats: &[azami_client::PickerSeat],
-    ) -> Option<Vec<AddedMember>> {
-        self.additions
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                let member_id = added_member_id(id, index, &item.role);
-                let seat = seats
-                    .iter()
-                    .find(|seat| seat.member_id == member_id && seat.role_id == item.role)?;
-                Some(AddedMember {
-                    role_id: item.role.clone(),
-                    member_id,
-                    node_id: seat.node_id.clone(),
-                    pane_id: seat.pane_id.clone(),
-                })
-            })
-            .collect()
-    }
-
-    fn recorded_additions(
-        &self,
-        id: &str,
-        view: &ReadPickerViewResponse,
-    ) -> Option<Vec<AddedMember>> {
-        if view.committed_seating_run_id.as_deref() != Some(self.actor.run.as_str()) {
-            return None;
-        }
-        self.additions_from_seats(id, &view.seating.as_option()?.seats)
     }
 
     /// Execute one add-only batch, looking up historical intent before labels.
@@ -2688,30 +2834,10 @@ impl MemberAddArgs {
             return Err(Failure::InvalidArguments);
         }
         let naming = team_name.is_some();
-        let failure = |error, run: &str| {
-            let failure = run_write_failure(error, "member-add", &id, run);
-            if self.operator {
-                failure.for_operator()
-            } else {
-                failure
-            }
-        };
-        let view = client
-            .read_picker_view(ReadPickerViewRequest {
-                run_id: (!naming).then(|| self.actor.run.clone()),
-                team_name,
-                seating_command_id: Some(id.clone()),
-                seating_intent: Some(intent.clone()),
-                ..Default::default()
-            })
-            .await
-            .map_err(|error| {
-                if error.code() == "team_name_not_found" {
-                    Failure::TeamNameNotFound { operator: true }
-                } else {
-                    failure(error, &self.actor.run)
-                }
-            })?;
+        let view = self
+            .recovery(&id)
+            .read_view(client, team_name, &intent)
+            .await?;
         let seating = view
             .seating
             .as_option()
@@ -2720,12 +2846,10 @@ impl MemberAddArgs {
             self.actor.run.clone_from(&seating.run_id);
             intent = self.intent()?;
         }
-        let unknown = || {
-            failure(ClientError::OutcomeUnknown, &self.actor.run)
-                .with_same_command_retry(self.retry_command(&id), false)
-        };
+        let recovery = self.recovery(&id);
+        let unknown = || recovery.failure(ClientError::OutcomeUnknown);
         let added = if view.committed_seating_run_id.is_some() {
-            self.recorded_additions(&id, &view).ok_or_else(unknown)?
+            recovery.recorded_additions(&view).ok_or_else(unknown)?
         } else {
             let selections = self.additions.iter().enumerate().map(|(index, item)| {
                 let known = seating.role_ids.contains(&item.role);
@@ -2774,31 +2898,23 @@ impl MemberAddArgs {
                     ..Default::default()
                 })
                 .await
-                .map_err(|error| {
-                    failure(error, &self.actor.run)
-                        .with_same_command_retry(self.retry_command(&id), false)
-                })?;
+                .map_err(|error| recovery.failure(error))?;
             if result.run_id != self.actor.run {
                 return Err(Failure::MemberConnection(ClientError::ProtocolIncompatible));
             }
             if result.added_seats.is_empty() && !creates_role {
                 // Older Servers omit the receipt for existing Roles.
-                let recorded = client
-                    .read_picker_view(ReadPickerViewRequest {
-                        run_id: Some(self.actor.run.clone()),
-                        seating_command_id: Some(id.clone()),
-                        seating_intent: Some(intent),
-                        ..Default::default()
-                    })
+                let recorded = recovery
+                    .read_view(client, None, &intent)
                     .await
                     .map_err(|_| unknown())?;
-                self.recorded_additions(&id, &recorded)
-                    .ok_or_else(unknown)?
+                recovery.recorded_additions(&recorded).ok_or_else(unknown)?
             } else {
                 if result.added_seats.len() != self.additions.len() {
                     return Err(unknown());
                 }
-                self.additions_from_seats(&id, &result.added_seats)
+                recovery
+                    .additions_from_seats(&result.added_seats)
                     .ok_or_else(unknown)?
             }
         };
@@ -3164,13 +3280,6 @@ pub enum RunSubcommand {
         /// Reuse the original command ID when retrying the same operation.
         #[arg(long)]
         command_id: Option<String>,
-        /// Check whether the original close was recorded, from the same seat.
-        #[arg(
-            long = "reconcile",
-            requires = "command_id",
-            conflicts_with = "operator"
-        )]
-        reconcile_only: bool,
     },
 }
 
@@ -3452,7 +3561,12 @@ impl RunSubcommand {
         } else {
             let view = read_enrolled_panes(client, &source)
                 .await
-                .map_err(failure)?;
+                .map_err(|error| match error {
+                    ClientError::MemberBinding(
+                        azami_client::MemberBindingFailure::ObservationUnavailable(_),
+                    ) => Failure::MemberConnection(error),
+                    _ => failure(error),
+                })?;
             let initial_seats = resolve_seat_batch(seats.iter().cloned().map(Ok), &view, "start")?;
             let communication = crate::formation_communication_tag(None, language)?;
             submit_enrolled_create(
@@ -3673,10 +3787,12 @@ impl RunSubcommand {
                 delivery,
                 reason,
                 command_id,
+                operator,
                 ..
             } => {
                 let id = command_id.ok_or(Failure::InvalidArguments)?;
                 let inspect = status_command(&run);
+                let retry = abandon_input_command(&run, &delivery, &id, &reason);
                 let result = client
                     .abandon_delivery_input(AbandonDeliveryInputRequest {
                         command_id: id.clone(),
@@ -3686,11 +3802,26 @@ impl RunSubcommand {
                         ..Default::default()
                     })
                     .await
-                    .map_err(|error| Failure::RunWrite {
-                        error,
-                        subcommand: "abandon-input",
-                        command_id: Some(id.clone()),
-                        inspect_command: Some(inspect),
+                    .map_err(|error| {
+                        let failure = Failure::RunWrite {
+                            error,
+                            subcommand: "abandon-input",
+                            command_id: Some(id.clone()),
+                            inspect_command: Some(
+                                if error.delivery_input_abandon_after_unix_ms().is_some()
+                                    || error.code() == "delivery_input_lease_active"
+                                {
+                                    retry
+                                } else {
+                                    inspect
+                                },
+                            ),
+                        };
+                        if operator {
+                            failure.for_operator()
+                        } else {
+                            failure
+                        }
                     })?;
                 return write_recorded_command_result(
                     output,
@@ -3703,14 +3834,8 @@ impl RunSubcommand {
                 .map(|()| None);
             }
             Self::End {
-                run,
-                command_id,
-                reconcile_only,
-                ..
+                run, command_id, ..
             } => {
-                if reconcile_only {
-                    return Err(Failure::InvalidArguments);
-                }
                 let id = team_close_command_id(command_id.as_deref());
                 let run = run.ok_or(Failure::InvalidArguments)?;
                 let result = client
@@ -4065,7 +4190,7 @@ async fn seat_run(
         });
     }
     client
-        .apply_seating_plan(ApplySeatingPlanRequest {
+        .apply_seating_plan_with_input_guidance(ApplySeatingPlanRequest {
             command_id: command_id.into(),
             run_id: run.clone(),
             changes,
@@ -4075,7 +4200,23 @@ async fn seat_run(
         })
         .await
         .map(|reply| reply.run_id)
-        .map_err(|error| failure(error, &run))
+        .map_err(|error| match error {
+            TaskCompletionError::Client(error) => failure(error, &run),
+            error => {
+                let failure = task_completion_failure(
+                    error,
+                    subcommand,
+                    command_id,
+                    status_command(&run),
+                    &run,
+                );
+                if operator {
+                    failure.for_operator()
+                } else {
+                    failure
+                }
+            }
+        })
 }
 
 fn seating_intent(
@@ -4163,6 +4304,72 @@ pub fn read_report_input(mut input: impl Read) -> Result<String, Failure> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_list_shows_recorded_report_before_unconfirmed_input() {
+        use super::{InboxArgs, Language};
+
+        let page = azami_client::ReadInboxResponse {
+            entries: vec![azami_client::InboxEntry {
+                assignment_id: "task:reported".into(),
+                task_status: "open".into(),
+                summary: "Check the fixture".into(),
+                delivery_recovery: vec![azami_client::DeliveryRecoverySummary {
+                    task_id: "task:reported".into(),
+                    current_delivery_id: "delivery:reported".into(),
+                    state: "uncertain".into(),
+                    reason_code: "report_recorded_input_unconfirmed".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for all in [false, true] {
+            for (language, expected, replaced) in [
+                (
+                    Language::English,
+                    "Report recorded (automatic input unconfirmed). Do not resend or enter the Task again.",
+                    "input outcome unknown",
+                ),
+                (
+                    Language::Japanese,
+                    "Report あり（自動入力は未確認）。再送や手動での再入力はしないでください。",
+                    "入力結果が不明",
+                ),
+            ] {
+                let mut text = Vec::new();
+                InboxArgs::render_page(
+                    page.clone(),
+                    "azami task list",
+                    all,
+                    false,
+                    &mut text,
+                    false,
+                    language,
+                )
+                .unwrap();
+                let text = String::from_utf8(text).unwrap();
+                assert!(text.contains(expected), "{text}");
+                assert!(!text.contains(replaced), "{text}");
+            }
+        }
+        let mut json = Vec::new();
+        InboxArgs::render_page(
+            page,
+            "azami task list",
+            false,
+            false,
+            &mut json,
+            true,
+            Language::English,
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        let recovery = &json["result"]["entries"][0]["delivery_recovery"][0];
+        assert_eq!(recovery["state"], "uncertain");
+        assert_eq!(recovery["reason_code"], "report_recorded_input_unconfirmed");
+    }
+
     #[test]
     fn open_task_list_shows_the_current_delivery_failure() {
         use super::{InboxArgs, Language};
@@ -4440,6 +4647,38 @@ mod tests {
         assert_eq!(json["root_delivery_id"], "delivery:original");
         assert_eq!(json["state"], "retrying");
         assert_eq!(json["attempt_count"], 2);
+    }
+
+    #[test]
+    fn capacity_without_a_timestamp_shows_automatic_recovery_in_both_languages() {
+        let mut summary = azami_client::DeliveryRecoverySummary {
+            state: "waiting".into(),
+            reason_code: "worker_at_capacity".into(),
+            ..Default::default()
+        };
+        for (language, queued) in [
+            (Language::English, "Queued for automatic recovery"),
+            (
+                Language::Japanese,
+                "順番待ちです。元の配送を自動で再確認します",
+            ),
+        ] {
+            let render = |summary: &azami_client::DeliveryRecoverySummary| {
+                let mut text = Vec::new();
+                RecoveryOutput::from(summary)
+                    .write(&mut text, language)
+                    .unwrap();
+                String::from_utf8(text).unwrap()
+            };
+            assert!(render(&summary).contains(queued));
+            summary.next_retry_at_unix_ms = Some(123_456);
+            assert!(render(&summary).contains("123456"));
+            assert!(!render(&summary).contains(queued));
+            summary.next_retry_at_unix_ms = None;
+        }
+        let json = serde_json::to_value(RecoveryOutput::from(&summary)).unwrap();
+        assert!(json["next_retry_at_unix_ms"].is_null());
+        assert_eq!(json["reason_code"], "worker_at_capacity");
     }
 
     #[test]
@@ -4808,6 +5047,25 @@ mod tests {
             selection.resolve(&view, "seat"),
             Err(Failure::InvalidSeatingSelection { .. })
         ));
+    }
+
+    #[test]
+    fn initial_seating_without_a_matching_pane_points_to_pane_inventory() {
+        let selection: SeatSelection = "lead=lead@Example".parse().unwrap();
+        let failure = selection
+            .resolve(&ReadPickerViewResponse::default(), "start")
+            .unwrap_err();
+        let en = failure.report();
+        let ja = failure.terminal_report(Language::Japanese);
+        for report in [&en, &ja] {
+            assert_eq!(report.code, "invalid_arguments");
+            assert_eq!(report.exit_code, 2);
+            assert!(!report.retry_safe);
+            assert_eq!(report.next_commands, ["azami pane list --help"]);
+            assert!(report.message.contains("azami pane list --operator"));
+        }
+        assert!(en.message.contains("each initial seat"));
+        assert!(ja.message.contains("初回の配席"));
     }
 
     #[test]

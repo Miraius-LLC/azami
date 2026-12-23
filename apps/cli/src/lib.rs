@@ -5,7 +5,6 @@ mod config;
 mod diagnostics;
 mod failure;
 mod formation;
-pub mod formation_picker;
 mod help;
 pub use failure::EnrollmentFailure;
 mod hook_settings;
@@ -22,7 +21,6 @@ pub mod task_selection;
 pub mod task_wait;
 pub mod team_directory;
 pub mod team_messages;
-mod worker_pairing;
 mod worker_registration;
 mod worker_running;
 
@@ -45,25 +43,22 @@ pub use failure::{
 };
 pub use formation::provisioned_ca;
 pub use formation::{
-    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddition, MemberArgs, RecordedWrite,
-    ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id, end_run, enrolled_create_id,
-    enrolled_create_source, list_panes, lookup_enrolled_create, member_add_intent, member_client,
-    operator_client, read_enrolled_panes, read_report_input, report_retry_command,
-    submit_enrolled_create, task_completion_failure, team_close_command_id, team_close_failure,
-    team_close_notice_failure, team_inspection_command, team_rename_failure, write_member_panes,
-    write_member_status, write_prepared_member_status, write_run_end_notice_result,
-    write_run_end_result, write_run_status, write_task_create_result, write_task_report_result,
-    write_task_reports, write_team_rename_result,
+    CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddRecovery, MemberAddition,
+    MemberArgs, RecordedWrite, ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id,
+    end_run, enrolled_create_id, enrolled_create_source, list_panes, lookup_enrolled_create,
+    member_add_intent, member_client, operator_client, read_enrolled_panes, read_report_input,
+    report_retry_command, submit_enrolled_create, task_completion_failure, team_close_command_id,
+    team_close_failure, team_close_notice_failure, team_inspection_command, team_rename_failure,
+    write_member_panes, write_member_status, write_prepared_member_status,
+    write_run_end_notice_result, write_run_end_result, write_run_status, write_task_create_result,
+    write_task_report_result, write_task_reports, write_team_rename_result,
 };
 pub use hook_settings::HookSettingsResult;
 pub use output::{SuccessReport, service_message, setup_message, write_json};
 pub use run_member_status::format_unix_millis;
-pub use worker_pairing::{
-    EnrollmentImpact, WorkerRegistrationStatus, replacement_completed, replacement_prompt,
-    worker_join_prompt, worker_pairing_operator_prompt, write_worker_pairing,
-    write_worker_recovery,
+pub use worker_registration::{
+    write_worker_forget, write_worker_recovery, write_worker_revocation,
 };
-pub use worker_registration::write_worker_revocation;
 pub use worker_running::{
     WorkerDisplay, WorkerDisplayEvent, WorkerNotice, worker_notices_enabled, write_worker_notice,
 };
@@ -167,6 +162,11 @@ pub enum Command {
         #[command(subcommand)]
         action: PaneCommand,
     },
+    /// Inspect verified seating targets.
+    Target {
+        #[command(subcommand)]
+        action: PaneCommand,
+    },
     /// Inspect settings and manage integrations.
     #[command(display_order = 102)]
     Config {
@@ -238,12 +238,10 @@ pub enum ManagedAgentRuntime {
 
 #[derive(Subcommand)]
 pub enum OperatorCommand {
-    /// Save the token from standard input, with hidden terminal input.
-    Save,
+    /// Remove the saved Operator credential for the configured server.
+    Forget,
     /// Revoke the enrolled credential selected for this invocation.
     RevokeSelf,
-    /// Remove the saved token for the configured server.
-    Forget,
 }
 
 #[derive(Subcommand)]
@@ -311,6 +309,15 @@ pub enum ServerCommand {
         #[arg(long, conflicts_with = "listen")]
         bind_address: Option<IpAddr>,
     },
+    /// Validate startup settings without starting the server.
+    CheckConfig {
+        /// Override the configured API listener address.
+        #[arg(long)]
+        listen: Option<String>,
+        /// Override the bind address while preserving the configured port.
+        #[arg(long, conflicts_with = "listen")]
+        bind_address: Option<IpAddr>,
+    },
     /// Check the loopback readiness endpoint and exit.
     CheckReady,
     /// Export the deployment's public CA and exact HTTPS origin.
@@ -355,7 +362,7 @@ pub enum WorkerCommand {
     /// Run the enrolled Node Worker.
     Start,
     /// Start the enrolled Worker at login or refresh its saved PATH.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Install {
         /// Preserve this executable entry for future restarts.
         #[arg(long)]
@@ -365,13 +372,13 @@ pub enum WorkerCommand {
         working_directory: Option<PathBuf>,
     },
     /// Inspect the owned login service, its process, and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Status,
     /// Gracefully stop and restart the owned login service.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Restart,
     /// Remove the owned login service, retaining enrollment and logs.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     Uninstall,
     /// Register a Worker with a live approval code.
     Join {
@@ -385,11 +392,14 @@ pub enum WorkerCommand {
     },
     /// Restore the server origin using the saved Worker credential.
     Recover { server: String },
+    /// Remove this machine's saved Worker credential for the given origin.
+    ///
+    /// After a Ledger rebuild, use this before joining as a new Node.
+    /// Use join --replace to keep an existing Node.
+    Forget { server: String },
     /// Import a public CA and its HTTPS origin from a trusted export file.
     TrustImport { file: PathBuf },
-    /// Issue a one-time pairing input as an Operator, authenticated via standard input.
-    Pairing { server: String },
-    /// Revoke a Worker as an Operator, authenticated via standard input.
+    /// Revoke a Worker using the saved Operator credential for the HTTPS origin.
     Revoke { server: String, node: String },
 }
 
@@ -821,6 +831,12 @@ mod tests {
             assert!(matches!(parsed.command, Command::Pane { .. }));
         }
         let id = "a".repeat(64);
+        assert!(matches!(
+            Cli::try_parse_from(["azami", "target", "list", "--operator", "--machine", &id])
+                .unwrap().command,
+            Command::Target { action: PaneCommand::List { machine: Some(value), operator: true } }
+                if value == id
+        ));
         let parsed = Cli::try_parse_from(["azami", "pane", "list", "--machine", &id]).unwrap();
         assert!(
             matches!(parsed.command, Command::Pane { action: PaneCommand::List { machine: Some(value), operator: false }} if value == id)
@@ -1153,7 +1169,7 @@ mod tests {
         for action in ["install", "status", "restart", "uninstall"] {
             assert_eq!(
                 Cli::try_parse_from(["azami", "worker", action]).is_ok(),
-                cfg!(any(target_os = "macos", target_os = "linux"))
+                cfg!(any(target_os = "macos", target_os = "linux", windows))
             );
         }
         assert!(
@@ -1309,7 +1325,7 @@ mod tests {
                 commands,
                 [
                     "azami server start --help",
-                    "azami worker pairing --help",
+                    "azami login --help",
                     "azami worker join --help",
                     "azami worker start --help",
                     "azami pane list --help",
@@ -1497,16 +1513,15 @@ mod hook_install_tests {
 
     #[test]
     fn generated_hook_quotes_its_path_and_tolerates_a_missing_binary() {
-        use std::{os::unix::fs::PermissionsExt as _, process::Command};
+        use std::process::Command;
 
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("-Azami's\nbinary");
-        std::fs::write(
+        crate::executable_fixture::write_executable(
             &executable,
             "#!/bin/sh\n[ \"$#:$1\" = 1:hook-receipt ] && : > invoked\necho diagnostic >&2\nexit 2\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let command = receipt_hook_command(&executable).unwrap();
         let run = || {
             let output = Command::new("/bin/sh")
@@ -1805,3 +1820,7 @@ mod noun_command_tests {
         assert!(!workflow.contains("--check-ready"));
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

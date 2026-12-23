@@ -89,7 +89,7 @@ fn register(paths: &Paths, plan: &Plan, manager: &FakeManager) {
 fn operation_lock_releases_while_a_duplicate_descriptor_is_open() {
     let (_temp, paths, _) = fixture();
     let lock_guard = lock(&paths).unwrap();
-    let duplicate = lock_guard.0.try_clone().unwrap();
+    let duplicate = lock_guard.duplicate_descriptor().unwrap();
     assert!(matches!(lock(&paths), Err(Error::OperationFailed)));
 
     drop(lock_guard);
@@ -318,7 +318,8 @@ async fn manual_worker_is_detected_without_provider_metadata_or_stopping_it() {
         .mode(0o600)
         .open(runtime.join("receipt.lock"))
         .unwrap();
-    receipt.lock().unwrap();
+    let receipt = ExclusiveFileLock::try_acquire(receipt).unwrap();
+    let _inherited_descriptor = receipt.duplicate_descriptor().unwrap();
     let manager = FakeManager::default();
     let socket = saved_receipt_socket(&plan).unwrap();
     assert!(receipt_running(&socket).unwrap());
@@ -349,6 +350,82 @@ fn running_identity_uses_current_process_start_and_never_selected_binary() {
     assert!(startup_build(text, 42, 2).is_none());
     assert!(startup_build(text, 43, 4).is_none());
     assert_eq!(startup_build(text, 43, 2).unwrap().version, "0.0.3-dev");
+}
+
+async fn wait_for_running_fixture(
+    deadline: tokio::time::Instant,
+    mut probe: impl AsyncFnMut() -> Result<Option<u32>, Error>,
+) -> Result<Option<u32>, Error> {
+    use tokio::time::{Instant, sleep_until, timeout_at};
+
+    loop {
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        let result = timeout_at(deadline, probe()).await;
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        match result {
+            Ok(Ok(None)) => {
+                sleep_until(deadline.min(Instant::now() + Duration::from_millis(20))).await
+            }
+            Ok(result) => return result,
+            Err(_) => return Ok(None),
+        }
+    }
+}
+
+async fn running_fixture_pid(paths: &Paths, version: &str) -> Result<Option<u32>, Error> {
+    // Only the live PID and its startup record are needed here. Use a
+    // cancellable launchctl query so the wait can also bound this subprocess.
+    let output = tokio::process::Command::new("/bin/launchctl")
+        .args(["print", &paths.target()])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|_| Error::ManagerUnavailable)?;
+    if !output.status.success() {
+        return Err(Error::ManagerUnavailable);
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(|_| Error::OperationFailed)?;
+    let Some(pid) = parse_job(text)?.pid else {
+        return Ok(None);
+    };
+    let paths = paths.clone();
+    let version = version.to_owned();
+    tokio::task::spawn_blocking(move || {
+        running_build(&paths, pid)
+            .filter(|build| build.version == version)
+            .map(|_| pid)
+    })
+    .await
+    .map_err(|_| Error::OperationFailed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn launchd_fixture_rejects_missing_and_late_startup_evidence() {
+    use tokio::time::{Instant, advance};
+
+    let wait = Duration::from_secs(5);
+    let missing =
+        wait_for_running_fixture(Instant::now() + wait, async || std::future::pending().await)
+            .await;
+    assert_eq!(missing.unwrap(), None);
+    let no_log = wait_for_running_fixture(Instant::now() + wait, async || Ok(None)).await;
+    assert_eq!(no_log.unwrap(), None);
+
+    let observed = Cell::new(false);
+    let late = wait_for_running_fixture(Instant::now() + wait, async || {
+        advance(wait + Duration::from_millis(1)).await;
+        observed.set(true);
+        Ok(Some(42))
+    })
+    .await;
+    assert!(observed.get(), "the matching PID was returned by the probe");
+    assert_eq!(late.unwrap(), None);
 }
 
 /// This test only registers a disposable fixture process under a test label.
@@ -399,22 +476,34 @@ printf '{{"event":"build_identity","role":"worker","pid":%s,"started_at_unix_ms"
 while :; do /bin/sleep 1; done
 "#
         );
-        atomic_write(&executable, script.as_bytes()).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let staged = executable.with_extension("next");
+        crate::executable_fixture::write_executable(&staged, script, 0o700);
+        fs::rename(staged, &executable).unwrap();
     };
     write_fixture("0.0.3-dev");
     plan.executable = executable.clone();
     prepare_files(&paths, &plan).unwrap();
     start(&paths, &manager).await.unwrap();
+    let running = async |version: &str| {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        wait_for_running_fixture(deadline, async || {
+            running_fixture_pid(&paths, version).await
+        })
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("LaunchAgent did not log startup as {version}"))
+    };
+    let first_pid = running("0.0.3-dev").await;
     let first = status(&paths, &manager).await.unwrap();
-    assert!(first.loaded && first.pid.is_some());
+    assert!(first.loaded);
+    assert_eq!(first.pid, Some(first_pid));
     assert_eq!(first.selected_build.as_deref(), Some("azami 0.0.3-dev"));
-    // The startup log may follow launchd's PID publication.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let first = status(&paths, &manager).await.unwrap();
     assert_eq!(first.running_build.unwrap().version, "0.0.3-dev");
     start(&paths, &manager).await.unwrap();
-    assert_eq!(manager.inspect(&paths).unwrap().unwrap().pid, first.pid);
+    assert_eq!(
+        manager.inspect(&paths).unwrap().unwrap().pid,
+        Some(first_pid)
+    );
     write_fixture("0.0.3-dev-new");
     let replaced = status(&paths, &manager).await.unwrap();
     assert_eq!(
@@ -423,9 +512,10 @@ while :; do /bin/sleep 1; done
     );
     assert_eq!(replaced.running_build.unwrap().version, "0.0.3-dev");
     restart(&paths, &manager).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let restarted_pid = running("0.0.3-dev-new").await;
+    assert_ne!(restarted_pid, first_pid);
     let restarted = status(&paths, &manager).await.unwrap();
-    assert_ne!(restarted.pid, first.pid);
+    assert_eq!(restarted.pid, Some(restarted_pid));
     assert_eq!(restarted.running_build.unwrap().version, "0.0.3-dev-new");
     uninstall(&paths, &manager).await.unwrap();
     assert!(manager.inspect(&paths).unwrap().is_none());
@@ -440,6 +530,7 @@ while :; do /bin/sleep 1; done
     eprintln!("Disposable LaunchAgent removed; exact test label absent from launchctl list.");
 }
 
+#[cfg(feature = "bundled-herdr")]
 async fn serve_provider_snapshot(
     listener: &tokio::net::UnixListener,
     panes: serde_json::Value,
@@ -474,7 +565,9 @@ async fn serve_provider_snapshot(
     subscription
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn implicit_install_verifies_current_pane_before_registration() {
     use serde_json::json;
     use tokio::net::UnixListener;
@@ -534,7 +627,9 @@ async fn implicit_install_verifies_current_pane_before_registration() {
     ));
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn install_reports_a_stalled_provider_as_unavailable() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     use tokio::net::UnixListener;
@@ -561,7 +656,9 @@ async fn install_reports_a_stalled_provider_as_unavailable() {
     assert!(matches!(result, Err(Error::ProviderUnavailable)));
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn provider_verification_rejects_plain_socket_and_accepts_late_same_path_herdr() {
     use tokio::io::AsyncWriteExt;
     use tokio::net::UnixListener;
@@ -687,7 +784,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
     let origin_path = super::super::worker_origin_path(None, Some(&home)).unwrap();
     azami_config::save_worker_origin(&origin_path, &origin).unwrap();
     let executable = home.join("azami");
-    fs::copy(&original, &executable).unwrap();
+    crate::executable_fixture::copy_executable(&original, &executable);
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let plan = Plan {
         executable: executable.clone(),
@@ -767,7 +864,7 @@ async fn exercise_worker_identity(require_replacement: bool) {
         serde_json::to_value(&before.running_build).unwrap()
     );
     let staged = home.join("azami.next");
-    fs::copy(&replacement, &staged).unwrap();
+    crate::executable_fixture::copy_executable(&replacement, &staged);
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
     fs::rename(&staged, &executable).unwrap();
     let swapped = status(&paths, &manager).await.unwrap();
@@ -832,14 +929,16 @@ async fn exercise_worker_identity(require_replacement: bool) {
             .any(|line| line.split_whitespace().last() == Some(paths.label.as_str()))
     );
     assert!(manager.inspect(&paths).unwrap().is_none());
-    assert!(store.resolve(&target, None, None, false).unwrap().is_some());
+    assert!(store.resolve(&target).unwrap().is_some());
     assert!(paths.log("stderr").exists());
     eprintln!(
         "Real isolated Worker stopped; test label absent; fixture enrollment and logs retained until temporary HOME cleanup."
     );
 }
 
+#[cfg(feature = "bundled-herdr")]
 #[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn file_created_while_waiting_for_herdr_is_not_replaced() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_temp, paths, plan) = fixture();
@@ -1028,8 +1127,7 @@ fn launchctl_after_login_lwcr_preserves_top_level_process_evidence() {
 async fn missing_pid_never_allows_restart_or_uninstall_without_stopped_evidence() {
     let (_temp, paths, plan) = fixture();
     fs::create_dir_all(plan.executable.parent().unwrap()).unwrap();
-    fs::write(&plan.executable, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&plan.executable, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::executable_fixture::write_executable(&plan.executable, "#!/bin/sh\nexit 0\n", 0o700);
     let _lock = lock(&paths).unwrap();
     prepare_files(&paths, &plan).unwrap();
     let manager = FakeManager::default();
@@ -1168,4 +1266,86 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
     assert!(observed.managed.is_none());
     assert!(observed.log_commands[0].starts_with("tail -n 100"));
     assert!(!runtime.exists());
+}
+
+#[test]
+fn delivery_executable_uses_the_supervisors_pinned_child() {
+    let (_temp, paths, _) = fixture();
+    directory(&paths.state, paths.uid, true).unwrap();
+    let image = tempfile::tempdir_in(&paths.state).unwrap();
+    let executable = image.path().join("azami");
+    fs::copy("/bin/sleep", &executable).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o500)).unwrap();
+    let mut child = Command::new(&executable).arg("10").spawn().unwrap();
+    let parent = std::process::id();
+    let actual = delivery_executable(&paths, parent, child.id());
+    let unrelated_parent = delivery_executable(&paths, child.id(), child.id());
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    assert_eq!(actual.as_deref(), Some(executable.as_path()));
+    assert_eq!(unrelated_parent, None);
+    assert_eq!(delivery_executable(&paths, parent, child.id()), None);
+}
+
+#[tokio::test]
+async fn worker_status_distinguishes_delivery_and_supervisor_builds() {
+    let (_temp, paths, _) = fixture();
+    let mut status = describe_registration(&paths, &FakeManager::default(), false)
+        .await
+        .unwrap();
+    status.running_build = Some(Build {
+        version: "0.0.3-dev".into(),
+        commit: "older".into(),
+        source_state: "clean".into(),
+    });
+    status.delivery_build = Some("azami 0.0.3-dev (commit newer; source clean)".into());
+
+    let render = |status: &Status, language| {
+        let mut output = Vec::new();
+        render_status(&mut output, status, false, language).unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    for (language, delivery, supervisor) in [
+        (
+            Language::English,
+            "Running delivery Worker build",
+            "Supervisor build (retained until service restart)",
+        ),
+        (
+            Language::Japanese,
+            "配送中の Worker の版",
+            "親の常駐プロセスの版（サービスを再起動するまで継続）",
+        ),
+    ] {
+        let output = render(&status, language);
+        assert!(output.contains(&format!(
+            "{delivery}: azami 0.0.3-dev (commit newer; source clean)"
+        )));
+        assert!(output.contains(&format!("{supervisor}: 0.0.3-dev (older clean)")));
+    }
+
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["running_build"]["commit"], "older");
+    assert_eq!(
+        json["delivery_build"],
+        status.delivery_build.as_deref().unwrap()
+    );
+
+    status.delivery_build = Some("azami 0.0.3-dev (commit older; source clean)".into());
+    assert!(!render(&status, Language::English).contains("Supervisor build"));
+
+    status.delivery_build = None;
+    let output = render(&status, Language::English);
+    assert!(output.contains("Running delivery Worker build: unknown"));
+    assert!(
+        output
+            .contains("Supervisor build (retained until service restart): 0.0.3-dev (older clean)")
+    );
+    assert!(
+        serde_json::to_value(&status)
+            .unwrap()
+            .get("delivery_build")
+            .is_none()
+    );
 }

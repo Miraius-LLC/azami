@@ -60,22 +60,20 @@ pub use azami_protocol::azami::v1::{CodexDeliveryCheck, codex_delivery_check};
 pub use azami_protocol::azami::v1::{
     DirectDeliveryOutcome, DirectDeliveryRoute, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
-use azami_protocol::azami::v1::{
-    EnrollRequest, EnrollmentScope, EnrollmentServiceClient, enroll_response,
-};
 pub use azami_protocol::azami::v1::{
     MemberStatusObservation, MemberStatusSeat, OpenTaskStatus, RunMemberOverview, RunMemberStatus,
     StatusCancellation, StatusReport,
 };
-pub use azami_protocol::owned_session::{ExternalSession, OwnedSessionProvider};
+pub use azami_protocol::owned_session::{
+    ExternalSession, NATIVE_LAUNCH_TARGET_PREFIX, OwnedSessionProvider,
+};
 use azami_protocol::{
-    ENROLLMENT_CAPABILITY, ENROLLMENT_CREDENTIAL_HEADER, MEMBER_CREDENTIAL_CAPABILITY,
-    MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY, MEMBER_PREPARATION_HEADER,
-    PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY, WORKER_DELIVERY_INPUT_CAPABILITY,
-    WORKER_DELIVERY_OFFERS_CAPABILITY, WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY,
-    WORKER_DELIVERY_RECEIPTS_CAPABILITY, WORKER_DELIVERY_REOFFER_CAPABILITY,
-    WORKER_OBSERVATIONS_CAPABILITY, WORKER_OWNED_OBSERVATIONS_CAPABILITY,
-    WORKER_RETIREMENT_CAPABILITY,
+    MEMBER_CREDENTIAL_CAPABILITY, MEMBER_CREDENTIAL_HEADER, MEMBER_IDENTITY_CAPABILITY,
+    MEMBER_PREPARATION_HEADER, PICKER_VIEW_CAPABILITY, WORKER_CONNECTION_CAPABILITY,
+    WORKER_DELIVERY_INPUT_CAPABILITY, WORKER_DELIVERY_OFFERS_CAPABILITY,
+    WORKER_DELIVERY_PAYLOAD_SIZE_CAPABILITY, WORKER_DELIVERY_RECEIPTS_CAPABILITY,
+    WORKER_DELIVERY_REOFFER_CAPABILITY, WORKER_OBSERVATIONS_CAPABILITY,
+    WORKER_OWNED_OBSERVATIONS_CAPABILITY, WORKER_RETIREMENT_CAPABILITY,
 };
 pub use azami_protocol::{
     WORKER_DIRECT_DELIVERY_CAPABILITY, owned_delivery_receipt_command_id, start_run_id,
@@ -104,7 +102,6 @@ use tokio::{
 };
 
 pub mod code_enrollment;
-pub mod enrollment;
 mod tls;
 
 pub use tls::CaCertificates;
@@ -161,10 +158,6 @@ pub enum ClientError {
     AuthenticationFailed,
     /// A remote peer definitively rejected the supplied credential.
     RemoteAuthenticationRejected,
-    WorkerPairingInvalid,
-    WorkerPairingExpired,
-    WorkerPairingRevoked,
-    WorkerPairingScopeMismatch,
     MemberCredentialRejected,
     /// The enrolled Server rejected this invocation's proof before dispatch after replacement.
     FormationIssuerChanged,
@@ -261,15 +254,23 @@ impl MemberBindingFailure {
 #[derive(Debug, thiserror::Error)]
 pub enum TaskCompletionError {
     #[error("Delivery {delivery_id} has unresolved input.")]
-    UnresolvedInput { delivery_id: String },
+    UnresolvedInput {
+        delivery_id: String,
+        abandon_after_unix_ms: Option<i64>,
+        member_has_open_tasks: bool,
+    },
     #[error(transparent)]
     Client(#[from] ClientError),
 }
 
-fn unresolved_delivery(error: &ConnectError) -> Option<String> {
+fn unresolved_delivery(error: &ConnectError) -> Option<TaskCompletionError> {
     use azami_protocol::azami::v1::UnresolvedDeliveryInput;
+    let code = error.message.as_deref();
     if error.code != ErrorCode::FailedPrecondition
-        || error.message.as_deref() != Some("delivery_input_unresolved")
+        || !matches!(
+            code,
+            Some("delivery_input_unresolved" | "member_has_open_assignments")
+        )
     {
         return None;
     }
@@ -285,7 +286,11 @@ fn unresolved_delivery(error: &ConnectError) -> Option<String> {
             .or_else(|_| STANDARD.decode(value))
             .ok()?;
         let detail = UnresolvedDeliveryInput::decode_from_slice(&bytes).ok()?;
-        (!detail.delivery_id.is_empty()).then_some(detail.delivery_id)
+        (!detail.delivery_id.is_empty()).then(|| TaskCompletionError::UnresolvedInput {
+            delivery_id: detail.delivery_id,
+            abandon_after_unix_ms: delivery_input_lease_detail(error),
+            member_has_open_tasks: code == Some("member_has_open_assignments"),
+        })
     })
 }
 
@@ -293,7 +298,7 @@ fn task_completion_rejection<T>(
     error: ConnectError,
 ) -> Result<Result<T, TaskCompletionError>, ConnectError> {
     match unresolved_delivery(&error) {
-        Some(delivery_id) => Ok(Err(TaskCompletionError::UnresolvedInput { delivery_id })),
+        Some(rejection) => Ok(Err(rejection)),
         None => Err(error),
     }
 }
@@ -302,6 +307,7 @@ fn task_completion_rejection<T>(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RunRejection {
     code: &'static str,
+    actor_required: bool,
     exit_code: u8,
     recovery: RecoveryAction,
     abandon_after_unix_ms: Option<i64>,
@@ -405,6 +411,7 @@ impl RunRejection {
         (error.code == status && error.message.as_deref() == Some(code)).then_some(
             ClientError::RunRejected(Self {
                 code,
+                actor_required: code == "run_actor_required",
                 exit_code,
                 recovery: RecoveryAction::InspectOutcome,
                 abandon_after_unix_ms: None,
@@ -442,6 +449,11 @@ impl RunRejection {
         };
         Some(Self {
             code,
+            actor_required: code == "run_actor_required"
+                && matches!(
+                    error.message.as_deref(),
+                    Some("run_actor_required" | "Formation read is not authorized")
+                ),
             exit_code,
             recovery,
             abandon_after_unix_ms: if code == Self::INPUT_LEASE_ACTIVE {
@@ -583,6 +595,13 @@ pub enum RecoveryAction {
 }
 
 impl ClientError {
+    /// Whether the server explicitly required an authorized Team actor.
+    ///
+    /// Other permission denials can share the public error code for compatibility.
+    pub const fn explicitly_requires_team_actor(self) -> bool {
+        matches!(self, Self::RunRejected(rejection) if rejection.actor_required)
+    }
+
     /// Earliest abandonment time reported by the server, in Unix milliseconds.
     pub fn delivery_input_abandon_after_unix_ms(self) -> Option<i64> {
         match self {
@@ -599,10 +618,6 @@ impl ClientError {
             Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
                 "client_authentication_failed"
             }
-            Self::WorkerPairingInvalid => "client_worker_pairing_invalid",
-            Self::WorkerPairingExpired => "client_worker_pairing_expired",
-            Self::WorkerPairingRevoked => "client_worker_pairing_revoked",
-            Self::WorkerPairingScopeMismatch => "client_worker_pairing_scope_mismatch",
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
                 "client_member_credential_rejected"
             }
@@ -661,12 +676,7 @@ impl ClientError {
             Self::OutcomeUnknown => 9,
             Self::EndpointRejected => 10,
             Self::TlsFailed => 11,
-            Self::AuthenticationFailed
-            | Self::RemoteAuthenticationRejected
-            | Self::WorkerPairingInvalid
-            | Self::WorkerPairingExpired
-            | Self::WorkerPairingRevoked
-            | Self::WorkerPairingScopeMismatch => 12,
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => 12,
             Self::ProtocolIncompatible
             | Self::RoleAdditionUnsupported
             | Self::DeliveryPayloadSizeUnsupported
@@ -685,12 +695,9 @@ impl ClientError {
             Self::InvalidConfiguration | Self::EndpointRejected | Self::TlsFailed => {
                 RecoveryAction::InspectConfiguration
             }
-            Self::AuthenticationFailed
-            | Self::RemoteAuthenticationRejected
-            | Self::WorkerPairingInvalid
-            | Self::WorkerPairingExpired
-            | Self::WorkerPairingRevoked
-            | Self::WorkerPairingScopeMismatch => RecoveryAction::RestoreEnrollment,
+            Self::AuthenticationFailed | Self::RemoteAuthenticationRejected => {
+                RecoveryAction::RestoreEnrollment
+            }
             Self::MemberCredentialRejected | Self::FormationIssuerChanged => {
                 RecoveryAction::RestoreMember
             }
@@ -731,6 +738,7 @@ pub struct Client {
     seating_notices: bool,
     owned_observations: bool,
     owned_task_delivery: bool,
+    owned_message_delivery: bool,
 }
 
 /// A negotiated, read-only report channel for one verified Member binding.
@@ -870,7 +878,13 @@ pub fn suspend_aware_now() -> Option<Duration> {
     (nanos < 1_000_000_000).then(|| Duration::new(seconds, nanos))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+/// Monotonic host time, including suspension, shared by local Worker processes.
+pub fn suspend_aware_now() -> Option<Duration> {
+    Some(Duration::from_millis(winsafe::GetTickCount64()))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 /// Monotonic host time, including suspension, shared by local Worker processes.
 pub fn suspend_aware_now() -> Option<Duration> {
     None
@@ -886,6 +900,7 @@ pub struct ConnectedWorker {
     observation_continuity_supported: bool,
     owned_observations_supported: bool,
     owned_task_delivery_supported: bool,
+    owned_message_delivery_supported: bool,
     owned_receipts_supported: bool,
     receipts_supported: bool,
     late_receipts_supported: bool,
@@ -1241,6 +1256,11 @@ impl ConnectedWorker {
         self.owned_task_delivery_supported && self.delivery_input_supported
     }
 
+    /// Whether this connection can route Messages to a verified owned launch.
+    pub fn supports_owned_message_delivery(&self) -> bool {
+        self.owned_message_delivery_supported
+    }
+
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
@@ -1329,7 +1349,18 @@ impl ConnectedWorker {
     pub async fn report_observations(
         &self,
         sequence: u64,
+        report: WorkerObservationReport,
+    ) -> Result<WorkerObservationOutcome, ClientError> {
+        self.report_terminal_observation(sequence, report, false)
+            .await
+    }
+
+    /// Report an observation, optionally carrying a verified native terminal hangup.
+    pub async fn report_terminal_observation(
+        &self,
+        sequence: u64,
         mut report: WorkerObservationReport,
+        native_window_closed: bool,
     ) -> Result<WorkerObservationOutcome, ClientError> {
         if !self.supports_observations() {
             return Err(ClientError::ProtocolIncompatible);
@@ -1342,6 +1373,7 @@ impl ConnectedWorker {
         let request = ReportObservationsRequest {
             connection_generation: self.generation.clone(),
             sequence,
+            native_window_closed,
             report: Some(report),
             ..Default::default()
         };
@@ -1802,18 +1834,6 @@ impl ManagedLaunchChannel {
     }
 }
 
-/// A pending Worker registration and its one-time pairing input.
-pub struct WorkerPairing {
-    pub node_id: String,
-    pub pairing_input: SecretString,
-}
-
-/// A Worker enrollment result. Store the credential before connecting the Worker.
-pub struct WorkerEnrollment {
-    pub node_id: String,
-    pub credential: SecretString,
-}
-
 fn valid_enrolled_client_id(id: &str) -> bool {
     id.strip_prefix("credential:").is_some_and(is_hex_id)
 }
@@ -1874,6 +1894,7 @@ impl Client {
             seating_notices: false,
             owned_observations: false,
             owned_task_delivery: false,
+            owned_message_delivery: false,
         })
     }
 
@@ -1907,34 +1928,12 @@ impl Client {
         .await
     }
 
-    /// Ask the server to create a one-time Worker pairing input as the Operator.
-    pub async fn grant_worker_pairing(&self) -> Result<WorkerPairing, ClientError> {
-        let response = self
-            .worker_management(Method::POST, "/worker/pairing")
-            .await?;
-        if response.status() != StatusCode::CREATED {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty())
-                .ok_or(ClientError::ProtocolIncompatible)
-        };
-        Ok(WorkerPairing {
-            node_id: header("azami-worker-node")?.to_owned(),
-            pairing_input: SecretString::from(header(ENROLLMENT_CREDENTIAL_HEADER)?),
-        })
-    }
-
     /// Check the Node ID syntax accepted by the Worker revocation endpoint.
     pub fn is_worker_node_id(node_id: &str) -> bool {
         is_hex_id(node_id.strip_prefix("node:").unwrap_or(node_id))
     }
 
-    /// Revoke both the outstanding pairing and issued credential for this Node.
+    /// Revoke the issued credential for this Node.
     pub async fn revoke_worker(&self, node_id: &str) -> Result<(), ClientError> {
         if !Self::is_worker_node_id(node_id) {
             return Err(ClientError::InvalidConfiguration);
@@ -2015,97 +2014,6 @@ impl Client {
             }
             StatusCode::SERVICE_UNAVAILABLE => Err(ClientError::OutcomeUnknown),
             _ => Ok(response),
-        }
-    }
-
-    /// Exchange a one-time Worker pairing input for a credential without replaying enrollment.
-    pub async fn enroll_worker(
-        origin: &str,
-        unary_deadline_ms: u64,
-        pairing: SecretString,
-    ) -> Result<WorkerEnrollment, ClientError> {
-        Self::new(origin, unary_deadline_ms, Credential::Worker(pairing))?
-            .redeem_worker_pairing()
-            .await
-    }
-
-    /// Redeem the supplied Worker pairing credential over this connection's trust.
-    pub async fn redeem_worker_pairing(&self) -> Result<WorkerEnrollment, ClientError> {
-        let client = self;
-        let deadline = deadline_after(client.unary_budget)?;
-        let (transport, config, bearer) = client.prepare()?;
-        let handshake = HandshakeServiceClient::new(transport.clone(), config.clone());
-        let (_, peer) = client
-            .negotiate(
-                &handshake,
-                &bearer,
-                deadline,
-                Some(ENROLLMENT_CAPABILITY),
-                None,
-                &[],
-            )
-            .await?;
-        if !peer
-            .peer
-            .capabilities
-            .iter()
-            .any(|id| id == WORKER_CONNECTION_CAPABILITY)
-        {
-            return Err(ClientError::ProtocolIncompatible);
-        }
-        let enrollment = EnrollmentServiceClient::new(transport, config);
-        let response = timeout_at(
-            deadline,
-            enrollment.enroll_with_options(
-                EnrollRequest {
-                    scope: EnrollmentScope::Worker.into(),
-                    ..Default::default()
-                },
-                call_options(&bearer, deadline)?,
-            ),
-        )
-        .await
-        .map_err(|_| ClientError::OutcomeUnknown)?
-        .map_err(|error| {
-            let unsent = connect_failed_before_dispatch(&error);
-            let failure = client.classify_rpc_error(error);
-            if !unsent && (failure.retry_safe() || failure == ClientError::ServerErrorUnknown) {
-                ClientError::OutcomeUnknown
-            } else {
-                failure
-            }
-        })?;
-        let (headers, response, _) = response.into_owned_parts();
-        match response.outcome {
-            Some(enroll_response::Outcome::Enrolled(enrollment))
-                if enrollment.scope == EnrollmentScope::Worker =>
-            {
-                let node_id = enrollment
-                    .node_id
-                    .filter(|id| !id.is_empty())
-                    .ok_or(ClientError::OutcomeUnknown)?;
-                let credential = headers
-                    .get(ENROLLMENT_CREDENTIAL_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| !value.is_empty())
-                    .map(SecretString::from)
-                    .ok_or(ClientError::OutcomeUnknown)?;
-                Ok(WorkerEnrollment {
-                    node_id,
-                    credential,
-                })
-            }
-            Some(enroll_response::Outcome::Rejection(rejection)) => {
-                use azami_protocol::azami::v1::enrollment_rejection::Code;
-                Err(match rejection.code.as_known() {
-                    Some(Code::PairingInvalid) => ClientError::WorkerPairingInvalid,
-                    Some(Code::PairingExpired) => ClientError::WorkerPairingExpired,
-                    Some(Code::PairingRevoked) => ClientError::WorkerPairingRevoked,
-                    Some(Code::ScopeMismatch) => ClientError::WorkerPairingScopeMismatch,
-                    _ => ClientError::OutcomeUnknown,
-                })
-            }
-            _ => Err(ClientError::OutcomeUnknown),
         }
     }
 
@@ -2267,6 +2175,13 @@ impl Client {
         self
     }
 
+    /// Offer the verified owner's ordinary Message exchange.
+    #[must_use]
+    pub fn with_owned_message_delivery(mut self, supported: bool) -> Self {
+        self.owned_message_delivery = supported;
+        self
+    }
+
     /// Negotiate a generation and report this Worker's resources.
     pub async fn connect_worker(
         &self,
@@ -2322,7 +2237,9 @@ impl Client {
             optional.push(WORKER_OBSERVATIONS_CAPABILITY);
             optional.push(azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY);
         }
-        if self.delivery_offers && suspend_aware_now().is_some() {
+        // The shared clock is also available for owned Messages on Windows.
+        // Fenced Task input and retirement still require the Unix Worker path.
+        if cfg!(unix) && self.delivery_offers && suspend_aware_now().is_some() {
             optional.push(WORKER_DELIVERY_INPUT_CAPABILITY);
             if self.coordinator_guides {
                 optional.push(azami_protocol::WORKER_COORDINATOR_GUIDE_CAPABILITY);
@@ -2372,6 +2289,9 @@ impl Client {
         {
             capabilities.push(azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY);
         }
+        if self.owned_message_delivery && owned_observations && self.direct_delivery {
+            capabilities.push(azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY);
+        }
         if self.delivery_offers {
             capabilities.push(WORKER_DELIVERY_OFFERS_CAPABILITY);
         }
@@ -2413,6 +2333,11 @@ impl Client {
             generation: worker.generation,
             owned_task_delivery_supported: owned_receipts_supported
                 && capabilities.contains(&azami_protocol::WORKER_OWNED_DELIVERY_CAPABILITY),
+            owned_message_delivery_supported: capabilities
+                .contains(&azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY)
+                && response.peer.capabilities.iter().any(|capability| {
+                    capability == azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY
+                }),
             owned_receipts_supported,
             observation_continuity_supported: response.peer.capabilities.iter().any(|capability| {
                 capability == azami_protocol::WORKER_OBSERVATION_CONTINUITY_CAPABILITY
@@ -2613,6 +2538,27 @@ impl Client {
             },
         )
         .await
+    }
+
+    /// Apply a seating change and retain any blocking input admission for recovery.
+    pub async fn apply_seating_plan_with_input_guidance(
+        &self,
+        request: ApplySeatingPlanRequest,
+    ) -> Result<ApplySeatingPlanResponse, TaskCompletionError> {
+        let capability = role_add_capability(request.seating_intent.as_deref());
+        self.formation_unary(
+            ReplayPolicy::Mutation,
+            capability,
+            |error| self.classify_ledger_write_rpc_error(error, false),
+            async |client, options| match client
+                .apply_seating_plan_with_options(request.clone(), options)
+                .await
+            {
+                Ok(response) => Ok(Ok(response.into_owned())),
+                Err(error) => task_completion_rejection(error),
+            },
+        )
+        .await?
     }
 
     /// Apply the CLI's add-only seating command, retaining the resolved seats
@@ -3090,7 +3036,17 @@ impl Client {
                     .map(|_| azami_protocol::ENROLLED_TEAM_CREATE_CAPABILITY)
                     .or_else(|| role_add_capability(request.seating_intent.as_deref()))
                     .or(Some(PICKER_VIEW_CAPABILITY)),
-                |error| self.classify_run_rpc_error(error),
+                |error| {
+                    if request.worker_create.is_set()
+                        && error.code == ErrorCode::Unavailable
+                        && error.message.as_deref()
+                            == Some(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
+                    {
+                        member_verification_rpc_error(error)
+                    } else {
+                        self.classify_run_rpc_error(error)
+                    }
+                },
                 async |client, options| {
                     client
                         .read_picker_view_with_options(request.clone(), options)
@@ -3362,6 +3318,7 @@ impl Client {
         {
             return ClientError::RunRejected(RunRejection {
                 code: "run_ended",
+                actor_required: false,
                 exit_code: 5,
                 recovery: RecoveryAction::InspectOutcome,
                 abandon_after_unix_ms: None,
@@ -3526,6 +3483,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
             Some("run_ended") => "run_ended",
             Some("delivery_input_already_admitted") => "delivery_input_already_admitted",
             Some("worker_delivery_connection_expired") => "worker_delivery_connection_expired",
+            Some("direct_delivery_offer_unavailable") => "direct_delivery_offer_unavailable",
             Some("ledger_event_kind_unavailable") => "ledger_event_kind_unavailable",
             _ => return worker_rpc_error(error),
         },
@@ -3535,6 +3493,7 @@ fn delivery_rpc_error(error: ConnectError) -> ClientError {
     let exit_code = if code == "invalid_arguments" { 2 } else { 5 };
     ClientError::RunRejected(RunRejection {
         code,
+        actor_required: false,
         exit_code,
         recovery: RecoveryAction::InspectOutcome,
         abandon_after_unix_ms: None,

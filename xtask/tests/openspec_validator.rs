@@ -30,11 +30,10 @@ impl Fixture {
         )
         .unwrap();
         #[cfg(unix)]
-        fs::copy(
+        executable_fixture::copy_executable(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../.config/openspec-ci"),
             launcher.join("openspec-ci"),
-        )
-        .unwrap();
+        );
         let bun = Command::new("bun")
             .args(["-p", "process.execPath"])
             .output()
@@ -110,6 +109,9 @@ fn openspec_validator_preserves_cwd_arguments_streams_and_ci_pin_selection() {
         .output()
         .unwrap();
     assert!(compiled.status.success(), "{compiled:?}");
+    #[cfg(unix)]
+    executable_fixture::copy_executable(openspec, fixture.bin.join(format!("bunx{suffix}")));
+    #[cfg(not(unix))]
     fs::copy(openspec, fixture.bin.join(format!("bunx{suffix}"))).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&fixture.bun, fixture.bin.join("bun")).unwrap();
@@ -169,3 +171,7 @@ fn openspec_validator_preserves_cwd_arguments_streams_and_ci_pin_selection() {
         }
     }
 }
+
+#[cfg(unix)]
+#[path = "../../tests/support/executable.rs"]
+mod executable_fixture;

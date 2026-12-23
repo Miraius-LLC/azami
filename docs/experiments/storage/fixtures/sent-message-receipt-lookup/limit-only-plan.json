@@ -1,0 +1,19 @@
+[
+  {
+    "Node Type": "Limit",
+    "Actual Rows": 20.0,
+    "Actual Loops": 1
+  },
+  {
+    "Node Type": "Limit",
+    "Actual Rows": 256.0,
+    "Actual Loops": 2
+  },
+  {
+    "Node Type": "Bitmap Index Scan",
+    "Index Name": "azami_ledger_events_run_sequence",
+    "Actual Rows": 516.0,
+    "Actual Loops": 2,
+    "Index Cond": "((run_id = m.recipient_team) AND (sequence > m.sequence))"
+  }
+]

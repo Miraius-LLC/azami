@@ -4,13 +4,23 @@
 
 The Worker SHALL address a dedicated Codex listener only when the
 observed Herdr window, live Codex client, local socket peer and target
-thread agree. The existing Member authority and input checks SHALL apply.
+thread agree. Immediately before submitting input, the Worker SHALL
+verify on the submitting connection that the expected thread is the sole
+selectable loaded conversation. The existing Member authority and input
+checks SHALL apply.
 
 #### Scenario: A Message reaches a working dedicated Codex window
 
 - **WHEN** a Message targets the verified thread of a dedicated Codex window with a steerable active turn
 - **THEN** the Worker sends the Message through that window's listener using the existing steer rules
 - **AND** another window receives no copy
+
+#### Scenario: A pending Task reaches a newly launched dedicated window
+
+- **WHEN** a Member seat is waiting for a conversation and the same Herdr window starts a verified dedicated Codex launch
+- **AND** that listener exposes one selectable loaded thread before its first turn
+- **THEN** the Worker publishes that thread for the existing seat and sends the pending Task through the verified listener
+- **AND** the Worker does not switch listeners or type into the pane to start the Task
 
 #### Scenario: A window uses existing delivery
 
@@ -19,8 +29,9 @@ thread agree. The existing Member authority and input checks SHALL apply.
 
 #### Scenario: The dedicated listener cannot be confirmed
 
-- **WHEN** the dedicated listener is unavailable or belongs to another process or thread
+- **WHEN** the dedicated listener is unavailable, belongs to another process or thread, or has more than one selectable conversation
 - **THEN** the Worker reports non-submission and submits no input through a different listener
+- **AND** if observation of a known dedicated launch times out, the previous thread report does not complete the waiting seat
 - **AND** if input may already have been sent, it retains the uncertain outcome and reconciles that attempt without another input
 
 ### Requirement: Own the lifetime of a dedicated Codex launch

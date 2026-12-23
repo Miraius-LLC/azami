@@ -1,5 +1,8 @@
 //! External session identity at the ownership boundary.
 
+/// Target namespace reserved for owned launches observed independently of terminal panes.
+pub const NATIVE_LAUNCH_TARGET_PREFIX: &str = "native-launch:";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OwnedSessionProvider {
     Codex,

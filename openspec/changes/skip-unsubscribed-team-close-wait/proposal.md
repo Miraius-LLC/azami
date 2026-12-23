@@ -9,7 +9,8 @@ recipient has an active Worker delivery subscription.
   recipient has a live Worker delivery subscription.
 - Keep the existing wait when any recipient can receive offers, and retain
   the final closure checks and unconfirmed Role list in both cases.
-- Offer read-only close reconciliation by Command ID to a seated Coordinator.
+- Preserve the exact Team close command and its Command ID in outcome-unknown
+  guidance, alongside read-only Team inspection.
 
 ## Impact
 

@@ -5,6 +5,11 @@
 Record why a native Delivery did not send input, and preserve input evidence
 when an attempt may already have reached its destination.
 
+Requirements that call for input admission apply to the native route that
+uses an admission permit. The [direct window route](../../changes/deliver-directly/specs/direct-delivery/spec.md)
+uses its own offer, window check, and outcome rules. Both routes use the
+applicable local hook settings requirements below.
+
 ## Requirements
 
 ### Requirement: Record native route selection failures before input

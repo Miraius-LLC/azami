@@ -438,6 +438,46 @@ pub(super) async fn current_seats_at(
     .map_err(|_| LedgerError::Read)
 }
 
+pub(super) async fn current_pane_seats(
+    tx: &mut LedgerTransaction,
+    node: &str,
+    pane: &str,
+) -> Result<Vec<CurrentSeat>, LedgerError> {
+    const SQL: &str = current_seats!("seat.node_id = $1 AND seat.pane_id = $2");
+    macro_rules! read {
+        ($connection:expr) => {
+            sqlx::query_as(SQL)
+                .bind(node)
+                .bind(pane)
+                .fetch_all($connection)
+                .await
+        };
+    }
+    match tx.connection() {
+        LedgerConnection::Sqlite(conn) => read!(conn),
+        LedgerConnection::Postgres(conn) => read!(conn),
+    }
+    .map_err(|_| LedgerError::Read)
+}
+
+pub(super) fn only_replaced_source_seats(
+    seats: &[CurrentSeat],
+    observation: &super::ObservedCreateSource,
+) -> bool {
+    let destination = &observation.binding;
+    !seats.is_empty()
+        && seats.iter().all(|seat| {
+            seat.node_id == destination.node_id
+                && seat.pane_id == destination.pane_id
+                && !seat.session_id.is_empty()
+                && seat.session_id != destination.session_id
+                && seat
+                    .window_id
+                    .as_ref()
+                    .is_some_and(|window| !observation.current_windows.contains(window))
+        })
+}
+
 pub(super) async fn seats_before_window_change(
     tx: &mut LedgerTransaction,
     destination: &SeatBinding,

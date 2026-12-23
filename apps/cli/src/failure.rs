@@ -1,3 +1,6 @@
+mod classification;
+mod presentation;
+
 use std::{
     fmt,
     time::{SystemTime, UNIX_EPOCH},
@@ -167,19 +170,16 @@ pub enum Failure {
     ExplicitTeamSeatUnavailable {
         inspect: String,
     },
+    #[error("No seated Member matches that Member or Role ID in this Team.")]
+    RebindMemberNotFound {
+        inspect: String,
+    },
     MemberSelection(#[from] crate::member_selection::SelectionError),
     Trust(#[from] TrustFailure),
     #[error("This terminal has no verified Member seat for the read.")]
     UnseatedRead {
         missing_pane: bool,
         operator_read: OperatorRead,
-    },
-    #[error("The server rejected the Operator token supplied on standard input.")]
-    PairingOperatorTokenRejected,
-    #[error("The Operator token supplied on standard input could not be sent.")]
-    OperatorTokenInvalid {
-        reference: bool,
-        next_command: &'static str,
     },
     SelectedMember {
         run: String,
@@ -234,6 +234,7 @@ pub enum Failure {
     InvalidArguments,
     ParseArguments(Box<crate::ParseDiagnostic>),
     MissingOperatorCredential,
+    LegacyOperatorTokenConfigured,
     #[error("Could not save the Operator credential.")]
     OperatorCredentialSave {
         #[source]
@@ -265,6 +266,9 @@ pub enum Failure {
         delivery_id: String,
         inspect_command: String,
         closing: bool,
+        member_has_open_tasks: bool,
+        abandon_command: Option<String>,
+        abandon_after_unix_ms: Option<i64>,
     },
     TaskReportsRead {
         error: ClientError,
@@ -286,6 +290,10 @@ pub enum Failure {
     },
     InvalidConfiguration {
         diagnostic: String,
+    },
+    ServerConfiguration {
+        diagnostic: String,
+        check_command: String,
     },
     ServerFailed,
     LedgerUnavailable {
@@ -342,15 +350,12 @@ pub enum Failure {
     WorkerInputTooLong {
         next_command: &'static str,
     },
-    WorkerPairingTerminalRequired,
     OperatorTokenInputCancelled {
         next_command: &'static str,
     },
     OperatorTokenInputFailed {
         next_command: &'static str,
     },
-    WorkerPairingInterrupted,
-    WorkerPairingOutcomeUnknown,
     WorkerRevocationInterrupted,
     WorkerRevocationOutcomeUnknown,
     InvalidWorkerNodeId,
@@ -358,9 +363,6 @@ pub enum Failure {
     WorkerInputFailed,
     WorkerEnrollmentInterrupted,
     WorkerEnrollmentOutcomeUnknown,
-    WorkerReplacementRequired {
-        previous: Vec<crate::worker_pairing::EnrollmentImpact>,
-    },
     WorkerEnrollmentBusy,
     WorkerCredentialStore,
     WorkerEnrollmentMissing,
@@ -566,15 +568,15 @@ pub struct FailureReport<'a> {
     /// Earliest server-confirmed time at which the input may be abandoned.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abandon_after_unix_ms: Option<i64>,
+    /// Seconds remaining before the proposed input recovery may be attempted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<u64>,
     /// Delivery blocking a Task closure or cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved_delivery_id: Option<&'a str>,
     /// Node confirmed enrolled by the server before a local save failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_id: Option<&'a str>,
-    /// Existing Worker registrations that need explicit replacement approval.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_enrollments: Option<&'a [crate::worker_pairing::EnrollmentImpact]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_removal: Option<azami_config::CredentialRemoval>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -603,6 +605,16 @@ impl FailureReport<'_> {
 }
 
 impl Failure {
+    ///
+    /// # Errors
+    /// Returns a CLI failure if the variable exists, even when empty.
+    pub fn reject_legacy_operator_token() -> Result<(), Self> {
+        if std::env::var_os(azami_config::CLIENT_TOKEN_ENV).is_some() {
+            return Err(Self::LegacyOperatorTokenConfigured);
+        }
+        Ok(())
+    }
+
     /// Refuse a protected operation before it reads input or contacts the Server.
     ///
     /// # Errors
@@ -652,12 +664,18 @@ impl Failure {
                 inspect_command: Some(command),
                 ..
             }
-            | Self::RunStatus { command, .. }
-            | Self::TaskInputUnresolved {
-                inspect_command: command,
+            | Self::RunStatus { command, .. } => {
+                command.push_str(" --operator");
+            }
+            Self::TaskInputUnresolved {
+                inspect_command,
+                abandon_command,
                 ..
             } => {
-                command.push_str(" --operator");
+                inspect_command.push_str(" --operator");
+                if let Some(command) = abandon_command {
+                    command.push_str(" --operator");
+                }
             }
             Self::RunEnd {
                 inspect_command,
@@ -700,16 +718,9 @@ impl Failure {
                 }
             }
             Self::RunEnd {
-                error,
-                inspect_command,
-                retry_command,
-                ..
+                inspect_command, ..
             } => {
-                *inspect_command = if **error == ClientError::OutcomeUnknown {
-                    format!("{retry_command} --reconcile")
-                } else {
-                    inspect
-                };
+                *inspect_command = inspect;
             }
             _ => {}
         }
@@ -743,810 +754,17 @@ impl Failure {
 
     /// Localize terminal prose without changing the machine-readable classification.
     pub fn terminal_report(&self, language: Language) -> FailureReport<'_> {
-        if let Self::HookSettings {
-            failure,
-            provider,
-            cause,
-            partial,
-        } = self
-        {
-            let mut report = failure.terminal_report(language);
-            let (line, column) = match cause {
-                crate::hook_settings::SettingsFailure::Json { line, column } => {
-                    (line.to_string(), column.to_string())
-                }
-                _ => (String::new(), String::new()),
-            };
-            let values = [
-                ("provider", MessageValue::Text(provider)),
-                ("line", MessageValue::Text(&line)),
-                ("column", MessageValue::Text(&column)),
-            ];
-            let message =
-                crate::formation::render_run_message(language, cause.message_key(), &values)
-                    .unwrap_or_else(|| format!("{provider}: {cause}."));
-            report.message = if *partial {
-                let updated = product_message(language, "cli-error-hook-settings-conflict-partial")
-                    .unwrap_or_else(|| "The Claude Code settings were updated.".into());
-                format!("{updated} {message}")
-            } else {
-                message
-            };
-            if let crate::hook_settings::SettingsFailure::Read(error)
-            | crate::hook_settings::SettingsFailure::WriteIo(error) = cause
-            {
-                report.message.push_str(&format!(" {error}."));
-            }
+        if let Some(report) = self.contextual_terminal_report(language) {
             return report;
         }
-        if let Self::SelectedMember { run, member, error } = self {
-            let mut report = error.terminal_report(language);
-            if let Self::RunWrite {
-                error:
-                    ClientError::OutcomeUnknown
-                    | ClientError::DeadlineExceeded
-                    | ClientError::Unavailable,
-                subcommand: "start",
-                ..
-            } = &**error
-            {
-                report.message.push(' ');
-                report.message.push_str(&crate::diagnostics::render(
-                    language,
-                    "cli-error-team-create-inspect-owner",
-                    &[],
-                ));
-            }
-            report.actor = Some(
-                serde_json::json!({"mode":"member", "selection":"selected", "team_id":run, "member_id":member}),
-            );
-            return report;
-        }
-        if let Self::CoordinatorRecoveryNeedsOwner(error) = self {
-            let mut report = error.terminal_report(language);
-            report.message.push(' ');
-            report.message.push_str(&crate::diagnostics::render(
-                language,
-                "cli-error-coordinator-recovery-needs-owner",
-                &[],
-            ));
-            report.next_commands.push("azami member rebind --help");
-            return report;
-        }
-        if let Self::SameCommandRetry {
-            error,
-            command,
-            original_stdin,
-        } = self
-        {
-            let mut report = error.terminal_report(language);
-            let key = if *original_stdin {
-                "cli-error-retry-same-command-stdin"
-            } else {
-                "cli-error-retry-same-command"
-            };
-            if let Some(message) =
-                product_message(language, key).or_else(|| product_message(Language::English, key))
-            {
-                report.message = message;
-            }
-            report.retry_same_command = Some(command);
-            return report;
-        }
-        if let Self::SelectedActor { mode, error } = self {
-            let mut report = error.terminal_report(language);
-            report.actor = Some(serde_json::json!({"mode": mode}));
-            return report;
-        }
-        if let Self::TaskWaitContext {
-            error,
-            observed_progress,
-            next_cursor,
-            rejected_task,
-            resume,
-        } = self
-        {
-            let mut report = error.terminal_report(language);
-            report.observed_progress = Some(observed_progress);
-            report.next_cursor = Some(next_cursor);
-            if let Some((task, remaining)) = rejected_task.as_deref() {
-                report.failed_task_id = Some(task);
-                report.next_commands = remaining.iter().map(String::as_str).collect();
-                let key = if remaining.is_some() {
-                    "cli-task-wait-remove-rejected"
-                } else {
-                    "cli-task-wait-last-rejected"
-                };
-                if let Some(guidance) = crate::output::product_message(language, key) {
-                    report.message.push(' ');
-                    report.message.push_str(&guidance);
-                }
-            } else if let Some(resume) = resume
-                && matches!(
-                    report.code,
-                    "client_member_credential_rejected"
-                        | "team_actor_required"
-                        | "member_selection_no_match"
-                        | "member_pane_unseated"
-                )
-            {
-                report.next_commands.push(resume);
-            }
-            return report;
-        }
-        let (code, retry_safe, next_command, exit_code) = match self {
-            Self::SameCommandRetry { .. } => unreachable!("handled above"),
-            Self::LocalProtectedStateUnsupported { next_command } => {
-                protected_state_classification(next_command)
-            }
-            Self::Reconnect { error, .. } => (
-                error.code(),
-                error.retry_safe(),
-                "azami member reconnect --help",
-                5,
-            ),
-            Self::Message(error) => error.classification(),
-            Self::MessageLookupWithWriteInput => {
-                ("invalid_arguments", false, "azami message write --help", 2)
-            }
-            Self::TeamNameInvalid { subcommand } => (
-                "invalid_arguments",
-                false,
-                formation_write_help(subcommand),
-                2,
-            ),
-            Self::TeamNameNotFound { operator } => (
-                "team_name_not_found",
-                false,
-                if *operator {
-                    "azami team list --operator"
-                } else {
-                    "azami member show"
-                },
-                5,
-            ),
-            Self::TeamNameAmbiguous { .. } => {
-                ("team_name_ambiguous", false, "azami member show", 5)
-            }
-            Self::TeamTargetIdRequired { inspect } => {
-                ("team_target_id_required", false, inspect.as_str(), 2)
-            }
-            Self::TeamRenameAuthorityLost { inspect } => {
-                ("seat_binding_changed", false, inspect.as_str(), 5)
-            }
-            Self::HookSettings { .. } => unreachable!("handled above"),
-            Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
-            Self::InvalidTeamSelector { help } => ("invalid_arguments", false, help.as_str(), 2),
-            Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
-            Self::TaskIdPrefixRequired { help } => {
-                ("task_id_prefix_required", false, help.as_str(), 2)
-            }
-            Self::ReservedMemberId => ("reserved_member_id", false, "azami team create --help", 2),
-            Self::TaskCreateInput => (
-                "task_create_stdin_not_supported",
-                false,
-                "azami task create --help",
-                2,
-            ),
-            Self::TaskFullIdRequired { next } => ("task_full_id_required", false, next.as_str(), 5),
-            Self::ReadTaskAmbiguous { .. } => {
-                ("task_selection_ambiguous", false, "azami task list", 2)
-            }
-            Self::ReadSeatAmbiguous { .. } => {
-                ("member_selection_ambiguous", false, "azami member show", 2)
-            }
-            Self::TaskSelection(error) => (error.code(), false, "azami task list", 2),
-            Self::MemberSelection(error) => (error.code(), false, "azami member show", 2),
-            Self::UnseatedRead {
-                missing_pane: true,
-                operator_read,
-            } => (
-                "client_member_credential_rejected",
-                false,
-                operator_read.next_command(),
-                15,
-            ),
-            Self::UnseatedRead {
-                missing_pane: false,
-                operator_read,
-            } => (
-                "member_selection_no_match",
-                false,
-                operator_read.next_command(),
-                2,
-            ),
-            Self::PairingOperatorTokenRejected => (
-                "client_authentication_failed",
-                false,
-                "azami worker pairing --help",
-                12,
-            ),
-            Self::OperatorTokenInvalid { next_command, .. } => {
-                ("client_authentication_failed", false, *next_command, 12)
-            }
-            Self::ExplicitTeamSeatUnavailable { inspect } => {
-                ("member_selection_no_match", false, inspect.as_str(), 2)
-            }
-            Self::TaskWaitContext { .. }
-            | Self::CoordinatorRecoveryNeedsOwner(_)
-            | Self::SelectedActor { .. }
-            | Self::SelectedMember { .. } => unreachable!(),
-            Self::OpenTaskWaitCoordinator => {
-                ("team_actor_required", false, "azami task wait --help", 6)
-            }
-            Self::OpenTaskWaitCursor => ("invalid_arguments", false, "azami task wait --help", 2),
-            Self::OpenTaskWaitUnsupported => (
-                "client_protocol_incompatible",
-                false,
-                "azami task wait --help",
-                13,
-            ),
-            Self::TaskWaitTimeout { command, .. } => {
-                ("task_wait_timeout", true, command.as_str(), 7)
-            }
-            Self::TaskWaitInterrupted => {
-                ("task_wait_interrupted", true, "azami task wait --help", 130)
-            }
-            Self::Service(ServiceFailure::ActivationBusy) => {
-                ("service_activation_busy", true, "azami worker install", 5)
-            }
-            Self::Service(error @ ServiceFailure::WorkerPathEmpty) => {
-                (error.code(), false, "azami worker install", 5)
-            }
-            Self::Service(error @ ServiceFailure::ProviderUnavailable) => {
-                (error.code(), false, "azami worker status", 5)
-            }
-            Self::Service(error @ ServiceFailure::ProviderTargetUnverified) => {
-                (error.code(), false, "azami worker install --help", 5)
-            }
-            Self::Service(
-                error @ (ServiceFailure::AdapterRestartRequired
-                | ServiceFailure::AdapterStartFailed),
-            ) => (error.code(), true, "azami worker restart", 5),
-            Self::Service(error @ ServiceFailure::ReceiptSocketPathTooLong { .. }) => {
-                (error.code(), false, "azami worker --help", 78)
-            }
-            Self::Service(error) => (error.code(), false, "azami worker status", 5),
-            Self::MemberAddRoleExists => (
-                "member_add_role_exists",
-                false,
-                "azami member add --help",
-                5,
-            ),
-            Self::MemberAddRoleUnknown { inspect } => {
-                ("member_add_role_unknown", false, inspect.as_str(), 2)
-            }
-            Self::MemberAddRoleOccupied { inspect } => {
-                ("member_add_role_unavailable", false, inspect.as_str(), 2)
-            }
-            Self::MemberAddMixedModes => ("invalid_arguments", false, "azami member add --help", 2),
-            Self::MemberAddMissingTarget => ("missing_target", false, "azami member add --help", 2),
-            Self::CodeEnrollment { error, next, .. } => (
-                error.code(),
-                error.retry_safe(),
-                next.as_str(),
-                error.exit_code(),
-            ),
-            Self::Enrollment { error, next } => {
-                let (code, retry, exit) = error.classify();
-                (code, retry, next.as_str(), exit)
-            }
-            Self::InvalidArguments | Self::ParseArguments(_) => {
-                ("invalid_arguments", false, "azami --help", 2)
-            }
-            Self::FormationFile(_) | Self::InvalidFormation(_) => {
-                ("invalid_arguments", false, "azami team create --help", 2)
-            }
-            Self::ReportInput | Self::ReportInputUnreadable | Self::ReportInputEncoding => {
-                ("invalid_arguments", false, "azami task write --help", 2)
-            }
-            Self::InvalidTaskCommandId => {
-                ("invalid_arguments", false, "azami task create --help", 2)
-            }
-            Self::InvalidTaskListCursor { restart } => {
-                ("invalid_task_list_cursor", false, restart.as_str(), 2)
-            }
-            Self::InvalidTaskReportPageToken { restart } => {
-                ("invalid_task_report_page_token", false, restart.as_str(), 2)
-            }
-            Self::InboxRead { error, command } => {
-                client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami task list --help")
-                })
-            }
-            Self::TaskInputUnresolved {
-                inspect_command, ..
-            } => (
-                "delivery_input_unresolved",
-                false,
-                inspect_command.as_str(),
-                5,
-            ),
-            Self::TaskWaitReportsRead { error, command } => {
-                client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami task wait --help")
-                })
-            }
-            Self::TaskReportsRead { error, command } => {
-                client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami task read --help")
-                })
-            }
-            Self::InvalidSeatingSelection { subcommand } => (
-                "invalid_arguments",
-                false,
-                formation_write_help(subcommand),
-                2,
-            ),
-            Self::SeatingObservationStale { subcommand } => (
-                "target_observation_stale",
-                false,
-                formation_write_help(subcommand),
-                5,
-            ),
-            Self::SeatingIdentityPending { subcommand, .. } => (
-                "seat_identity_pending",
-                false,
-                formation_write_help(subcommand),
-                5,
-            ),
-            Self::AgentLaunch { .. } => ("agent_launch_failed", false, "azami agent run --help", 1),
-            Self::InvalidConfiguration { .. } | Self::MissingFormationServerOrigin => {
-                ("invalid_configuration", false, "azami config explain", 78)
-            }
-            Self::OperatorCreateOriginRequired { command } => {
-                ("invalid_configuration", false, command.as_str(), 78)
-            }
-            Self::ServerFailed | Self::ServerListener { .. } => {
-                ("server_failed", false, "azami server --help", 1)
-            }
-            Self::LedgerUnavailable {
-                retry_safe,
-                retry_command,
-                ..
-            } => (
-                "ledger_unavailable",
-                *retry_safe && retry_command.is_some(),
-                retry_command
-                    .as_deref()
-                    .filter(|_| *retry_safe)
-                    .unwrap_or("azami server --help"),
-                1,
-            ),
-            Self::ServerMigrationRequired { migration_command } => (
-                "ledger_migration_required",
-                false,
-                migration_command
-                    .as_deref()
-                    .unwrap_or("azami server migrate --help"),
-                1,
-            ),
-            Self::ServerMigrationTimedOut { retry_command }
-            | Self::ServerMigrationBudgetInsufficient { retry_command } => (
-                "ledger_migration_timeout",
-                retry_command.is_some(),
-                retry_command.as_deref().unwrap_or("azami server --help"),
-                1,
-            ),
-            Self::ServerMigrationFailed { code, .. } => (*code, false, "azami server --help", 1),
-            Self::LedgerReaderRegistrationTimedOut { retry_command, .. } => (
-                "ledger_reader_registration_timeout",
-                retry_command.is_some(),
-                retry_command.as_deref().unwrap_or("azami server --help"),
-                124,
-            ),
-            Self::Skills(error) => error.classification(),
-            Self::HookInstallFailed | Self::CodexHookInstallFailedAfterClaude => (
-                "hook_install_failed",
-                false,
-                "azami hooks install --help",
-                1,
-            ),
-            Self::HookUninstallFailed | Self::CodexHookUninstallFailedAfterClaude => (
-                "hook_uninstall_failed",
-                false,
-                "azami hooks uninstall --help",
-                1,
-            ),
-            Self::HookOwnershipConflict { .. } => (
-                "hook_settings_conflict",
-                false,
-                "azami hooks install --help",
-                1,
-            ),
-            Self::HookInstallConflict | Self::CodexHookInstallConflictAfterClaude => (
-                "hook_settings_conflict",
-                false,
-                "azami hooks install --help",
-                1,
-            ),
-            Self::HookUninstallConflict | Self::CodexHookUninstallConflictAfterClaude => (
-                "hook_settings_conflict",
-                false,
-                "azami hooks uninstall --help",
-                1,
-            ),
-            Self::ReadinessCheckFailed { retry_command, .. } => {
-                ("readiness_check_failed", true, retry_command.as_str(), 4)
-            }
-            Self::LedgerReaderRenewal {
-                code,
-                check_command,
-                ..
-            } => (*code, false, check_command.as_str(), 1),
-            Self::ReadinessStarting { retry_command } => {
-                ("readiness_starting", true, retry_command.as_str(), 16)
-            }
-            Self::Worker {
-                error,
-                retry_command,
-            } => client_classification(*error, *retry_command, |action| match action {
-                RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => "azami --version",
-                RecoveryAction::RestoreEnrollment => "azami worker join --help",
-                RecoveryAction::InspectConfiguration
-                | RecoveryAction::RestoreMember
-                | RecoveryAction::RetrySameOperation
-                | RecoveryAction::InspectOutcome
-                | RecoveryAction::InteractWithAgent => "azami worker --help",
-            }),
-            Self::WorkerCredentialStore => (
-                "invalid_configuration",
-                false,
-                "azami worker join --help",
-                78,
-            ),
-            Self::WorkerEnrollmentMissing | Self::WorkerSavedCredentialRejected => (
-                ClientError::AuthenticationFailed.code(),
-                false,
-                "azami worker join --help",
-                ClientError::AuthenticationFailed.exit_code(),
-            ),
-            Self::WorkerEnrollmentCredentialSaveFailed { revoke_command, .. } => (
-                "worker_credential_save_failed",
-                false,
-                revoke_command.as_str(),
-                78,
-            ),
-            Self::WorkerEnrollmentOriginSaveFailed {
-                recover_command, ..
-            } => (
-                "worker_origin_save_failed",
-                false,
-                recover_command.as_str(),
-                78,
-            ),
-            Self::WorkerOriginSaveFailed(_) => (
-                "worker_origin_save_failed",
-                false,
-                "azami worker recover --help",
-                78,
-            ),
-            Self::WorkerEnrollmentInterrupted => (
-                "worker_enrollment_interrupted",
-                false,
-                "azami worker revoke --help",
-                130,
-            ),
-            Self::WorkerEnrollmentOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker revoke --help",
-            ),
-            Self::WorkerReplacementRequired { .. } => (
-                "worker_replacement_required",
-                false,
-                "azami worker join --help",
-                78,
-            ),
-            Self::WorkerEnrollmentBusy => (
-                "worker_enrollment_busy",
-                true,
-                "azami worker join --help",
-                75,
-            ),
-            Self::EmptyWorkerInput { next_command } => {
-                ("worker_input_empty", true, *next_command, 2)
-            }
-            Self::WorkerStdinUnreadable { next_command }
-            | Self::WorkerInputEncoding { next_command } => {
-                client_classification(ClientError::InvalidConfiguration, None, |_| *next_command)
-            }
-            Self::WorkerInputTooLong { next_command } => {
-                client_classification(ClientError::AuthenticationFailed, None, |_| *next_command)
-            }
-            Self::WorkerPairingTerminalRequired => {
-                ("invalid_arguments", false, "azami worker pairing --help", 2)
-            }
-            Self::OperatorTokenInputCancelled { next_command } => {
-                ("worker_input_cancelled", true, *next_command, 130)
-            }
-            Self::OperatorTokenInputFailed { next_command } => {
-                ("worker_input_failed", true, *next_command, 74)
-            }
-            Self::WorkerPairingInterrupted => (
-                "worker_pairing_interrupted",
-                false,
-                "azami worker pairing --help",
-                130,
-            ),
-            Self::WorkerPairingOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker pairing --help",
-            ),
-            Self::WorkerRevocationInterrupted => (
-                "worker_revocation_interrupted",
-                false,
-                "azami worker revoke --help",
-                130,
-            ),
-            Self::WorkerRevocationOutcomeUnknown => client_classification(
-                ClientError::OutcomeUnknown,
-                None,
-                |_| "azami worker revoke --help",
-            ),
-            Self::InvalidWorkerNodeId => client_classification(
-                ClientError::InvalidConfiguration,
-                None,
-                |_| "azami worker revoke --help",
-            ),
-            Self::WorkerInputCancelled => (
-                "worker_input_cancelled",
-                true,
-                "azami worker join --help",
-                130,
-            ),
-            Self::WorkerInputFailed => {
-                ("worker_input_failed", true, "azami worker join --help", 74)
-            }
-            Self::SetupLanguageSave { .. } => {
-                ("setup_language_save", false, "azami config explain", 78)
-            }
-            Self::SetupTerminalRequired { next } => {
-                ("setup_terminal_required", false, next.as_str(), 2)
-            }
-            Self::SetupInputClosed { next } => (
-                "setup_input_closed",
-                false,
-                next.as_deref().unwrap_or("azami setup"),
-                2,
-            ),
-            Self::SetupAgentUnavailable => {
-                ("setup_agent_unavailable", false, "azami setup --help", 2)
-            }
-            Self::SetupPluginFailed { next, .. } => {
-                ("setup_plugin_failed", false, next.as_str(), 5)
-            }
-            Self::SetupPluginConfig { .. } => ("setup_plugin_config", false, "azami setup", 5),
-            Self::SetupPluginSkillCleanup { next } => {
-                ("setup_plugin_skill_cleanup", false, next.as_str(), 5)
-            }
-            Self::UnknownPlugin { .. } => {
-                ("unknown_plugin", false, "azami config plugin --help", 2)
-            }
-            Self::PluginUnavailable { .. } => {
-                ("plugin_unavailable", false, "azami config plugin --help", 5)
-            }
-            Self::PluginWorkerConfigMismatch { next, .. } => {
-                ("plugin_worker_config_mismatch", false, next.as_str(), 5)
-            }
-            Self::SetupIncomplete { .. } => ("setup_incomplete", false, "azami setup --help", 5),
-
-            Self::Trust(error) => error.classification(),
-            Self::OutputFailed(_) => ("output_failed", false, "azami --help", 74),
-            Self::MessageRecordedOutput { next, .. } => ("output_failed", false, next.as_str(), 74),
-            Self::RecordedOutput { inspect, .. } => ("output_failed", false, inspect.as_str(), 74),
-            Self::Client {
-                error,
-                retry_command,
-                inspect_command,
-            } => client_classification(*error, retry_command.as_deref(), |action| {
-                let inspect = inspect_command
-                    .as_deref()
-                    .filter(|command| !command.trim().is_empty())
-                    .unwrap_or("azami team show --help");
-                default_client_guidance(
-                    action,
-                    inspect,
-                    "azami config explain",
-                    "azami config explain",
-                )
-            }),
-            Self::MissingOperatorCredential => (
-                "client_authentication_failed",
-                false,
-                "azami config explain",
-                12,
-            ),
-            Self::OperatorCredentialSave { error, resume } => {
-                use azami_config::{CredentialError, KeyringError};
-                let (code, next, exit) = match error {
-                    CredentialError::InvalidToken => {
-                        ("operator_token_invalid", "azami operator save --help", 2)
-                    }
-                    CredentialError::Keyring(KeyringError::MacWrite { .. }) => (
-                        "operator_credential_save_unconfirmed",
-                        "azami config explain",
-                        78,
-                    ),
-                    CredentialError::Keyring(KeyringError::WriteUnconfirmed) => (
-                        "operator_credential_save_unconfirmed",
-                        "azami operator --help",
-                        78,
-                    ),
-                    _ => (
-                        "operator_credential_save_failed",
-                        "azami operator save --help",
-                        78,
-                    ),
-                };
-                (code, false, resume.as_deref().unwrap_or(next), exit)
-            }
-            Self::OperatorCredentialForget(status) => {
-                use azami_config::RemovalStatus::Unconfirmed;
-                let code = match (status.keyring, status.protected_file) {
-                    (Unconfirmed, Unconfirmed) => "operator_credential_forget_unconfirmed",
-                    (Unconfirmed, _) => "operator_keyring_removal_unconfirmed",
-                    _ => "operator_file_removal_unconfirmed",
-                };
-                (code, false, "azami operator forget", 78)
-            }
-            Self::ClientSelfRevocationUnknown { inspect, .. } => (
-                "client_self_revocation_unknown",
-                false,
-                inspect.as_str(),
-                ClientError::OutcomeUnknown.exit_code(),
-            ),
-            Self::OperatorConnection(error) => {
-                client_classification(*error, None, |action| match action {
-                    RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
-                        "azami --version"
-                    }
-                    _ => "azami config explain",
-                })
-            }
-            Self::MemberPreparationTimedOut { .. } => {
-                ("client_deadline_exceeded", false, "azami member show", 7)
-            }
-            Self::MemberConnection(error @ ClientError::MemberBinding(stage)) => (
-                error.code(),
-                matches!(stage, MemberBindingFailure::ObservationUnavailable(_)),
-                member_binding_guidance(*stage).2,
-                error.exit_code(),
-            ),
-            Self::RunWrite {
-                error: error @ ClientError::MemberBinding(stage),
-                ..
-            } => (
-                error.code(),
-                false,
-                member_binding_guidance(*stage).2,
-                error.exit_code(),
-            ),
-            Self::MemberConnection(error) if error.code() == "run_actor_required" => (
-                task_code(error.code()),
-                false,
-                "azami member show",
-                error.exit_code(),
-            ),
-            Self::MemberConnection(error) => {
-                client_classification(*error, None, |action| match action {
-                    RecoveryAction::RestoreEnrollment => "azami worker join --help",
-                    RecoveryAction::RestoreMember
-                    | RecoveryAction::RetrySameOperation
-                    | RecoveryAction::InspectOutcome
-                    | RecoveryAction::InteractWithAgent => "azami worker --help",
-                    RecoveryAction::UpdateClient | RecoveryAction::CheckVersion => {
-                        "azami --version"
-                    }
-                    RecoveryAction::InspectConfiguration => "azami config explain",
-                })
-            }
-            Self::ReportRetry {
-                error,
-                retry_command,
-            } => (
-                error.code(),
-                error.retry_safe(),
-                retry_command.as_str(),
-                error.exit_code(),
-            ),
-            Self::ResultSeatBindingChanged {
-                error,
-                inspect_command,
-                ..
-            } => (
-                error.code(),
-                false,
-                inspect_command.as_str(),
-                error.exit_code(),
-            ),
-            Self::ReportTooLarge { retry_command, .. } => {
-                ("report_body_too_large", false, retry_command.as_str(), 2)
-            }
-            Self::TeamDirectoryCursor { restart } => {
-                ("invalid_team_directory_cursor", false, restart.as_str(), 2)
-            }
-            Self::RunWrite {
-                error,
-                subcommand,
-                inspect_command,
-                ..
-            } if error.code() == "delivery_input_lease_active" => (
-                error.code(),
-                error.retry_safe(),
-                inspect_command
-                    .as_deref()
-                    .unwrap_or_else(|| formation_write_help(subcommand)),
-                error.exit_code(),
-            ),
-            Self::RunWrite {
-                error,
-                inspect_command: Some(command),
-                ..
-            } if matches!(
-                error,
-                ClientError::OutcomeUnknown
-                    | ClientError::DeadlineExceeded
-                    | ClientError::Unavailable
-            ) || matches!(
-                error.code(),
-                "ledger_command_conflict"
-                    | "ledger_invalid_event"
-                    | "source_formation_mismatch"
-                    | "delivery_input_unresolved"
-                    | "assignment_already_closed"
-                    | "target_member_not_seated"
-                    | "target_seat_unavailable"
-                    | "target_observation_stale"
-                    | "target_selection_changed"
-                    | "target_session_ineligible"
-                    | "seat_binding_changed"
-            ) =>
-            {
-                client_classification(*error, None, |_| command)
-            }
-            Self::RunWrite {
-                error: error @ ClientError::OutcomeUnknown,
-                subcommand: "assign",
-                inspect_command: None,
-                ..
-            } => client_classification(*error, None, |_| "azami task list --all"),
-            Self::RunWrite {
-                error, subcommand, ..
-            } => client_classification(*error, None, |action| {
-                run_guidance(*error, action, formation_write_help(subcommand))
-            }),
-            Self::RunStatus { error, command } => {
-                client_classification(*error, Some(command), |action| {
-                    run_guidance(*error, action, "azami team show --help")
-                })
-            }
-            Self::RunEnd {
-                error,
-                inspect_command,
-                ..
-            } if **error == ClientError::OutcomeUnknown
-                || error.code() == "ledger_command_conflict" =>
-            {
-                client_classification(**error, None, |_| inspect_command)
-            }
-            Self::RunEnd {
-                error,
-                retry_command,
-                ..
-            } => client_classification(**error, Some(retry_command), |action| {
-                run_guidance(**error, action, "azami team close --help")
-            }),
-            Self::CheckFailed { next_command } => ("check_failed", false, next_command.as_str(), 3),
-            Self::Timeout { retry_command } => ("timeout", true, retry_command.as_str(), 124),
-            Self::ResourceExhausted { retry_command } => {
-                ("resource_exhausted", true, retry_command.as_str(), 75)
-            }
-        };
+        let (code, retry_safe, next_command, exit_code) = self.classification();
 
         let input_lease_deadline = match self {
             Self::RunWrite { error, .. } => error.delivery_input_abandon_after_unix_ms(),
+            Self::TaskInputUnresolved {
+                abandon_after_unix_ms,
+                ..
+            } => *abandon_after_unix_ms,
             _ => None,
         };
         let abandon_after_unix_ms = match self {
@@ -1565,9 +783,9 @@ impl Failure {
             }
             _ => None,
         };
-        let next_note = input_lease_deadline
-            .and_then(|deadline| input_lease_retry_note(deadline, SystemTime::now(), language));
-        let next_note = next_note.or_else(|| {
+        let retry_after_seconds = input_lease_deadline
+            .and_then(|deadline| input_lease_remaining_seconds(deadline, SystemTime::now()));
+        let next_note = (|| {
             let roles = corrections?;
             let title = crate::formation::render_run_message(
                 language,
@@ -1579,7 +797,7 @@ impl Failure {
                 .map(|role| role.escape_debug().to_string())
                 .collect::<Vec<_>>();
             Some(format!("{title} {}", roles.join(", ")))
-        });
+        })();
         let code = task_code(code);
         let log_code = match self {
             Self::ServerListener { log_code } => *log_code,
@@ -1590,6 +808,27 @@ impl Failure {
             _ => None,
         };
         let mut message = self.message(code, language);
+        if let Some(seconds) = retry_after_seconds {
+            let blocked = matches!(
+                self,
+                Self::TaskInputUnresolved {
+                    abandon_command: Some(_),
+                    ..
+                }
+            );
+            let key = match (blocked, seconds) {
+                (true, 0) => "cli-next-delivery-input-abandon-now",
+                (true, _) => "cli-next-delivery-input-abandon-in",
+                (false, 0) => "cli-next-delivery-input-retry-now",
+                (false, _) => "cli-next-delivery-input-retry-in",
+            };
+            message.push(' ');
+            message.push_str(&crate::diagnostics::render(
+                language,
+                key,
+                &[("seconds", MessageValue::Text(&seconds.to_string()))],
+            ));
+        }
         if let Some(stage) = observation_stage {
             message.push(' ');
             message.push_str(&crate::diagnostics::render(
@@ -1652,12 +891,23 @@ impl Failure {
                 _ => None,
             },
             retry_safe,
-            retry_same_command: None,
+            retry_same_command: match self {
+                Self::RunEnd {
+                    error,
+                    retry_command,
+                    ..
+                } if **error == ClientError::OutcomeUnknown => Some(retry_command),
+                _ => None,
+            },
             next_commands: match self {
                 Self::Reconnect { next, .. } => next.iter().map(String::as_str).collect(),
                 Self::SetupIncomplete { next_commands, .. } => {
                     next_commands.iter().map(String::as_str).collect()
                 }
+                Self::TaskInputUnresolved {
+                    abandon_command: Some(command),
+                    ..
+                } => vec![next_command, command],
                 Self::TaskWaitTimeout {
                     open: Some((_, list)),
                     ..
@@ -1666,8 +916,8 @@ impl Failure {
                 Self::WorkerEnrollmentInterrupted | Self::WorkerEnrollmentOutcomeUnknown => {
                     vec![next_command, "azami worker recover --help"]
                 }
-                Self::WorkerReplacementRequired { .. } => {
-                    vec![next_command, "azami worker recover --help"]
+                Self::WorkerSavedCredentialRejected => {
+                    vec![next_command, "azami worker forget --help"]
                 }
                 Self::ParseArguments(detail) if detail.help != next_command => {
                     vec![detail.help.as_str(), next_command]
@@ -1690,9 +940,6 @@ impl Failure {
                     missing_pane: true, ..
                 } => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::MemberPaneContextMissing,
-                )),
-                Self::PairingOperatorTokenRejected => Some(crate::Diagnostic::credential(
-                    crate::DiagnosticReason::RemoteCredentialRejected,
                 )),
                 Self::WorkerSavedCredentialRejected => Some(crate::Diagnostic::credential(
                     crate::DiagnosticReason::RemoteCredentialRejected,
@@ -1719,6 +966,7 @@ impl Failure {
             },
             exit_code,
             abandon_after_unix_ms,
+            retry_after_seconds,
             unresolved_delivery_id: match self {
                 Self::TaskInputUnresolved { delivery_id, .. } => Some(delivery_id),
                 _ => None,
@@ -1726,10 +974,6 @@ impl Failure {
             node_id: match self {
                 Self::WorkerEnrollmentCredentialSaveFailed { node_id, .. }
                 | Self::WorkerEnrollmentOriginSaveFailed { node_id, .. } => Some(node_id),
-                _ => None,
-            },
-            previous_enrollments: match self {
-                Self::WorkerReplacementRequired { previous } => Some(previous),
                 _ => None,
             },
             credential_removal: match self {
@@ -1806,6 +1050,9 @@ impl Failure {
             Self::OpenTaskWaitCoordinator => "cli-task-wait-coordinator".to_owned(),
             Self::OpenTaskWaitCursor => "cli-task-wait-invalid-cursor".to_owned(),
             Self::OpenTaskWaitUnsupported => "cli-task-wait-unsupported".to_owned(),
+            Self::TaskReportsRead { error, .. } if error.explicitly_requires_team_actor() => {
+                "cli-error-task-read-actor-required".to_owned()
+            }
             Self::CodeEnrollment {
                 error:
                     CodeEnrollmentError::Refused {
@@ -1831,6 +1078,9 @@ impl Failure {
                 error: EnrollmentFailure::WorkerOrigin,
                 ..
             } => "cli-error-enrollment-worker-origin-changed-windows".to_owned(),
+            Self::LegacyOperatorTokenConfigured => {
+                "cli-legacy-operator-token-configured".to_owned()
+            }
             Self::MissingOperatorCredential => "cli-repair-local-credential".to_owned(),
             Self::MessageLookupWithWriteInput => "cli-message-lookup-with-write-input".to_owned(),
             Self::InvalidTeamSelector { .. } => "cli-error-invalid-team-selector".to_owned(),
@@ -1838,6 +1088,10 @@ impl Failure {
             Self::TeamRenameAuthorityLost { .. } => {
                 "cli-error-team-rename-authority-lost".to_owned()
             }
+            Self::TaskInputUnresolved {
+                abandon_command: Some(_),
+                ..
+            } => "cli-error-input-blocks-mutation".to_owned(),
             Self::TaskInputUnresolved { closing: true, .. } => {
                 "cli-error-task-close-input-unresolved".to_owned()
             }
@@ -1847,13 +1101,6 @@ impl Failure {
             } if code == "delivery_input_lease_active" => {
                 "cli-error-task-close-input-active".to_owned()
             }
-            Self::PairingOperatorTokenRejected => "cli-worker-pairing-operator-rejected".to_owned(),
-            Self::OperatorTokenInvalid {
-                reference: true, ..
-            } => "cli-worker-pairing-operator-reference".to_owned(),
-            Self::OperatorTokenInvalid {
-                reference: false, ..
-            } => "cli-worker-pairing-operator-invalid".to_owned(),
             Self::UnseatedRead { operator_read, .. } => operator_read.message_key().to_owned(),
             Self::OperatorTokenInputCancelled { .. } => {
                 "cli-operator-token-input-cancelled".to_owned()
@@ -1861,9 +1108,6 @@ impl Failure {
             Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
             Self::WorkerEnrollmentOutcomeUnknown => {
                 "cli-error-worker-enrollment-outcome-unknown".to_owned()
-            }
-            Self::WorkerPairingOutcomeUnknown => {
-                "cli-error-worker-pairing-outcome-unknown".to_owned()
             }
             Self::WorkerRevocationOutcomeUnknown => {
                 "cli-error-worker-revocation-outcome-unknown".to_owned()
@@ -1888,7 +1132,6 @@ impl Failure {
             Self::WorkerStdinUnreadable { .. } => "cli-error-worker-stdin-unreadable".to_owned(),
             Self::WorkerInputEncoding { .. } => "cli-error-worker-input-encoding".to_owned(),
             Self::WorkerInputTooLong { .. } => "cli-error-worker-input-too-long".to_owned(),
-            Self::WorkerPairingTerminalRequired => "cli-error-worker-pairing-terminal".to_owned(),
             Self::InvalidWorkerNodeId => "cli-error-worker-node-id".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
@@ -1906,6 +1149,9 @@ impl Failure {
             | Self::CodexHookUninstallConflictAfterClaude => {
                 "cli-error-hook-settings-conflict-partial".to_owned()
             }
+            Self::InvalidSeatingSelection {
+                subcommand: "start",
+            } => "cli-error-invalid-initial-seating-selection".to_owned(),
             Self::InvalidSeatingSelection { .. } => {
                 "cli-error-invalid-seating-selection".to_owned()
             }
@@ -1925,15 +1171,10 @@ impl Failure {
             Self::WorkerEnrollmentMissing => {
                 "cli-error-worker-enrollment-missing-windows".to_owned()
             }
-            #[cfg(windows)]
-            Self::WorkerSavedCredentialRejected => {
-                "cli-error-worker-saved-credential-rejected-windows".to_owned()
-            }
             #[cfg(not(windows))]
             Self::WorkerCredentialStore => "cli-error-worker-credential-store".to_owned(),
             #[cfg(not(windows))]
             Self::WorkerEnrollmentMissing => "cli-error-worker-enrollment-missing".to_owned(),
-            #[cfg(not(windows))]
             Self::WorkerSavedCredentialRejected => {
                 "cli-error-worker-saved-credential-rejected".to_owned()
             }
@@ -2218,9 +1459,6 @@ impl Failure {
                 });
             return format!("{summary} {guidance}");
         }
-        if let Self::WorkerReplacementRequired { previous } = self {
-            return crate::worker_pairing::replacement_guidance(language, previous);
-        }
         if let Self::InvalidFormation(error) = self {
             return error.to_string();
         }
@@ -2265,7 +1503,9 @@ impl Failure {
                 );
                 format!("{message} {reason}")
             }
-            Self::InvalidConfiguration { diagnostic } | Self::AgentLaunch { diagnostic } => {
+            Self::InvalidConfiguration { diagnostic }
+            | Self::ServerConfiguration { diagnostic, .. }
+            | Self::AgentLaunch { diagnostic } => {
                 format!("{message} {diagnostic}")
             }
             Self::ReportRetry { .. } => {
@@ -2286,25 +1526,14 @@ fn message_key_for_code(code: &str) -> String {
     format!("cli-error-{}", code.replace('_', "-"))
 }
 
-const fn protected_state_classification(help: &str) -> (&str, bool, &str, u8) {
+const fn protected_state_classification(help: &str) -> (&'static str, bool, &str, u8) {
     ("local_protected_state_unsupported", false, help, 69)
 }
 
-fn input_lease_retry_note(deadline: i64, now: SystemTime, language: Language) -> Option<String> {
+fn input_lease_remaining_seconds(deadline: i64, now: SystemTime) -> Option<u64> {
     let deadline = u128::try_from(deadline).ok()?;
     let now = now.duration_since(UNIX_EPOCH).ok()?.as_millis();
-    let remaining = deadline.saturating_sub(now).div_ceil(1_000);
-    if remaining == 0 {
-        return None;
-    }
-    let seconds = remaining.to_string();
-    let values = [("seconds", MessageValue::Text(&seconds))];
-    let render = |language| {
-        cached_product_catalog(language)?
-            .render("cli-next-delivery-input-retry-in", &values)
-            .ok()
-    };
-    render(language).or_else(|| render(Language::English))
+    u64::try_from(deadline.saturating_sub(now).div_ceil(1_000)).ok()
 }
 
 fn run_guidance(error: ClientError, action: RecoveryAction, help: &'static str) -> &'static str {
@@ -2364,7 +1593,7 @@ fn member_binding_guidance(
         Stage::NoPaneContext => (
             Reason::MemberPaneContextMissing,
             "cli-member-no-pane",
-            "azami member show",
+            "azami help team",
         ),
         Stage::ObservationMissing => (
             Reason::MemberObservationUnavailable,

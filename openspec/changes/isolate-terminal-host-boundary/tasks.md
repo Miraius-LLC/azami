@@ -188,6 +188,10 @@ without waiting for A2 or changing what existing installations do.
   Use the same current caller and placement proof for both roles in
   the existing Prepare, action and response paths. Enable the qualified
   native CLI path with those operations available.
+  - The isolated macOS acceptance is
+    [owned Codex terminal round trip](../../../apps/azami/tests/owned_codex_terminal_round_trip.rs).
+    Run it with a native Codex binary on macOS using
+    `AZAMI_TEST_CODEX=/path/to/codex cargo test --locked -p azami --no-default-features --test owned_codex_terminal_round_trip -- --ignored`.
   - **Files** `apps/azami/src/formation_entry.rs`,
     `apps/azami/src/main.rs`, `apps/server/src/workers/formation_entry.rs`,
     `apps/azami/tests/shared_entry_compat.rs`,

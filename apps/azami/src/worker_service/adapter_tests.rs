@@ -123,7 +123,7 @@ fn approve(paths: &Paths, plan: &Plan, setting: &str) {
         path,
         format!(
             "version = 1\n[plugins.{}.worker]\n{setting}\n",
-            crate::worker_service_adapter().id()
+            crate::worker_service_adapter().unwrap().id()
         ),
     )
     .unwrap();
@@ -641,7 +641,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
     if case == "disabled" {
         fs::write(
             origin_path.with_file_name("config.toml"),
-            format!("version = 1\nserver_url = {fixture_origin:?}\n[plugins.{}.worker]\nenabled = false\n", crate::worker_service_adapter().id()),
+            format!("version = 1\nserver_url = {fixture_origin:?}\n[plugins.{}.worker]\nenabled = false\n", crate::worker_service_adapter().unwrap().id()),
         ).unwrap();
     } else if case == "absent" {
         let deployment = paths.home.join("worker.toml");
@@ -667,7 +667,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
             &config,
             format!(
                 "{source}\n[plugins.{}.worker]\nenabled = false\n",
-                crate::worker_service_adapter().id()
+                crate::worker_service_adapter().unwrap().id()
             ),
         )
         .unwrap();
@@ -702,7 +702,7 @@ async fn install_adapter_fixture(test: &str, cases: &[&str]) {
         let source = fs::read_to_string(&config).unwrap();
         let enabled = format!(
             "{source}\n[plugins.{}.worker]\nenabled = true\n",
-            crate::worker_service_adapter().id()
+            crate::worker_service_adapter().unwrap().id()
         );
         fs::write(&config, &enabled).unwrap();
         let failure = apply_action(

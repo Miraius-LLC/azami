@@ -1,0 +1,297 @@
+diff --git a/apps/azami/tests/shared_entry_compat.rs b/apps/azami/tests/shared_entry_compat.rs
+index 89ba7362f..e7dc87e29 100644
+--- a/apps/azami/tests/shared_entry_compat.rs
++++ b/apps/azami/tests/shared_entry_compat.rs
+@@ -9756,0 +9757,292 @@ async fn same_session_revision_change_requires_a_new_proof_and_directory_require
++
++#[cfg(unix)]
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn worker_wait_survey() {
++    use serde_json::json;
++    use std::os::unix::fs::PermissionsExt as _;
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use tokio::sync::broadcast;
++    let now = || {
++        std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .unwrap()
++            .as_millis() as u64
++    };
++    let bun = std::env::var("AZ_SURVEY_BUN").unwrap();
++    let binary = Path::new(CURRENT);
++    let leader = "00000000-0000-4000-8000-000000000001";
++    let reviewer = "00000000-0000-4000-8000-000000000002";
++    for sample in 0..=10 {
++        let event = sample == 0 || sample % 2 == 1;
++        let fixture = Fixture::start_with_database(binary, None, true).await;
++        register_worker(&fixture).await;
++        let base = fixture.directory.path();
++        let provider = base.join("codex");
++        let input = base.join("inputs");
++        let script = base.join("provider.ts");
++        std::fs::write(&provider, format!("#!/bin/sh\nif [ \"$2\" = --help ]; then printf '%s\\n' '--thread --message'; exit 0; fi\nexec '{bun}' '{}' \"$@\"\n", script.display())).unwrap();
++        std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700)).unwrap();
++        std::fs::write(&script, r#"
++import { appendFileSync } from "node:fs";
++let carry="";
++for await (const chunk of Bun.stdin.stream()) {
++ carry += Buffer.from(chunk).toString();
++ let end;
++ while ((end = carry.indexOf("\n")) !== -1) {
++  const line=carry.slice(0,end); carry=carry.slice(end+1);
++  if (!line) continue;
++  const request=JSON.parse(line);
++  if (request.id === undefined) continue;
++  if (request.method === "thread/queue/add" || request.method === "turn/steer") {
++   appendFileSync(process.env.AZ_SURVEY_INPUT!, JSON.stringify({at:Date.now(),id:request.params.threadId,text:request.params.input[0].text})+"\n");
++  }
++  const result=request.method==="thread/read"?{thread:{id:request.params.threadId,status:{type:"idle"}}}:{};
++  console.log(JSON.stringify({id:request.id,result}));
++ }
++}
++"#).unwrap();
++        let open = Arc::new(AtomicBool::new(false));
++        let snapshots = Arc::new(Mutex::new(Vec::<u64>::new()));
++        let (events, _) = broadcast::channel::<()>(8);
++        let herdr = {
++            let socket = UnixListener::bind(&fixture.socket).unwrap();
++            let (open, snapshots, events) = (open.clone(), snapshots.clone(), events.clone());
++            tokio::spawn(async move {
++                while let Ok((stream, _)) = socket.accept().await {
++                    let (open, snapshots, mut events) =
++                        (open.clone(), snapshots.clone(), events.subscribe());
++                    tokio::spawn(async move {
++                        let mut stream = BufReader::new(stream);
++                        let mut line = String::new();
++                        if !matches!(stream.read_line(&mut line).await,Ok(n) if n>0) {
++                            return;
++                        }
++                        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
++                        let method = request["method"].as_str().unwrap();
++                        let result = match method {
++                            "events.subscribe" => json!({"type":"subscription_started"}),
++                            "session.snapshot" => {
++                                let mut panes = vec![
++                                    json!({"pane_id":PANE,"terminal_id":"lead-terminal","agent_session":{"kind":"id","source":"herdr:codex","agent":"codex","value":leader}}),
++                                ];
++                                if open.load(Ordering::Relaxed) {
++                                    panes.push(json!({"pane_id":REVIEW_PANE,"terminal_id":"review-terminal","agent_session":{"kind":"id","source":"herdr:codex","agent":"codex","value":reviewer}}));
++                                    snapshots.lock().unwrap().push(now());
++                                }
++                                json!({"type":"session_snapshot","snapshot":{"panes":panes}})
++                            }
++                            "pane.process_info" => {
++                                json!({"type":"pane_process_info","process_info":{"pane_id":request["params"]["pane_id"],"foreground_processes":[]}})
++                            }
++                            _ => return,
++                        };
++                        let response = format!("{}\n", json!({"id":request["id"],"result":result}));
++                        if stream
++                            .get_mut()
++                            .write_all(response.as_bytes())
++                            .await
++                            .is_err()
++                            || method != "events.subscribe"
++                        {
++                            return;
++                        }
++                        loop {
++                            tokio::select! {
++                                _=stream.read_line(&mut line)=>break,
++                                change=events.recv()=> {
++                                    if change.is_err() || stream.get_mut().write_all(b"{\"event\":\"pane_updated\",\"data\":{}}\n").await.is_err() {break;}
++                                }
++                            }
++                        }
++                    });
++                }
++            })
++        };
++        let spawn_worker = || {
++            fixture_command(base, binary)
++                .env("PATH", format!("{}:/usr/bin:/bin", base.display()))
++                .env("CODEX_HOME", base.join("home"))
++                .env("AZ_SURVEY_INPUT", &input)
++                .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
++                .args(["--json", "worker", "start"])
++                .stdin(Stdio::null())
++                .stdout(Stdio::null())
++                .stderr(Stdio::inherit())
++                .kill_on_drop(true)
++                .spawn()
++                .unwrap()
++        };
++        let mut worker = spawn_worker();
++        let op = Client::new(
++            &fixture.origin,
++            4_000,
++            Credential::Client(fixture.operator_bearer.as_str().into()),
++        )
++        .unwrap();
++        let view = async |pane: &str, previous: Option<&String>| {
++            timeout(Duration::from_secs(12), async {
++                loop {
++                    if let Ok(view) = op
++                        .read_picker_view(azami_client::ReadPickerViewRequest::default())
++                        .await
++                        && let Some(row) = view.panes.into_iter().find(|row| {
++                            row.pane.pane_id == pane
++                                && row
++                                    .binding_revision
++                                    .as_ref()
++                                    .is_some_and(|r| Some(r) != previous)
++                        })
++                    {
++                        return row;
++                    }
++                    sleep(Duration::from_millis(5)).await;
++                }
++            })
++            .await
++            .unwrap()
++        };
++        let lead = view(PANE, None).await;
++        let open_at = now();
++        open.store(true, Ordering::Relaxed);
++        if event {
++            events.send(()).unwrap();
++        }
++        let review = view(REVIEW_PANE, None).await;
++        let observed_at = now();
++        let snapshot_at = *snapshots.lock().unwrap().first().unwrap();
++        let seat = |row: azami_client::PickerPaneObservation, role: &str, id: &str| SeatAdd {
++            role_id: role.into(),
++            member_id: id.into(),
++            target: SeatTarget {
++                node_id: row.node_id,
++                pane_id: row.pane.pane_id.clone(),
++                session_id: row.pane.session.session_id.clone(),
++                binding_revision: row.binding_revision.unwrap(),
++                ..Default::default()
++            }
++            .into(),
++            ..Default::default()
++        };
++        let initial_revision = review.binding_revision.clone().unwrap();
++        let seated_start = now();
++        op.start_run(StartRunRequest {
++            team_name:"entry-compat".into(),command_id:"entry-compat".into(),
++            formation_toml:"version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
++            initial_seats:vec![seat(lead,"lead","leader"),seat(review,"review","reviewer")],..Default::default()
++        }).await.unwrap();
++        let seated_at = now();
++        let storage = azami_storage::Storage::connect(&fixture.database_url)
++            .await
++            .unwrap();
++        for (kind, marker) in [
++            ("first-task", "Survey First Task"),
++            ("warm-task", "Survey Warm Task"),
++            ("message", "Survey Message"),
++        ] {
++            let before = history(&storage).await.len();
++            let start = now();
++            let (exit, outcome) = if kind == "message" {
++                fixture
++                    .invoke_from(
++                        binary,
++                        PANE,
++                        &[
++                            "message", "write", "member", "--team", TEAM, "--member", "reviewer",
++                        ],
++                        Some(marker),
++                        false,
++                    )
++                    .await
++            } else {
++                fixture
++                    .invoke_from(
++                        binary,
++                        PANE,
++                        &[
++                            "task",
++                            "create",
++                            "--team",
++                            TEAM,
++                            "--member",
++                            "reviewer",
++                            "--summary",
++                            marker,
++                            "--acceptance",
++                            "Observe one provider request for the task.",
++                        ],
++                        None,
++                        false,
++                    )
++                    .await
++            };
++            let returned = now();
++            assert!(exit.success(), "{kind} {outcome}");
++            let handed = timeout(Duration::from_secs(12), async {
++                loop {
++                    for line in std::fs::read_to_string(&input).unwrap_or_default().lines() {
++                        let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
++                            continue;
++                        };
++                        if row["id"] == reviewer
++                            && row["text"].as_str().is_some_and(|s| s.contains(marker))
++                        {
++                            return row["at"].as_u64().unwrap();
++                        }
++                    }
++                    sleep(Duration::from_millis(5)).await;
++                }
++            })
++            .await
++            .unwrap_or_else(|error| panic!("{kind} missing provider input: {outcome}: {error}"));
++            let rows = history(&storage).await;
++            let event_types = rows[before..]
++                .iter()
++                .map(|e| {
++                    let name = format!("{:?}", e.entry.event.transition);
++                    (
++                        name.split([' ', '{']).next().unwrap_or("").to_owned(),
++                        e.entry.occurred_at,
++                    )
++                })
++                .collect::<Vec<_>>();
++            eprintln!(
++                "SURVEY {}",
++                json!({"sample":sample,"event":event,"kind":kind,"start":start,"returned":returned,"handed":handed,"events":event_types,"open":open_at,"snapshot":snapshot_at,"observed":observed_at,"seat_start":seated_start,"seated":seated_at})
++            );
++        }
++        let mut fixture = fixture;
++        let restart = now();
++        fixture.restart(binary).await;
++        let ready_at = now();
++        let rejoined = view(REVIEW_PANE, Some(&initial_revision)).await;
++        let rejoined_at = now();
++        let rejoined_revision = rejoined.binding_revision.unwrap();
++        let replacing = now();
++        stop(&mut worker).await;
++        let stopped_at = now();
++        worker = fixture_command(fixture.directory.path(), binary)
++            .env(
++                "PATH",
++                format!("{}:/usr/bin:/bin", fixture.directory.path().display()),
++            )
++            .env("CODEX_HOME", fixture.directory.path().join("home"))
++            .env("AZ_SURVEY_INPUT", &input)
++            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
++            .args(["--json", "worker", "start"])
++            .stdin(Stdio::null())
++            .stdout(Stdio::null())
++            .stderr(Stdio::inherit())
++            .kill_on_drop(true)
++            .spawn()
++            .unwrap();
++        let _ = view(REVIEW_PANE, Some(&rejoined_revision)).await;
++        let replaced_at = now();
++        eprintln!(
++            "SURVEY {}",
++            json!({"sample":sample,"event":event,"kind":"return","restart":restart,"ready":ready_at,"rejoined":rejoined_at,"replace":replacing,"stopped":stopped_at,"replaced":replaced_at})
++        );
++        stop(&mut worker).await;
++        fixture.stop_server("survey finished").await;
++        herdr.abort();
++    }
++}

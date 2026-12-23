@@ -17,219 +17,416 @@ use sha2::Sha256;
 
 #[tokio::test]
 async fn closure_does_not_wait_for_a_subscription_on_another_node() {
-    let fixture = Fixture::new().await;
-    fixture.seed("a", "owner").await;
-    let transport = &fixture.transport;
-    transport.connections.connect(
-        "other-node",
-        "other-generation",
-        WorkerResources::default(),
-        vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
-    );
-    let _other = transport
-        .connections
-        .subscribe("other-node", "other-generation")
-        .unwrap();
-    let team = RunId("a".into());
-    let command = azami_application::RunCommand {
-        run: &team,
-        command_id: "close-without-recipient-subscription",
-        occurred_at: 3,
-    };
-    let principal = RunPrincipal::Operator {
-        operator_id: "owner".into(),
-    };
-    let recipients = transport
-        .lifecycle
-        .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+    Fixture::sqlite(async |fixture| {
+        fixture.seed("a", "owner").await;
+        let transport = &fixture.transport;
+        transport.connections.connect(
+            "other-node",
+            "other-generation",
+            WorkerResources::default(),
+            vec![WORKER_OBSERVATIONS_CAPABILITY.into()],
+        );
+        let _other = transport
+            .connections
+            .subscribe("other-node", "other-generation")
+            .unwrap();
+        let team = RunId("a".into());
+        let command = azami_application::RunCommand {
+            run: &team,
+            command_id: "close-without-recipient-subscription",
+            occurred_at: 3,
+        };
+        let principal = RunPrincipal::Operator {
+            operator_id: "owner".into(),
+        };
+        let recipients = transport
+            .lifecycle
+            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(recipients.len(), 1);
+        let unconfirmed = tokio::time::timeout(
+            Duration::from_secs(2),
+            transport.announce_closure(
+                &team,
+                command.command_id,
+                recipients.clone(),
+                tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
+            ),
+        )
         .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(recipients.len(), 1);
-    let unconfirmed = tokio::time::timeout(
-        Duration::from_secs(2),
-        transport.announce_closure(
-            &team,
-            command.command_id,
-            recipients.clone(),
-            tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT,
-        ),
-    )
-    .await
-    .expect("notice handoff did not wait for the other Node");
-    assert_eq!(unconfirmed, ["lead"]);
-    transport
-        .lifecycle
-        .end_with_entry(&command, &principal, None, Some(&recipients))
-        .await
-        .unwrap();
+        .expect("notice handoff did not wait for the other Node");
+        assert_eq!(unconfirmed, ["lead"]);
+        transport
+            .lifecycle
+            .end_with_entry(&command, &principal, None, Some(&recipients))
+            .await
+            .unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn closure_correction_dispatch_continues_after_the_handoff_deadline() {
-    let fixture = Fixture::new().await;
-    let transport = &fixture.transport;
-    fixture.seed("a", "owner").await;
-    let team = RunId("a".into());
-    let principal = RunPrincipal::Operator {
-        operator_id: "owner".into(),
-    };
-    transport
-        .lifecycle
-        .rename_team(
-            &principal,
-            &team,
-            "name-closure-fixture",
-            2,
-            &azami_formation::TeamName::parse("closure-fixture").unwrap(),
-            || Ok(()),
-        )
-        .await
-        .unwrap();
-    transport.connections.connect(
-        "node",
-        "generation",
-        WorkerResources::default(),
-        vec![
-            WORKER_OBSERVATIONS_CAPABILITY.into(),
-            WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
-            WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
-            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
-        ],
-    );
-    let mut deliveries = transport
-        .connections
-        .subscribe("node", "generation")
-        .unwrap();
-    fixture
-        .rpc("WorkerService/ReportObservations", "directory-worker")
-        .body(
-            encode_proto(&ReportObservationsRequest {
-                connection_generation: "generation".into(),
-                sequence: 1,
-                report: Some(report_observations_request::Report::Snapshot(Box::new(
-                    ObservationSnapshot {
-                        panes: vec![ObservedPane {
-                            pane_id: "a".into(),
-                            window_id: Some("closure-window".into()),
-                            session: ObservedSession {
-                                session_id: "a".into(),
-                                ..Default::default()
-                            }
-                            .into(),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    },
-                ))),
-                ..Default::default()
-            })
-            .unwrap(),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let command = azami_application::RunCommand {
-        run: &team,
-        command_id: "close-fixture",
-        occurred_at: 3,
-    };
-    let recipients = transport
-        .lifecycle
-        .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
-        .await
-        .unwrap()
-        .unwrap();
-    transport.push_direct_node("node", Some("a")).await;
-    let mut next = async || {
-        tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        fixture.seed("a", "owner").await;
+        let team = RunId("a".into());
+        let principal = RunPrincipal::Operator {
+            operator_id: "owner".into(),
+        };
+        transport
+            .lifecycle
+            .rename_team(
+                &principal,
+                &team,
+                "name-closure-fixture",
+                2,
+                &azami_formation::TeamName::parse("closure-fixture").unwrap(),
+                || Ok(()),
+            )
             .await
-            .expect("the Worker received an offer")
+            .unwrap();
+        transport.connections.connect(
+            "node",
+            "generation",
+            WorkerResources::default(),
+            vec![
+                WORKER_OBSERVATIONS_CAPABILITY.into(),
+                WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                WORKER_DELIVERY_RECEIPTS_CAPABILITY.into(),
+                WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+            ],
+        );
+        let mut deliveries = transport
+            .connections
+            .subscribe("node", "generation")
+            .unwrap();
+        fixture
+            .rpc("WorkerService/ReportObservations", "directory-worker")
+            .body(
+                encode_proto(&ReportObservationsRequest {
+                    connection_generation: "generation".into(),
+                    sequence: 1,
+                    report: Some(report_observations_request::Report::Snapshot(Box::new(
+                        ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "a".into(),
+                                window_id: Some("closure-window".into()),
+                                session: ObservedSession {
+                                    session_id: "a".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        },
+                    ))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
             .unwrap()
+            .error_for_status()
+            .unwrap();
+        let command = azami_application::RunCommand {
+            run: &team,
+            command_id: "close-fixture",
+            occurred_at: 3,
+        };
+        let recipients = transport
+            .lifecycle
+            .register_end_notices(&command, &principal, None, |_| Some("Advance".into()), None)
+            .await
             .unwrap()
-    };
-    assert_eq!(next().await.message.body, "Advance");
+            .unwrap();
+        transport.push_direct_node("node", Some("a")).await;
+        let mut next = async || {
+            tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+                .await
+                .expect("the Worker received an offer")
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(next().await.message.body, "Advance");
 
-    let (_, gate) = transport.connections.direct_gate("node").unwrap();
-    let held = gate.lock().await;
-    let mut refusal = std::pin::pin!(transport.cancel_closure_notices(
-        &team,
-        command.command_id,
-        &recipients,
-        tokio::time::Instant::now(),
-        |_| Some("Correction".into()),
-    ));
-    assert!(futures_util::poll!(&mut refusal).is_pending());
-    // Queue a second holder behind withdrawal and ahead of correction dispatch.
-    let mut busy = std::pin::pin!(gate.lock());
-    assert!(futures_util::poll!(&mut busy).is_pending());
-    drop(held);
-    let roles = tokio::time::timeout(Duration::from_secs(2), refusal)
-        .await
-        .expect("the refusal did not wait for the blocked correction dispatch");
-    assert_eq!(roles, ["lead"]);
-    let waiting = transport
-        .storage
-        .waiting_direct_messages("node", Some("a"))
-        .await
-        .unwrap();
-    assert_eq!(
-        waiting
-            .iter()
-            .map(|notice| notice.body.as_str())
-            .collect::<Vec<_>>(),
-        ["Correction"],
-    );
-    drop(busy.await);
+        let (_, gate) = transport.connections.direct_gate("node").unwrap();
+        let held = gate.lock().await;
+        let mut refusal = std::pin::pin!(transport.cancel_closure_notices(
+            &team,
+            command.command_id,
+            &recipients,
+            tokio::time::Instant::now(),
+            |_| Some("Correction".into()),
+        ));
+        assert!(futures_util::poll!(&mut refusal).is_pending());
+        // Queue a second holder behind withdrawal and ahead of correction dispatch.
+        let mut busy = std::pin::pin!(gate.lock());
+        assert!(futures_util::poll!(&mut busy).is_pending());
+        drop(held);
+        let roles = tokio::time::timeout(Duration::from_secs(2), refusal)
+            .await
+            .expect("the refusal did not wait for the blocked correction dispatch");
+        assert_eq!(roles, ["lead"]);
+        let waiting = transport
+            .storage
+            .waiting_direct_messages("node", Some("a"))
+            .await
+            .unwrap();
+        assert_eq!(
+            waiting
+                .iter()
+                .map(|notice| notice.body.as_str())
+                .collect::<Vec<_>>(),
+            ["Correction"],
+        );
+        drop(busy.await);
 
-    let withdrawn = next().await;
-    assert_eq!(
-        withdrawn.action.as_known(),
-        Some(DeliveryAction::WithdrawDirect)
-    );
-    assert_eq!(next().await.message.body, "Correction");
+        let withdrawn = next().await;
+        assert_eq!(
+            withdrawn.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        assert_eq!(next().await.message.body, "Correction");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_when_the_duplicate_window_disappears() {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+    use futures_util::FutureExt as _;
+
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let target = "run:recipient";
+        fixture.seed("a", "owner").await;
+        fixture.seed(target, "owner").await;
+        let connect = |generation| {
+            transport.connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                ],
+            );
+            transport.connections.subscribe("node", generation).unwrap()
+        };
+        let generation = "generation";
+        let mut deliveries = connect(generation);
+
+        let report = async |generation: &str, sequence, report| {
+            fixture
+                .rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(
+                    encode_proto(&ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let pane = |id: &str, session: &str, window: &str| ObservedPane {
+            pane_id: id.into(),
+            window_id: Some(window.into()),
+            session: ObservedSession {
+                session_id: session.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let snapshot = |mut recipient: Vec<ObservedPane>| {
+            recipient.push(pane("a", "a", "sender-window"));
+            report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: recipient,
+                ..Default::default()
+            }))
+        };
+        let original = || pane(target, target, "recipient-window");
+        report(generation, 1, snapshot(vec![original()])).await;
+        report(generation, 2, snapshot(vec![])).await;
+
+        let team = RunId("a".into());
+        let member = MemberId("leader".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "a".into(),
+            session_id: "a".into(),
+            window_id: None,
+        };
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &team,
+            member: &member,
+            binding: &binding,
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+        };
+        let body = b"A waiting Message";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(RunId(target.into())),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let written = storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", written.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+        let lookup = async || {
+            let MessageOutcome::Recorded(message) = storage
+                .lookup_message(scope, &prepared.command_id)
+                .await
+                .unwrap()
+            else {
+                panic!("the original Message must still exist");
+            };
+            message.notice
+        };
+        let sent = storage.sent_messages(scope, true).await.unwrap();
+        assert_eq!(sent.messages.len(), 1);
+        let missing = Some("The recipient's seated window is no longer available.");
+        assert_eq!(sent.messages[0].reason.as_deref(), missing);
+        let notice = next(&mut deliveries).await;
+        assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+
+        report(
+            generation,
+            3,
+            snapshot(vec![
+                original(),
+                pane("duplicate-pane", target, "recipient-window"),
+            ]),
+        )
+        .await;
+        assert!(
+            deliveries.next().now_or_never().is_none(),
+            "a duplicate window cannot receive input"
+        );
+        report(
+            generation,
+            4,
+            report_observations_request::Report::PaneRemovedId("duplicate-pane".into()),
+        )
+        .await;
+
+        let offered = next_for(&mut deliveries, &delivery).await;
+        assert_eq!(offered.pane_id, target);
+        assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
+        assert_eq!(
+            offered.action.as_known(),
+            Some(DeliveryAction::DirectHandOff)
+        );
+        assert!(!offered.retransmission);
+        assert_eq!(offered.message.body.as_bytes(), body);
+        assert!(deliveries.next().now_or_never().is_none());
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: delivery,
+                    connection_generation: generation.into(),
+                    window_id: offered.window_id.clone(),
+                    direct_offer_reference: offered.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(matches!(
+            lookup().await,
+            MessageNotice::Direct {
+                stage: "handed_off",
+                ..
+            }
+        ));
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn sqlite_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
-    direct_delivery("sqlite://:memory:", false, false).await;
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    direct_delivery(database.url(), false, false).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_uses_committed_messages_and_waiting_outcomes() {
-    let url = azami_storage::test_fixtures::direct_delivery_outcomes_fixture_url().await;
-    direct_delivery(&url, false, false).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    direct_delivery(url, false, false).await;
 }
 
 #[tokio::test]
 async fn sqlite_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
-    direct_delivery("sqlite://:memory:", true, false).await;
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    direct_delivery(database.url(), true, false).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_direct_delivery_isolates_broken_rows_and_retries_seats_once() {
-    let url = azami_storage::test_fixtures::direct_delivery_fault_fixture_url().await;
-    direct_delivery(&url, true, false).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    direct_delivery(url, true, false).await;
 }
 
 #[tokio::test]
 async fn sqlite_unloaded_codex_needs_a_new_offer_before_input() {
-    direct_delivery("sqlite://:memory:", false, true).await;
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    direct_delivery(database.url(), false, true).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_unloaded_codex_needs_a_new_offer_before_input() {
-    let url = azami_storage::test_fixtures::direct_codex_fixture_url().await;
-    direct_delivery(&url, false, true).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    direct_delivery(url, false, true).await;
 }
 
 async fn direct_delivery(url: &str, failures: bool, codex: bool) {
-    let fixture = Fixture::with_database(url).await;
+    Fixture::with_database(url).await.run(async |fixture| {
     for team in ["a", "run:b", "run:c", "run:legacy"] {
         fixture.seed(team, "owner").await;
     }
@@ -763,6 +960,16 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         assert_eq!(expired.message.message_id, expired_id);
         outcome("codex-after-input", &expired, State::HeldBeforeInput, "").await;
         assert!(replacement.next().now_or_never().is_none());
+        let storage = &fixture.transport.storage;
+        let body_time = |deadline: i64, as_of_ms: i64| {
+            Instant::now()
+                + Duration::from_millis(deadline.saturating_sub(as_of_ms).max(0).unsigned_abs())
+        };
+        let as_of = storage
+            .waiting_direct_messages_for_window("node", None, None)
+            .await
+            .unwrap()
+            .as_of_ms;
         let original_deadline = azami_storage::test_fixtures::expire_fixture_message(
             &fixture.transport.storage,
             &expired.delivery_id,
@@ -776,7 +983,11 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .load(Ordering::Relaxed);
         fixture
             .transport
-            .check_waiting_codex_at("node", "codex-after-input", original_deadline)
+            .maintain_direct_offers_at(
+                "node",
+                "codex-after-input",
+                body_time(original_deadline, as_of) + Duration::from_secs(2),
+            )
             .await;
         assert_eq!(
             fixture
@@ -813,9 +1024,397 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             wake.is_empty(),
             "a repeated sweep never queues the notice again"
         );
+
+        let id = send("run:b", "Reconcile the original input after expiry").await;
+        let offer = next(&mut replacement).await;
+        assert_eq!(offer.message.message_id, id);
+        let reference = offer.direct_offer_reference.as_deref();
+        report_with_reference(
+            "codex-after-input",
+            &offer.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::InputUnknown,
+            "Could not confirm input while the Codex endpoint was unavailable.",
+            reference,
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        let notice = next(&mut replacement).await;
+        assert_eq!(
+            notice.delivery_id,
+            format!("non-delivery:{}", offer.delivery_id)
+        );
+        let as_of = storage
+            .waiting_direct_messages_for_window("node", None, None)
+            .await
+            .unwrap()
+            .as_of_ms;
+        let deadline =
+            azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
+                .await
+                .unwrap();
+        let waiting = storage
+            .waiting_direct_messages("node", Some("run:b"))
+            .await
+            .unwrap();
+        assert!(waiting.is_empty());
+        // Advance the registry to the original deadline without waiting for it
+        // in real time. The storage query has already excluded this Message.
+        fixture.transport.connections.forget_completed_direct(
+            "node",
+            "codex-after-input",
+            Some("run:b"),
+            &Default::default(),
+            deadline,
+        );
+        fixture
+            .transport
+            .push_direct_node("node", Some("run:b"))
+            .await;
+        while let Some(frame) = replacement.next().now_or_never() {
+            let frame = frame
+                .expect("the original subscription stays connected")
+                .unwrap();
+            assert_ne!(
+                frame.delivery_id, offer.delivery_id,
+                "expiry must neither withdraw the in-progress history check nor offer new input"
+            );
+        }
+        // The first heartbeat after expiry can arrive near the end of a lease.
+        let lease = fixture.transport.connections.lease_timeout;
+        let first_heartbeat = body_time(deadline, as_of) + lease - Duration::from_secs(1);
+        for tick in [first_heartbeat, first_heartbeat + Duration::from_secs(29)] {
+            fixture
+                .transport
+                .maintain_direct_offers_at("node", "codex-after-input", tick)
+                .await;
+        }
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: "codex-after-input".into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: DirectDeliveryRoute::SessionQueue.into(),
+                    reconciliation_pending: Some(false),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(
+            lookup(&id).await.delivery_stage.as_deref(),
+            Some("handed_off")
+        );
+
+        for (sequence, queued, label) in [
+            (2, false, "Lose the initial Codex reply"),
+            (4, true, "Close after Codex acknowledged the queue"),
+        ] {
+            observe(
+                "codex-after-input",
+                sequence,
+                "run:b",
+                "run:b",
+                "recipient-window",
+            )
+            .await;
+            let id = send("run:b", label).await;
+            let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
+            let end_report = async || {
+                fixture
+                    .rpc(
+                        "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                        "directory-worker",
+                    )
+                    .body(
+                        encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                            delivery_id: offer.delivery_id.clone(),
+                            connection_generation: "codex-after-input".into(),
+                            window_id: offer.window_id.clone(),
+                            direct_offer_reference: offer.direct_offer_reference.clone(),
+                            outcome: DirectDeliveryOutcome::InputUnknown.into(),
+                            route: DirectDeliveryRoute::Unspecified.into(),
+                            reason:
+                                "The recipient's window closed before input could be confirmed."
+                                    .into(),
+                            reconciliation_pending: Some(false),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            };
+            if queued {
+                report_with_reference(
+                    "codex-after-input",
+                    &offer.delivery_id,
+                    "recipient-window",
+                    DirectDeliveryOutcome::CodexAwaitingPickup,
+                    "",
+                    offer.direct_offer_reference.as_deref(),
+                )
+                .await
+                .error_for_status()
+                .unwrap();
+            }
+            observe(
+                "codex-after-input",
+                sequence + 1,
+                "unseated-pane",
+                "unrelated-session",
+                "unrelated-window",
+            )
+            .await;
+            let deadline =
+                azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
+                    .await
+                    .unwrap();
+            let collect_expired = || {
+                fixture.transport.connections.forget_completed_direct(
+                    "node",
+                    "codex-after-input",
+                    Some("run:b"),
+                    &Default::default(),
+                    deadline,
+                )
+            };
+            collect_expired();
+            assert!(
+                fixture
+                    .transport
+                    .connections
+                    .direct_offer_placement(
+                        "node",
+                        "codex-after-input",
+                        &offer.delivery_id,
+                        "recipient-window",
+                        offer.direct_offer_reference.as_deref(),
+                    )
+                    .unwrap()
+                    .is_some()
+            );
+            end_report().await;
+            collect_expired();
+            assert!(
+                fixture
+                    .transport
+                    .connections
+                    .direct_offer_placement(
+                        "node",
+                        "codex-after-input",
+                        &offer.delivery_id,
+                        "recipient-window",
+                        offer.direct_offer_reference.as_deref(),
+                    )
+                    .is_err(),
+                "a finished history check must be collected after expiry"
+            );
+            end_report().await;
+            fixture.transport.push_direct_node("node", None).await;
+            while let Some(frame) = replacement.next().now_or_never() {
+                let frame = frame
+                    .expect("the original subscription remains open")
+                    .unwrap();
+                if frame.delivery_id == offer.delivery_id {
+                    assert_eq!(
+                        frame.action.as_known(),
+                        Some(DeliveryAction::WithdrawDirect)
+                    );
+                    assert!(frame.message.as_option().is_none());
+                }
+            }
+            assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
+        }
+
+        observe("codex-after-input", 6, "run:b", "run:b", "recipient-window").await;
+        let id = send("run:b", "The final outcome is never accepted").await;
+        let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
+        let reference = offer.direct_offer_reference.as_deref();
+        report_with_reference(
+            "codex-after-input",
+            &offer.delivery_id,
+            "recipient-window",
+            DirectDeliveryOutcome::InputUnknown,
+            "Could not confirm input in the original conversation.",
+            reference,
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+        let rejected = report_with_reference(
+            "codex-after-input",
+            &offer.delivery_id,
+            "wrong-window",
+            DirectDeliveryOutcome::HandedOff,
+            "",
+            reference,
+        )
+        .await;
+        assert!(!rejected.status().is_success());
+        assert!(
+            rejected
+                .text()
+                .await
+                .unwrap()
+                .contains("direct_delivery_offer_unavailable")
+        );
+        let as_of = storage
+            .waiting_direct_messages_for_window("node", None, None)
+            .await
+            .unwrap()
+            .as_of_ms;
+        let deadline =
+            azami_storage::test_fixtures::expire_fixture_message(storage, &offer.delivery_id)
+                .await
+                .unwrap();
+        let elapsed_at_body_deadline = body_time(deadline, as_of);
+        let lease = fixture.transport.connections.lease_timeout;
+        let budget = Duration::from_millis(DEFAULT_DELIVERY_DEADLINE_MS.get());
+        let after_cutoff = elapsed_at_body_deadline + lease + budget + Duration::from_secs(1);
+        let placement = || {
+            fixture.transport.connections.direct_offer_placement(
+                "node",
+                "codex-after-input",
+                &offer.delivery_id,
+                "recipient-window",
+                reference,
+            )
+        };
+        fixture
+            .transport
+            .maintain_direct_offers_at(
+                "node",
+                "codex-after-input",
+                elapsed_at_body_deadline + lease / 2,
+            )
+            .await;
+        assert!(placement().unwrap().is_some());
+        fixture
+            .transport
+            .maintain_direct_offers_at("node", "codex-after-input", after_cutoff)
+            .await;
+        assert!(placement().is_err(), "an unresolved offer must age out");
+        assert!(
+            report_with_reference(
+                "codex-after-input",
+                &offer.delivery_id,
+                "recipient-window",
+                DirectDeliveryOutcome::HandedOff,
+                "",
+                reference,
+            )
+            .await
+            .error_for_status()
+            .is_err()
+        );
+        fixture.transport.push_direct_node("node", None).await;
+        while let Some(frame) = replacement.next().now_or_never() {
+            let frame = frame
+                .expect("the original subscription remains open")
+                .unwrap();
+            assert_ne!(frame.delivery_id, offer.delivery_id);
+        }
+        assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
         return;
     }
 
+    if !failures {
+        let generation = "offer-retention";
+        let mut subscription = connect(generation);
+        observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+        let transport = &fixture.transport;
+        let confirmed = "delivery:report:retention-fixture";
+        let expired = "delivery:message:expired-retention-fixture";
+        let live = "delivery:message:live-retention-fixture";
+        let crossing_deadline = "delivery:message:in-flight-at-expiry";
+        for (id, deadline) in [
+            (confirmed, None),
+            (expired, Some(1)),
+            (live, Some(i64::MAX)),
+            (crossing_deadline, Some(1)),
+        ] {
+            transport.connections.send_direct(
+                "node",
+                generation,
+                "retention-placement".into(),
+                Delivery {
+                    delivery_id: id.into(),
+                    run_id: "a".into(),
+                    member_id: "leader".into(),
+                    pane_id: "a".into(),
+                    expected_session_id: "a".into(),
+                    window_id: Some("sender-window".into()),
+                    action: DeliveryAction::DirectHandOff.into(),
+                    ..Default::default()
+                },
+                deadline.map(|deadline| {
+                    super::super::registry::DirectOfferExpiry::new(deadline, 0, Instant::now())
+                }),
+            );
+            assert_eq!(next(&mut subscription).await.delivery_id, id);
+        }
+        transport.connections.finish_direct_offer(
+            "node",
+            generation,
+            expired,
+            "sender-window",
+            (
+                crate::workers::direct_delivery::DirectOfferOutcome::Failed,
+                None,
+                false,
+            ),
+        );
+        transport
+            .withdraw_confirmed_direct_offer(confirmed, true)
+            .await;
+        let withdrawal = next(&mut subscription).await;
+        assert_eq!(withdrawal.delivery_id, confirmed);
+        assert_eq!(
+            withdrawal.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        assert_eq!(
+            transport.connections.direct_offer_count("node", generation),
+            4
+        );
+        transport.push_direct_node("node", None).await;
+        assert_eq!(
+            transport.connections.direct_offer_count("node", generation),
+            2,
+            "an in-flight offer can still report a handoff across its deadline"
+        );
+        let withdrawal = next(&mut subscription).await;
+        assert_eq!(withdrawal.delivery_id, expired);
+        assert_eq!(
+            withdrawal.action.as_known(),
+            Some(DeliveryAction::WithdrawDirect)
+        );
+        for id in [live, crossing_deadline] {
+            assert!(
+                transport
+                    .connections
+                    .direct_offer_placement("node", generation, id, "sender-window", None)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
     let mut first = connect("generation");
     observe("generation", 1, "run:b", "run:b", "recipient-window").await;
     if failures {
@@ -934,6 +1533,79 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         );
         return;
     }
+    use azami_protocol::azami::v1::{
+        ListSentTeamMessages, TeamMessageRequest,
+        execute_formation_entry_response::Result as Entry, team_message_request::Action,
+        team_message_response::Result as MessageResult,
+    };
+    let list_sent = async |seat: &str, undelivered: bool| {
+        let message = TeamMessageRequest {
+            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
+                undelivered,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let intent = Intent::MessageRead(&message);
+        let response = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: seat.into(),
+                    pane_id: seat.into(),
+                    session_id: seat.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let response = fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::ReadMessage(Box::new(message))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response: ExecuteFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let Some(Entry::Message(response)) = response.result else {
+            panic!("expected Message response")
+        };
+        let Some(MessageResult::Sent(page)) = response.result else {
+            panic!("expected sent Messages")
+        };
+        page
+    };
+    let assert_sender_stage = async |id: &str, expected: &str| {
+        let receipt = lookup(id).await;
+        assert_eq!(receipt.delivery_stage.as_deref(), Some(expected));
+        for undelivered in [false, true] {
+            let page = list_sent("a", undelivered).await;
+            let sent = page
+                .messages
+                .iter()
+                .find(|row| row.receipt.message_id == id)
+                .expect("unresolved Message should be listed");
+            assert_eq!(sent.receipt.delivery_stage, receipt.delivery_stage);
+        }
+    };
+
     observe(
         "generation",
         2,
@@ -959,10 +1631,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     assert_eq!(original.message.message_id, message);
     assert_eq!(original.message.body, "全文が届きます。\nSecond line.");
     assert!(!original.short_reference.is_empty());
-    assert_eq!(
-        lookup(&message).await.delivery_stage.as_deref(),
-        Some("waiting")
-    );
+    assert_sender_stage(&message, "waiting").await;
 
     // Leaving the first pane unanswered does not delay an unrelated pane.
     let other = send("run:c", "Independent window").await;
@@ -1013,6 +1682,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         "recipient-window",
     )
     .await;
+    assert_sender_stage(&message, "unknown").await;
     let held_reason = "Delivery cannot be checked until the recipient's Worker is updated.";
     for held in [&original, &later_offer] {
         let notice = next(&mut old).await;
@@ -1203,65 +1873,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         waiting.len()
     );
 
-    use azami_protocol::azami::v1::{
-        ListSentTeamMessages, TeamMessageRequest,
-        execute_formation_entry_response::Result as Entry, team_message_request::Action,
-        team_message_response::Result as MessageResult,
-    };
-    let list_sent = async |seat: &str, undelivered: bool| {
-        let message = TeamMessageRequest {
-            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
-                undelivered,
-                ..Default::default()
-            }))),
-            ..Default::default()
-        };
-        let intent = Intent::MessageRead(&message);
-        let response = fixture
-            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-            .body(
-                encode_proto(&PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(intent.route() as u8).into(),
-                    team_id: seat.into(),
-                    pane_id: seat.into(),
-                    session_id: seat.into(),
-                    payload_digest: intent.payload_digest().to_vec(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
-        let response = fixture
-            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
-            .header(FORMATION_PREPARATION_HEADER, proof)
-            .body(
-                encode_proto(&ExecuteFormationEntryRequest {
-                    command: Some(Command::ReadMessage(Box::new(message))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let response: ExecuteFormationEntryResponse =
-            decode_proto(&response.bytes().await.unwrap()).unwrap();
-        let Some(Entry::Message(response)) = response.result else {
-            panic!("expected Message response")
-        };
-        let Some(MessageResult::Sent(page)) = response.result else {
-            panic!("expected sent Messages")
-        };
-        page
-    };
     let sent = list_sent("a", false).await;
     assert_eq!(sent.messages.len(), 4);
     assert!(
@@ -2337,7 +2948,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     let message = send("run:b", "History confirms input without a start hook").await;
     let original = next_for(&mut final_worker, &format!("delivery:{message}")).await;
 
-    let mut sender = Box::pin(sender_node_for_notice(&fixture)).await;
+    let mut sender = Box::pin(sender_node_for_notice(fixture)).await;
     report_with_reference(
         "final-worker",
         &original.delivery_id,
@@ -2416,24 +3027,20 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         .await
         .is_err()
     );
+    }).await;
 }
 
 async fn sender_node_for_notice(fixture: &Fixture) -> ServiceStream<Delivery> {
     let transport = &fixture.transport;
     let storage = &transport.storage;
-    storage
-        .create_worker_pairing(
-            "sender-node",
-            &fixture.origin,
-            &[19; 32],
-            Duration::from_secs(60),
-        )
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(&fixture.origin, &[19; 32], &super::digest("sender-worker"))
-        .await
-        .unwrap();
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        storage,
+        "sender-node",
+        &fixture.origin,
+        &super::digest("sender-worker"),
+    )
+    .await
+    .unwrap();
     transport.connections.connect(
         "sender-node",
         "sender-generation",
@@ -2517,24 +3124,63 @@ async fn next(stream: &mut ServiceStream<Delivery>) -> Delivery {
 
 #[tokio::test]
 async fn report_responds_while_the_direct_dispatch_gate_is_held() {
-    report_handover_with_locked_dispatch("sqlite://:memory:").await;
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    report_handover_with_locked_dispatch(database.url(), None).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+async fn direct_report_does_not_follow_a_different_native_conversation() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    report_handover_with_locked_dispatch(database.url(), Some("tty:report-fixture")).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+async fn direct_report_does_not_follow_a_different_herdr_conversation() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    report_handover_with_locked_dispatch(database.url(), Some("herdr:report-fixture")).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_direct_report_does_not_follow_a_different_native_conversation() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    report_handover_with_locked_dispatch(url, Some("tty:report-fixture")).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_direct_report_does_not_follow_a_different_herdr_conversation() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    report_handover_with_locked_dispatch(url, Some("herdr:report-fixture")).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_report_responds_while_the_direct_dispatch_gate_is_held() {
-    let url = azami_storage::test_fixtures::direct_report_fixture_url().await;
-    report_handover_with_locked_dispatch(&url).await;
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url();
+    report_handover_with_locked_dispatch(url, None).await;
 }
 
-async fn report_handover_with_locked_dispatch(url: &str) {
+async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<&str>) {
     use azami_application::{RunCommand, RunPrincipal};
     use azami_formation::{Task, TaskId};
     use azami_protocol::azami::v1::{
         ListAssignmentReportsRequest, ReportKind, SubmitReportRequest,
     };
 
-    let mut fixture = Fixture::with_database(url).await;
+    Fixture::with_database(url).await.run(async |fixture| {
     let transport = &fixture.transport;
     let team = RunId("reports".into());
     let operator = SeatingActor::Operator {
@@ -2546,7 +3192,8 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         session_id: pane.into(),
         window_id: None,
     };
-    let lead = make_seat("lead");
+    let mut lead = make_seat("lead");
+    lead.window_id = changed_window.map(str::to_owned);
     let author = make_seat("author");
     let successor = make_seat("successor");
     transport.lifecycle.start_with_seating(
@@ -2572,6 +3219,25 @@ async fn report_handover_with_locked_dispatch(url: &str) {
         },
         |_| true,
     ).await.unwrap();
+    if let Some(window) = &lead.window_id {
+        let seats = transport
+            .storage
+            .direct_seats_for_team(&team)
+            .await
+            .unwrap();
+        transport
+            .storage
+            .remember_seating_windows(
+                &team,
+                &[(
+                    MemberId("lead".into()),
+                    seats["lead"].3.clone(),
+                    window.clone(),
+                )],
+            )
+            .await
+            .unwrap();
+    }
     let task = TaskId("task:report-task".into());
     transport
         .lifecycle
@@ -2616,9 +3282,18 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .into_iter()
             .map(|seat| ObservedPane {
                 pane_id: seat.pane_id.clone(),
-                window_id: Some(format!("window-{}", seat.pane_id)),
+                window_id: seat
+                    .window_id
+                    .clone()
+                    .or_else(|| Some(format!("window-{}", seat.pane_id))),
                 session: ObservedSession {
-                    session_id: seat.session_id.clone(),
+                    agent_runtime_id: (changed_window.is_some() && seat.pane_id == "lead")
+                        .then(|| "claude-code".into()),
+                    session_id: if changed_window.is_some() && seat.pane_id == "lead" {
+                        "new-conversation".into()
+                    } else {
+                        seat.session_id.clone()
+                    },
                     ..Default::default()
                 }
                 .into(),
@@ -2695,6 +3370,148 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .send()
             .await
     };
+    if let Some(window) = changed_window {
+        let (_, gate) = transport.connections.direct_gate("node").unwrap();
+        let dispatch = gate.lock().await;
+        submit(command, body)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let waiting = transport
+            .storage
+            .waiting_direct_messages("node", Some("lead"))
+            .await
+            .unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].window_id.as_deref(), Some(window));
+        let seat = transport
+            .storage
+            .direct_seats_for_team(&team)
+            .await
+            .unwrap();
+        assert_eq!(seat["lead"].2.as_deref(), Some(window));
+        drop(dispatch);
+        transport.push_direct_node("node", Some("lead")).await;
+        let notice = next(&mut subscription).await;
+        assert_eq!(
+            notice.delivery_id,
+            format!("non-delivery:delivery:report:{command}")
+        );
+        assert_eq!(notice.pane_id, "author");
+        assert!(notice.message.body.contains("rebind"));
+
+        let message = b"Ordinary Message for the seated Claude conversation";
+        let digest: [u8; 32] = Sha256::digest(message).into();
+        let intent = Intent::MessageWrite(digest);
+        let prepared = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: team.0.clone(),
+                    pane_id: author.pane_id.clone(),
+                    session_id: author.session_id.clone(),
+                    message_write: PrepareTeamMessage {
+                        destination: Some(Destination::OwnCoordinator(true)),
+                        body_sha256: digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = prepared.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let preparation: PrepareFormationEntryResponse =
+            decode_proto(&prepared.bytes().await.unwrap()).unwrap();
+        fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::SubmitMessage(Box::new(SubmitTeamMessage {
+                        command_id: preparation.message_command_id,
+                        body: message.to_vec(),
+                        ..Default::default()
+                    }))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+
+        transport.push_direct_node("node", Some("lead")).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), async {
+                while let Some(offer) = subscription.next().await {
+                    let offer = offer.unwrap();
+                    assert_ne!(
+                        offer.pane_id, "lead",
+                        "body offered for the unseated Claude conversation"
+                    );
+                }
+            })
+            .await
+            .is_err(),
+            "the subscription must remain open"
+        );
+        let authority = azami_storage::RebindAuthority::Owner("owner");
+        let member = MemberId("lead".into());
+        let (_, placement) = transport
+            .storage
+            .read_rebind_placement(&team, &authority, &member)
+            .await
+            .unwrap();
+        transport
+            .storage
+            .rebind_member_with_reference(
+                azami_storage::MemberRebind {
+                    run: &team,
+                    member: &member,
+                    previous_placement: &placement,
+                    destination: &SeatBinding {
+                        session_id: "new-conversation".into(),
+                        ..lead
+                    },
+                    binding_revision: "new-conversation",
+                    command_id: "rebind-native-report-recipient",
+                    occurred_at: 4,
+                },
+                authority,
+                None,
+                azami_storage::RebindDelivery::Native,
+                async |_| Ok(((), Ok(Some(window.into())))),
+            )
+            .await
+            .unwrap();
+        transport.push_direct_node("node", Some("lead")).await;
+        let mut delivered = Vec::new();
+        for _ in 0..2 {
+            let offer = next(&mut subscription).await;
+            assert_eq!(offer.pane_id, "lead");
+            assert_eq!(offer.expected_session_id, "new-conversation");
+            delivered.push(offer.message.body.clone());
+        }
+        assert!(delivered.iter().any(|text| text.contains(body)));
+        assert!(
+            delivered
+                .iter()
+                .any(|text| text.contains(std::str::from_utf8(message).unwrap()))
+        );
+        return;
+    }
     let (_, gate) = transport.connections.direct_gate("node").unwrap();
     let dispatch = gate.lock().await;
 
@@ -2836,6 +3653,45 @@ async fn report_handover_with_locked_dispatch(url: &str) {
             .is_err()
     );
 
+    // This response ends the old attempt and certifies that it never submitted.
+    fixture
+        .rpc(
+            "DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "directory-worker",
+        )
+        .body(
+            encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                connection_generation: "reports".into(),
+                delivery_id: offer.delivery_id.clone(),
+                window_id: offer.window_id.clone(),
+                direct_offer_reference: offer.direct_offer_reference.clone(),
+                outcome: DirectDeliveryOutcome::NotHandedOff.into(),
+                reconciliation_pending: Some(false),
+                reason: "The window did not accept input.".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // The recipient reads this offer and accepts its body, but sends no
+    // Outcome back. Rebinding must treat the committed claim as unresolved.
+    let lost_command = "report-lost-input-outcome";
+    let lost_body = "Accepted in the old window before the reply was lost.";
+    submit(lost_command, lost_body)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let lost_id = format!("delivery:report:{lost_command}");
+    let lost = next_for(&mut subscription, &lost_id).await;
+    assert_eq!(lost.expected_session_id, "successor");
+    assert!(lost.message.body.contains(lost_body));
+
     let authority = azami_storage::RebindAuthority::Owner("owner");
     let member = MemberId("successor".into());
     let (_, placement) = transport
@@ -2925,6 +3781,33 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     report_stale(&stale).await;
 
     transport.push_direct_node("node", Some("successor")).await;
+    assert!(
+        transport
+            .storage
+            .claim_direct_offer(
+                &lost_id,
+                "node",
+                "window-successor",
+                next_session,
+                (&member, "successor"),
+                "01234567",
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "the new conversation was able to claim a Report with a lost outcome"
+    );
+    let notices = transport
+        .storage
+        .waiting_direct_messages("node", Some("author"))
+        .await
+        .unwrap();
+    let lost_notice = notices
+        .iter()
+        .find(|item| item.delivery_id == format!("non-delivery:{lost_id}"))
+        .and_then(|item| item.notice.as_ref())
+        .expect("the sender must be told that the Report outcome is unknown");
+    assert!(lost_notice.report && lost_notice.input_unknown && !lost_notice.delivered);
     let replacement = next_for(&mut subscription, &offer.delivery_id).await;
     assert_eq!(replacement.window_id, offer.window_id);
     assert_eq!(replacement.expected_session_id, next_session);
@@ -2978,7 +3861,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     assert_eq!(notice.sender_member, "author");
     assert_eq!(notice.recipient_member, "successor");
     assert_eq!(notice.excerpt, "Committed without waiting for dispatch.");
-    assert_eq!(notice.reason, reason);
+    assert_eq!(notice.reason, "The window did not accept input.");
 
     // Reaching the deadline is allowed even while a detached wake owns the
     // read side. The replacement's first observation must find the durable row.
@@ -3044,8 +3927,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     )
     .await;
     assert!(*fixture.phase.borrow() == crate::ServerPhase::Draining);
-    fixture.server.abort();
-    assert!((&mut fixture.server).await.unwrap_err().is_cancelled());
+    Fixture::stop_http(&mut fixture.server).await;
     drop(subscription);
     drop(dispatch);
     transport
@@ -3056,7 +3938,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     let replacement = Arc::new(WorkerTransport::new(
         Arc::clone(&transport.storage),
         Duration::from_secs(30),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     replacement.connections.connect(
@@ -3075,7 +3957,7 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     let address = fixture.origin.strip_prefix("http://").unwrap();
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();
     let router = replacement.router(false);
-    fixture.server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    fixture.server = Some(tokio::spawn(async move { axum::serve(listener, router).await.unwrap() }));
     // The origin stays the same for the enrolled credential. The replacement
     // Worker must still open a fresh connection to the new listener.
     fixture.http = Fixture::http_client();
@@ -3101,4 +3983,488 @@ async fn report_handover_with_locked_dispatch(url: &str) {
     assert_eq!(offered.pane_id, "successor");
     assert_eq!(offered.expected_session_id, next_session);
     assert!(offered.message.body.ends_with(body));
+    }).await;
+}
+
+#[tokio::test]
+async fn expired_direct_bodies_notify_the_connected_sender_once() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    expiry_notifies_connected_sender(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_expired_direct_bodies_notify_the_connected_sender_once() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    expiry_notifies_connected_sender(database.url()).await;
+}
+
+async fn expiry_notifies_connected_sender(url: &str) {
+    use azami_application::RunCommand;
+    use azami_formation::{ReportId, ReportKind, Task, TaskId, message::MessageRoute};
+    use azami_storage::messages::MessageScope;
+    use futures_util::FutureExt as _;
+
+    Fixture::with_database(url).await.run(async |fixture| {
+    let transport = &fixture.transport;
+    let storage = &transport.storage;
+    let team = RunId("expiry".into());
+    let seat = |pane: &str| SeatBinding {
+        node_id: "node".into(),
+        pane_id: pane.into(),
+        session_id: pane.into(),
+        window_id: None,
+    };
+    let lead = seat("lead");
+    let author = seat("author");
+    let member = MemberId("author".into());
+    transport.lifecycle.start_with_seating(
+        &SeatingCommand {
+            run: &team,
+            command_id: "start-expiry",
+            occurred_at: 1,
+            actor: &SeatingActor::Operator { operator_id: "owner".into() },
+        },
+        InitialSeating {
+            start: RunStart {
+                definition: FormationDefinition::from_toml(
+                    "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'author'\n",
+                ).unwrap(),
+                definition_digest: "expiry".into(),
+                azami_version: "test".into(),
+                policy_version: "1".into(),
+                enrolled_create: None,
+            },
+            operator_id: "owner".into(),
+            communication_tag: None,
+            source_run: None,
+            seats: [&lead, &author].into_iter().map(|binding| SeatingChange::Add {
+                role: RoleId(binding.pane_id.clone()),
+                member: MemberId(binding.pane_id.clone()),
+                binding: binding.clone(),
+            }).collect(),
+        },
+        |_| true,
+    ).await.unwrap();
+    let task = TaskId("task:expiry-task".into());
+    let principal = |seat: &SeatBinding| RunPrincipal::Member {
+        run: team.clone(),
+        member: MemberId(seat.pane_id.clone()),
+        role: RoleId(seat.pane_id.clone()),
+        binding: seat.clone(),
+        placement_event: None,
+    };
+    transport
+        .lifecycle
+        .create_task(
+            &RunCommand {
+                run: &team,
+                command_id: "expiry-task",
+                occurred_at: 2,
+            },
+            &principal(&lead),
+            Task {
+                id: task.clone(),
+                member: member.clone(),
+                summary: "Report".into(),
+                touching: vec![],
+                acceptance: vec!["Write a report".into()],
+            },
+        )
+        .await
+        .unwrap();
+    let generation = "expiry";
+    transport.connections.connect(
+        "node",
+        generation,
+        WorkerResources::default(),
+        vec![
+            WORKER_OBSERVATIONS_CAPABILITY.into(),
+            WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+        ],
+    );
+    let mut subscription = transport.connections.subscribe("node", generation).unwrap();
+    fixture
+        .rpc("WorkerService/ReportObservations", "directory-worker")
+        .body(
+            encode_proto(&ReportObservationsRequest {
+                sequence: 1,
+                connection_generation: generation.into(),
+                report: Some(report_observations_request::Report::Snapshot(Box::new(
+                    ObservationSnapshot {
+                        panes: vec![ObservedPane {
+                            pane_id: author.pane_id.clone(),
+                            window_id: Some("author-window".into()),
+                            session: ObservedSession {
+                                session_id: author.session_id.clone(),
+                                ..Default::default()
+                            }
+                            .into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                ))),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let now = storage
+        .waiting_direct_messages_for_window("node", None, None)
+        .await
+        .unwrap()
+        .as_of_ms;
+    let report = transport
+        .lifecycle
+        .report_with_body(
+            &RunCommand {
+                run: &team,
+                command_id: "expiry-report",
+                occurred_at: now - 31 * 24 * 60 * 60 * 1_000,
+            },
+            &principal(&author),
+            &task,
+            ReportId("report:expiry-report".into()),
+            ReportKind::Progress,
+            "Report body to erase",
+        )
+        .await
+        .unwrap();
+    let scope = MessageScope {
+        team: &team,
+        member: &member,
+        binding: &author,
+        credential: (&fixture.origin, &digest("directory-worker")),
+        confirm_live: &|_| Ok(()),
+    };
+    let body = b"Message body to erase";
+    let prepared = storage
+        .prepare_message(
+            scope,
+            MessageRoute::OwnCoordinator,
+            Sha256::digest(body).into(),
+        )
+        .await
+        .unwrap();
+    let written = storage
+        .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+        .await
+        .unwrap();
+    let delivery = format!("delivery:{}", written.receipt.id);
+    azami_storage::test_fixtures::expire_fixture_message(storage, &delivery)
+        .await
+        .unwrap();
+
+    let wake = |senders: Vec<azami_formation::message::MessageEndpoint>| {
+        for sender in senders {
+            assert_eq!(sender.member, member);
+            transport.wake_direct(sender);
+        }
+    };
+    assert_eq!(
+        storage
+            .purge_expired_report_bodies_dispatching(wake)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(storage.sweep_messages_dispatching(wake).await.unwrap().1, 1);
+    let mut expected = std::collections::HashSet::from([
+        format!("non-delivery:{delivery}"),
+        "non-delivery:delivery:report:expiry-report".to_owned(),
+    ]);
+    for _ in 0..2 {
+        let offer = next(&mut subscription).await;
+        assert!(
+            expected.remove(&offer.delivery_id),
+            "unexpected offer {}",
+            offer.delivery_id
+        );
+        assert_eq!(offer.member_id, member.0);
+        assert_eq!(offer.action.as_known(), Some(DeliveryAction::DirectHandOff));
+        assert!(offer.message.body.contains("expired"));
+        assert!(!offer.message.body.contains("body to erase"));
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id,
+                    connection_generation: generation.into(),
+                    window_id: offer.window_id,
+                    direct_offer_reference: offer.direct_offer_reference,
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    assert!(
+        storage
+            .read_report_bodies(&team, &report.sequences)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        storage
+            .purge_expired_report_bodies_dispatching(|s| assert!(s.is_empty()))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        storage
+            .sweep_messages_dispatching(|s| assert!(s.is_empty()))
+            .await
+            .unwrap()
+            .1,
+        0
+    );
+    transport.push_direct_node("node", None).await;
+    assert!(subscription.next().now_or_never().is_none());
+    }).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReturningWindow {
+    Unique,
+    Different,
+    ReconnectAfterMissing,
+    ReconnectBeforeSend,
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_when_the_same_window_returns() {
+    waiting_message_after_window_return(ReturningWindow::Unique).await;
+}
+
+#[tokio::test]
+async fn waiting_message_does_not_follow_an_unrelated_window() {
+    waiting_message_after_window_return(ReturningWindow::Different).await;
+}
+
+#[tokio::test]
+async fn waiting_message_wakes_on_first_snapshot_after_reconnect() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectAfterMissing).await;
+}
+
+#[tokio::test]
+async fn waiting_message_sent_before_first_snapshot_wakes_without_a_missing_notice() {
+    waiting_message_after_window_return(ReturningWindow::ReconnectBeforeSend).await;
+}
+
+async fn waiting_message_after_window_return(returning: ReturningWindow) {
+    use azami_formation::message::MessageRoute;
+    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+    use futures_util::FutureExt as _;
+
+    Fixture::sqlite(async |fixture| {
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let target = "run:recipient";
+        fixture.seed("a", "owner").await;
+        fixture.seed(target, "owner").await;
+        let connect = |generation| {
+            transport.connections.connect(
+                "node",
+                generation,
+                WorkerResources::default(),
+                vec![
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                    WORKER_DELIVERY_OFFERS_CAPABILITY.into(),
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                ],
+            );
+            transport.connections.subscribe("node", generation).unwrap()
+        };
+        let mut generation = "generation";
+        let mut deliveries = connect(generation);
+
+        let report = async |generation: &str, sequence, report| {
+            fixture
+                .rpc("WorkerService/ReportObservations", "directory-worker")
+                .body(
+                    encode_proto(&ReportObservationsRequest {
+                        connection_generation: generation.into(),
+                        sequence,
+                        report: Some(report),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let pane = |id: &str, session: &str, window: &str| ObservedPane {
+            pane_id: id.into(),
+            window_id: Some(window.into()),
+            session: ObservedSession {
+                session_id: session.into(),
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let snapshot = |mut recipient: Vec<ObservedPane>| {
+            recipient.push(pane("a", "a", "sender-window"));
+            report_observations_request::Report::Snapshot(Box::new(ObservationSnapshot {
+                panes: recipient,
+                ..Default::default()
+            }))
+        };
+        let original = || pane(target, target, "recipient-window");
+        report(generation, 1, snapshot(vec![original()])).await;
+        if returning == ReturningWindow::ReconnectBeforeSend {
+            generation = "replacement";
+            deliveries = connect(generation);
+        } else {
+            report(generation, 2, snapshot(vec![])).await;
+        }
+
+        let team = RunId("a".into());
+        let member = MemberId("leader".into());
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: "a".into(),
+            session_id: "a".into(),
+            window_id: None,
+        };
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &team,
+            member: &member,
+            binding: &binding,
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+        };
+        let body = b"A waiting Message";
+        let prepared = storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(RunId(target.into())),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let written = storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        let delivery = format!("delivery:{}", written.receipt.id);
+        transport.push_direct_to(&prepared.recipient).await;
+        let lookup = async || {
+            let MessageOutcome::Recorded(message) = storage
+                .lookup_message(scope, &prepared.command_id)
+                .await
+                .unwrap()
+            else {
+                panic!("the original Message must still exist");
+            };
+            message.notice
+        };
+        let sent = storage.sent_messages(scope, true).await.unwrap();
+        assert_eq!(sent.messages.len(), 1);
+        let missing = Some("The recipient's seated window is no longer available.");
+        if returning == ReturningWindow::ReconnectBeforeSend {
+            assert_ne!(sent.messages[0].reason.as_deref(), missing);
+            assert!(deliveries.next().now_or_never().is_none());
+        } else {
+            assert_eq!(sent.messages[0].reason.as_deref(), missing);
+            let notice = next(&mut deliveries).await;
+            assert_eq!(notice.delivery_id, format!("non-delivery:{delivery}"));
+        }
+
+        match returning {
+            ReturningWindow::Unique => report(generation, 3, snapshot(vec![original()])).await,
+            ReturningWindow::ReconnectAfterMissing => {
+                generation = "replacement";
+                deliveries = connect(generation);
+                report(generation, 1, snapshot(vec![original()])).await;
+            }
+            ReturningWindow::ReconnectBeforeSend => {
+                report(generation, 1, snapshot(vec![original()])).await;
+            }
+            ReturningWindow::Different => {
+                report(
+                    generation,
+                    3,
+                    snapshot(vec![pane(target, target, "different-window")]),
+                )
+                .await;
+                assert!(
+                    deliveries.next().now_or_never().is_none(),
+                    "reusing the pane does not authorize delivery"
+                );
+                assert!(matches!(
+                    lookup().await,
+                    MessageNotice::Direct {
+                        stage: "waiting",
+                        ..
+                    }
+                ));
+                return;
+            }
+        }
+
+        let offered = next_for(&mut deliveries, &delivery).await;
+        assert_eq!(offered.pane_id, target);
+        assert_eq!(offered.window_id.as_deref(), Some("recipient-window"));
+        assert_eq!(
+            offered.action.as_known(),
+            Some(DeliveryAction::DirectHandOff)
+        );
+        assert!(!offered.retransmission);
+        assert_eq!(offered.message.body.as_bytes(), body);
+        assert!(deliveries.next().now_or_never().is_none());
+        fixture
+            .rpc(
+                "DirectDeliveryService/ReportDirectDeliveryOutcome",
+                "directory-worker",
+            )
+            .body(
+                encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: delivery,
+                    connection_generation: generation.into(),
+                    window_id: offered.window_id.clone(),
+                    direct_offer_reference: offered.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::HandedOff.into(),
+                    route: azami_protocol::azami::v1::DirectDeliveryRoute::SessionSocket.into(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(matches!(
+            lookup().await,
+            MessageNotice::Direct {
+                stage: "handed_off",
+                ..
+            }
+        ));
+    })
+    .await;
 }

@@ -1,79 +1,101 @@
 ## Purpose
 
-Give the current coordinator a timely signal when a Member's seated
-window disappears with unfinished work. A verified turn end without a
-Report is a separate follow-up.
+Make confirmed window loss, unanswered Task recovery checks, and verified
+turn completion without a Report visible to the Team coordinator.
 
 ## ADDED Requirements
 
 ### Requirement: Notify on confirmed loss of a seated window
 
-In the first stage, Azami SHALL send one direct Message to the current
-coordinator when continuous observations confirm loss of a current seat's
-window and the Member has unfinished Tasks. The message SHALL use the Team
-language and identify the Member, total Task count, first five Task IDs,
-remaining count when applicable and the existing rebind command. It SHALL
-describe the missing window without claiming that work stopped.
+In stage 1, Azami SHALL record one notice identity when continuous, current
+observations confirm the disappearance of a seated window and its Member
+has unfinished Tasks. Its notice SHALL use the Team language, identify
+the Member, total Task count, first five Task IDs and remaining count
+when applicable, and include the existing rebind command. It SHALL
+describe the window loss and leave the status of the work open.
 
 #### Scenario: A continuously observed window disappears
 
-- **WHEN** a complete current snapshot no longer contains the previously observed seated window at any pane on the Node and all panes have window IDs
-- **AND** the placement is still current, has unfinished Tasks, and its loss has no previously recorded notice
-- **THEN** Azami records and sends one Message to the coordinator by the existing direct route
+- **WHEN** a complete host layout confirms the identified window is absent across the Node, or a live native observer confirms closure of the same verified ordinary terminal window
+- **AND** the placement and Team remain current and have unfinished Tasks
+- **THEN** Azami uses the existing direct Message route when a current coordinator seat can be addressed and otherwise retains a minimal pending fact
 
-#### Scenario: An observation baseline changes
+#### Scenario: Continuity is interrupted or the window moves
 
-- **WHEN** observation continuity is lost or restored, or the Worker or Server is replaced
-- **THEN** Azami establishes a baseline and records no window-loss notices for missing windows in that baseline
+- **WHEN** observations disconnect and recover, a Worker or Server is replaced, the window moves, or its prior placement or Team ends before the write
+- **THEN** Azami records no window-loss incident for that change
 
-#### Scenario: The seat has already changed
+### Requirement: Retain notice and delivery outcomes
 
-- **WHEN** the window moves to another pane, or when the prior placement or Team was removed before the notice decision
-- **THEN** Azami records no window-loss notice
+Azami SHALL use existing Message and Delivery evidence as the source
+for addressed notices. It SHALL retain supplemental facts for incidents
+with no addressable recipient or for required evidence that would be
+lost on body removal. The current coordinator and authorized Team
+Operator SHALL see the applicable facts in Team status.
 
-### Requirement: Notify on verified turn evidence
+#### Scenario: The coordinator is absent or the route is unavailable
 
-In the second stage, Azami SHALL record one direct Message for a verified
-main turn with one unambiguous open Task at its start and end and no
-committed Progress or Result for that Task by the assigned Member during
-the observed turn. The recipient SHALL be the current coordinator of
-that Team. The line SHALL identify the Member, Task, and observed end
-time.
+- **WHEN** a qualifying notice has no addressable coordinator or the verified route to a seated coordinator is temporarily unavailable
+- **THEN** Team status shows the corresponding wait from the minimal pending fact or existing Delivery
+- **AND** ordinary seating, connection or recovery events wake eligible delivery through the existing route
 
-#### Scenario: A Member ends a turn without reporting
+#### Scenario: The existing Role retarget path replaces the coordinator
 
-- **WHEN** Claude Code or Codex emits a matching turn-end signal from a verified seat
-- **AND** exactly one Task remains open for that Member and no matching Report was committed during the observed turn
-- **THEN** the coordinator receives a single Azami Message through the direct native route, including when Herdr is absent
+- **WHEN** the current coordinator changes before delivery
+- **THEN** the existing retarget path changes recipient only with positive evidence of non-submission under the existing input fence
+- **AND** a waiting row with unresolved input or without proof of non-submission keeps its recipient and evidence, including after replay or restart
 
-#### Scenario: A previously observed turn is delivered again
+#### Scenario: The Server stops after commit or the coordinator outlasts retention
 
-- **WHEN** the same turn-end signal is repeated or the acknowledgement of the Message write is lost
-- **THEN** Azami uses the same Message identity and records no second Message
+- **WHEN** the write commits before a Server stop, the notice retention elapses or the Team ends
+- **THEN** a later authorized Team read uses surviving Delivery evidence first and the minimal supplemental fact only where needed
+- **AND** expired or ended pending notices remain read-only with the Team history, and neither expiry nor failure creates another notice
 
-#### Scenario: Another qualifying turn ends without a new Report
+### Requirement: Surface an unanswered Task recovery check
 
-- **WHEN** Azami already recorded a notice for the same Team and Task since its latest committed Progress or Result, or before its first Report
-- **THEN** Azami records no new notice until the next Progress or Result
+In stage 2, Azami SHALL notify the current coordinator once per open
+Task Delivery intent when a check published on the current Worker
+subscription has no matching response that claimed the same entry
+before the existing deadline and still qualifies at the write decision.
+The notice SHALL describe the missed check without asserting input or turn start.
 
-#### Scenario: The turn or assignment no longer qualifies
+#### Scenario: A published check goes unanswered
 
-- **WHEN** a matching Report committed before the notice decision, the Task was closed, cancelled or reassigned, the Team ended, the seat changed, or the turn evidence is incomplete or superseded
-- **THEN** Azami records no notice and leaves the Task and seats as they are
+- **WHEN** either the subscription or the notification wake first claims expiry of the same published and unanswered check
+- **AND** the Node, generation, Delivery head and open Task still qualify at the write decision
+- **THEN** Azami records one notice through the existing route and continues ordinary recovery
+- **AND** the other expiry path cannot consume the check or record another notice
+- **AND** a matching response arriving after that expiry claim cannot suppress the notice, even if it arrives before the notice writer runs
 
-### Requirement: Describe only observed turn activity
+#### Scenario: The response claims the check before storage is available
 
-Azami SHALL omit the notice when structured evidence shows pending human
-input, approval, background work, or a scheduled continuation. When the
-reason cannot be established, the line SHALL describe only the turn-end
-signal and the lack of a Report as of that observation.
+- **WHEN** the matching response claims the check before the deadline and is still waiting on the Ledger
+- **THEN** neither the subscription nor the notification wake can claim expiry or record a missed-check notice
 
-#### Scenario: Activity alone is inconclusive for turn notices
+#### Scenario: A check was never published or is resolved
 
-- **WHEN** a window becomes idle, disappears, or loses its observation without verified turn-end evidence
-- **THEN** Azami sends no turn-end notice and starts no periodic check
+- **WHEN** the subscription is unpolled, a schedule is unarmed after restart, a matching response claims the same entry before the deadline, including a response reporting ordinary capacity or placement waiting, or the check or head is superseded
+- **THEN** Azami records no missed-check notice for that schedule or check
+- **AND** overdue capacity waits without a published check and attempted input with an unknown outcome keep their existing display and recovery
 
-#### Scenario: A turn ends while an external process may still be running
+### Requirement: Notify on verified turn completion
 
-- **WHEN** otherwise qualifying turn evidence cannot reveal whether a detached build or a reply in ordinary chat is pending
-- **THEN** the notice leaves that reason unspecified and asks for neither a restart nor a resubmission
+In stage 3, Azami SHALL record at most one notice per Team and Task
+since the latest committed Progress or Result, including before the
+first Report. Require a verified final completion, one open Task on the
+same verified seat at both turn boundaries and no matching Report through
+the notice decision. The notice SHALL state the Member, Task, observed
+completion time and lack of a new Report.
+
+
+#### Scenario: A supported owned turn completes without reporting
+
+- **WHEN** the owned Codex App Server verifies a matching start and final completed status for the same turn and the Task, placement and Report boundary still qualify
+- **THEN** Azami records one notice and uses the native direct route, including without Herdr
+- **AND** repeated events, a lost acknowledgement and another completion without a new Report keep the original identity
+- **AND** the line reports observed facts even when the coordinator may have no reason to intervene
+
+#### Scenario: Completion or absence of a Report cannot be established
+
+- **WHEN** only a Stop hook or an activity change is observed, the completed status is missing, a continuation or structured wait is known, the start or Report boundary is ambiguous, or the placement or Task changes
+- **THEN** Azami records no notice and leaves normal work unchanged

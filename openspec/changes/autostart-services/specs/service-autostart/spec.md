@@ -84,6 +84,13 @@ Service launch SHALL use the explicitly selected absolute executable entry witho
 - **THEN** status does not label that process with the new file's version
 - **AND** restart verifies the old process exited before starting the selected build
 
+#### Scenario: Replace the delivery Worker while keeping the supervisor
+
+- **WHEN** the running delivery child has a different build from the service supervisor
+- **THEN** text status shows the delivery build first and identifies the supervisor build separately
+- **AND** JSON status keeps the supervisor in `running_build` and reports the verified child build in `delivery_build`
+- **AND** text status shows the delivery build as unknown when the child identity is unavailable
+
 #### Scenario: Reject an oversized saved receipt socket path
 
 - **WHEN** the saved Worker runtime directory produces a receipt socket path that exceeds the platform limit

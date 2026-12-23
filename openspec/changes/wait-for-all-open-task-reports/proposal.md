@@ -24,8 +24,6 @@ read on when they leave that work open.
 
 ## Capabilities
 
-### New Capabilities
-
 ### Modified Capabilities
 
 - `formation-cli` — define targetless Task waits, authorization, and continuation.

@@ -64,6 +64,7 @@ impl WorkerHost for TestHost {
                     panes: vec![PaneObservation {
                         target: TargetId("pane".into()),
                         window_id: Some("window".into()),
+                        workspace_id: None,
                         label: Some("Terminal".into()),
                         session: None,
                     }],

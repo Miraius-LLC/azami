@@ -289,7 +289,7 @@ mod tests {
         let executable = root.path().join("herdr");
         let manifest = root.path().join("herdr-plugin.toml");
         fs::write(&manifest, "id = 'azami'\n").unwrap();
-        fs::write(
+        crate::setup::executable_fixture::write_executable(
             &executable,
             r#"#!/bin/sh
 root=${0%/*}
@@ -309,9 +309,8 @@ case "$1:$2" in
   *) exit 1 ;;
 esac
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            0o700,
+        );
         let registration = HerdrRegistration {
             executable,
             manifest,
@@ -333,3 +332,7 @@ esac
         assert!(registration.manifest.exists());
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

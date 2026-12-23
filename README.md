@@ -17,8 +17,9 @@
 [Azami](https://github.com/Miraius-LLC/azami) is an open-source project for
 coordinating Claude Code and Codex agents across machines. A coordinator
 assigns bounded work through one self-hosted server, with a Worker on each
-machine. Agents run in panes in Herdr, a terminal workspace manager. A
-reusable Formation file defines team roles and work defaults.
+machine. A reusable Formation file defines team roles and work defaults.
+Use the CLI directly or add the optional [Herdr integration](plugins/herdr/README.md)
+for terminal workspaces and the Formation picker.
 
 <a id="try-it"></a>
 
@@ -58,7 +59,7 @@ or production environments, or divide a large project across machines.
 A Team is one execution of a Formation. Its coordinator is a Member seated
 in the Role that assigns work and receives reports.
 
-On each machine, the Worker observes the agent sessions in Herdr panes.
+On each machine, the Worker verifies eligible local agent sessions.
 It sends Messages directly to eligible Codex and Claude Code sessions and
 records the reason when it detects a condition that prevents Delivery. In
 stock Claude Code, a switch can leave the earlier seat visible, and that
@@ -67,11 +68,14 @@ display alone cannot confirm the current conversation. Follow the
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 
-On Windows 11 x64, an enrolled foreground Worker supports
+On Windows 11 x64, an enrolled Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
+The Worker can [start automatically at sign-in](docs/getting-started.md#start-the-worker-at-sign-in-on-windows).
 A coordinator on Linux or macOS seats the Windows Member. The Member
-lists assigned Tasks and submits Results from the conversation. Use matching
-development builds while the Windows release package is being qualified.
+lists assigned Tasks and submits Results from the conversation.
+Ask Codex to use the `task_list` and `task_result` MCP tools in that conversation.
+Use matching development builds while the Windows release package is being
+qualified.
 
 <img src="./docs/assets/readme/worker-machine-light.svg#gh-light-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">

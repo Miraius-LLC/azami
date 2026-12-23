@@ -33,7 +33,8 @@ async fn sqlite_owned_seating_orders_withdrawal_and_commit() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_owned_seating_orders_withdrawal_and_commit() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_STAGE_B_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     owned_seating_contract(&url).await;
 }
 
@@ -195,7 +196,7 @@ async fn owned_seating_contract(url: &str) {
     let transport = Arc::new(WorkerTransport::new(
         Arc::clone(&storage),
         Duration::from_secs(60),
-        ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     ));
     let workers = &transport.connections;

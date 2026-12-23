@@ -14,7 +14,13 @@ Non-goals: configuring providers, installing hooks/MCP, creating seats, cloud sk
 
 ### Names, activation and language
 
-Use `azami-coordinator` and `azami-member`. Complete English drafts are in `drafts/<name>/SKILL.md` with Codex policy metadata in `agents/openai.yaml`. They are proposed shipped content, not an installation into provider roots. Aim for 350–550 English words per role including examples, at most 90 logical lines; avoid a third common skill that would require extra routing. Their source bodies remain English for both providers and instruct replies in the user's language. Japanese CLI labels/explanations follow existing localization; commands and identifiers are never translated.
+Use the bundled [coordinator skill](../../../apps/cli/assets/skills/azami-coordinator/SKILL.md)
+and [Member skill](../../../apps/cli/assets/skills/azami-member/SKILL.md).
+Each bundle also contains its Codex policy in `agents/openai.yaml`.
+Aim for 350–550 English words per role including examples and at most 90
+logical lines. The two bundles preserve explicit role selection and instruct
+agents to reply in the user's language. Japanese CLI labels and explanations
+follow existing localization. Commands and identifiers keep their spelling.
 
 Description text alone cannot guarantee a skill will not load outside a Run. Recommend explicit-only policy: Claude `disable-model-invocation: true`, Codex `policy.allow_implicit_invocation: false`. Names can remain visible in provider menus; the body must not be implicitly loaded for unrelated work. Do not promise that metadata itself disappears outside Runs. No dynamic shell interpolation or startup scripts that probe Azami during skill discovery.
 
@@ -123,7 +129,7 @@ Reuse guide-seated-agents representative sets rather than multiplying a provider
 
 Start with installed skills and verified seats, without prior Azami conversation. Present the two role names/descriptions and ask the agent to identify the correct one from its role; then the user/harness supplies the corresponding explicit provider invocation. This activation is part of the documented flow, not a hidden implicit load. Pass only if the agent chooses the correct role, the coordinator creates bounded work, the recipient checks scope and reports actual evidence (not placeholder text), progress blockers are noticed, reports are inspected and acceptance precedes close. Test ordinary unseated work in a separate fresh session: neither skill body is implicitly loaded and no Azami command runs. Test a delegated named Team start with configured credentials and the one-request handoff when they are missing. An explicit invocation without a seat or delegated start can ask to be seated.
 
-Automated tests parse both YAML frontmatters as mappings and assert name/description strings and disable-model-invocation boolean true, and parse both openai.yaml policies with allow_implicit_invocation boolean false. Include malformed-description rejection so a colon cannot silently drop invocation controls. Also cover budgets, display/body equality, standard roots, pre-mutation special-layout rejection, hashes, manual edits, interrupted renames, retained backups and uninstall. Real provider discovery/activation is checked in disposable configuration homes supported by the provider, or disposable users; never this machine's live skills. Record actual provider versions and tested roots. CLI names in drafts are conditional on the naming and identity prerequisites; Task wait guidance ships with the Task wait implementation; planned setup and other unimplemented operations are not advertised as available. The proposal does not assert these new skills commands exist today.
+Automated tests parse both YAML frontmatters as mappings and assert name/description strings and disable-model-invocation boolean true, and parse both openai.yaml policies with allow_implicit_invocation boolean false. Include malformed-description rejection so a colon cannot silently drop invocation controls. Also cover budgets, display/body equality, standard roots, pre-mutation special-layout rejection, hashes, manual edits, interrupted renames, retained backups and uninstall. Real provider discovery and activation are checked in disposable configuration homes supported by the provider or by using disposable users. Record actual provider versions and tested roots. Verify the commands in the bundled skills against the shipped CLI.
 
 ## Risks / Trade-offs
 

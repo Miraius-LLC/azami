@@ -109,3 +109,19 @@ Delivery to its successor.
 - **WHEN** the sender looks up the recorded Message by its Command ID
 - **THEN** the result distinguishes stored Message from current notice status without exposing the recipient's binding
 - **AND** read-only lookup changes neither destination nor dispatch
+
+
+### Requirement: Start a separate Team from the verified source pane
+
+An enrolled Worker SHALL permit Team creation from its verified current
+source pane when complete observations establish that all prior seats in
+that pane belong to different conversations in missing recorded windows.
+The picker and writer SHALL apply the same condition. Creating the new
+Team SHALL retain the original Team, placements, Tasks, and Messages.
+
+#### Scenario: A provider restarts with a different conversation in the source pane
+
+- **WHEN** the registered Node verifies its current foreground and a different conversation occupies the source pane after the recorded window disappears
+- **THEN** Team creation may use the verified source with the Worker credential
+- **AND** the prior seat and its work remain in the original Team
+- **AND** any recovery of that seat still requires the existing reconnect proof or authorized rebind

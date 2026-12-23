@@ -392,6 +392,7 @@ leave automatic submission disabled once control returns to the caller.
 | Missing or conflicting destination, invalid text, or body supplied to lookup | `invalid_arguments` | 2 | false | `azami message write --help`. Explain the supported input without echoing it. |
 | Recognized credential in the body | `ledger_contains_secret` | 2 | false | `azami message write --help`. Explain that the supplied text was rejected without quoting it. |
 | No verified active source seat or several eligible source seats | `message_source_seat_required` | 6 | false | `azami member show`. Explain how to select a verified seat. |
+| A sender without the coordinator Role addresses a different Team | `message_cross_team_coordinator_required` | 5 | false | Base the refusal on the verified source seat and selector. Suggest `azami message write coordinator` to request a relay. |
 | Destination missing, unseated, inactive or unavailable to this caller | `message_destination_unavailable` | 5 | false | Keep hidden targets opaque. Use `azami team list` for authorized cross-Team discovery and `azami member list --team SOURCE-TEAM-ID` to find peers. |
 | Authorized destination or name allocation changed | `message_destination_changed` | 5 | false | Use the same scoped inspection commands. Explain that the pinned write was rejected. |
 | Pinned command conflicts with recorded intent | `ledger_command_conflict` | 5 | false | Lookup for the original verified actor, without suggesting a new write. |
@@ -401,6 +402,12 @@ leave automatic submission disabled once control returns to the caller.
 | Lookup sees an open preparation | `message_outcome_pending` | 9 | true | Lookup. Explain that the write is unsettled and give the remaining time to the preparation deadline if known. |
 | Lookup temporarily cannot reach the Server or times out | `client_unavailable` or `client_deadline_exceeded` | 8 or 7 | true | Lookup. Explain the transport failure without implying a write outcome. |
 | Lookup cannot verify the original outcome | `message_outcome_unavailable` | 9 | false | Empty. Explain that a commit remains possible and ask the caller to confirm with the intended recipient through an existing authorized channel before deciding whether to send again. |
+
+Prepare emits the cross-Team refusal as Connect `FailedPrecondition`
+before destination resolution or reservation. With a newer Server and a
+CLI predating this code, Prepare stops the invocation at
+`client_server_error_unknown` (exit 14). Upgrade the CLI for the relay
+guidance and exit 5.
 | Exact read missing or not visible | `message_not_found` | 5 | false | `azami message read --team SOURCE-TEAM-ID` for the verified reader's inbox. |
 
 A recorded write or authorized receipt lookup succeeds independently of the

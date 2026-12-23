@@ -4,7 +4,7 @@ use super::*;
 fn protected_storage_refusals_share_one_public_classification() {
     for failure in [
         Failure::LocalProtectedStateUnsupported {
-            next_command: "azami operator save --help",
+            next_command: "azami login --help",
         },
         Failure::Trust(TrustFailure::ProtectedStorageUnsupported),
     ] {
@@ -23,7 +23,7 @@ fn protected_storage_refusals_share_one_public_classification() {
 }
 
 #[test]
-fn enrollment_approval_refusal_points_to_the_initial_server_token() {
+fn enrollment_approval_refusal_points_to_the_registered_authorities() {
     use azami_client::code_enrollment::{CodeEnrollmentError, Refusal};
 
     let failure = Failure::CodeEnrollment {
@@ -35,18 +35,15 @@ fn enrollment_approval_refusal_points_to_the_initial_server_token() {
         approving: true,
     };
     for (language, token) in [
-        (
-            Language::English,
-            "initial Operator token configured for the server",
-        ),
-        (Language::Japanese, "サーバー設定の初期 Operator トークン"),
+        (Language::English, "an enrolled Operator"),
+        (Language::Japanese, "登録済みの Operator"),
     ] {
         let report = failure.terminal_report(language);
         assert_eq!(report.code, "code_enrollment_authority_rejected");
         assert_eq!(report.exit_code, 6);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami approve"]);
-        for expected in [token, "AZAMI_TOKEN", "client_token_sha256"] {
+        for expected in [token, "azami server admin approve"] {
             assert!(report.message.contains(expected), "{}", report.message);
         }
     }
@@ -289,15 +286,6 @@ fn readiness_report_and_worker_store_diagnostics_preserve_their_outputs() {
             "Worker 入力の最初の行が上限の 4 KiB を超えています。ペアリング入力または Operator トークンだけを標準入力に渡してください。",
         ),
         (
-            Failure::WorkerPairingTerminalRequired,
-            "invalid_arguments",
-            false,
-            "azami worker pairing --help",
-            2,
-            "Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.",
-            "Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。",
-        ),
-        (
             Failure::InvalidWorkerNodeId,
             "invalid_configuration",
             false,
@@ -360,9 +348,9 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
             "member_pane_context_missing",
             "client_member_credential_rejected",
             15,
-            "azami member show",
-            "before observation",
-            "観察に進む前",
+            "azami help team",
+            "move to your seated agent pane before trying again",
+            "着席済みのエージェントの窓に移ってから",
         ),
         (
             Failure::MemberConnection(ClientError::MemberBinding(Stage::ObservationMissing)),
@@ -477,8 +465,10 @@ fn member_verification_has_localized_value_free_guidance_and_parseable_commands(
         );
         assert_eq!(localized.retry_safe, retry_safe);
         let parsed = crate::Cli::try_parse_from(next.split_whitespace());
-        // The guidance for native Worker verification names its Unix service command.
-        if !cfg!(any(target_os = "macos", target_os = "linux")) && next == "azami worker status" {
+        // Worker status is available on platforms with a native service adapter.
+        if !cfg!(any(target_os = "macos", target_os = "linux", windows))
+            && next == "azami worker status"
+        {
             assert_eq!(
                 parsed.err().unwrap().kind(),
                 clap::error::ErrorKind::InvalidSubcommand
@@ -654,9 +644,7 @@ fn catalogs_require_the_messages_used_by_cli_failures() {
         Failure::WorkerInputCancelled,
         Failure::WorkerEnrollmentInterrupted,
         Failure::WorkerEnrollmentOutcomeUnknown,
-        Failure::WorkerPairingOutcomeUnknown,
         Failure::WorkerRevocationOutcomeUnknown,
-        Failure::WorkerReplacementRequired { previous: vec![] },
         Failure::WorkerEnrollmentBusy,
         Failure::WorkerInputFailed,
         Failure::WorkerCredentialStore,
@@ -957,6 +945,12 @@ fn operator_recovery_keeps_explicit_authority_and_retry_identity() {
         assert!(crate::Cli::try_parse_from(words).is_ok());
         if error == azami_client::ClientError::Unavailable {
             assert!(command.contains("--command-id=close:fixture"));
+        } else {
+            assert!(!report.retry_safe);
+            assert_eq!(
+                report.retry_same_command,
+                Some("azami team close --team=run:fixture --command-id=close:fixture --operator")
+            );
         }
     }
 }
@@ -1155,11 +1149,17 @@ fn unresolved_task_close_explains_the_wait_without_changing_the_rejection() {
             delivery_id: "delivery:fixture".into(),
             inspect_command: "azami team show --team=run:fixture".into(),
             closing: true,
+            member_has_open_tasks: false,
+            abandon_command: None,
+            abandon_after_unix_ms: None,
         };
         let baseline = Failure::TaskInputUnresolved {
             delivery_id: "delivery:fixture".into(),
             inspect_command: "azami team show --team=run:fixture".into(),
             closing: false,
+            member_has_open_tasks: false,
+            abandon_command: None,
+            abandon_after_unix_ms: None,
         };
         let report = failure.terminal_report(language);
         println!("Before: {}", baseline.terminal_report(language).message);
@@ -1414,17 +1414,11 @@ fn missing_default_keychain_guides_registration_back_to_the_same_command() {
 }
 
 #[test]
-fn input_lease_retry_notes_round_up_and_omit_elapsed_deadlines() {
+fn input_lease_retry_seconds_round_up_and_saturate_at_zero() {
     let now = UNIX_EPOCH + std::time::Duration::from_millis(1_000);
-    assert_eq!(
-        input_lease_retry_note(6_001, now, Language::English).as_deref(),
-        Some("Wait about 6 s, then run the same command again."),
-    );
-    assert_eq!(
-        input_lease_retry_note(6_000, now, Language::Japanese).as_deref(),
-        Some("あと約 5 秒待って、同じコマンドを再実行してください。"),
-    );
-    assert_eq!(input_lease_retry_note(1_000, now, Language::English), None);
+    assert_eq!(input_lease_remaining_seconds(6_001, now), Some(6));
+    assert_eq!(input_lease_remaining_seconds(6_000, now), Some(5));
+    assert_eq!(input_lease_remaining_seconds(999, now), Some(0));
 }
 
 #[test]

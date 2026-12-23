@@ -46,6 +46,17 @@ impl QualifiedHost {
             launches: Arc::default(),
         }
     }
+
+    pub(super) async fn refresh_session_start(&self, target: &TargetId, session: &str) {
+        if !self.launches.observes(target, session)
+            && self
+                .terminal
+                .wait_for_session(target, "claude", session)
+                .await
+        {
+            self.launches.refresh();
+        }
+    }
 }
 
 impl WorkerHost for QualifiedHost {
@@ -1194,8 +1205,14 @@ async fn resolve_claude_at(
     })
     .await
     .map_err(|_| Rejection::ObservationUnavailable)??;
+    let path = observed.path.clone().or_else(|| {
+        registration
+            .messaging_socket_path
+            .clone()
+            .filter(|path| std::fs::symlink_metadata(path).is_ok())
+    });
     let mut socket_file = None;
-    let peer = if let Some(path) = &observed.path {
+    let peer = if let Some(path) = &path {
         socket_file = Some(verify_registered_socket(
             &registration,
             modified,
@@ -1220,8 +1237,8 @@ async fn resolve_claude_at(
     } else {
         None
     };
-    let observed = observed.confirm(claude_foreground(terminal, target, root, uid).await?)?;
-    let path = observed.path.clone();
+    let mut observed = observed.confirm(claude_foreground(terminal, target, root, uid).await?)?;
+    observed.path.clone_from(&path);
     let confirmed = tokio::task::spawn_blocking(move || {
         let (confirmed, modified) = read_claude_registration(&config, pid, uid)?;
         if confirmed != registration {

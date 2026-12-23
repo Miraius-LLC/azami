@@ -60,6 +60,26 @@ impl WindowsTerminalHost {
         }
         Ok(AuthenticatedTerminal { pipe, peer })
     }
+
+    /// Read the label of a pane from the terminal instance that owns it.
+    ///
+    /// # Errors
+    /// Returns an error if the terminal generation or the pane reply differs.
+    pub async fn pane_label(
+        &self,
+        pane: TargetId,
+        instance: (u32, u64),
+    ) -> io::Result<Option<String>> {
+        let terminal = self.open()?;
+        if terminal.instance() != instance {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let label = pane_label(terminal.pipe, pane).await?;
+        if !terminal.peer.running() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(label)
+    }
 }
 
 /// One connection to the authenticated Herdr process.
@@ -92,24 +112,12 @@ impl AuthenticatedTerminal {
 /// # Errors
 /// Returns an error if the reply is unavailable or is for a different request or pane.
 async fn foreground(
-    mut pipe: impl AsyncRead + AsyncWrite + Unpin,
+    pipe: impl AsyncRead + AsyncWrite + Unpin,
     pane: TargetId,
 ) -> io::Result<WindowsForeground> {
-    let request = serde_json::json!({
-        "id": "owned-pane", "method": "pane.process_info", "params": {"pane_id": pane.0}
-    });
-    pipe.write_all(format!("{request}\n").as_bytes()).await?;
-    let mut bytes = Vec::new();
-    BufReader::new(pipe)
-        .take(64 * 1024)
-        .read_until(b'\n', &mut bytes)
-        .await?;
-    let reply: PaneReply = serde_json::from_slice(&bytes)?;
-    let info = reply.result.process_info;
-    if reply.id != "owned-pane"
-        || reply.result.kind != "pane_process_info"
-        || info.pane_id != pane.0
-    {
+    let result: PaneResult = query(pipe, &pane, "owned-pane", "pane.process_info").await?;
+    let info = result.process_info;
+    if result.kind != "pane_process_info" || info.pane_id != pane.0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     Ok(WindowsForeground {
@@ -122,10 +130,56 @@ async fn foreground(
     })
 }
 
+async fn pane_label(
+    pipe: impl AsyncRead + AsyncWrite + Unpin,
+    pane: TargetId,
+) -> io::Result<Option<String>> {
+    let result: PaneLabelResult = query(pipe, &pane, "pane-label", "pane.get").await?;
+    if result.kind != "pane_info" || result.pane.pane_id != pane.0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(result.pane.label)
+}
+
+async fn query<T: serde::de::DeserializeOwned>(
+    mut pipe: impl AsyncRead + AsyncWrite + Unpin,
+    pane: &TargetId,
+    id: &str,
+    method: &str,
+) -> io::Result<T> {
+    let request = serde_json::json!({
+        "id": id, "method": method, "params": {"pane_id": pane.0}
+    });
+    pipe.write_all(format!("{request}\n").as_bytes()).await?;
+    let mut bytes = Vec::new();
+    BufReader::new(pipe)
+        .take(64 * 1024)
+        .read_until(b'\n', &mut bytes)
+        .await?;
+    let reply: PaneReply<T> = serde_json::from_slice(&bytes)?;
+    if reply.id != id {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(reply.result)
+}
+
 #[derive(Deserialize)]
-struct PaneReply {
+struct PaneReply<T> {
     id: String,
-    result: PaneResult,
+    result: T,
+}
+
+#[derive(Deserialize)]
+struct PaneLabelResult {
+    #[serde(rename = "type")]
+    kind: String,
+    pane: PaneLabel,
+}
+
+#[derive(Deserialize)]
+struct PaneLabel {
+    pane_id: String,
+    label: Option<String>,
 }
 
 #[derive(Deserialize)]

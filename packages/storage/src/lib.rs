@@ -20,15 +20,15 @@ pub mod test_fixtures;
 mod workers;
 mod writer_diagnostics;
 
-pub use ledger::DeliveryRouteCheck;
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};
 pub use ledger::member_entry::{
     MemberEntryAccess, MemberEntryAuthorization, MemberEntryQuery, MemberPlacement,
     MemberReadScope, MemberTaskSelection, MemberWriteAdmission, MemberWriteOutcome,
-    RecordedMemberCommand, placement_event_id,
+    RecordedMemberCommand, StatusHistoryTarget, placement_event_id,
 };
 pub use ledger::rebind::{
-    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindReferenceTarget,
+    MemberRebind, RebindAuthority, RebindDelivery, RebindOutcome, RebindPreviewSeat,
+    RebindReferenceTarget,
 };
 pub use ledger::seating::{SeatingAdmission, SeatingCommitCheck};
 pub use ledger::team_names::TeamRename;
@@ -40,10 +40,14 @@ pub use ledger::{
     MessageNoticeOffer, NewLedgerEvent, SeatingCommand, seating_entries, seating_event_id,
 };
 pub use ledger::{ClosureRecipient, FormationNotice, messages};
+pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};
 pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]
-pub use postgres::{PostgresTestTargetError, postgres_ledger_selector, test_postgres_url};
-pub use workers::{WorkerPairingOutcome, WorkerRegistryError};
+pub use postgres::{
+    PostgresDatabase, PostgresDatabaseError, PostgresTestTargetError, postgres_ledger_selector,
+    test_postgres_url,
+};
+pub use workers::WorkerRegistryError;
 
 use std::time::Duration;
 use tokio::time::Instant;
@@ -180,11 +184,24 @@ impl Storage {
     pub async fn open_ledger(url: &str, mode: MigrationMode) -> Result<Self, StorageError> {
         let backend = Backend::from_url(url).map_err(|_| StorageError::InvalidUrl)?;
         let deadline = mode.deadline(backend)?;
+        let _sqlite_startup = match (backend, deadline) {
+            (Backend::Sqlite, Some(deadline)) => Some(
+                tokio::time::timeout_at(deadline, sqlite::STARTUP.lock())
+                    .await
+                    .map_err(|_| {
+                        StorageError::Migrate(backend, MigrationFailure::StartupTimeout)
+                    })?,
+            ),
+            _ => None,
+        };
         let budget = deadline
             .map(|end| end.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::from_secs(30));
         let storage = Self::connect_with_timeout(url, budget).await?;
         storage.migrate_before(deadline).await?;
+        if let (Pool::Sqlite(pool), Some(deadline)) = (&storage.pool, deadline) {
+            sqlite::enable_wal(pool, deadline).await?;
+        }
         Ok(storage)
     }
 

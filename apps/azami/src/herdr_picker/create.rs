@@ -96,6 +96,7 @@ impl Enrolled {
         settings: &ResolvedSettings<'_>,
     ) -> Option<crate::MemberConnectionBinding> {
         Some(crate::MemberConnectionBinding {
+            owned_generation: String::new(),
             origin: settings.server_url.as_ref()?.value.to_string(),
             pane: TargetId(self.pane.clone()),
             session: azami_plugin::SessionId(self.session.clone()),

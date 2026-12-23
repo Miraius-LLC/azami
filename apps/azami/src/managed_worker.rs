@@ -19,6 +19,7 @@ use azami_client::{Client, ClientError};
 use azami_config::WorkerTiming;
 use azami_plugin::WorkerHost;
 use azami_worker::{
+    claude::LocalClaudeStart,
     continuation::{ContinuationIngress, VerifiedContinuationUse, report_discard},
     diagnostics::{Priority, emit, inherit_sink},
     hook_receipts::LocalHookReport,
@@ -59,6 +60,7 @@ const ADAPTER_STATUS_CHILD_VERSION: u32 = 7;
 // negotiating so mixed builds cannot use its reconnect framing.
 const CHILD_VERSION: u32 = 5;
 const OWNED_RECEIPT_CHILD_VERSION: u32 = 6;
+const SESSION_START_CHILD_VERSION: u32 = 8;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -81,6 +83,7 @@ fn child_version(requested: Option<&std::ffi::OsStr>) -> Result<u32, Error> {
         Some(value) if value == "5" => Ok(CHILD_VERSION),
         Some(value) if value == "6" => Ok(OWNED_RECEIPT_CHILD_VERSION),
         Some(value) if value == "7" => Ok(ADAPTER_STATUS_CHILD_VERSION),
+        Some(value) if value == "8" => Ok(SESSION_START_CHILD_VERSION),
         _ => Err(Error::ChildProtocolMismatch),
     }
 }
@@ -157,6 +160,11 @@ enum ToChild {
         receipt: Box<ReceiptPayload>,
     },
     Continuation(Box<VerifiedContinuationUse>),
+    SessionStart {
+        target: String,
+        session: String,
+    },
+    LocalSessionStart(LocalClaudeStart),
     Reconnect {
         attempt: u64,
         evidence: Box<VerifiedReconnect>,
@@ -473,22 +481,32 @@ async fn recv<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
-async fn send<T: Serialize>(
-    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
-    value: &T,
-) -> io::Result<()> {
+fn encode_frame(value: &impl Serialize) -> io::Result<([u8; 4], Vec<u8>)> {
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     if bytes.len() > FRAME_LIMIT {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    stream
-        .write_u32(u32::try_from(bytes.len()).map_err(io::Error::other)?)
-        .await?;
+    let size = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    Ok((size.to_be_bytes(), bytes))
+}
+
+async fn send<T: Serialize>(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    value: &T,
+) -> io::Result<()> {
+    write_frame(stream, encode_frame(value)?).await
+}
+
+async fn write_frame(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    (size, bytes): ([u8; 4], Vec<u8>),
+) -> io::Result<()> {
+    stream.write_all(&size).await?;
     stream.write_all(&bytes).await
 }
 
 struct Link<In> {
-    writer: OwnedWriteHalf,
+    writer: Option<OwnedWriteHalf>,
     incoming: mpsc::Receiver<In>,
     closed: watch::Receiver<bool>,
     reader: tokio::task::JoinHandle<()>,
@@ -517,7 +535,7 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
             close.send_replace(true);
         });
         Self {
-            writer,
+            writer: Some(writer),
             incoming,
             closed,
             reader,
@@ -525,10 +543,39 @@ impl<In: DeserializeOwned + Send + 'static> Link<In> {
     }
 
     async fn send(&mut self, value: &impl Serialize) -> Result<(), Error> {
-        timeout(Duration::from_secs(2), send(&mut self.writer, value))
+        let frame = encode_frame(value)?;
+        // A timeout or cancellation may leave a partial frame in the peer's
+        // reader. Dropping the write half makes that peer see EOF.
+        let mut writer = self.writer.take().ok_or(Error::Protocol)?;
+        timeout(Duration::from_secs(2), write_frame(&mut writer, frame))
             .await
             .map_err(|_| Error::Timeout)??;
+        self.writer = Some(writer);
         Ok(())
+    }
+
+    fn try_send_hint(&mut self, value: &ToChild) -> Result<(), Error> {
+        let Ok((size, bytes)) = encode_frame(value) else {
+            return Ok(());
+        };
+        let writer = self.writer.as_ref().ok_or(Error::Protocol)?;
+        let frame = [io::IoSlice::new(&size), io::IoSlice::new(&bytes)];
+        let error = match writer.try_write_vectored(&frame) {
+            Ok(written) if written == size.len() + bytes.len() => return Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                return Ok(());
+            }
+            Ok(_) => Error::Protocol,
+            Err(error) => error.into(),
+        };
+        self.writer = None;
+        self.reader.abort();
+        Err(error)
     }
 
     async fn next(&mut self, limit: Duration) -> Result<In, Error> {
@@ -554,14 +601,19 @@ fn fingerprint_file(file: &mut std::fs::File) -> io::Result<String> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    fingerprint_reader(file)
+}
+
+fn fingerprint_reader(mut input: impl io::Read) -> io::Result<String> {
     let mut digest = Sha256::new();
     let mut buffer = [0_u8; 8192];
     loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => digest.update(&buffer[..count]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
         }
-        digest.update(&buffer[..count]);
     }
     Ok(digest
         .finalize()
@@ -734,6 +786,8 @@ struct PinnedImage {
 async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error> {
     let directory = tempfile::tempdir_in(&plan.state)?;
     let executable = directory.path().join("azami");
+    // The supervisor orders pinning and process creation. Provider commands
+    // run in the delivery child, which cannot inherit this writer.
     std::fs::copy(&plan.executable, &executable)?;
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o500))?;
     if fingerprint(&executable)? != selected {
@@ -741,6 +795,7 @@ async fn pin_image(plan: &HostPlan, selected: &str) -> Result<PinnedImage, Error
     }
     let mut supported = None;
     for offered in [
+        SESSION_START_CHILD_VERSION,
         ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
@@ -780,6 +835,7 @@ async fn probe_child_version(executable: &Path, offered: u32) -> Result<Option<u
     .await
     .map_err(|_| Error::Timeout)??;
     Ok([
+        SESSION_START_CHILD_VERSION,
         ADAPTER_STATUS_CHILD_VERSION,
         OWNED_RECEIPT_CHILD_VERSION,
         CHILD_VERSION,
@@ -1001,6 +1057,17 @@ impl DeliveryChild {
         }
     }
 
+    fn disconnect(&mut self, receipts: &ReceiptHost) {
+        self.detach(receipts);
+        self.admission.update(|previous| match previous {
+            AdmissionState::Open
+            | AdmissionState::AwaitingChild
+            | AdmissionState::Connecting
+            | AdmissionState::PreparingObservations => AdmissionState::ChildDisconnected,
+            other => other,
+        });
+    }
+
     async fn stop(&mut self, wait_budget: Duration) {
         let _ = self.link.send(&ToChild::Stop).await;
         if !matches!(timeout(wait_budget, self.process.wait()).await, Ok(Ok(_))) {
@@ -1064,8 +1131,20 @@ async fn forward_one(
                     && epoch == generation
                     && command == claim.request().command_id =>
                 {
-                    receipts.confirm_classified(&claim, settlement)?;
-                    return Ok(true);
+                    return match receipts.confirm_classified(&claim, settlement) {
+                        Ok(_) => Ok(true),
+                        Err(ReceiptHostError::Store(error)) => {
+                            emit(
+                                Priority::Important,
+                                format_args!(
+                                    "Could not settle the local Receipt, will retry: {error}"
+                                ),
+                            );
+                            receipts.confirm_classified(&claim, ReceiptSettlement::Retained)?;
+                            Ok(false)
+                        }
+                        Err(error) => Err(error.into()),
+                    };
                 }
                 Some(FromChild::Receipt { .. }) => {
                     // A prior attempt timed out. A delayed result cannot
@@ -1260,8 +1339,12 @@ fn installer_present(installer: &UnixStream) -> bool {
     let mut byte = [0];
     // The installer sends exactly one frame and then waits for a reply.
     // Peek at the socket itself even if the reactor has yet to report EOF.
+    installer_waiting(|| recv(installer, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT))
+}
+
+fn installer_waiting(peek: impl FnMut() -> rustix::io::Result<(usize, usize)>) -> bool {
     matches!(
-        recv(installer, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT),
+        rustix::io::retry_on_intr(peek),
         Err(rustix::io::Errno::AGAIN)
     )
 }
@@ -1461,6 +1544,11 @@ fn parse_host_origin(origin: &str) -> Result<String, Error> {
     azami_config::canonical_worker_origin(origin).ok_or(Error::Protocol)
 }
 
+struct SessionStartHint {
+    generation: String,
+    frame: ToChild,
+}
+
 enum LocalSeatRequest {
     Continuation(VerifiedContinuationUse),
     Reconnect(VerifiedReconnect, oneshot::Sender<ReconnectReply>),
@@ -1490,6 +1578,7 @@ pub(crate) async fn run_host(
         )
     };
     let (uses, mut continuation_uses) = mpsc::channel::<LocalSeatRequest>(8);
+    let (hints, mut session_starts) = mpsc::channel(8);
     let observation_task = provider.clone().map(|provider| {
         tokio::spawn(async move {
             loop {
@@ -1513,12 +1602,35 @@ pub(crate) async fn run_host(
                         Duration::from_millis(600),
                         |report, peer, child| match (report, provider.clone()) {
                             (LocalHookReport::Use(report), Some(provider)) => {
+                                if let Some((target, session)) = report.session_start_hint(&peer) {
+                                    let _ = hints.try_send(SessionStartHint {
+                                        generation: child.generation,
+                                        frame: ToChild::SessionStart {
+                                            target: target.to_owned(),
+                                            session: session.to_owned(),
+                                        },
+                                    });
+                                    tokio::spawn(async move {
+                                        let mut peer = peer;
+                                        azami_worker::hook_receipts::acknowledge_use(&mut peer)
+                                            .await;
+                                    });
+                                    return;
+                                }
                                 let uses = uses.clone();
+                                let local_starts = hints.clone();
+                                let local_generation = child.generation.clone();
                                 continuation.receive(
                                     report,
                                     peer,
                                     provider,
-                                    child.generation,
+                                    child.generation.to_string(),
+                                    move |observation| async move {
+                                        let _ = local_starts.try_send(SessionStartHint {
+                                            generation: local_generation,
+                                            frame: ToChild::LocalSessionStart(observation),
+                                        });
+                                    },
                                     move |evidence, deadline| async move {
                                         let prompt = evidence.prompt_id().to_owned();
                                         let send =
@@ -1592,7 +1704,12 @@ pub(crate) async fn run_host(
         stop,
     };
     let host = {
-        let host = supervise_host(&mut requests, &mut continuation_uses, &activation);
+        let host = supervise_host(
+            &mut requests,
+            &mut continuation_uses,
+            &mut session_starts,
+            &activation,
+        );
         tokio::pin!(host);
         tokio::select! {
             biased;
@@ -1669,6 +1786,7 @@ async fn serve_control(
 async fn supervise_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
+    session_starts: &mut mpsc::Receiver<SessionStartHint>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
     let plan = activation.plan;
@@ -1682,7 +1800,14 @@ async fn supervise_host(
     // when a stop request races startup.
     let mut child =
         Some(spawn_child(plan, activation.child_socket, &selected, image, false).await?);
-    let outcome = serve_host(requests, continuation_uses, &mut child, activation).await;
+    let outcome = serve_host(
+        requests,
+        continuation_uses,
+        session_starts,
+        &mut child,
+        activation,
+    )
+    .await;
     activation.mark_stopping();
     if let Some(mut child) = child {
         child.stop(EXIT_BUDGET).await;
@@ -1693,6 +1818,7 @@ async fn supervise_host(
 async fn serve_host(
     requests: &mut mpsc::Receiver<(Install, UnixStream)>,
     continuation_uses: &mut mpsc::Receiver<LocalSeatRequest>,
+    session_starts: &mut mpsc::Receiver<SessionStartHint>,
     child: &mut Option<DeliveryChild>,
     activation: &Activation<'_>,
 ) -> Result<(), Error> {
@@ -1737,7 +1863,7 @@ async fn serve_host(
                                 emit(Priority::Important, format_args!("Managed Worker retirement could not be verified: {error}"));
                             }
                         }
-                        Some(message @ FromChild::Ready { .. }) if current.committing.is_none() => {
+                        Some(message @ FromChild::Ready { .. }) if current.committing.is_none() && current.link.writer.is_some() => {
                             match current.ready(activation, message, recovery.is_some()).await {
                                 Ok(()) => {
                                     if let Some(pending) = recovery.take() {
@@ -1753,12 +1879,7 @@ async fn serve_host(
                         }
                         Some(_) => {}
                         None => {
-                            current.detach(activation.receipts);
-                            current.admission.update(|previous| match previous {
-                                AdmissionState::Open | AdmissionState::AwaitingChild
-                                | AdmissionState::Connecting | AdmissionState::PreparingObservations => AdmissionState::ChildDisconnected,
-                                other => other,
-                            });
+                            current.disconnect(activation.receipts);
                             // No replacement authority follows an unexpected child exit.
                             if current.process.try_wait()?.is_some() && current.committing.is_none() {
                                 activation.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).delivery = None;
@@ -1820,6 +1941,15 @@ async fn serve_host(
                         AdmissionState::Open => AdmissionState::ChildDisconnected,
                         other => other,
                     });
+                }
+            }
+            Some(SessionStartHint { generation, frame }) = session_starts.recv() => {
+                if let Some(current) = child.as_mut().filter(|current| {
+                    current.protocol_version >= SESSION_START_CHILD_VERSION
+                        && current.opened && current.committing.is_none()
+                        && current.identity.as_ref().is_some_and(|identity| identity.generation == generation)
+                }) && current.link.try_send_hint(&frame).is_err() {
+                    current.disconnect(activation.receipts);
                 }
             }
         }
@@ -1962,6 +2092,7 @@ async fn child_bridge(
         &watch::Sender<Option<azami_client::ConnectedWorker>>,
     ),
 ) -> Result<(), Error> {
+    let hints = azami_worker::continuation::SessionStartHints::default();
     let mut uses = tokio::task::JoinSet::new();
     let mut worker: Option<azami_client::ConnectedWorker> = None;
     let mut pending_commit = None;
@@ -2050,6 +2181,19 @@ async fn child_bridge(
                             evidence.submit(&connection, provider.as_ref()).await;
                             None
                         });
+                    }
+                }
+                Some(ToChild::SessionStart { target, session }) => {
+                    if version >= SESSION_START_CHILD_VERSION && let Some(worker) = &worker {
+                        let provider = Arc::clone(&provider);
+                        hints.schedule(worker.generation().into(), target, session, move |target, session| async move {
+                            provider.refresh_session_start(&target, &session).await;
+                        });
+                    }
+                }
+                Some(ToChild::LocalSessionStart(observation)) => {
+                    if let Some(worker) = &worker {
+                        hints.schedule_local(worker.generation().into(), Arc::clone(&provider), observation);
                     }
                 }
                 Some(ToChild::Reconnect { attempt, evidence }) => {

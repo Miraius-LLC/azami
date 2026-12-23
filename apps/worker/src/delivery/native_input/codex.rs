@@ -249,28 +249,7 @@ pub(super) fn active_turn_id(reply: &Value) -> Option<String> {
 }
 
 /// Only an explicit refusal proves the steer did not accept the input.
-pub(super) fn steer_refusal(reply: Option<&Value>, expected: &str) -> Option<&'static str> {
-    let error = reply
-        .filter(|reply| reply.get("result").is_none())
-        .and_then(|reply| reply.get("error"))?;
-    if error["code"].as_i64() != Some(-32600) {
-        return None;
-    }
-    let message = error["message"].as_str().unwrap_or_default();
-    let mismatch = format!("expected active turn id `{expected}` but found `");
-    let wrong_turn = message
-        .strip_prefix(&mismatch)
-        .and_then(|rest| rest.strip_suffix('`'))
-        .is_some_and(|actual| !actual.is_empty() && actual != expected && !actual.contains('`'));
-    let non_steerable = &error["data"]["codexErrorInfo"]["activeTurnNotSteerable"];
-    match (message, wrong_turn, non_steerable["turnKind"].as_str()) {
-        ("no active turn to steer", _, _) => Some("no_active_turn"),
-        (_, true, _) => Some("turn_id_mismatch"),
-        (_, _, Some("review")) => Some("review"),
-        (_, _, Some("compact")) => Some("compact"),
-        _ => None,
-    }
-}
+pub(super) use super::super::codex_steer_refusal as steer_refusal;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum QueueReply {
@@ -432,6 +411,25 @@ async fn read_reply(
         .send(&json!({"id": id, "method": method, "params": params}).to_string())
         .await?;
     connection.reply(id).await
+}
+
+pub(super) async fn latest_turn_has_input(
+    connection: &mut super::CodexConnection,
+    session: &str,
+    input_id: &str,
+) -> bool {
+    let result = read(
+        connection,
+        &mut 7,
+        "thread/turns/list",
+        json!({"threadId": session, "limit": 1, "sortDirection": "desc", "itemsView": "summary"}),
+    )
+    .await;
+    result
+        .as_ref()
+        .and_then(|result| result["data"].as_array()?.first())
+        .and_then(|turn| turn_has_submission(turn, input_id, ""))
+        == Some(true)
 }
 
 async fn read_history_evidence(
@@ -641,7 +639,7 @@ async fn a_dedicated_alias_does_not_redirect_to_another_owned_socket() {
     symlink(other, &path).unwrap();
     let hint = NativeSocket {
         path,
-        process_id: 1,
+        process_id: crate::SYNTHETIC_PID,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         process_generation: NonZeroU64::MIN,
         #[cfg(target_os = "macos")]
@@ -670,6 +668,7 @@ mod tests {
     const SESSION: &str = "e7393f7a-5df7-4984-a32e-5e805aa92377";
     const BINDING: &str = "opaque-binding";
     const WINDOW: &str = "window";
+    const LISTENER_READY: &str = "Codex fixture listening";
 
     #[cfg(target_os = "macos")]
     pub(super) fn identity() -> NativeSessionIdentity {
@@ -684,6 +683,7 @@ mod tests {
     struct DedicatedCodexHost {
         socket: azami_plugin::worker::NativeSocket,
         change_session: bool,
+        check_socket: bool,
         observations: AtomicUsize,
     }
 
@@ -727,7 +727,16 @@ mod tests {
             _identity: &'a NativeSessionIdentity,
             _window_id: &'a str,
         ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
-            Box::pin(std::future::ready(Ok(Some(self.socket.clone()))))
+            Box::pin(async move {
+                if self.check_socket
+                    && tokio::fs::symlink_metadata(&self.socket.path)
+                        .await
+                        .is_err()
+                {
+                    return Err(NativeRouteRejection::SocketMissing);
+                }
+                Ok(Some(self.socket.clone()))
+            })
         }
     }
 
@@ -736,7 +745,8 @@ mod tests {
     async fn dedicated_codex_checks_the_peer_and_loaded_thread_before_input() {
         use azami_plugin::claude_process::process_stamp;
         use serde_json::Value;
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::{os::unix::fs::PermissionsExt as _, process::Stdio};
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
 
         let uid = nix::unistd::geteuid().as_raw();
 
@@ -748,6 +758,8 @@ mod tests {
                     "initialized",
                     "thread/read",
                     "thread/turns/list",
+                    "thread/loaded/list",
+                    "thread/read",
                     "turn/steer",
                 ],
             ),
@@ -758,6 +770,8 @@ mod tests {
                     "initialized",
                     "thread/read",
                     "thread/turns/list",
+                    "thread/loaded/list",
+                    "thread/read",
                 ],
             ),
             (
@@ -778,7 +792,29 @@ mod tests {
                     "thread/queue/add",
                 ],
             ),
+            (
+                "window-changed-queue",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/loaded/list",
+                    "thread/read",
+                ],
+            ),
+            (
+                "window-changed-steer",
+                vec![
+                    "initialize",
+                    "initialized",
+                    "thread/read",
+                    "thread/turns/list",
+                    "thread/loaded/list",
+                    "thread/read",
+                ],
+            ),
             ("other-launcher", vec![]),
+            ("wrong-generation", vec![]),
             ("missing", vec![]),
             (
                 "held-missing",
@@ -794,7 +830,9 @@ mod tests {
                     .args([
                         "--exact",
                         "delivery::native_input::codex::tests::dedicated_codex_listener_fixture",
+                        "--nocapture",
                     ])
+                    .stdout(Stdio::piped())
                     .env("AZAMI_CODEX_FIXTURE_DIRECTORY", directory.path())
                     .env("AZAMI_CODEX_FIXTURE_CASE", case)
                     .kill_on_drop(true)
@@ -802,11 +840,24 @@ mod tests {
                     .unwrap()
             });
             let budget = Instant::now() + Duration::from_secs(5);
-            if listener.is_some() {
-                while !path.exists() && Instant::now() < budget {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                assert!(path.exists(), "listener did not start for {case}");
+            let mut listener_output = listener
+                .as_mut()
+                .map(|child| BufReader::new(child.stdout.take().unwrap()).lines());
+            if let Some(output) = &mut listener_output {
+                // The socket path can exist before listen(2) has completed.
+                let ready = until(budget, async {
+                    while let Some(line) = output.next_line().await? {
+                        if line == LISTENER_READY {
+                            return Ok::<_, std::io::Error>(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .await;
+                assert!(
+                    matches!(ready, Some(Ok(true))),
+                    "listener did not start for {case}: {ready:?}"
+                );
             }
             let process_id = if case == "other-launcher" {
                 std::process::id()
@@ -816,14 +867,16 @@ mod tests {
                     .and_then(tokio::process::Child::id)
                     .unwrap_or(std::process::id())
             };
-            let (process_generation, _) = process_stamp(process_id, uid).unwrap();
+            let (mut process_generation, _) = process_stamp(process_id, uid).unwrap();
+            if case == "wrong-generation" {
+                process_generation = process_generation.saturating_add(1);
+            }
             let fallback = directory.path().join("fallback");
-            std::fs::write(
+            crate::delivery::executable_fixture::write_executable(
                 &fallback,
                 "#!/bin/sh\n: > \"$(dirname \"$0\")/stdio-started\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o700)).unwrap();
+                0o700,
+            );
             let endpoint = CodexQueue {
                 executable: fallback,
                 socket: Some(path.clone()),
@@ -849,6 +902,7 @@ mod tests {
                 let host = DedicatedCodexHost {
                     socket: endpoint.window.clone().unwrap(),
                     change_session: case == "changed",
+                    check_socket: false,
                     observations: AtomicUsize::new(0),
                 };
                 let result = try_direct_input_with(
@@ -887,7 +941,7 @@ mod tests {
                     &endpoint,
                     SESSION,
                     delivery,
-                    (Some(delivery), true),
+                    (Some(delivery), case != "window-changed-queue", false),
                     Submission {
                         target: &TargetId("pane".into()),
                         expected_session: &session,
@@ -895,8 +949,14 @@ mod tests {
                         deadline: budget,
                     },
                     (
-                        || false,
-                        async || Ok(()),
+                        (|| false, None),
+                        async || {
+                            if directory.path().join("window-changed").exists() {
+                                Err(NonSubmissionReason::RejectedBeforeInput)
+                            } else {
+                                Ok(())
+                            }
+                        },
                         None,
                         (
                             shared || case == "held-missing",
@@ -915,6 +975,7 @@ mod tests {
                     let host = DedicatedCodexHost {
                         socket: endpoint.window.clone().unwrap(),
                         change_session: false,
+                        check_socket: false,
                         observations: AtomicUsize::new(0),
                     };
                     let catalog = AgentCatalog::bundled().unwrap();
@@ -971,6 +1032,159 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn legacy_handoff_defers_a_missing_dedicated_listener_and_recovers_once() {
+        use super::super::{
+            handle_offer_with, runtime_catalog,
+            tests::{admit, bind_ack, deferral_ack, delivery_deferral_request, offer},
+        };
+        use crate::delivery::{
+            DeliveryInputGate,
+            tests::{append_fixture_field, connect_fixture_worker},
+        };
+        use azami_plugin::claude_process::process_stamp;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let dedicated_path = directory.path().join("dedicated.sock");
+        let shared_path = directory.path().join("shared.sock");
+        let shared = tokio::net::UnixListener::bind(&shared_path).unwrap();
+        let dedicated_log = directory.path().join("dedicated.log");
+        let before_input_log = directory.path().join("before-input.log");
+        let shared_log = directory.path().join("shared.log");
+        let process_id = std::process::id();
+        let uid = nix::unistd::geteuid().as_raw();
+        let host = DedicatedCodexHost {
+            socket: NativeSocket {
+                path: dedicated_path.clone(),
+                process_id,
+                process_generation: process_stamp(process_id, uid).unwrap().0,
+                #[cfg(target_os = "macos")]
+                identity: identity(),
+            },
+            change_session: false,
+            check_socket: true,
+            observations: AtomicUsize::new(0),
+        };
+        let catalog = runtime_catalog(azami_i18n::Language::English).unwrap();
+        let find_shared = async |_: &str, _: Instant| {
+            Ok(CodexQueue {
+                executable: PathBuf::new(),
+                socket: Some(shared_path.clone()),
+                window: None,
+            })
+        };
+        let run = async |offer: Delivery, responses| {
+            let (worker, server) = connect_fixture_worker(responses).await;
+            let gate = DeliveryInputGate::for_offer(&offer, "generation");
+            handle_offer_with(
+                &host,
+                &catalog,
+                &worker,
+                &gate,
+                offer,
+                Duration::from_secs(3),
+                &find_shared,
+            )
+            .await
+            .unwrap();
+            server.await.unwrap()
+        };
+        let scenario = async {
+            let first = run(offer(), vec![deferral_ack()]).await;
+            assert_eq!(first, [delivery_deferral_request(b" \x038\x06")]);
+
+            // Lose the path after opening the selected socket and checking the thread.
+            // The input path must actually ask the provider again before queue/add.
+            let dedicated = tokio::net::UnixListener::bind(&dedicated_path).unwrap();
+            let (after_selection, ()) = tokio::join!(
+                run(offer(), vec![bind_ack(), admit(), deferral_ack()]),
+                serve_codex_fixture(dedicated, before_input_log.clone(), "legacy-lost".into()),
+            );
+            let mut detail = b" \x03".to_vec();
+            append_fixture_field(&mut detail, 0x2a, b"admission");
+            append_fixture_field(&mut detail, 0x32, b"\x08\x01\x10\x03");
+            assert_eq!(after_selection[2], delivery_deferral_request(&detail));
+            assert!(!dedicated_path.exists());
+
+            for case in ["legacy-second-conversation", "legacy-lost-probe"] {
+                let dedicated = tokio::net::UnixListener::bind(&dedicated_path).unwrap();
+                let log = directory.path().join(case);
+                let (requests, ()) = tokio::join!(
+                    run(offer(), vec![bind_ack(), admit(), deferral_ack()]),
+                    serve_codex_fixture(dedicated, log.clone(), case.into()),
+                );
+                assert_eq!(requests.len(), 3, "{case} must not record a Receipt");
+                assert!(requests[2].starts_with(&delivery_deferral_request(b"")));
+                let requests = std::fs::read_to_string(log).unwrap();
+                assert!(requests.contains("thread/loaded/list"));
+                assert!(!requests.contains("thread/queue/add"));
+                std::fs::remove_file(&dedicated_path).unwrap();
+            }
+
+            let dedicated = tokio::net::UnixListener::bind(&dedicated_path).unwrap();
+            let mut check = offer();
+            check.action = DeliveryAction::CheckRecovery.into();
+            check.recovery_check_id = "check".into();
+            let mut ready = Vec::new();
+            append_fixture_field(&mut ready, 0x0a, b"delivery");
+            append_fixture_field(&mut ready, 0x12, b"generation");
+            append_fixture_field(&mut ready, 0x1a, b"check");
+            ready.extend([0x20, 1]);
+            assert_eq!(
+                run(
+                    check,
+                    vec![(
+                        "/azami.v1.WorkerService/ReportDeliveryRecovery",
+                        "200 OK",
+                        "application/proto",
+                        b"
+\x05check"
+                            .to_vec(),
+                    )]
+                )
+                .await,
+                [ready]
+            );
+            let mut successor = offer();
+            successor.delivery_id = "delivery:recovered".into();
+            let (_, ()) = tokio::join!(
+                run(successor, vec![bind_ack(), admit()]),
+                serve_codex_fixture(dedicated, dedicated_log.clone(), "legacy".into()),
+            );
+            assert_eq!(
+                check_thread(
+                    &shared_path,
+                    SESSION,
+                    Instant::now() + Duration::from_secs(3)
+                )
+                .await,
+                Ok(true)
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(
+                serve_codex_fixture(shared, shared_log.clone(), "legacy".into()),
+                scenario,
+            );
+        })
+        .await
+        .unwrap();
+        let input_count = |path| {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter(|line| line.contains("thread/queue/add"))
+                .count()
+        };
+        assert_eq!(input_count(before_input_log), 0);
+        assert_eq!(input_count(shared_log), 0);
+        assert_eq!(input_count(dedicated_log), 1);
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn dedicated_codex_listener_fixture() {
@@ -980,6 +1194,13 @@ mod tests {
         };
         let case = std::env::var("AZAMI_CODEX_FIXTURE_CASE").unwrap();
         let listener = tokio::net::UnixListener::bind(directory.join("app.sock")).unwrap();
+        {
+            use std::io::Write as _;
+
+            let mut output = std::io::stdout().lock();
+            writeln!(output, "\n{LISTENER_READY}").unwrap();
+            output.flush().unwrap();
+        }
         serve_codex_fixture(listener, directory.join("socket-requests"), case).await;
     }
 
@@ -997,30 +1218,60 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        if case == "other-launcher" {
+        if matches!(case.as_str(), "other-launcher" | "wrong-generation") {
             use tokio::io::AsyncReadExt as _;
             assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
             return;
         }
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        let mut log = std::fs::File::create(log_path).unwrap();
+        let mut log = std::fs::File::create(&log_path).unwrap();
         while let Some(Ok(Message::Text(text))) = socket.next().await {
             writeln!(log, "{text}").unwrap();
             let request: Value = serde_json::from_str(&text).unwrap();
+            if case.starts_with("window-changed-")
+                && request["method"] == "thread/read"
+                && request["params"]["includeTurns"] == false
+                && request["id"] == 21
+            {
+                // The old connection still answers for the same conversation.
+                // Move the window while this final conversation reply is pending.
+                std::fs::write(log_path.with_file_name("window-changed"), []).unwrap();
+            }
             let result = match request["method"].as_str().unwrap() {
                 "initialize" => json!({}),
                 "initialized" => continue,
-                "thread/read" => json!({"thread": {
-                    "id": if case == "other-thread" { "other" } else { SESSION },
-                    "status": {"type": if case == "unloaded" || case.starts_with("shared-") { "notLoaded" } else { "active" }}
-                }}),
+                "thread/loaded/list" => match case.as_str() {
+                    "legacy-lost-probe" => return,
+                    "legacy-second-conversation" => {
+                        json!({"data":[SESSION,"01234567-89ab-cdef-0123-456789abcdef"]})
+                    }
+                    _ => json!({"data":[SESSION]}),
+                },
+                "thread/read" => {
+                    if case == "legacy-lost" && log_path.with_file_name("dedicated.sock").exists() {
+                        std::fs::remove_file(log_path.with_file_name("dedicated.sock")).unwrap();
+                    }
+                    json!({"thread": {
+                        "id": if case == "other-thread" { json!("other") } else { request["params"]["threadId"].clone() },
+                        "status": {"type": if case == "unloaded" || case.starts_with("shared-") { "notLoaded" } else { "active" }}
+                    }})
+                }
                 "thread/queue/add" => {
-                    assert_eq!(case, "shared-foreground");
                     assert_eq!(request["params"]["threadId"], SESSION);
-                    assert_eq!(
-                        request["params"]["clientUserMessageId"],
-                        "delivery:message:fixture"
-                    );
+                    if case == "legacy" {
+                        assert!(
+                            request["params"]["input"][0]["text"]
+                                .as_str()
+                                .unwrap()
+                                .contains("assignment body")
+                        );
+                    } else {
+                        assert_eq!(case, "shared-foreground");
+                        assert_eq!(
+                            request["params"]["clientUserMessageId"],
+                            "delivery:message:fixture"
+                        );
+                    }
                     json!({})
                 }
                 "thread/turns/list" => {

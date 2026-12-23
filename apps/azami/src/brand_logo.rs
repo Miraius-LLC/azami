@@ -65,6 +65,7 @@ impl Style {
         background: Background::Terminal,
     };
 
+    #[cfg(feature = "bundled-herdr")]
     pub(crate) const fn color_count(self) -> u16 {
         match self.depth {
             Depth::Plain => 0,

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the versioned TOML that describes a Formation, its Roles, and Assignment defaults.
+Define the versioned TOML that describes a Formation, its Roles, and Task defaults.
 
 ## Requirements
 
@@ -12,7 +12,7 @@ The Formation domain SHALL read version 1 definitions from TOML text without I/O
 A definition SHALL include a root integer `version`, a nonblank string `id`,
 a string `coordinator` naming a Role, and one or more `[[roles]]` entries with
 a nonblank string `id` each. Role IDs SHALL be unique. Each Role defines a
-seat for a Member in a Run.
+seat for a Member in a Team.
 
 #### Scenario: Read a valid definition
 
@@ -20,15 +20,20 @@ seat for a Member in a Run.
   a coordinator whose ID matches one of those Roles
 - **THEN** the parser returns the definition without seating any Members
 
-### Requirement: Read Assignment defaults
+### Requirement: Read Task defaults
 
-The parser SHALL accept an optional `[assignment_defaults]` table containing
+The parser SHALL accept an optional `[task_defaults]` table containing
 `touching` and `acceptance` arrays of strings. Each omitted array SHALL default
-to an empty list. An actual Assignment still requires acceptance criteria.
+to an empty list. A Task still requires acceptance criteria.
+
+#### Scenario: Upgrade a definition from v0.0.2
+
+- **WHEN** a version 1 definition uses `[assignment_defaults]`
+- **THEN** the parser rejects the old table at its source location and tells the reader to replace it with `[task_defaults]` while keeping `version = 1`
 
 #### Scenario: Omit the defaults table
 
-- **WHEN** a valid definition omits `[assignment_defaults]`
+- **WHEN** a valid definition omits `[task_defaults]`
 - **THEN** the definition has empty touching and acceptance defaults
 
 ### Requirement: Diagnose invalid definitions
@@ -51,7 +56,7 @@ English message and one-based line and column numbers.
 
 #### Scenario: Misspell a key
 
-- **WHEN** a key is unknown at the root or in a Role or Assignment defaults
+- **WHEN** a key is unknown at the root or in a Role or Task defaults
 - **THEN** the parser reports the invalid key with its location
 
 #### Scenario: Omit or mistype a required value

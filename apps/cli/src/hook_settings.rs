@@ -3,7 +3,7 @@
 use std::{
     ffi::OsString,
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Read as _, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -71,13 +71,20 @@ fn matches_homebrew_release(path: &Path, release: &ReleaseExecutable<'_>) -> Opt
     if !metadata.is_file() || metadata.len() != release.size {
         return None;
     }
+    verify_release_contents(file, release)
+}
+
+fn verify_release_contents(file: impl Read, release: &ReleaseExecutable<'_>) -> Option<()> {
     let mut hash = Sha256::new();
     // The extra byte detects a file that grew during the read.
     let limit = release.size.checked_add(1)?;
     let mut reader = file.take(limit);
     let mut buffer = [0; 8192];
     loop {
-        let count = reader.read(&mut buffer).ok()?;
+        let count = match reader.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result.ok()?,
+        };
         if count == 0 {
             break;
         }
@@ -996,6 +1003,34 @@ mod tests {
         .unwrap();
         assert!(uninstalled.unverified_legacy);
         assert_eq!(uninstalled.replacement, Some(settings(&unrelated)));
+    }
+
+    #[test]
+    fn interrupted_release_read_preserves_the_bytes_already_hashed() {
+        struct InterruptOnce(bool);
+        impl Read for InterruptOnce {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    Ok(0)
+                } else {
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+            }
+        }
+
+        let contents = b"release executable";
+        let digest = digest_hex(&Sha256::digest(contents));
+        let release = ReleaseExecutable {
+            homebrew_prefix: "/unused",
+            version: "0.0.2",
+            size: contents.len() as u64,
+            sha256: &digest,
+        };
+        let interrupted = (&contents[..7]).chain(InterruptOnce(false));
+        assert_eq!(
+            verify_release_contents(interrupted.chain(&contents[7..]), &release),
+            Some(())
+        );
     }
 
     #[cfg(unix)]

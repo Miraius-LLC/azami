@@ -265,14 +265,11 @@ expires. Never synthesize a new short reference for a legacy command.
 The removed format is not supported on the new Ledger. Historical
 outcomes remain accessible using the preserved deployment where supported.
 
-Coordinate retirement with the Ledger baseline refresh. Keep SQLite 0020
-and PostgreSQL 0016 frozen as specified by the
-`establish-v003-ledger-baseline` plan. Apply the authentication removals
-in SQLite 0021 and PostgreSQL 0017. A fresh Ledger commits both
-migrations together. On a baseline-only development Ledger, verify its
-backup and run the explicit migration before starting the replacement
-Server. Use the original build, configuration and restored backup to
-return to the preceding schema.
+Coordinate retirement with the Ledger baseline refresh. SQLite and
+PostgreSQL each create the current schema and seeds in one transaction
+by applying baseline 0001 on an empty destination. Each records one successful baseline migration.
+The Server refuses earlier migration histories without modifying their
+schema or records. Keep those Ledgers with their matching deployments.
 
 In schema comparison against the disposable preceding chain, allow the
 baseline plan's obsolete minimum-generation metadata exclusion, and the
@@ -283,6 +280,8 @@ objects and required seeds. Keep `azami_enrollment_retired_static`
 with its bootstrap history, registered Worker bearers and revocation
 state, the code-enrollment registry, and current short-reference and
 replay structures.
+Preserve the selected-schema binding of PostgreSQL's Team name projection
+from develop when comparing with the preceding integration chain.
 
 Preserving registered credentials means retaining that schema and
 recovering enrollments made on the new Ledger after reopen. Copy no

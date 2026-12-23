@@ -38,6 +38,8 @@ mod task_references;
 use member_entry::{MemberWriteAdmission, MemberWriteOutcome, admit_member_write_in_transaction};
 // Storage names. See tests/fixtures/v0.0.2/README.md before renaming fields.
 mod cancellation;
+mod command_delivery;
+mod event_encoding;
 pub use cancellation::CancellationOffer;
 pub mod continuation;
 mod enrolled_seats;
@@ -55,25 +57,20 @@ pub(crate) mod write_secrets;
 pub(crate) mod writer_history;
 use writer_history::HistoryEvents;
 
+use command_delivery::task_delivery;
+use event_encoding::{
+    CODEX_THREAD_DEFERRAL_VERSION, CONTINUATION_REBIND_VERSION, CROSS_PANE_NOTICE_VERSION,
+    DETAILED_DEFERRAL_VERSION, ENROLLED_CREATE_VERSION, FENCED_OFFER_VERSION, NATIVE_BIND_VERSION,
+    OWNED_BIND_VERSION, OWNED_DELIVERY_VERSION, PAYLOAD_SIZE_DEFERRAL_VERSION, SCHEMA_VERSION,
+    UNADMITTED_REBIND_VERSION, event_envelope_version, transition_fields,
+    transition_schema_version,
+};
 use event_registry::{GatedEventKind, is_gated};
 use report_content::ReportContent;
 use seating::{
     SeatingAdmission, SeatingCommitCheck, SeatingPreconditions, in_formation_order,
     is_seating_event, same_seating_actor, validate_seating, validate_seating_envelopes,
 };
-
-const SCHEMA_VERSION: i64 = 1;
-const ENROLLED_CREATE_VERSION: i64 = 2;
-const FENCED_OFFER_VERSION: i64 = 2;
-const CONTINUATION_REBIND_VERSION: i64 = 2;
-const UNADMITTED_REBIND_VERSION: i64 = 2;
-const CROSS_PANE_NOTICE_VERSION: i64 = 2;
-const NATIVE_BIND_VERSION: i64 = 2;
-const OWNED_BIND_VERSION: i64 = 3;
-const OWNED_DELIVERY_VERSION: i64 = 2;
-const PAYLOAD_SIZE_DEFERRAL_VERSION: i64 = 2;
-const DETAILED_DEFERRAL_VERSION: i64 = 3;
-const CODEX_THREAD_DEFERRAL_VERSION: i64 = 4;
 
 /// A current occupant of an active Run, without credential or session material.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +98,7 @@ struct LedgerTransaction {
     writer: Option<WriterHold>,
     writer_history: Option<writer_history::WriterHistory>,
     committed_histories: writer_history::WriterHistories,
+    replay_slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 impl LedgerTransaction {
@@ -117,6 +115,7 @@ impl LedgerTransaction {
             writer,
             writer_history,
             committed_histories: _,
+            replay_slot: _replay_slot,
         } = self;
         let finish = async move {
             match (database, commit) {
@@ -185,6 +184,20 @@ impl LedgerWriteTx {
 
 impl Storage {
     pub(crate) async fn begin_ledger_read(&self) -> Result<LedgerReadTx, LedgerError> {
+        self.begin_ledger_read_with_slot(None).await
+    }
+
+    async fn begin_ledger_history_read(&self) -> Result<LedgerReadTx, LedgerError> {
+        // A snapshot can need replay even when a committed prefix is cached.
+        // Reserve its slot before borrowing a connection from the shared pool.
+        let slot = self.writer_histories.acquire_replay_slot().await?;
+        self.begin_ledger_read_with_slot(Some(slot)).await
+    }
+
+    async fn begin_ledger_read_with_slot(
+        &self,
+        replay_slot: Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>,
+    ) -> Result<LedgerReadTx, LedgerError> {
         let database = match &self.pool {
             Pool::Sqlite(pool) => {
                 DatabaseTransaction::Sqlite(pool.begin().await.map_err(|_| LedgerError::Read)?)
@@ -200,6 +213,7 @@ impl Storage {
             writer: None,
             writer_history: None,
             committed_histories: self.writer_histories.clone(),
+            replay_slot,
         }))
     }
 
@@ -269,6 +283,7 @@ impl Storage {
             database,
             writer: Some(writer),
             committed_histories: self.writer_histories.clone(),
+            replay_slot: None,
             writer_history: Some(writer_history::WriterHistory::new(
                 self.writer_histories.clone(),
             )),
@@ -281,17 +296,19 @@ pub(crate) async fn database_time_ms(tx: &mut LedgerWriteTx) -> Result<i64, Ledg
     transaction_time_ms(&mut tx.0).await
 }
 
+const SQLITE_DATABASE_TIME: &str = "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+const POSTGRES_DATABASE_TIME: &str =
+    "SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint";
+
 async fn transaction_time_ms(tx: &mut LedgerTransaction) -> Result<i64, LedgerError> {
     match &mut tx.database {
         DatabaseTransaction::Sqlite(transaction) => {
             event_registry::database_time(transaction).await
         }
-        DatabaseTransaction::Postgres(transaction) => {
-            sqlx::query_scalar("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
-                .fetch_one(&mut **transaction)
-                .await
-                .map_err(|_| LedgerError::Read)
-        }
+        DatabaseTransaction::Postgres(transaction) => sqlx::query_scalar(POSTGRES_DATABASE_TIME)
+            .fetch_one(&mut **transaction)
+            .await
+            .map_err(|_| LedgerError::Read),
     }
 }
 
@@ -640,6 +657,12 @@ impl std::fmt::Display for LedgerError {
 }
 
 impl std::error::Error for LedgerError {}
+
+/// The verified creating window, with the complete current set of windows on its Node.
+pub struct ObservedCreateSource {
+    pub binding: SeatBinding,
+    pub current_windows: std::collections::HashSet<String>,
+}
 
 impl Storage {
     /// Appends a lifecycle event and returns its global sequence.
@@ -1185,6 +1208,36 @@ impl Storage {
         .await
     }
 
+    /// Read the saved admission and database clock for an authorized rejection.
+    ///
+    /// # Errors
+    /// Returns a typed read error for an unavailable or invalid admission.
+    pub async fn delivery_input_lease_times(
+        &self,
+        delivery: &DeliveryId,
+    ) -> Result<Option<(i64, i64, i64)>, LedgerError> {
+        let mut tx = self.begin_ledger_read().await?;
+        let result = async {
+            const SQL: &str = "SELECT occurred_at, transition, schema_version
+                FROM azami_ledger_events WHERE event_id = $1 AND event_type = 'delivery_input_admitted'";
+            let event_id = format!("delivery-input:{}", delivery.0);
+            let row: Option<(i64, String, i64)> = match tx.connection() {
+                LedgerConnection::Sqlite(conn) => sqlx::query_as(SQL).bind(&event_id).fetch_optional(conn).await,
+                LedgerConnection::Postgres(conn) => sqlx::query_as(SQL).bind(&event_id).fetch_optional(conn).await,
+            }.map_err(|_| LedgerError::Read)?;
+            let Some((occurred_at, payload, version)) = row else { return Ok(None) };
+            let RunTransition::AdmitDeliveryInput { admission, .. } =
+                v1::decode_event(&payload, &event_id, occurred_at, None, version).map_err(|_| LedgerError::InvalidEvent)?
+            else {
+                return Err(LedgerError::InvalidEvent);
+            };
+            let now = transaction_time_ms(&mut tx.0).await?;
+            Ok(Some((occurred_at, admission.abandon_after_ms, now)))
+        }
+        .await;
+        tx.finish(result).await
+    }
+
     /// Records an unknown input outcome after the input lease and grace period.
     ///
     /// # Errors
@@ -1406,7 +1459,9 @@ impl Storage {
         actor: &SeatingActor,
         origin: &str,
         digest: &[u8; 32],
-        confirm_observations: impl Future<Output = Result<(G, bool), LedgerError>> + Send,
+        confirm_observations: impl Future<
+            Output = Result<(G, bool, Option<ObservedCreateSource>), LedgerError>,
+        > + Send,
         (notice, confirm_commit): (Option<&FormationNotice>, Option<SeatingCommitCheck<'_>>),
     ) -> Result<LedgerCommandResult, LedgerError> {
         let SeatingActor::EnrolledWorker { node_id } = actor else {
@@ -1420,15 +1475,27 @@ impl Storage {
             .as_deref()
             .filter(|id| !id.trim().is_empty())
             .ok_or(LedgerError::InvalidCommand)?;
-        if !matches!(&first.event.transition, RunTransition::StartWithSeating {
-            name: Some(_), start, source_run: None, ..
-        } if start.enrolled_create.as_ref().is_some_and(|source| &source.node_id == node_id))
-            || entries.iter().any(|entry| {
-                entry.event.run != first.event.run
-                    || entry.command_id.as_deref() != Some(command)
-                    || entry.node_id.as_ref() != Some(node_id)
-            })
-        {
+        let RunTransition::StartWithSeating {
+            name: Some(_),
+            start,
+            source_run: None,
+            ..
+        } = &first.event.transition
+        else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        let Some(source) = start
+            .enrolled_create
+            .as_ref()
+            .filter(|source| &source.node_id == node_id)
+        else {
+            return Err(LedgerError::InvalidCommand);
+        };
+        if entries.iter().any(|entry| {
+            entry.event.run != first.event.run
+                || entry.command_id.as_deref() != Some(command)
+                || entry.node_id.as_ref() != Some(node_id)
+        }) {
             return Err(LedgerError::InvalidCommand);
         }
         let mut transaction = crate::ledger::ledger_write!(self).await?;
@@ -1438,6 +1505,7 @@ impl Storage {
                 .await?
                 .is_some();
             let mut targets = std::collections::HashSet::new();
+            let mut prior_source_seats = Vec::new();
             if !replay {
                 for entry in seats {
                     let RunTransition::ChangeSeat(SeatingChange::Add { binding, .. }) =
@@ -1457,8 +1525,16 @@ impl Storage {
                     }
                 }
                 let occupied = occupied_panes(transaction.connection(), &targets).await?;
-                if !targets.is_disjoint(&occupied) {
-                    return Err(LedgerError::TargetSessionIneligible);
+                for (node, pane) in occupied {
+                    if node != source.node_id || pane != source.pane_id {
+                        return Err(LedgerError::TargetSessionIneligible);
+                    }
+                    prior_source_seats =
+                        enrolled_seats::current_pane_seats(&mut transaction.0, &node, &pane)
+                            .await?;
+                    if prior_source_seats.is_empty() {
+                        return Err(LedgerError::TargetSessionIneligible);
+                    }
                 }
             }
             let appended = append_in_transaction(
@@ -1479,7 +1555,14 @@ impl Storage {
             let (guard, coordinator_guide) = if replay {
                 (None, false)
             } else {
-                let (guard, coordinator_guide) = confirm_observations.await?;
+                let (guard, coordinator_guide, observation) = confirm_observations.await?;
+                if !prior_source_seats.is_empty()
+                    && !observation.as_ref().is_some_and(|observed| {
+                        enrolled_seats::only_replaced_source_seats(&prior_source_seats, observed)
+                    })
+                {
+                    return Err(LedgerError::TargetSessionIneligible);
+                }
                 (Some(guard), coordinator_guide)
             };
             match appended {
@@ -1534,6 +1617,7 @@ impl Storage {
         origin: &str,
         digest: &[u8; 32],
         candidates: &[(String, String)],
+        observation: Option<&ObservedCreateSource>,
     ) -> Result<std::collections::HashSet<(String, String)>, LedgerError> {
         let mut transaction = self.begin_ledger_read().await?;
         let result = async {
@@ -1565,6 +1649,24 @@ impl Storage {
             }
             let occupied = occupied_panes(transaction.connection(), &eligible).await?;
             eligible.retain(|target| !occupied.contains(target));
+            if let Some(observed) =
+                observation.filter(|observed| observed.binding.node_id == source_node)
+            {
+                let target = (source_node.to_owned(), observed.binding.pane_id.clone());
+                if occupied.contains(&target)
+                    && enrolled_seats::only_replaced_source_seats(
+                        &enrolled_seats::current_pane_seats(
+                            &mut transaction.0,
+                            &target.0,
+                            &target.1,
+                        )
+                        .await?,
+                        observed,
+                    )
+                {
+                    eligible.insert(target);
+                }
+            }
             Ok(eligible)
         }
         .await;
@@ -1754,7 +1856,7 @@ impl Storage {
         credential: (&str, &[u8; 32]),
         confirm: impl FnOnce(Vec<crate::MemberPlacement>) -> Result<(), LedgerError> + Send,
     ) -> Result<Vec<Run>, LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = async {
             let mut teams = Vec::new();
             let placements = member_entry::read_directory_placements(
@@ -1971,10 +2073,11 @@ impl Storage {
                     },
                 },
             };
-            let history = read_run_events_through(transaction.connection(), &run, i64::MAX).await?;
+            let history = transaction.0.current_writer_history(&run).await?;
+            let events = history.events();
             let confirm_admission = || {
                 if let Some(id) = admission_event_id
-                    && !exact_delivery_admission(&history, delivery, node, generation, id)
+                    && !exact_delivery_admission(events, delivery, node, generation, id)
                 {
                     return Err(LedgerError::DeliveryTransition(
                         TransitionError::InvalidReceiptEvidence,
@@ -1983,7 +2086,7 @@ impl Storage {
                 Ok(())
             };
             let mut notice = None;
-            if let Some(prior) = history.iter().find(|row| row.entry.event_id == event_id) {
+            if let Some(prior) = events.iter().find(|row| row.entry.event_id == event_id) {
                 if !matching_delivery_retry(&prior.entry, &entry) {
                     if prior.entry.node_id.as_deref() == Some(node)
                         && same_worker_deferral_generation(
@@ -2011,8 +2114,7 @@ impl Storage {
                     transition_schema_version(transition),
                 )
                 .await?;
-                let events: Vec<_> = history.into_iter().map(|row| row.entry.event).collect();
-                let mut projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
+                let mut projection = history.projection()?.clone();
                 if let Some(report) =
                     non_submission.filter(|report| report.admission_event_id.is_none())
                 {
@@ -2408,7 +2510,7 @@ impl Storage {
         after: i64,
         skipped: &mut HashSet<RunId>,
     ) -> Result<(i64, Vec<DeliveryReoffer>), LedgerError> {
-        let mut transaction = self.begin_ledger_read().await?;
+        let mut transaction = self.begin_ledger_history_read().await?;
         let result = async {
             // Writers allocate and commit sequences under the same lock.
             // Read the watermark and candidates in one snapshot.
@@ -2427,7 +2529,9 @@ impl Storage {
                 return Ok((after, candidates));
             }
 
-            const RUNS: &str = "SELECT DISTINCT changed.run_id
+            const RUNS: &str = "SELECT changed.run_id,
+                    (SELECT MAX(latest.sequence) FROM azami_ledger_events AS latest
+                     WHERE latest.run_id = changed.run_id)
                 FROM azami_ledger_events AS changed
                 WHERE changed.node_id = $1 AND changed.event_type IN ($2, $3, 'delivery_successor_registered', 'delivery_rebound_registered')
                 AND changed.sequence > $4
@@ -2435,13 +2539,14 @@ impl Storage {
                     SELECT 1 FROM azami_ledger_events AS ended
                     WHERE ended.run_id = changed.run_id AND ended.event_type = $5
                 )
+                GROUP BY changed.run_id
                 ORDER BY changed.run_id";
             let registered = GatedEventKind::DeliveryRegistered.name();
             let reserved = GatedEventKind::DeliveryFencedOfferReserved.name();
             let ended = GatedEventKind::RunEnded.name();
             let runs = match transaction.connection() {
                 LedgerConnection::Sqlite(conn) => {
-                    sqlx::query_scalar::<_, String>(RUNS)
+                    sqlx::query_as::<_, (String, i64)>(RUNS)
                         .bind(node)
                         .bind(registered)
                         .bind(reserved)
@@ -2451,7 +2556,7 @@ impl Storage {
                         .await
                 }
                 LedgerConnection::Postgres(conn) => {
-                    sqlx::query_scalar::<_, String>(RUNS)
+                    sqlx::query_as::<_, (String, i64)>(RUNS)
                         .bind(node)
                         .bind(registered)
                         .bind(reserved)
@@ -2462,20 +2567,22 @@ impl Storage {
                 }
             }
             .map_err(|_| LedgerError::Read)?;
-            for run in runs.into_iter().map(RunId) {
-                let Some((projection, history, sequences)) =
-                    scan_delivery_history(transaction.connection(), &run, through, skipped).await?
-                else { continue };
+            for (run, last_sequence) in runs {
+                let run = RunId(run);
+                // A Team already cached at this snapshot boundary needs no SQL.
+                let history = self.writer_histories
+                    .snapshot(&mut transaction.0, &run, Some(last_sequence))
+                    .await
+                    .and_then(|history| history.ok_or(LedgerError::InvalidEvent));
+                let Some(history) = delivery_scan_result(history, &run, skipped)? else { continue };
+                let projection = history.projection()?;
                 let mut seen = std::collections::HashSet::new();
                 candidates.extend(
                     history
-                        .iter()
-                        .zip(sequences)
-                        .filter_map(|(event, sequence)| {
-                            if sequence <= after {
-                                return None;
-                            }
-                            let delivery = match &event.transition {
+                        .events()
+                        .after(after)
+                        .filter_map(|row| {
+                            let delivery = match &row.entry.event.transition {
                                 RunTransition::RegisterDelivery { delivery, .. }
                                 | RunTransition::RegisterDeliverySuccessor { delivery, .. }
                                 | RunTransition::RegisterReboundDelivery { delivery, .. }
@@ -2638,7 +2745,7 @@ impl Storage {
 }
 
 fn exact_delivery_admission(
-    rows: &[LedgerEvent],
+    rows: HistoryEvents<'_>,
     delivery: &DeliveryId,
     node: &str,
     generation: &str,
@@ -2856,118 +2963,6 @@ async fn delivery_run_for_node(
     .map_err(|_| LedgerError::Read)
 }
 
-fn transition_fields(transition: &RunTransition) -> (&'static str, Option<&TaskId>) {
-    match transition {
-        RunTransition::RecordMessage { .. } => (messages::EVENT_KIND, None),
-        RunTransition::RecordOperatorMessage { .. } => {
-            (GatedEventKind::OperatorMessageRecorded.name(), None)
-        }
-        RunTransition::RetryMessageNotice { .. } => {
-            (GatedEventKind::MessageNoticeRetryScheduled.name(), None)
-        }
-        RunTransition::RegisterMessageNotice { .. } => {
-            (GatedEventKind::MessageNoticeRegistered.name(), None)
-        }
-        RunTransition::RegisterCancellationNotice { task, .. } => (
-            GatedEventKind::CancellationNoticeRegistered.name(),
-            Some(task),
-        ),
-        RunTransition::RegisterDeliverySuccessor { .. } => {
-            (GatedEventKind::DeliverySuccessorRegistered.name(), None)
-        }
-        RunTransition::RebindMessageNotice { .. } => {
-            (GatedEventKind::MessageNoticeRebound.name(), None)
-        }
-        RunTransition::RegisterReboundDelivery { .. } => {
-            (GatedEventKind::DeliveryReboundRegistered.name(), None)
-        }
-        RunTransition::RecordDeliveryRecovery { .. } => {
-            (GatedEventKind::DeliveryRecoveryObserved.name(), None)
-        }
-        RunTransition::Start(_) => ("run_started", None),
-        RunTransition::End => (GatedEventKind::RunEnded.name(), None),
-        RunTransition::StartWithSeating { name: Some(_), .. } => {
-            (GatedEventKind::RunStartedWithName.name(), None)
-        }
-        RunTransition::StartWithSeating { name: None, .. } => {
-            (GatedEventKind::RunStartedWithCommunication.name(), None)
-        }
-        RunTransition::TeamRenamed { .. } => (GatedEventKind::TeamRenamed.name(), None),
-        RunTransition::MemberSessionAttached { .. } => {
-            (GatedEventKind::MemberSessionAttached.name(), None)
-        }
-        RunTransition::MemberRebound { .. } => (GatedEventKind::MemberRebound.name(), None),
-        RunTransition::RolesAdded { .. } => (GatedEventKind::RunRolesAdded.name(), None),
-        RunTransition::SeatingPlanApplied { .. } => {
-            (GatedEventKind::SeatingPlanApplied.name(), None)
-        }
-        RunTransition::SeatingHandover { task, by, .. } => (
-            if by.is_some() {
-                "assignment_handed_over"
-            } else {
-                GatedEventKind::AssignmentHandedOverByOperator.name()
-            },
-            Some(task),
-        ),
-        RunTransition::ChangeSeat(change) => (
-            match change {
-                SeatingChange::Add { .. } => GatedEventKind::MemberSeatedWithActor.name(),
-                SeatingChange::Vacate { .. } => GatedEventKind::MemberUnseated.name(),
-                SeatingChange::Transfer { .. } => GatedEventKind::MemberTransferred.name(),
-                SeatingChange::Reseat { .. } => GatedEventKind::MemberReseated.name(),
-            },
-            None,
-        ),
-        RunTransition::SeatMember { .. } => ("member_seated", None),
-        RunTransition::IssueTask { task, .. } => ("assignment_issued", Some(&task.id)),
-        RunTransition::HandoverTask { task, .. } => ("assignment_handed_over", Some(task)),
-        RunTransition::AcknowledgeTask { task, .. } => ("assignment_acknowledged", Some(task)),
-        RunTransition::RecordReport { task, .. } => (report_content::KIND, Some(task)),
-        RunTransition::RegisterDelivery { task, .. } => {
-            (GatedEventKind::DeliveryRegistered.name(), Some(task))
-        }
-        RunTransition::ReserveFencedDeliveryOffer { .. } => {
-            (GatedEventKind::DeliveryFencedOfferReserved.name(), None)
-        }
-        RunTransition::ReserveDeliveryOffer { .. } => {
-            (GatedEventKind::DeliveryOfferReserved.name(), None)
-        }
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::WorkerAtCapacity,
-            ..
-        } => (GatedEventKind::DeliveryCapacityDeferred.name(), None),
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
-            ..
-        } => (GatedEventKind::CancellationNoticeUnsupported.name(), None),
-        RunTransition::DeferDelivery { .. } => (GatedEventKind::DeliveryDeferred.name(), None),
-        RunTransition::AdmitDeliveryInput { .. } => {
-            (GatedEventKind::DeliveryInputAdmitted.name(), None)
-        }
-        RunTransition::ConfirmDeliveryNoInput { .. } => {
-            (GatedEventKind::DeliveryInputNotSent.name(), None)
-        }
-        RunTransition::AbandonDeliveryInput { .. } => {
-            (GatedEventKind::DeliveryInputAbandoned.name(), None)
-        }
-        RunTransition::BindDeliverySession { .. } => {
-            (GatedEventKind::DeliverySessionBound.name(), None)
-        }
-        RunTransition::RecordDeliveryReceipt { receipt, .. } => {
-            let kind = if receipt.after_run_end {
-                GatedEventKind::DeliveryReceiptAfterEnd
-            } else {
-                GatedEventKind::DeliveryReceiptRecorded
-            };
-            (kind.name(), None)
-        }
-        RunTransition::CloseTask { task, .. } => ("assignment_closed", Some(task)),
-        RunTransition::CancelTask { task, .. } => {
-            (GatedEventKind::AssignmentCanceled.name(), Some(task))
-        }
-    }
-}
-
 fn requires_lifecycle_actor(transition: &RunTransition) -> bool {
     is_seating_event(transition)
         || matches!(
@@ -3131,77 +3126,6 @@ fn matching_delivery_retry(recorded: &NewLedgerEvent, retry: &NewLedgerEvent) ->
             _,
         ) => recorded.node_id == retry.node_id && recorded.event == retry.event,
         _ => recorded.event == retry.event,
-    }
-}
-
-fn event_envelope_version(transition: &RunTransition, actor_kind: Option<&str>) -> i64 {
-    match (transition, actor_kind) {
-        (RunTransition::MemberRebound { .. }, Some("enrolled_worker_continuation")) => {
-            CONTINUATION_REBIND_VERSION
-        }
-        _ => transition_schema_version(transition),
-    }
-}
-
-fn transition_schema_version(transition: &RunTransition) -> i64 {
-    if matches!(transition, RunTransition::StartWithSeating { start, name: Some(_), .. }
-        if start.enrolled_create.is_some())
-    {
-        return ENROLLED_CREATE_VERSION;
-    }
-    if matches!(transition, RunTransition::ReserveFencedDeliveryOffer { .. }) {
-        return FENCED_OFFER_VERSION;
-    }
-
-    match transition {
-        RunTransition::RegisterReboundDelivery {
-            before_admission: true,
-            ..
-        } => UNADMITTED_REBIND_VERSION,
-        RunTransition::RebindMessageNotice {
-            source_pane: Some(_),
-            ..
-        } => CROSS_PANE_NOTICE_VERSION,
-        RunTransition::BindDeliverySession {
-            evidence:
-                DeliveryBindEvidence::NativeHook {
-                    native_session_id: Some(_),
-                    ..
-                },
-            ..
-        } => NATIVE_BIND_VERSION,
-        RunTransition::BindDeliverySession {
-            evidence: DeliveryBindEvidence::Owned { .. },
-            ..
-        } => OWNED_BIND_VERSION,
-        RunTransition::RecordDeliveryReceipt {
-            owned_evidence: Some(_),
-            ..
-        }
-        | RunTransition::ConfirmDeliveryNoInput {
-            details:
-                azami_formation::DeliveryNonSubmission {
-                    route: azami_formation::DeliveryNativeRoute::Owned,
-                    ..
-                },
-            ..
-        } => OWNED_DELIVERY_VERSION,
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::PayloadTooLarge,
-            ..
-        } => PAYLOAD_SIZE_DEFERRAL_VERSION,
-        RunTransition::DeferDelivery {
-            reason: DeliveryDeferralReason::CodexThreadMissing,
-            ..
-        } => CODEX_THREAD_DEFERRAL_VERSION,
-        RunTransition::RetryMessageNotice {
-            codex_thread_missing: true,
-            ..
-        } => message_notices::CODEX_RETRY_VERSION,
-        RunTransition::DeferDelivery { reason, .. } if reason.has_detail() => {
-            DETAILED_DEFERRAL_VERSION
-        }
-        _ => SCHEMA_VERSION,
     }
 }
 
@@ -4412,123 +4336,24 @@ async fn append_in_transaction(
         }
     }
     let delivery_events = if let Some(reserve) = reserve_delivery {
-        for event in [
-            GatedEventKind::DeliveryRegistered,
-            GatedEventKind::DeliveryDeferred,
-            GatedEventKind::DeliveryOfferReserved,
-        ] {
-            if kinds.insert((event.name(), SCHEMA_VERSION)) {
-                require_active(transaction, event.name(), SCHEMA_VERSION).await?;
-            }
-        }
-        let registration = task_delivery(first, command, &projection)?;
-        let RunTransition::RegisterDelivery {
-            delivery,
-            destination,
-            ..
-        } = &registration.event.transition
-        else {
-            return Err(LedgerError::InvalidEvent);
-        };
-        let defer = |reason| RunTransition::DeferDelivery {
-            delivery: delivery.clone(),
-            generation: None,
-            reason,
-        };
-        let transition = match reserve(destination, None) {
-            Ok((generation, fenced)) => {
-                match require_active(
-                    transaction,
-                    GatedEventKind::DeliveryCapacityDeferred.name(),
-                    SCHEMA_VERSION,
-                )
-                .await
-                {
-                    Ok(()) => match fenced {
-                        true => match require_active(
-                            transaction,
-                            GatedEventKind::DeliveryFencedOfferReserved.name(),
-                            FENCED_OFFER_VERSION,
-                        )
-                        .await
-                        {
-                            Ok(()) => {
-                                kinds.insert((
-                                    GatedEventKind::DeliveryFencedOfferReserved.name(),
-                                    FENCED_OFFER_VERSION,
-                                ));
-                                RunTransition::ReserveFencedDeliveryOffer {
-                                    delivery: delivery.clone(),
-                                    generation,
-                                    previous_generation: None,
-                                }
-                            }
-                            Err(error) => return Err(error),
-                        },
-                        false => RunTransition::ReserveDeliveryOffer {
-                            delivery: delivery.clone(),
-                            generation,
-                        },
-                    },
-                    // A legacy reader can still read an ordinary deferral.
-                    // Keep the Assignment visible without streaming an offer
-                    // whose overflow cannot be recorded.
-                    Err(LedgerError::EventKindUnavailable) if !fenced => {
-                        defer(DeliveryDeferralReason::WorkerUnavailable)
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(DeliveryDeferralReason::AwaitingFirstTurn) => {
-                require_active(
-                    transaction,
-                    GatedEventKind::MemberSessionAttached.name(),
-                    SCHEMA_VERSION,
-                )
-                .await?;
-                defer(DeliveryDeferralReason::AwaitingFirstTurn)
-            }
-            Err(reason) => defer(compatible_deferral_reason(transaction, reason).await?),
-        };
-        let (kind, _) = transition_fields(&transition);
-        let version = transition_schema_version(&transition);
-        if is_gated(kind, version) && kinds.insert((kind, version)) {
-            require_active(transaction, kind, version).await?;
-        }
-        let outcome = NewLedgerEvent {
-            event_id: format!("delivery-dispatch:{command}"),
-            causation_id: Some(registration.event_id.clone()),
-            event: RunEvent {
-                run: run.clone(),
-                transition,
-            },
-            ..registration.clone()
-        };
-        for entry in [&registration, &outcome] {
-            projection
-                .apply(&entry.event)
-                .map_err(LedgerError::DeliveryTransition)?;
-        }
-        Some([registration, outcome])
+        Some(
+            command_delivery::prepare_task_delivery(
+                transaction,
+                first,
+                command,
+                &mut projection,
+                reserve,
+                &mut kinds,
+            )
+            .await?,
+        )
     } else {
         None
     };
 
-    let cancellation_event = if matches!(first.event.transition, RunTransition::CancelTask { .. }) {
-        require_active(
-            transaction,
-            GatedEventKind::CancellationNoticeRegistered.name(),
-            SCHEMA_VERSION,
-        )
-        .await?;
-        let notice = cancellation::registration(first, command, &projection)?;
-        projection
-            .apply(&notice.event)
-            .map_err(LedgerError::DeliveryTransition)?;
-        Some(notice)
-    } else {
-        None
-    };
+    let cancellation_event =
+        command_delivery::prepare_task_cancellation(transaction, first, command, &mut projection)
+            .await?;
 
     let coordinator = &projection.start_facts().definition.coordinator;
     let moves_coordinator = entries.iter().any(|entry| {
@@ -4642,38 +4467,6 @@ async fn record_command_range(
             .map(|_| ()),
     }
     .map_err(|_| LedgerError::Write)
-}
-
-fn task_delivery(
-    first: &NewLedgerEvent,
-    command: &str,
-    projection: &Run,
-) -> Result<NewLedgerEvent, LedgerError> {
-    let RunTransition::IssueTask { task, .. } = &first.event.transition else {
-        return Err(LedgerError::InvalidCommand);
-    };
-    let destination = projection
-        .seat_binding(&task.member)
-        .cloned()
-        .ok_or(LedgerError::InvalidCommand)?;
-    let delivery = DeliveryId(format!("delivery:{command}"));
-    Ok(NewLedgerEvent {
-        event_id: delivery.0.clone(),
-        occurred_at: first.occurred_at,
-        source_at: None,
-        actor: LedgerActor::default(),
-        node_id: Some(destination.node_id.clone()),
-        command_id: Some(command.to_owned()),
-        causation_id: Some(first.event_id.clone()),
-        event: RunEvent {
-            run: first.event.run.clone(),
-            transition: RunTransition::RegisterDelivery {
-                delivery,
-                task: task.id.clone(),
-                destination,
-            },
-        },
-    })
 }
 
 fn apply_delivery_event(mut projection: Run, event: &RunEvent) -> Result<Run, LedgerError> {
@@ -5927,17 +5720,21 @@ async fn scan_delivery_history(
     team: &RunId,
     through: i64,
     skipped: &mut HashSet<RunId>,
-) -> Result<Option<(Run, Vec<RunEvent>, Vec<i64>)>, LedgerError> {
+) -> Result<Option<Run>, LedgerError> {
     let history = read_run_events_through(connection, team, through)
         .await
         .and_then(|rows| {
-            let (events, sequences): (Vec<_>, Vec<_>) = rows
-                .into_iter()
-                .map(|row| (row.entry.event, row.sequence))
-                .unzip();
-            let projection = Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)?;
-            Ok((projection, events, sequences))
+            let events: Vec<_> = rows.into_iter().map(|row| row.entry.event).collect();
+            Run::replay(&events).map_err(|_| LedgerError::InvalidEvent)
         });
+    delivery_scan_result(history, team, skipped)
+}
+
+fn delivery_scan_result<T>(
+    history: Result<T, LedgerError>,
+    team: &RunId,
+    skipped: &mut HashSet<RunId>,
+) -> Result<Option<T>, LedgerError> {
     match history {
         Ok(history) => Ok(Some(history)),
         Err(error @ (LedgerError::UnsupportedSchemaVersion(_) | LedgerError::InvalidEvent)) => {
@@ -5961,9 +5758,7 @@ async fn restore_delivery_scan_team<'a>(
         Entry::Occupied(entry) => entry.into_mut(),
         Entry::Vacant(entry) => {
             let projection =
-                scan_delivery_history(transaction.connection(), run, i64::MAX, skipped)
-                    .await?
-                    .map(|(projection, _, _)| projection);
+                scan_delivery_history(transaction.connection(), run, i64::MAX, skipped).await?;
             entry.insert(projection)
         }
     };
@@ -6019,6 +5814,10 @@ async fn fetch_history_rows(
 fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
     #[cfg(test)]
     member_discovery_tests::count_history_rows(rows.len());
+    decode_history_rows(rows)
+}
+
+fn decode_history_rows(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> {
     let mut events = Vec::with_capacity(rows.len());
     for row in rows {
         events.push(row.decode()?);
@@ -6030,7 +5829,8 @@ fn decode_history(rows: Vec<EventRow>) -> Result<Vec<LedgerEvent>, LedgerError> 
 #[cfg(test)]
 #[tokio::test]
 async fn ledger_transaction_boundary_reads_and_rolls_back_on_the_same_connection() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     storage
         .migrate(crate::MigrationMode::Explicit)
         .await
@@ -6083,12 +5883,13 @@ mod core_contract {
     }
 
     #[tokio::test]
-    #[ignore = "requires AZAMI_TEST_POSTGRES_URL pointing to a disposable PostgreSQL database"]
+    #[ignore = "requires AZAMI_TEST_POSTGRES_ADMIN_URL pointing to a disposable PostgreSQL cluster"]
     async fn postgres_ledger_core_roundtrip() {
         use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
         use sqlx::{AssertSqlSafe, Connection};
 
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         let mut control = PgConnection::connect(&url).await.unwrap();
         let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut control)
@@ -6885,8 +6686,8 @@ async fn sqlite_worker_delivery_fence_and_credentials() {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_worker_delivery_fence_and_credentials() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-        .expect("The PostgreSQL CI step must supply its disposable database URL.");
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         panic!("the CI service must use PostgreSQL");
@@ -7408,10 +7209,15 @@ async fn worker_delivery_fence_contract(url: &str) {
             || Ok(()),
         )
     };
-    let saved_detail = defer_no_socket(DeliveryDeferralReason::NativeSocketMissing)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&run).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+    let (saved_detail, reads, rows) = member_discovery_tests::counted_rows(defer_no_socket(
+        DeliveryDeferralReason::NativeSocketMissing,
+    ))
+    .await;
+    assert_eq!((reads, rows), (1, 0), "deferral must only read the suffix");
+    let saved_detail = saved_detail.unwrap().unwrap();
     assert_eq!(
         defer_no_socket(DeliveryDeferralReason::NoEligibleNativeRoute).await,
         Ok(Some((saved_detail.0.clone(), None)))
@@ -7488,17 +7294,27 @@ async fn worker_delivery_fence_contract(url: &str) {
         .await
         .unwrap();
     let reoffer_id = DeliveryId("delivery:worker-fence-reoffer".into());
-    let (_, candidates) = storage
-        .pending_delivery_reoffers(&binding.node_id, "replacement", 0, &mut HashSet::new())
+    let mut warm = storage.begin_ledger_write().await.unwrap();
+    warm.0.current_writer_history(&run).await.unwrap();
+    warm.finish(Ok(())).await.unwrap();
+    let mut skipped = HashSet::new();
+    let (scan, reads, rows) = member_discovery_tests::counted_rows(
+        storage.pending_delivery_reoffers(&binding.node_id, "replacement", 0, &mut skipped),
+    )
+    .await;
+    let (watermark, candidates) = scan.unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!((reads, rows), (0, 0), "an exact cached Team needs no read");
+    let (same_watermark, subsequent) = storage
+        .pending_delivery_reoffers(&binding.node_id, "replacement", watermark, &mut skipped)
         .await
         .unwrap();
+    assert_eq!(same_watermark, watermark);
+    assert!(subsequent.is_empty());
     let candidate = candidates
         .iter()
         .find(|offer| offer.delivery == reoffer_id)
         .unwrap();
-    let mut warm = storage.begin_ledger_write().await.unwrap();
-    warm.0.current_writer_history(&run).await.unwrap();
-    warm.finish(Ok(())).await.unwrap();
     let before_reoffer = storage.read_run_events(&run).await.unwrap();
     assert_eq!(
         storage
@@ -7599,7 +7415,8 @@ async fn worker_delivery_fence_contract(url: &str) {
 #[cfg(test)]
 #[tokio::test]
 async fn both_ledger_backends_support_member_credentials_and_delivery_receipts() {
-    let sqlite = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let sqlite = Storage::connect(sqlite_fixture.url()).await.unwrap();
     assert!(sqlite.supports_member_credentials());
     assert!(sqlite.supports_delivery_receipts());
 

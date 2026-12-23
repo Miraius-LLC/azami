@@ -25,7 +25,8 @@ async fn sqlite_member_discovery_is_complete_scoped_and_read_only() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_member_discovery_is_complete_scoped_and_read_only() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         unreachable!()
@@ -151,6 +152,7 @@ async fn contract(storage: Storage) {
         Err(LedgerError::WorkerCredentialRejected)
     ));
     committed_history_snapshot_contract(&storage, origin, &digest).await;
+    named_report_prepare_history_contract(&storage, origin, &digest, &binding).await;
     member_entry_placement_contract(&storage, origin, &digest).await;
     discovery_integrity_contract(&storage, &binding).await;
     let team = RunId("first".into());
@@ -315,6 +317,108 @@ async fn contract(storage: Storage) {
     ));
 }
 
+async fn named_report_prepare_history_contract(
+    storage: &Storage,
+    origin: &str,
+    digest: &[u8; 32],
+    binding: &SeatBinding,
+) {
+    let name = azami_formation::TeamName::parse("report-prepare").unwrap();
+    let team = RunId("report-prepare".into());
+    seed_placement(
+        storage,
+        &team.0,
+        "operator",
+        Some(name.clone()),
+        binding,
+        false,
+    )
+    .await;
+    let prepare = || {
+        storage.with_member_entry_authority(
+            MemberEntryQuery {
+                binding,
+                team: None,
+                team_name: Some(&name),
+                authorize: None,
+                allow_ended_coordinator: false,
+                infer_task: false,
+            },
+            (origin, digest),
+            MemberEntryAccess::SharedReadSnapshot,
+            false,
+            |_, _| true,
+            |placements, _, authorized| {
+                assert!(authorized);
+                Ok(placements)
+            },
+        )
+    };
+    let (cold, statements, rows) = counted_rows(prepare()).await;
+    let cold = cold.unwrap();
+    assert_eq!(cold.len(), 1);
+    assert_eq!(cold[0].seat.run, team);
+    assert_eq!((statements, rows), (1, 2));
+
+    let member = MemberId("member".into());
+    let task = TaskId("task:report-prepare".into());
+    let delivery = DeliveryId("delivery:report-prepare".into());
+    super::delivery_scan_tests::append_events(
+        storage,
+        &team.0,
+        binding,
+        [
+            (
+                "report-prepare-issue".into(),
+                RunTransition::IssueTask {
+                    by: member.clone(),
+                    task: Task {
+                        id: task.clone(),
+                        member,
+                        summary: "Check the named Prepare snapshot".into(),
+                        touching: vec![],
+                        acceptance: vec!["A report arrives after recovery".into()],
+                    },
+                },
+            ),
+            (
+                delivery.0.clone(),
+                RunTransition::RegisterDelivery {
+                    delivery: delivery.clone(),
+                    task,
+                    destination: binding.clone(),
+                },
+            ),
+            (
+                "report-prepare-offer".into(),
+                RunTransition::ReserveFencedDeliveryOffer {
+                    delivery: delivery.clone(),
+                    generation: "original".into(),
+                    previous_generation: None,
+                },
+            ),
+        ],
+    )
+    .await;
+    let mut skipped = HashSet::new();
+    let (scanned, statements, rows) = counted_rows(storage.pending_delivery_reoffers(
+        &binding.node_id,
+        "replacement",
+        0,
+        &mut skipped,
+    ))
+    .await;
+    let (_, candidates) = scanned.unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].delivery, delivery);
+    assert_eq!((statements, rows), (1, 3));
+
+    let (warm, statements, rows) = counted_rows(prepare()).await;
+    assert_eq!(warm.unwrap(), cold);
+    assert_eq!((statements, rows), (0, 0));
+}
+
 async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, digest: &[u8; 32]) {
     let team = RunId("snapshot-race".into());
     let binding = SeatBinding {
@@ -410,7 +514,7 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
     );
     assert_eq!(cached.unwrap().0, std::slice::from_ref(&placement));
 
-    let mut older = storage.begin_ledger_read().await.unwrap();
+    let mut older = storage.begin_ledger_history_read().await.unwrap();
     let through = latest_run_sequence(older.connection(), &team)
         .await
         .unwrap()
@@ -630,13 +734,15 @@ async fn seed_placement(
 
 #[tokio::test]
 async fn sqlite_team_directory_preserves_owner_node_and_lifecycle_scope() {
-    team_directory_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    team_directory_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_team_directory_preserves_owner_node_and_lifecycle_scope() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         unreachable!()
@@ -898,13 +1004,7 @@ async fn worker_enrollment_team_counts(storage: &Storage, binding: &SeatBinding)
 }
 
 async fn register_directory_worker(storage: &Storage, node: &str, origin: &str, digest: &[u8; 32]) {
-    let pairing = [73; 32];
-    storage
-        .create_worker_pairing(node, origin, &pairing, std::time::Duration::from_secs(60))
-        .await
-        .unwrap();
-    storage
-        .redeem_worker_pairing(origin, &pairing, digest)
+    crate::test_fixtures::seed_enrolled_worker(storage, node, origin, digest)
         .await
         .unwrap();
 }
@@ -958,13 +1058,15 @@ pub(super) async fn counted<T>(operation: impl Future<Output = T>) -> (T, usize)
 
 #[tokio::test]
 async fn sqlite_enrolled_occupancy_loads_only_relevant_active_histories() {
-    enrolled_occupancy_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    enrolled_occupancy_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_enrolled_occupancy_loads_only_relevant_active_histories() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let control = Storage::connect(&url).await.unwrap();
     let Pool::Postgres(pool) = &control.pool else {
         unreachable!()
@@ -1119,7 +1221,8 @@ async fn prior_discovery_seats(
 
 #[tokio::test]
 async fn member_discovery_history_and_command_exchange_budgets_are_constant() {
-    discovery_exchange_contract(Storage::connect("sqlite://:memory:").await.unwrap()).await;
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    discovery_exchange_contract(Storage::connect(sqlite_fixture.url()).await.unwrap()).await;
 }
 
 async fn discovery_exchange_contract(storage: Storage) {
@@ -1457,15 +1560,20 @@ async fn member_entry_placement_contract(storage: &Storage, origin: &str, digest
     )
     .await;
 
-    let waiting = read();
+    use crate::writer_diagnostics::TEST_WRITER_ACQUIRING;
+    let acquiring = std::sync::Arc::new(tokio::sync::Notify::new());
+    let waiting = TEST_WRITER_ACQUIRING.scope(std::sync::Arc::clone(&acquiring), read());
     tokio::pin!(waiting);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), &mut waiting)
-            .await
-            .is_err()
-    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    tokio::select! {
+        biased;
+        result = &mut waiting => panic!("placement read returned before the writer completed: {result:?}"),
+        started = tokio::time::timeout_at(deadline, acquiring.notified()) => {
+            started.expect("placement read must reach the writer fence");
+        }
+    }
     transaction.finish(Ok(())).await.unwrap();
-    let returned = tokio::time::timeout(Duration::from_secs(5), waiting)
+    let returned = tokio::time::timeout_at(deadline, waiting)
         .await
         .unwrap()
         .unwrap();
@@ -1818,13 +1926,8 @@ async fn sqlite_discovery_rows_trial() {
 #[tokio::test]
 #[ignore = "performance trial requires a fresh disposable PostgreSQL database"]
 async fn postgres_discovery_rows_trial() {
-    let fixture = "AZAMI_TEST_POSTGRES_DISCOVERY_ROWS_URL";
-    let url = crate::test_postgres_url(if std::env::var_os(fixture).is_some() {
-        fixture
-    } else {
-        "AZAMI_TEST_POSTGRES_URL"
-    })
-    .unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     discovery_rows_trial(Storage::connect(&url).await.unwrap(), "postgres").await;
 }
 
@@ -1920,14 +2023,16 @@ async fn discovery_rows_trial(storage: Storage, backend: &str) {
 
 #[tokio::test]
 async fn sqlite_generated_seat_histories_match_full_replay() {
-    let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+    let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+    let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
     generated_seat_histories(&storage).await;
 }
 
 #[tokio::test]
 #[ignore = "requires an empty disposable PostgreSQL database"]
 async fn postgres_generated_seat_histories_match_full_replay() {
-    let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL").unwrap();
+    let database = crate::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     let storage = Storage::connect(&url).await.unwrap();
     generated_seat_histories(&storage).await;
 }

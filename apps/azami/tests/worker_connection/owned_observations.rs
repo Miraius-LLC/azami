@@ -8,8 +8,8 @@ use std::{
 };
 
 use azami_client::{
-    ApplySeatingPlanRequest, ReadPickerViewRequest, ReadPickerViewResponse, SeatAdd, SeatTarget,
-    SeatingChange, StartRunRequest,
+    ApplySeatingPlanRequest, ObservationFreshness, ReadPickerViewRequest, ReadPickerViewResponse,
+    SeatAdd, SeatTarget, SeatingChange, StartRunRequest,
 };
 use azami_formation::RunId;
 use azami_plugin::{
@@ -41,6 +41,7 @@ impl WorkerHost for OwnedHost {
         let number = self.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
         let pane = PaneObservation {
             window_id: None,
+            workspace_id: None,
             target: TargetId("owned-pane".into()),
             label: Some(format!("snapshot-{number}")),
             session: None,
@@ -50,6 +51,7 @@ impl WorkerHost for OwnedHost {
                 panes: vec![
                     PaneObservation {
                         window_id: None,
+                        workspace_id: None,
                         target: TargetId("lead-pane".into()),
                         label: None,
                         session: Some(SessionObservation {
@@ -96,6 +98,7 @@ impl ObservationUpdates for LaunchUpdates {
     }
 }
 
+#[track_caller]
 fn seat(view: &ReadPickerViewResponse, pane: &str, role: &str) -> SeatAdd {
     let row = view
         .panes
@@ -109,7 +112,9 @@ fn seat(view: &ReadPickerViewResponse, pane: &str, role: &str) -> SeatAdd {
             node_id: row.node_id.clone(),
             pane_id: pane.into(),
             session_id: row.pane.session.session_id.clone(),
-            binding_revision: row.binding_revision.clone().unwrap(),
+            binding_revision: row.binding_revision.clone().unwrap_or_else(|| {
+                panic!("picker row for {pane} has no binding revision: {row:?}")
+            }),
             ..Default::default()
         }
         .into(),
@@ -185,6 +190,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
                             provider: OwnedLaunchProvider::Codex,
                             connection_generation: Arc::clone(&generation),
                             task_delivery_supported: false,
+                            message_delivery_supported: false,
                         });
                         true
                     });
@@ -271,6 +277,7 @@ async fn reconnect_first_snapshot_cannot_seat_a_launch_still_registered_under_th
             provider: OwnedLaunchProvider::Codex,
             connection_generation: generation,
             task_delivery_supported: false,
+            message_delivery_supported: false,
         }));
         let refreshed = picker_when(&operator, |view| {
             view.panes
@@ -394,6 +401,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
     );
     let pane = |id: &str, session: &str| PaneObservation {
         window_id: None,
+        workspace_id: None,
         target: TargetId(id.into()),
         label: None,
         session: Some(SessionObservation {
@@ -409,6 +417,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             provider: OwnedLaunchProvider::Codex,
             connection_generation: generation,
             task_delivery_supported: false,
+            message_delivery_supported: false,
         })
     };
     let start = |name: &str, initial_seats| StartRunRequest {
@@ -570,8 +579,12 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         snapshots
             .send((vec![pane(legacy_id, legacy_session)], updates))
             .unwrap();
+        // Until the new snapshot arrives, the Picker keeps the stale adapter
+        // row but hides the old owned launch. The row count alone can match it.
         let new_adapter_only = picker_when(&operator, |view| {
-            view.panes.len() == 1 && view.panes[0].pane.pane_id == legacy_id
+            matches!(view.panes.as_slice(), [row]
+                if row.pane.pane_id == legacy_id
+                    && row.freshness.as_known() == Some(ObservationFreshness::Current))
         })
         .await;
         let refreshed_adapter = seat(&new_adapter_only, legacy_id, "lead").target;

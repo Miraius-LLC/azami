@@ -143,6 +143,10 @@ impl Terminal {
         if tcgetpgrp(&tty)? != owner {
             return Err(LaunchError::ForegroundRequired);
         }
+        Self::capture(tty, owner)
+    }
+
+    fn capture(tty: File, owner: Pid) -> Result<Self, LaunchError> {
         let original = tcgetattr(&tty)?;
         let [stdin, stdout, stderr] = [
             io::stdin().as_fd(),
@@ -160,6 +164,23 @@ impl Terminal {
 
     pub(crate) fn give_foreground_to(&self, group: Pid) -> Result<(), LaunchError> {
         Ok(tcsetpgrp(&self.tty, group)?)
+    }
+
+    pub(crate) fn suspend_foreground_job(&self, group: Pid) -> Result<(), LaunchError> {
+        use rustix::process::{Signal, getpid, kill_process, kill_process_group};
+
+        let suspended = Self::capture(self.tty.try_clone()?, self.owner)?;
+        self.restore()?;
+        loop {
+            // The shell waits for Azami's job, not the separate foreground group.
+            kill_process(getpid(), Signal::STOP)?;
+            if tcgetpgrp(&self.tty)? == self.owner {
+                break;
+            }
+        }
+        suspended.restore()?;
+        self.give_foreground_to(group)?;
+        Ok(kill_process_group(group, Signal::CONT)?)
     }
 
     pub(crate) fn restore(&self) -> Result<(), LaunchError> {

@@ -19,6 +19,12 @@ Experiments for `domain/formation` and verification across Formation components.
 
 <!-- Generated topic decisions -->
 
+## Adopted
+
+| Date | Category | Title | Decision | Reason | Details |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Diagnosis | Count cancellation notice assembly during Task history reads | Adopted | Both full-history reads built one summary list instead of three, with the same fixture assertions. | [Record](../formation/task-list-cancellation-notice-lookups.md) |
+
 ## Declined
 
 | Date | Category | Title | Decision | Reason | Details |

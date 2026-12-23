@@ -21,6 +21,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
     let returned = binding("a", "new-a");
     let pane = |seat: &MemberBinding| PaneObservation {
         window_id: None,
+        workspace_id: None,
         pane_id: seat.pane_id.clone(),
         label: None,
         owned_launch: None,
@@ -41,7 +42,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers() {
         ObservationReport::Snapshot(vec![pane(&a), pane(&b)]),
     );
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(None, None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
     let mut credentials = MemberCredentials::default();
     let mut issue = |seat: &MemberBinding| {
         let authorization = PendingMemberCredential::prepare("node", seat, &projection)
@@ -89,6 +90,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
         owned_launch: None,
         pane_id: seat.pane_id.clone(),
         window_id: None,
+        workspace_id: None,
         label: None,
         session: Some(SessionObservation {
             window_rebind_verified: false,
@@ -107,7 +109,7 @@ fn a_return_to_the_same_observed_binding_does_not_revive_old_bearers_after_refre
         ObservationReport::Snapshot(vec![pane(&a), pane(&b)]),
     );
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(None, None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(None).unwrap();
     let mut credentials = MemberCredentials::default();
     let mut issue = |seat: &MemberBinding| {
         let authorization = PendingMemberCredential::prepare("node", seat, &projection)
@@ -175,6 +177,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     let pane = |session_id: &str| PaneObservation {
         pane_id: binding.pane_id.clone(),
         window_id: None,
+        workspace_id: None,
         label: None,
         owned_launch: None,
         session: Some(SessionObservation {
@@ -196,7 +199,7 @@ fn member_authorization_expires_and_recovery_preserves_the_member() {
     assert!(PendingMemberCredential::prepare("node-2", &binding, &projection).is_none());
 
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(Some(10), None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(Some(10)).unwrap();
     let issue = |projection: &ObservationProjection, now: Instant| {
         PendingMemberCredential::prepare("node-1", &binding, projection)
             .unwrap()
@@ -310,6 +313,9 @@ fn repository_reads_follow_active_seating_and_server_exclusions() {
 
 #[tokio::test]
 async fn issued_member_credentials_can_apply_seating_within_the_repository_scope() {
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
     use std::{collections::HashSet, sync::Arc};
 
     use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
@@ -347,6 +353,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     let observed = |binding: &SeatBinding| PaneObservation {
         pane_id: binding.pane_id.clone(),
         window_id: None,
+        workspace_id: None,
         label: None,
         owned_launch: None,
         session: Some(SessionObservation {
@@ -375,7 +382,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
                     session.session_id == binding.session_id))
     };
 
-    let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -407,7 +414,7 @@ async fn issued_member_credentials_can_apply_seating_within_the_repository_scope
     ).await.unwrap();
     let binding = MemberBinding::from_run(&initial.projection, &lead, "placement").unwrap();
     let now = Instant::now();
-    let lifetimes = ServerCredentialLifetimes::resolve(Some(10), None).unwrap();
+    let lifetimes = ServerCredentialLifetimes::resolve(Some(10)).unwrap();
     let authorization = PendingMemberCredential::prepare(node, &binding, &observations)
         .unwrap()
         .confirm(node, &binding, &binding, &observations, now, lifetimes)

@@ -12,8 +12,9 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
-    time::Duration,
 };
+
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
@@ -27,11 +28,13 @@ use crate::managed_claude::{LaunchError, Terminal};
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
 
-pub(crate) fn in_herdr() -> bool {
-    std::env::var_os("HERDR_SOCKET_PATH").is_some() && std::env::var_os("HERDR_PANE_ID").is_some()
-}
-
-pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
+pub(crate) async fn run(
+    arguments: Vec<OsString>,
+    #[cfg_attr(not(feature = "bundled-herdr"), allow(unused_variables))] pane: Option<(
+        PathBuf,
+        azami_plugin::TargetId,
+    )>,
+) -> Result<(), LaunchError> {
     if arguments.iter().any(|argument| {
         let argument = argument.to_string_lossy();
         argument == "--remote" || argument.starts_with("--remote=") || argument == "--no-daemon"
@@ -42,20 +45,34 @@ pub(crate) async fn run(arguments: Vec<OsString>) -> Result<(), LaunchError> {
         )
         .into());
     }
-    let directory = match (
-        std::env::var_os("HERDR_SOCKET_PATH"),
-        std::env::var("HERDR_PANE_ID").ok(),
-    ) {
-        (Some(socket), Some(pane)) => tokio::time::timeout(
+    #[cfg(feature = "bundled-herdr")]
+    let directory = match pane {
+        Some((socket, pane)) => tokio::time::timeout(
             Duration::from_secs(1),
-            azami_plugin_herdr::codex_launch_directory_at(Path::new(&socket), &pane),
+            azami_plugin_herdr::codex_launch_directory_at(&socket, &pane.0),
         )
         .await
         .map_err(io::Error::other)?
         .map_err(io::Error::other)?,
-        _ => Path::new("/tmp").join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())),
+        None => local_directory(&arguments)?,
     };
+    #[cfg(not(feature = "bundled-herdr"))]
+    let directory = local_directory(&arguments)?;
     launch(arguments, &directory)
+}
+
+fn local_directory(arguments: &[OsString]) -> io::Result<PathBuf> {
+    let mut directory = PathBuf::from("/tmp");
+    if arguments.windows(2).any(|pair| {
+        pair[0] == "resume"
+            && pair[1]
+                .to_str()
+                .is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok())
+    }) && let Some(root) = crate::configured_native_codex_root()
+    {
+        directory = azami_worker::claude::native_codex_directory(root)?;
+    }
+    Ok(directory.join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())))
 }
 
 fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError> {
@@ -83,9 +100,10 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
         loop {
             match waitid(
                 WaitId::Pid(group),
-                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+                WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT,
             ) {
-                Err(rustix::io::Errno::INTR) => continue,
+                Err(rustix::io::Errno::INTR) | Ok(None) => continue,
+                Ok(Some(status)) if status.stopped() => terminal.suspend_foreground_job(group)?,
                 result => {
                     result?;
                     break;
@@ -119,7 +137,8 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
     }
     let directory = args.next().map(PathBuf::from)?;
     let input = args.next().map(PathBuf::from)?;
-    let valid = directory.parent() == Some(Path::new("/tmp"))
+    let valid = (directory.parent() == Some(Path::new("/tmp"))
+        || azami_worker::claude::is_native_codex_launch(&directory))
         && directory
             .file_name()
             .and_then(OsStr::to_str)
@@ -205,6 +224,11 @@ async fn guard(
                 .kill_on_drop(true)
                 .spawn()?,
         );
+        if azami_worker::claude::is_native_codex_launch(directory)
+            && let (Some(server), Some(tui)) = (child.id(), display.id())
+        {
+            azami_worker::claude::publish_native_codex(directory, server, tui)?;
+        }
         tokio::select! {
             status = display.wait() => status?.success().then_some(()).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
             status = child.wait() => Err(io::Error::other(format!("Codex App Server exited with {}", status?))),
@@ -270,6 +294,7 @@ fn remove_listener(directory: &Path) {
             }
         }
     }
+    azami_worker::claude::withdraw_native_codex(directory);
     let _ = std::fs::remove_file(alias);
     let _ = std::fs::remove_dir(directory);
 }

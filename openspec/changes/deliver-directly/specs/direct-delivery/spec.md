@@ -44,6 +44,12 @@ its stored body expires.
 - **THEN** the coordinator's conversation receives the whole body without a wait command
 - **AND** a Result includes a close command on the first line
 
+#### Scenario: The coordinator changes windows while a Report is waiting
+
+- **WHEN** the coordinator's placement changes
+- **THEN** only an unclaimed Report or one with a confirmed end before submission may move to the new placement
+- **AND** a Report with a lost or uncertain input outcome retains its original reference and outcome, offers no new input, and notifies the sender that delivery is unconfirmed
+
 #### Scenario: Guide a coordinator waiting for Reports
 
 - **WHEN** the coordinator can receive Reports in their conversation
@@ -68,10 +74,18 @@ recovery rules.
 - **WHEN** the agent in the window has no native route and a terminal plugin is available
 - **THEN** the plugin writes and submits the body in that window
 
-#### Scenario: Deliver after the conversation changed
+#### Scenario: A Claude window now runs a different conversation
 
-- **WHEN** the recipient's window now runs another conversation
-- **THEN** that conversation receives the item
+- **GIVEN** a Member has a Claude placement in Herdr or an ordinary terminal
+- **WHEN** the observed conversation differs from the placement or the placement identifies only the TTY
+- **THEN** the Server SHALL NOT publish a body-bearing direct offer to that conversation
+- **AND** a stale offer SHALL leave the selected socket untouched
+- **AND** a verified new placement can authorize a later offer
+
+#### Scenario: A Report or notice waits for the recipient's placement
+
+- **WHEN** the current observation reports a different conversation from the recipient's placement
+- **THEN** the Server SHALL withhold the body of the Report or delivery notice until the conversation is verified by the placement
 
 #### Scenario: The pane number was reused by another window
 
@@ -143,6 +157,33 @@ told once with the reason.
 
 #### Scenario: The previous route expires before a Message is offered
 
+- **WHEN** a sender records an item for a window that is not connected
+- **THEN** the write receipt says that the item is waiting
+- **AND** the item is sent when the window returns
+
+#### Scenario: A duplicate observation disappears
+
+- **WHEN** two panes temporarily report the same window ID for a waiting item
+- **THEN** the item stays waiting while the window match is ambiguous
+- **AND** removing the duplicate wakes the original item when the surviving pane is unchanged
+- **AND** the item is offered once to the surviving window without a resend or reconnection
+- **AND** reusing the pane address with a different window ID does not wake that item
+
+#### Scenario: A temporary failure ends in the same window
+
+- **WHEN** both routes fail and the window later accepts input without changing
+- **THEN** the Worker submits the waiting item without a new observation or reconnection
+- **AND** later items for that window were not held back
+
+#### Scenario: The window closes before the turn starts
+
+- **WHEN** an item was handed off to an agent that reports turns, and its window closes first
+- **THEN** the item waits and is sent again when the Member's window returns
+
+#### Scenario: Cancel an unsent Task
+
+- **WHEN** a Task is canceled before it is handed off
+- **THEN** the Member receives neither the Task nor its cancellation
 - **WHEN** the previous route expires before reserving a Message and its direct delivery is still waiting for an offer
 - **THEN** the notice and sent list show that the Message is still waiting
 - **AND** Azami keeps the original available for direct delivery while its body is retained
@@ -152,6 +193,32 @@ told once with the reason.
 
 - **WHEN** the Worker disconnects before reporting an outcome
 - **THEN** the Server offers the same delivery ID after the Worker returns
+
+#### Scenario: A Codex Message expires while the input outcome is unknown
+
+- **WHEN** the Worker reports an unknown outcome on the Codex route
+- **THEN** it indicates whether the same subscription will continue to check the original offer
+- **AND** expiry stops new body offers and permits the existing read-only check to report its result
+- **AND** once the Worker reports that this check has ended, the Server can discard the expired offer while retaining the unknown outcome
+- **AND** if the Worker stops a continuing check because the window closed, it reports the end using the original offer reference
+- **AND** removing a direct offer from a live subscription reports its end even if no earlier outcome was sent, preserving definite non-submission evidence when available
+- **AND** if an older Worker omits the indication, the Server preserves the existing behavior for an unknown Codex outcome
+
+#### Scenario: The recipient stays unavailable until the body expires
+
+- **WHEN** the Server sweeps the body of a waiting Report or regular direct Message
+- **THEN** it records the existing non-delivery notice for the sending Member in the same transaction as the body deletion
+- **AND** it wakes the sender's delivery after commit and keeps the notice readable without the original body
+- **AND** an existing notice for the same delivery is reused without a second delivery
+- **AND** a notice preserves uncertainty if the recipient may have started reading the original
+- **AND** the Report recording acknowledgement tells the sender that automatic delivery may still be waiting
+
+#### Scenario: An offer outlasts the input settlement window
+
+- **WHEN** a registered direct offer remains past its body deadline by more than a Worker connection lease plus one direct delivery attempt budget
+- **THEN** the Server SHALL discard the registration on the Worker's next heartbeat
+- **AND** discarding the registration SHALL leave the recorded outcome alone and SHALL NOT offer the body again
+- **AND** if the Server reports that the offer is unavailable, the Worker SHALL stop retrying that reconciliation and keep the subscription open
 
 #### Scenario: A local retry follows a definitive pre-input refusal
 
@@ -186,6 +253,12 @@ told once with the reason.
 - **AND** a later heartbeat SHALL retry a transient Ledger failure while the placement still differs
 - **AND** only a Task known to be unsent SHALL receive a replacement input offer
 
+#### Scenario: Herdr has not reported the current Codex conversation
+
+- **WHEN** the Herdr pane has a stable window and gives no conversation ID
+- **THEN** the Worker may identify a single foreground Codex conversation using the same OS user, PID and process generation, current terminal, and one open append-only rollout
+- **AND** the input route verifies that conversation again before input
+
 #### Scenario: A conversation change cannot carry the seat
 
 - **WHEN** an agent kind changes, a child reports another conversation, or the original terminal or foreground conversation cannot be verified
@@ -217,11 +290,11 @@ told once with the reason.
 - **THEN** the Server SHALL wait for a current observation with a verified conversation before offering input
 - **AND** the Server SHALL withhold missing-window notices until a current observation shows the window is absent
 
-#### Scenario: An older Worker connects during replacement
+#### Scenario: The deployment moves to v0.0.3
 
-- **WHEN** a Worker supports direct delivery without read-only reconciliation
-- **THEN** the Server SHALL hold reconciliation offers for a capable Worker
-- **AND** the Worker remains eligible for ordinary first offers
+- **WHEN** the deployment moves to v0.0.3
+- **THEN** direct delivery SHALL use matching Server, Worker, and CLI builds under the v0.0.3 cutover procedure
+- **AND** a reconciliation offer SHALL wait for a Worker that supports read-only reconciliation
 
 #### Scenario: A definitively unsent Message follows a conversation change
 

@@ -8,11 +8,11 @@ result = "Fixtures cover Role order, pane identity within a Node, replacement se
 reason = "A single read path keeps the draft tied to the authenticated server view and its revisions."
 +++
 
-Run `cargo test --locked -p azami-cli --lib --test formation_picker`
-to exercise the projection and the draft. The picker uses the Formation
+At `f8e3e714b`, `cargo test --locked -p azami-cli --lib --test formation_picker`
+exercised the original projection and draft. That picker used the Formation
 definition for the Role order of a new Run and the server's seating view
-for an active Run. A pane can carry a binding revision only while its
-session observation is current.
+for an active Run. A pane could carry a binding revision only while its
+session observation was current.
 
 Once the server exposes the read and Herdr opens the picker, measure
 action invocation to the first usable frame and server observation to

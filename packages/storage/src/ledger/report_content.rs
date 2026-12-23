@@ -5,12 +5,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use azami_formation::{RunId, RunTransition};
+use azami_formation::{RunId, RunTransition, message::MessageEndpoint};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{LedgerConnection, LedgerError, NewLedgerEvent, v1, write_secrets};
+use super::{
+    LedgerConnection, LedgerError, NewLedgerEvent,
+    messages::{DELIVERY_BODY_EXPIRED, direct::register_non_delivery},
+    v1, write_secrets,
+};
 use crate::Storage;
 
 #[cfg(test)]
@@ -19,7 +23,7 @@ mod tests;
 pub(super) const KIND: &str = "assignment_reported";
 pub(super) const VERSION: i64 = 2;
 pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
-const REPORT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
+pub(super) const REPORT_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1_000;
 const REPORT_PURGE_BATCH_SIZE: i64 = 256;
 
 #[derive(Serialize, Deserialize)]
@@ -151,39 +155,93 @@ impl Storage {
     /// # Errors
     /// Returns a typed error if the clock is unavailable or the batch cannot commit.
     pub async fn purge_expired_report_bodies(&self) -> Result<u64, LedgerError> {
-        const DELETE: &str = "DELETE FROM azami_report_content WHERE event_sequence IN (
-            SELECT content.event_sequence FROM azami_report_content AS content
+        self.purge_expired_report_bodies_dispatching(|_| {}).await
+    }
+
+    /// Delete one batch and wake the senders after their expiry notices commit.
+    ///
+    /// # Errors
+    /// Returns a typed error if the clock is unavailable or the batch cannot commit.
+    pub async fn purge_expired_report_bodies_dispatching(
+        &self,
+        dispatch: impl FnOnce(Vec<MessageEndpoint>) + Send,
+    ) -> Result<u64, LedgerError> {
+        const BATCH: &str = "SELECT content.event_sequence FROM azami_report_content AS content
             JOIN azami_ledger_events AS event ON event.sequence = content.event_sequence
             WHERE content.retention_class = 'report' AND event.event_type = $1
               AND event.schema_version = $2 AND event.occurred_at <= $3
-            ORDER BY content.event_sequence LIMIT $4
-        )";
+            ORDER BY content.event_sequence LIMIT $4";
+        let select = format!(
+            "WITH batch AS ({BATCH})
+             SELECT event.transition FROM batch
+             JOIN azami_ledger_events event ON event.sequence = batch.event_sequence"
+        );
+        let delete = format!("DELETE FROM azami_report_content WHERE event_sequence IN ({BATCH})");
 
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             let cutoff = retention_cutoff().ok_or(LedgerError::Write)?;
-            match transaction.connection() {
-                LedgerConnection::Sqlite(connection) => sqlx::query(DELETE)
-                    .bind(KIND)
-                    .bind(VERSION)
-                    .bind(cutoff)
-                    .bind(REPORT_PURGE_BATCH_SIZE)
-                    .execute(connection)
-                    .await
-                    .map(|result| result.rows_affected()),
-                LedgerConnection::Postgres(connection) => sqlx::query(DELETE)
-                    .bind(KIND)
-                    .bind(VERSION)
-                    .bind(cutoff)
-                    .bind(REPORT_PURGE_BATCH_SIZE)
-                    .execute(connection)
-                    .await
-                    .map(|result| result.rows_affected()),
+            macro_rules! bind_batch {
+                ($query:expr) => {
+                    $query
+                        .bind(KIND)
+                        .bind(VERSION)
+                        .bind(cutoff)
+                        .bind(REPORT_PURGE_BATCH_SIZE)
+                };
             }
-            .map_err(|_| LedgerError::Write)
+            let expired = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    bind_batch!(sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(
+                        select.as_str()
+                    )))
+                    .fetch_all(connection)
+                    .await
+                }
+                LedgerConnection::Postgres(connection) => {
+                    bind_batch!(sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(
+                        select.as_str()
+                    )))
+                    .fetch_all(connection)
+                    .await
+                }
+            }
+            .map_err(|_| LedgerError::Write)?;
+            let mut senders = Vec::new();
+            for event in expired {
+                let (RunTransition::RecordReport { report, .. }, _) = decode(&event)? else {
+                    return Err(LedgerError::InvalidEvent);
+                };
+                let delivery = format!("delivery:{}", report.id.0);
+                if let Some(sender) =
+                    register_non_delivery(&mut transaction, &delivery, DELIVERY_BODY_EXPIRED)
+                        .await
+                        .map_err(|_| LedgerError::Write)?
+                {
+                    senders.push(sender);
+                }
+            }
+            let deleted = match transaction.connection() {
+                LedgerConnection::Sqlite(connection) => {
+                    bind_batch!(sqlx::query(sqlx::AssertSqlSafe(delete.as_str())))
+                        .execute(connection)
+                        .await
+                        .map(|result| result.rows_affected())
+                }
+                LedgerConnection::Postgres(connection) => {
+                    bind_batch!(sqlx::query(sqlx::AssertSqlSafe(delete.as_str())))
+                        .execute(connection)
+                        .await
+                        .map(|result| result.rows_affected())
+                }
+            }
+            .map_err(|_| LedgerError::Write)?;
+            Ok((deleted, senders))
         }
         .await;
-        transaction.finish(result).await
+        let (deleted, senders) = transaction.finish(result).await?;
+        dispatch(senders);
+        Ok(deleted)
     }
 }
 

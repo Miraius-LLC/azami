@@ -30,8 +30,12 @@ When a matching window disappears, the Message stays waiting and the sender
 receives one reason. A later seat placement can redirect the waiting Message.
 
 When a Worker connects, or a Member's window appears or changes, the Server
-sends the waiting rows for that window, oldest first. The Worker submits one
-item at a time per window, and different windows proceed independently.
+sends the waiting rows for that window, oldest first. If several panes report the
+same window, the change that restores a unique match wakes its waiting rows,
+even when the surviving pane's observation is unchanged. The Worker submits
+one item at a time per window, and different windows proceed independently. While
+the window exists, the Worker keeps retrying an item that failed, with a short
+growing delay. The failure does not hold back later items for that window.
 
 The previous window may receive one input between the seat move committing
 and its Worker receiving the withdrawal. The new seat still receives the
@@ -76,8 +80,8 @@ the waiting CLI or was displayed in the coordinator's conversation.
 Automatic delivery continues during an explicit wait, so both channels
 can show the same Report. The automatic route offers one stored delivery.
 
-The retained Ledger requires an explicit upgrade to PostgreSQL 0019 or
-SQLite 0023. Existing delivery rows keep their Message references and
+An existing Ledger on the v0.0.3 migration chain requires an explicit
+upgrade to PostgreSQL 0021 or SQLite 0025. Existing delivery rows keep their Message references and
 outcomes. Historical Reports do not produce new offers at upgrade.
 
 ## Outcomes
@@ -96,6 +100,17 @@ For a newly recorded placement, the Server can keep the window identity
 from the matching Worker observation. A window mark belongs to the specific
 placement Event. A retried seating command does not mark older placements.
 
+When the terminal adapter and the native Claude observer identify the same
+foreground process and launch, the Worker keeps the window address it first
+published across Worker replacement. A saved adapter address can use the
+native route only while the process and registered conversation still match.
+When the two sources disagree about the conversation, the window stays
+visible without an input session. A stale adapter observation cannot renew
+the native route for its previously reported conversation.
+When only the adapter sees a process previously published at a native
+address, the address stays visible while input waits for native proof. A
+reused adapter target is resolved from its current observation.
+
 A seat can follow a new conversation in the same verified window under the
 same registered Node and OS user when the agent kind stays the same. The new
 conversation needs no lineage link. A changed agent kind or a suspended job
@@ -110,9 +125,12 @@ authority to move the seat. A Codex process can retain several open rollouts
 after an in-process conversation switch. Those files alone do not establish
 which conversation is active, so the placement stays in place until the
 foreground identity can be verified.
-The Claude observation carries the process generation and registered session
-together, for both the native terminal and Herdr paths. The window check
-rereads that same registration before accepting the observation.
+Both native terminals and terminal adapters use the same local Claude
+registration, socket and peer checks. The adapter supplies the foreground
+processes and its existing binding format. The CLI uses the Worker's Member
+binding lookup. The terminal observation can preserve an existing placement
+while a missing listener prevents input. The window check rereads the process
+generation and registration before accepting the observation.
 
 Rebind registers a successor when the predecessor was deferred before input
 admission or has exact non-submission evidence after admission. A fenced offer
@@ -124,7 +142,11 @@ still requires exact non-submission evidence after admission.
 
 Initial seating, changes to seating, and rebind retain verified window
 identity independently of formation notices or delivery subscriptions.
-Historical seats continue to use the exact-session observation path.
+For a seat with a recorded conversation, a window ID saved from a later
+observation is auxiliary evidence in the current-seat row. Replaying Events
+does not reconstruct that evidence. Without a saved window ID, an authenticated
+observation must match the recorded conversation before the Server can save
+the window. The pane alone cannot establish a window match.
 
 When the authenticated Worker observes a different conversation in that same
 window, the Server records an ordinary Member rebind for each eligible Team.
@@ -320,3 +342,16 @@ The Worker leaves thread resumption to the recipient's Codex client. The
 loaded-socket requirement survives reoffers and definitive pre-input failures.
 The existing Message sweep registers any missing sender notice when a held
 Message expires.
+
+## Placement checks before input
+
+Offer the body of a Report or a delivery notice only when the observed
+conversation matches the current placement in the writer transaction. Apply
+the same check to all native Claude offers. Use the matched session in the
+offer. The Worker compares it with the selected socket's session binding on
+both the ordinary terminal and Herdr routes, and rechecks the socket and
+identity before writing. Explicit reseating can authorize a new conversation.
+
+Keep ordinary Claude's TTY pane and window address stable. Its session field
+identifies the registered conversation and the foreground process launch.
+An older placement that identifies only the TTY cannot authorize input.

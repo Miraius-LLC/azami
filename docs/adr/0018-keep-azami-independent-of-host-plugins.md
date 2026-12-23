@@ -62,8 +62,8 @@ to Azami.
 7. **Setup offers, the user chooses.** Interactive setup lists a plugin as
    an optional item. For a new installation, a detected and usable host is
    preselected. Clearing it skips the plugin in this run. A plugin that the
-   user disabled is offered unselected. The planned `azami config plugin`
-   commands manage it later. See [ADR 0006](0006-plugins.md#loading-and-activation).
+   user disabled is offered unselected. The `azami config plugin`
+   commands manage it after setup. See [ADR 0006](0006-plugins.md#loading-and-activation).
 
 When a change needs an exception, amend this ADR first and explain why
 neither owner can provide the behavior through the contract.

@@ -3,7 +3,7 @@
 use std::sync::RwLock;
 use std::time::Duration;
 
-use sqlx::{Sqlite, Transaction};
+use sqlx::{PgPool, Sqlite, Transaction};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::{
@@ -15,6 +15,11 @@ use crate::{Backend, Pool, Storage};
 
 const LEASE: Duration = Duration::from_secs(30);
 const RENEWAL_RETRY_DELAY: Duration = Duration::from_millis(250);
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_RENEWAL_RETRYING: std::sync::Arc<tokio::sync::Notify>;
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum GatedEventKind {
@@ -510,6 +515,8 @@ impl LedgerReaderLease {
             let Some(deadline) = deadline else {
                 return Err(failure);
             };
+            #[cfg(test)]
+            let _ = TEST_RENEWAL_RETRYING.try_with(|retrying| retrying.notify_one());
             sleep_until(deadline.min(Instant::now() + RENEWAL_RETRY_DELAY)).await;
             if !self.is_current() {
                 *failure.error = LedgerError::ReaderLeaseExpired;
@@ -602,7 +609,7 @@ impl LedgerReaderLease {
                 return Err(LedgerError::ReaderLeaseExpired);
             }
             attempt.stage = RenewalStage::ActivateVersions;
-            activate(&mut transaction, now).await
+            activate(transaction.connection(), now, ReaderChange::Renewed).await
         }
         .await;
         attempt.finish(transaction, outcome, finish).await
@@ -618,28 +625,70 @@ impl LedgerReaderLease {
             .local_deadline
             .write()
             .map_err(|_| LedgerError::Write)? = None;
+        if let Pool::Postgres(pool) = &self.storage.pool {
+            return retire_postgres(pool, &self.id).await;
+        }
         let mut transaction = crate::ledger::ledger_write!(self.storage).await?;
         let outcome = async {
-            const RETIRE: &str = "DELETE FROM azami_ledger_readers WHERE id = $1";
-            match transaction.connection() {
-                LedgerConnection::Sqlite(connection) => sqlx::query(RETIRE)
-                    .bind(&self.id)
-                    .execute(connection)
-                    .await
-                    .map(|_| ()),
-                LedgerConnection::Postgres(connection) => sqlx::query(RETIRE)
-                    .bind(&self.id)
-                    .execute(connection)
-                    .await
-                    .map(|_| ()),
-            }
-            .map_err(|_| LedgerError::Write)?;
+            let LedgerConnection::Sqlite(connection) = transaction.connection() else {
+                unreachable!("PostgreSQL retirement uses its own transaction");
+            };
+            sqlx::query(DELETE_READER)
+                .bind(&self.id)
+                .execute(connection)
+                .await
+                .map_err(|_| LedgerError::Write)?;
             let now = database_time_ms(&mut transaction).await?;
-            activate(&mut transaction, now).await
+            activate(transaction.connection(), now, ReaderChange::Membership).await
         }
         .await;
         transaction.finish(outcome).await
     }
+}
+
+const DELETE_READER: &str = "DELETE FROM azami_ledger_readers WHERE id = $1";
+
+async fn retire_postgres(pool: &PgPool, id: &str) -> Result<(), LedgerError> {
+    let mut transaction = pool
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await
+        .map_err(|_| LedgerError::Write)?;
+    let outcome = async {
+        let can_activate = crate::postgres::try_lock_ledger_writer(&mut transaction)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        // The drained reader can remove its own registration independently.
+        // Leave activation to registration or renewal if another writer holds
+        // the lock that serializes changes to the set of active Event versions.
+        sqlx::query(DELETE_READER)
+            .bind(id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| LedgerError::Write)?;
+        if can_activate {
+            let now = sqlx::query_scalar(super::POSTGRES_DATABASE_TIME)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|_| LedgerError::Read)?;
+            activate(
+                LedgerConnection::Postgres(&mut transaction),
+                now,
+                ReaderChange::Membership,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+    .await;
+    if outcome.is_ok() {
+        transaction.commit().await.map_err(|_| LedgerError::Write)?;
+    } else {
+        transaction
+            .rollback()
+            .await
+            .map_err(|_| LedgerError::Write)?;
+    }
+    outcome
 }
 
 async fn advertise(
@@ -717,7 +766,7 @@ async fn advertise(
         }
         .map_err(|_| LedgerError::Write)?;
         progress("activate_event_versions");
-        activate(&mut transaction, now).await?;
+        activate(transaction.connection(), now, ReaderChange::Membership).await?;
         progress("commit");
         Ok(id)
     }
@@ -741,18 +790,32 @@ async fn advertise(
     })
 }
 
-async fn activate(transaction: &mut LedgerWriteTx, now: i64) -> Result<(), LedgerError> {
+enum ReaderChange {
+    Membership,
+    Renewed,
+}
+
+async fn activate(
+    connection: LedgerConnection<'_>,
+    now: i64,
+    change: ReaderChange,
+) -> Result<(), LedgerError> {
     const PRUNE: &str = "DELETE FROM azami_ledger_readers WHERE expires_at <= $1";
 
     // Activate only the intersection of live reader advertisements.
     // Persisted activations are monotonic even after all readers retire.
-    match transaction.connection() {
+    match connection {
         LedgerConnection::Sqlite(connection) => {
-            sqlx::query(PRUNE)
+            let pruned = sqlx::query(PRUNE)
                 .bind(now)
                 .execute(&mut *connection)
                 .await
                 .map_err(|_| LedgerError::Write)?;
+            // Renewal changes only the expiry. SQLite registration and
+            // retirement already recompute activation in their transaction.
+            if matches!(change, ReaderChange::Renewed) && pruned.rows_affected() == 0 {
+                return Ok(());
+            }
             sqlx::query(
                 "INSERT OR IGNORE INTO azami_ledger_active_events (event_type, schema_version)
                  SELECT json_extract(supported.value, '$[0]'), json_extract(supported.value, '$[1]')
@@ -765,6 +828,8 @@ async fn activate(transaction: &mut LedgerWriteTx, now: i64) -> Result<(), Ledge
             .map_err(|_| LedgerError::Write)?;
         }
         LedgerConnection::Postgres(connection) => {
+            // A PostgreSQL retirement may have deleted a reader without
+            // the writer lock, leaving activation for a later renewal.
             sqlx::query(PRUNE)
                 .bind(now)
                 .execute(&mut *connection)
@@ -811,7 +876,7 @@ pub(super) async fn require_active(
 pub(super) async fn database_time(
     transaction: &mut Transaction<'_, Sqlite>,
 ) -> Result<i64, LedgerError> {
-    sqlx::query_scalar("SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)")
+    sqlx::query_scalar(super::SQLITE_DATABASE_TIME)
         .fetch_one(&mut **transaction)
         .await
         .map_err(|_| LedgerError::Read)
@@ -848,7 +913,8 @@ mod tests {
     }
 
     async fn renewal_timeout_at_finish(reject_body: bool) -> ReaderRenewalFailure {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let reader = storage.register_ledger_reader().await.unwrap();
         if reject_body {
@@ -880,7 +946,8 @@ mod tests {
 
     #[tokio::test]
     async fn owned_delivery_versions_wait_for_the_old_reader_to_retire() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let old_versions: Vec<_> = gated_event_versions()
             .filter(|pair| {
@@ -917,26 +984,38 @@ mod tests {
 
     #[tokio::test]
     async fn reader_renewal_can_finish_after_a_delay_within_its_budget() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let reader = storage.register_ledger_reader().await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
         *reader.local_deadline.write().unwrap() = Some(deadline);
-        reader
-            .renew_with_finish(async |tx, outcome| {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                tx.finish(outcome).await
-            })
-            .await
-            .unwrap();
+        let (started, finishing) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let renewal = reader.renew_with_finish(async |tx, outcome| {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            tx.finish(outcome).await
+        });
+        tokio::pin!(renewal);
+        tokio::select! {
+            result = &mut renewal => panic!("renewal ended before transaction finish: {result:?}"),
+            signal = timeout_at(deadline, finishing) => signal.unwrap().unwrap(),
+        }
+        assert_eq!(*reader.local_deadline.read().unwrap(), Some(deadline));
+        release.send(()).unwrap();
+        renewal.await.unwrap();
         assert!(reader.local_deadline.read().unwrap().unwrap() > deadline);
     }
 
     #[tokio::test]
     async fn reader_renewal_database_error_keeps_its_failure_category() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let reader = storage.register_ledger_reader().await.unwrap();
+        let expired = storage.register_ledger_reader().await.unwrap();
+        expire_fixture_reader(&expired).await;
         let mut tx = storage.begin_ledger_write().await.unwrap();
         let LedgerConnection::Sqlite(connection) = tx.connection() else {
             unreachable!();
@@ -1043,11 +1122,16 @@ mod tests {
             );
         }
 
-        let renewal = reader.renew_with_retry();
+        let retrying = std::sync::Arc::new(tokio::sync::Notify::new());
+        let renewal = TEST_RENEWAL_RETRYING
+            .scope(std::sync::Arc::clone(&retrying), reader.renew_with_retry());
         tokio::pin!(renewal);
         tokio::select! {
+            biased;
             outcome = &mut renewal => panic!("renewal completed while the writer was blocked: {outcome:?}"),
-            () = tokio::time::sleep(Duration::from_millis(125)) => {}
+            result = timeout_at(original_deadline.unwrap(), retrying.notified()) => {
+                result.expect("renewal must observe writer contention before the lease expires");
+            }
         }
         assert!(reader.is_current());
         assert_eq!(*reader.local_deadline.read().unwrap(), original_deadline);
@@ -1068,18 +1152,18 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_expiry_reports_writer_wait_and_preserves_codec_gate() {
-        with_postgres_database(|storage, _| async move {
+        with_postgres_database(async |storage, _| {
             postgres_reader_waits_for_writer_and_expires(&storage).await;
         })
         .await;
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_retries_writer_contention_within_its_lease() {
-        with_postgres_database(|storage, options| async move {
+        with_postgres_database(async |storage, options| {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "The reader retry test sets a short lock timeout in its disposable database."
@@ -1098,50 +1182,16 @@ mod tests {
         .await;
     }
 
-    async fn with_postgres_database<Fut: Future<Output = ()> + Send + 'static>(
-        run: impl FnOnce(Storage, sqlx::postgres::PgConnectOptions) -> Fut + Send + 'static,
+    async fn with_postgres_database(
+        run: impl AsyncFnOnce(Storage, sqlx::postgres::PgConnectOptions),
     ) {
-        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL reader tests need a validated disposable database URL.");
-        let admin = crate::postgres::connect(&url).await.unwrap();
-        let database = postgres_fixture_name(&admin).await;
-        // The writer lock is scoped to a database, including across schemas.
-        // Keep the deliberately blocked writer away from other test binaries.
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
-            .execute(&admin)
-            .await
-            .unwrap();
-
-        let run = tokio::spawn({
-            let options = url.parse::<PgConnectOptions>().unwrap().database(&database);
-            async move {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "The contention test owns a disposable PostgreSQL database."
-                )]
-                let pool = PgPoolOptions::new()
-                    .connect_with(options.clone())
-                    .await
-                    .unwrap();
-                let storage = Storage::from_pool(Pool::Postgres(pool.clone()));
-                storage.migrate(MigrationMode::Explicit).await.unwrap();
-                run(storage, options).await;
-                pool.close().await;
-            }
-        })
-        .await;
-        // Finish cleanup even when the contention assertion fails.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE {database} WITH (FORCE)"
-        )))
-        .execute(&admin)
-        .await
-        .unwrap();
-        if let Err(error) = run {
-            std::panic::resume_unwind(error.into_panic());
-        }
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let options = database.url().parse().unwrap();
+        let pool = crate::postgres::connect(database.url()).await.unwrap();
+        let storage = Storage::from_pool(Pool::Postgres(pool.clone()));
+        storage.migrate(MigrationMode::Explicit).await.unwrap();
+        run(storage, options).await;
+        pool.close().await;
     }
 
     async fn postgres_reader_waits_for_writer_and_expires(storage: &Storage) {
@@ -1264,7 +1314,8 @@ mod tests {
     }
 
     async fn assert_deferral_codec_activation(version: i64) {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let kind = GatedEventKind::DeliveryDeferred.name();
         let legacy: Vec<_> = gated_event_versions()
@@ -1296,7 +1347,8 @@ mod tests {
 
     #[tokio::test]
     async fn version_one_delivery_events_wait_for_readers_with_the_new_codecs() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let delivery = [
             GatedEventKind::DeliveryRegistered.name(),
@@ -1359,7 +1411,8 @@ mod tests {
 
     #[tokio::test]
     async fn old_readers_block_fenced_reservations_until_they_retire() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let legacy_kind = GatedEventKind::DeliveryOfferReserved.name();
         let fenced_kind = GatedEventKind::DeliveryFencedOfferReserved.name();
@@ -1404,7 +1457,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_old_delivery_reader_allows_binding_but_blocks_input_admission() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let readable: Vec<_> = GatedEventKind::ALL
             .into_iter()
@@ -1492,11 +1546,10 @@ mod tests {
         expired.finish(Ok(())).await.unwrap();
         assert_eq!(older.renew().await, Err(LedgerError::ReaderLeaseExpired));
         newer.renew().await.unwrap();
-        newer.retire().await.unwrap();
-
         let mut transaction = storage.begin_ledger_write().await.unwrap();
         assert_eq!(require_gate(&mut transaction, kind, 2).await, Ok(()));
         transaction.finish(Ok(())).await.unwrap();
+        newer.retire().await.unwrap();
         assert!(matches!(
             advertise(storage, &[(kind, 1)], |_| {}).await,
             Err(LedgerError::ReaderIncompatible)
@@ -1508,20 +1561,64 @@ mod tests {
         );
     }
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_reader_activates_only_versions_supported_by_live_readers() {
         with_postgres_schema(reader_activation_contract).await;
     }
 
     #[tokio::test]
-    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    #[ignore = "requires a disposable PostgreSQL cluster in AZAMI_TEST_POSTGRES_ADMIN_URL"]
     async fn postgres_retired_reader_stops_serving_and_cannot_be_renewed() {
         with_postgres_schema(reader_lease_lifecycle).await;
     }
 
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database in AZAMI_TEST_POSTGRES_URL"]
+    async fn postgres_reader_retires_during_writer_contention_without_activating() {
+        with_postgres_schema(async |storage| {
+            let kind = report_content::KIND;
+            let older = advertise(storage, &[(kind, 1)], |_| {}).await.unwrap();
+            let newer = advertise(storage, &[(kind, 1), (kind, 2)], |_| {})
+                .await
+                .unwrap();
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), older.retire())
+                .await
+                .expect("reader removal must finish while the writer holds the lock")
+                .unwrap();
+
+            let LedgerConnection::Postgres(connection) = writer.connection() else {
+                unreachable!();
+            };
+            let still_registered: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM azami_ledger_readers WHERE id = $1)",
+            )
+            .bind(&older.id)
+            .fetch_one(connection)
+            .await
+            .unwrap();
+            assert!(!still_registered);
+            assert_eq!(
+                require_gate(&mut writer, kind, 2).await,
+                Err(LedgerError::EventKindUnavailable)
+            );
+            writer.finish(Ok(())).await.unwrap();
+
+            newer.renew().await.unwrap();
+            let mut writer = storage.begin_ledger_write().await.unwrap();
+            assert_eq!(require_gate(&mut writer, kind, 2).await, Ok(()));
+            writer.finish(Ok(())).await.unwrap();
+            assert!(matches!(
+                advertise(storage, &[(kind, 1)], |_| {}).await,
+                Err(LedgerError::ReaderIncompatible)
+            ));
+        })
+        .await;
+    }
+
     async fn with_postgres_schema(run: impl AsyncFnOnce(&Storage)) {
-        let url = crate::test_postgres_url("AZAMI_TEST_POSTGRES_URL")
-            .expect("The PostgreSQL reader tests need a validated disposable database URL.");
+        let database = crate::PostgresDatabase::create().await.unwrap();
+        let url = database.url().to_owned();
         assert_eq!(crate::Backend::from_url(&url), Ok(crate::Backend::Postgres));
         let admin = crate::postgres::connect(&url).await.unwrap();
         let schema = postgres_fixture_name(&admin).await;
@@ -1544,7 +1641,7 @@ mod tests {
             .unwrap();
     }
 
-    async fn postgres_fixture_name(admin: &sqlx::PgPool) -> String {
+    async fn postgres_fixture_name<'e>(admin: impl sqlx::postgres::PgExecutor<'e>) -> String {
         let name: String =
             sqlx::query_scalar("SELECT 'registry_' || replace(gen_random_uuid()::text, '-', '')")
                 .fetch_one(admin)
@@ -1559,7 +1656,8 @@ mod tests {
     }
     #[tokio::test]
     async fn old_readers_block_recovery_and_cannot_rejoin_after_activation() {
-        let storage = Storage::connect("sqlite://:memory:").await.unwrap();
+        let sqlite_fixture = crate::test_fixtures::SqliteFixture::new().await.unwrap();
+        let storage = Storage::connect(sqlite_fixture.url()).await.unwrap();
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let old_versions: Vec<_> = gated_event_versions()
             .filter(|(kind, _)| {

@@ -15,20 +15,18 @@ enum Loss {
 
 #[tokio::test]
 async fn sqlite_owned_formation_entry_loss_boundaries() {
-    let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
-        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
         .unwrap();
-    contract(&format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("owned-result.sqlite").display()
-    ))
-    .await;
+    contract(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_owned_formation_entry_loss_boundaries() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_OWNED_COMMIT_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     contract(&url).await;
 }
 
@@ -64,6 +62,7 @@ async fn contract(url: &str) {
             verify_order(&storage, &scenario, loss, write_first, lose_ack).await;
         }
     }
+    azami_storage::test_fixtures::close_pool(&storage).await;
 }
 
 async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
@@ -80,7 +79,7 @@ async fn verify_stock_execute_loses_its_prepared_scope(storage: &Arc<Storage>) {
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     );
     transport.connections.test_stock_cutover(true);
@@ -206,7 +205,7 @@ async fn verify_saved_stock_placement(storage: &Arc<Storage>) {
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(TOKEN);
@@ -889,10 +888,109 @@ fn connect(transport: &WorkerTransport, node: &str, generation: &str) {
     );
 }
 
+#[tokio::test]
+async fn failed_begin_commit_discards_its_observation_before_retry() {
+    let directory = std::env::var_os("AZAMI_TEST_WORKER_SQLITE_DIR")
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+        .unwrap();
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("failed-begin.sqlite").display()
+    );
+    let storage = Arc::new(Storage::connect(&url).await.unwrap());
+    storage.migrate(MigrationMode::Explicit).await.unwrap();
+    let _reader = storage.register_ledger_reader().await.unwrap();
+    verify_owned_delivery_receipt(&storage, OwnedDeliveryBoundary::FailedBeginCommit).await;
+}
+
+async fn verify_begin_commit_retry(
+    storage: &Storage,
+    transport: &WorkerTransport,
+    ctx: &RequestContext,
+    team: &RunId,
+    delivery: &azami_formation::DeliveryId,
+    begin: &azami_protocol::azami::v1::BeginDeliveryInputRequestOwnedView,
+) {
+    use azami_storage::test_fixtures::reject_delivery_input_commit;
+
+    let before = storage.read_run_events(team).await.unwrap();
+    let begin_input = || {
+        transport.begin_delivery_input(
+            ctx.clone(),
+            ServiceRequest::from_parts(begin.view(), begin.bytes()),
+        )
+    };
+    reject_delivery_input_commit(storage, true).await.unwrap();
+    let (completed, resume) = storage.pause_owned_commit_completion();
+    let sample_failed_begin = async {
+        completed.await.unwrap();
+        let observed = transport
+            .connections
+            .input_admission_observed_at(delivery)
+            .expect("Begin records the observation before attempting COMMIT");
+        resume.send(()).unwrap();
+        observed
+    };
+    let (failed, failed_at) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(begin_input(), sample_failed_begin)
+    })
+    .await
+    .unwrap();
+    let error = failed
+        .err()
+        .expect("the deferred constraint must reject COMMIT");
+    assert_eq!(error.code, connectrpc::ErrorCode::Unavailable);
+    assert_eq!(storage.read_run_events(team).await.unwrap(), before);
+    assert_eq!(
+        transport.connections.input_admission_observed_at(delivery),
+        None
+    );
+
+    reject_delivery_input_commit(storage, false).await.unwrap();
+    let retry_started_at = tokio::time::Instant::now();
+    begin_input().await.unwrap();
+    let retried_at = transport
+        .connections
+        .input_admission_observed_at(delivery)
+        .expect("the retry records a fresh observation");
+    assert!(retry_started_at > failed_at);
+    assert!(retried_at >= retry_started_at);
+    let history = storage.read_run_events(team).await.unwrap();
+    let entry = &history.last().unwrap().entry;
+    let azami_formation::RunTransition::AdmitDeliveryInput {
+        admission,
+        delivery: recorded,
+    } = &entry.event.transition
+    else {
+        panic!("the retried Begin must commit its admission");
+    };
+    assert_eq!(recorded, delivery);
+    let elapsed = Duration::from_millis(
+        u64::try_from(admission.abandon_after_ms - entry.occurred_at).unwrap(),
+    );
+    let check_lease = |now| {
+        transport.connections.confirm_input_lease(
+            delivery,
+            entry.occurred_at,
+            admission.abandon_after_ms,
+            admission.abandon_after_ms,
+            now,
+        )
+    };
+    assert!(matches!(
+        check_lease(failed_at + elapsed),
+        Err(LedgerError::DeliveryTransition(
+            azami_formation::TransitionError::DeliveryInputLeaseActive { .. }
+        ))
+    ));
+    assert_eq!(check_lease(retried_at + elapsed), Ok(()));
+}
+
 const TASK_SUMMARY: &str = "The assigned Task staged for the owned Member";
 
 #[derive(Clone, Copy)]
 enum OwnedDeliveryBoundary<'a> {
+    FailedBeginCommit,
     Receipt,
     Replacement,
     WaitForOwner,
@@ -906,6 +1004,7 @@ async fn verify_owned_delivery_receipt(
     use azami_protocol::azami::v1 as wire;
 
     let scenario = match boundary {
+        OwnedDeliveryBoundary::FailedBeginCommit => "owned-delivery-failed-begin",
         OwnedDeliveryBoundary::Receipt => "owned-delivery-receipt",
         OwnedDeliveryBoundary::Replacement => "owned-delivery-before-begin",
         OwnedDeliveryBoundary::WaitForOwner => "owned-delivery-wait-for-owner",
@@ -931,7 +1030,7 @@ async fn verify_owned_delivery_receipt(
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     )
     .with_formation_entry_capacity(std::num::NonZeroUsize::new(1));
@@ -1024,10 +1123,17 @@ async fn verify_owned_delivery_receipt(
             Some(azami_formation::DeliveryDeferralReason::WorkerUnavailable)
         );
         let clock = tokio::time::Instant::now();
+        let deadline = clock + Duration::from_secs(5);
         *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
+        // A late first scan would otherwise schedule its check after the
+        // advanced fixture clock, which stays frozen until this test moves it.
         tokio::select! {
-            result = subscription.next() => panic!("offer for unqualified owner: {result:?}"),
-            () = tokio::time::sleep(Duration::from_millis(30)) => {}
+            result = subscription.next() => panic!("{scenario}: offer for unqualified owner: {result:?}"),
+            scheduled = tokio::time::timeout_at(deadline, async {
+                while transport.connections.recovery_next_retry(&delivery_id).is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => scheduled.expect("the first check must be scheduled before advancing the clock"),
         }
         if matches!(boundary, OwnedDeliveryBoundary::WaitForOwner) {
             owner
@@ -1041,18 +1147,29 @@ async fn verify_owned_delivery_receipt(
         if let OwnedDeliveryBoundary::WaitForRegistry(reader) = boundary {
             *transport.connections.recovery_clock.lock().unwrap() =
                 Some(clock + Duration::from_secs(2));
+            transport
+                .connections
+                .wake_delivery_recovery(&binding.node_id, Some(GENERATION));
             tokio::select! {
+                biased;
                 result = subscription.next() => panic!("offer before old reader retirement: {result:?}"),
-                () = tokio::time::sleep(Duration::from_millis(80)) => {}
+                checked = tokio::time::timeout_at(deadline, transport.connections.recovery_due_scan_finished.notified()) => {
+                    checked.expect("the first due scan must finish while the old reader is present");
+                }
             }
             assert!(!storage.owned_delivery_events_active().await.unwrap());
             reader.retire().await.unwrap();
         }
         *transport.connections.recovery_clock.lock().unwrap() =
             Some(clock + Duration::from_secs(5));
-        let check = tokio::time::timeout(Duration::from_secs(5), subscription.next())
+        transport
+            .connections
+            .wake_delivery_recovery(&binding.node_id, Some(GENERATION));
+        let check = tokio::time::timeout_at(deadline, subscription.next())
             .await
-            .unwrap()
+            .unwrap_or_else(|error| {
+                panic!("{scenario}: no check after eligibility returned: {error}")
+            })
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -1178,6 +1295,18 @@ async fn verify_owned_delivery_receipt(
             ..Default::default()
         })
         .unwrap();
+    if matches!(boundary, OwnedDeliveryBoundary::FailedBeginCommit) {
+        verify_begin_commit_retry(
+            storage,
+            &transport,
+            &ctx,
+            &team,
+            &azami_formation::DeliveryId(delivery_id),
+            &begin,
+        )
+        .await;
+        return;
+    }
     let list = Intent::TaskList {
         open_only: true,
         cursor: None,
@@ -1257,13 +1386,45 @@ async fn verify_owned_delivery_receipt(
     .await
     .unwrap()
     .expect("placement lookup must finish while the Ledger writer is held");
-    transport
-        .begin_delivery_input(
-            ctx.clone(),
-            ServiceRequest::from_parts(begin.view(), begin.bytes()),
-        )
-        .await
-        .unwrap();
+    let (committed, resume) = storage.pause_owned_commit_completion();
+    let begin_input = transport.begin_delivery_input(
+        ctx.clone(),
+        ServiceRequest::from_parts(begin.view(), begin.bytes()),
+    );
+    let check_before_reply = async {
+        committed.await.unwrap();
+        let history = storage.read_run_events(&team).await.unwrap();
+        let entry = &history.last().unwrap().entry;
+        let azami_formation::RunTransition::AdmitDeliveryInput {
+            delivery,
+            admission,
+        } = &entry.event.transition
+        else {
+            panic!("the paused Begin must already be visible in the Ledger");
+        };
+        let elapsed = Duration::from_millis(
+            u64::try_from(admission.abandon_after_ms - entry.occurred_at).unwrap(),
+        );
+        // Query the lease as if the period elapsed while the reply was paused.
+        // A missing registry observation would start a fresh wait right here.
+        assert_eq!(
+            transport.connections.confirm_input_lease(
+                delivery,
+                entry.occurred_at,
+                admission.abandon_after_ms,
+                admission.abandon_after_ms,
+                tokio::time::Instant::now() + elapsed,
+            ),
+            Ok(())
+        );
+        resume.send(()).unwrap();
+    };
+    let (acknowledged, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(begin_input, check_before_reply)
+    })
+    .await
+    .unwrap();
+    acknowledged.unwrap();
     assert_eq!(read_placement(pinned.clone()).await, pinned);
     let prepared = transport
         .prepare_formation_scope(&ctx, placement_request(1, pinned))
@@ -1441,7 +1602,7 @@ async fn owned_task_fixture(storage: &Arc<Storage>, scenario: &str) -> OwnedTask
     let transport = WorkerTransport::new(
         Arc::clone(storage),
         Duration::from_secs(60),
-        azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+        azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
         crate::config::TokenHashes::default(),
     );
     let ctx = fixture_context(&token);

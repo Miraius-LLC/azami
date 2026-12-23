@@ -13,7 +13,9 @@ use azami_client::{
     ClientError, ConnectedWorker, Delivery, DeliveryAction, DirectDeliveryOutcome,
     DirectDeliveryRoute, DirectStart, ReportDirectDeliveryOutcomeRequest, SeatingNotice,
 };
-use azami_plugin::{SessionId, Submission, SubmissionOutcome, TargetId, WorkerHost};
+#[cfg(unix)]
+use azami_plugin::{SessionId, Submission};
+use azami_plugin::{SubmissionOutcome, TargetId, WorkerHost};
 use tokio::{task::JoinSet, time::sleep};
 
 use crate::{
@@ -41,29 +43,61 @@ pub(super) enum AttemptOutcome {
     RetryReceiptCheck,
     RetryUnconfirmed,
     CodexRetryUnconfirmed,
+    #[cfg(any(unix, test))]
     Uncertain,
+    #[cfg(any(unix, test))]
     RecheckOnReconnect,
     #[cfg(unix)]
     AwaitCodexEndpoint,
 }
 
+impl AttemptOutcome {
+    fn is_unconfirmed(&self) -> bool {
+        match self {
+            Self::RetryUnconfirmed | Self::CodexRetryUnconfirmed => true,
+            #[cfg(any(unix, test))]
+            Self::Uncertain | Self::RecheckOnReconnect => true,
+            _ => false,
+        }
+    }
+
+    fn ends_attempt(&self) -> bool {
+        match self {
+            Self::Complete => true,
+            #[cfg(any(unix, test))]
+            Self::Uncertain | Self::RecheckOnReconnect => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DirectFailure {
+    #[error("Could not confirm input at the verified owned conversation.")]
+    OwnedUnconfirmed,
     #[error("The delivery did not include a body.")]
     MissingBody,
     #[cfg(unix)]
     #[error(transparent)]
     Window(DirectWindowError),
+    #[cfg(unix)]
     #[error("Could not submit the delivery to the recipient's window.")]
     WindowUnavailable,
     #[error("The Worker could not identify the agent in the recipient's window.")]
     AgentUnavailable,
+    #[cfg(unix)]
     #[error("The agent could not accept input through its native route.")]
     NativeUnavailable,
+    #[cfg(unix)]
     #[error("Input timed out on the agent's native route.")]
     NativeDeadline,
+    #[cfg(unix)]
     #[error("The agent refused input on its native route.")]
     NativeRefused,
+    #[cfg(unix)]
+    #[error("The recipient's conversation changed before input.")]
+    NativeSessionChanged,
+    #[cfg(unix)]
     #[error("The agent's native route did not confirm input.")]
     NativeUnconfirmed,
     #[cfg(unix)]
@@ -75,6 +109,7 @@ pub(super) enum DirectFailure {
     #[cfg(unix)]
     #[error("{CODEX_THREAD_MISSING}")]
     CodexThreadMissing,
+    #[cfg(unix)]
     #[error("Could not confirm delivery. The body may already be in the recipient's window.")]
     Uncertain,
     #[cfg(unix)]
@@ -99,18 +134,22 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         Err(DirectFailure::Window(DirectWindowError::ReceiptCheckUnavailable)) => {
             AttemptOutcome::RetryReceiptCheck
         }
+        Err(DirectFailure::OwnedUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
+        Err(DirectFailure::AgentUnavailable) => AttemptOutcome::Retry,
+        #[cfg(unix)]
         Err(
             DirectFailure::WindowUnavailable
-            | DirectFailure::AgentUnavailable
             | DirectFailure::NativeUnavailable
             | DirectFailure::NativeDeadline
             | DirectFailure::NativeRefused,
         ) => AttemptOutcome::Retry,
+        #[cfg(unix)]
         Err(DirectFailure::NativeUnconfirmed) => AttemptOutcome::RetryUnconfirmed,
         #[cfg(unix)]
         Err(DirectFailure::CodexUnconfirmed | DirectFailure::CodexAwaitingPickup) => {
             AttemptOutcome::CodexRetryUnconfirmed
         }
+        #[cfg(unix)]
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
         #[cfg(unix)]
         Err(DirectFailure::CodexRecheckOnReconnect) => AttemptOutcome::RecheckOnReconnect,
@@ -180,8 +219,57 @@ pub(super) async fn submit(
     let started = &tracking.started;
     let (route, outcome) = if let Some(route) = started.route() {
         (route, Ok(()))
+    } else if let Some(placement) = offer.owned_message_placement.as_deref() {
+        let mut cancelled = tracking.cancelled.subscribe();
+        let outcome = if let Some(((host, _), message, window)) = input
+            .zip(offer.message.as_option())
+            .zip(offer.window_id.as_deref())
+            .map(|((input, message), window)| (input, message, window))
+            && worker.supports_owned_message_delivery()
+            && azami_client::ExternalSession::classify(&offer.expected_session_id).is_owned_codex()
+            && offer.owned_binding_revision.is_some()
+            && !offer.short_reference.is_empty()
+        {
+            let read_only = tracking.retransmission || offer.retransmission;
+            let target = TargetId(offer.pane_id.clone());
+            let body = if read_only {
+                String::new()
+            } else {
+                emit(
+                    Priority::Routine,
+                    format_args!("Submitting owned Message {}", offer.delivery_id),
+                );
+                rendered_body(&offer, &message.body, false)
+            };
+            tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|cancelled| *cancelled) => return Ok(AttemptOutcome::Complete),
+                    result = host.submit_owned_message(azami_plugin::worker::OwnedMessageSubmission {
+                        target: &target,
+                        window,
+                        session: &offer.expected_session_id,
+                        generation: worker.generation(),
+                        team: &offer.run_id,
+                        member: &offer.member_id,
+                        placement,
+                        reference: &offer.short_reference,
+                        body: &body,
+                        read_only,
+                        deadline: Instant::now() + Duration::from_millis(azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get()),
+                    }) => match result {
+                        SubmissionOutcome::ConfirmedHandoff(_) => Ok(()),
+                        _ if read_only => Err(DirectFailure::OwnedUnconfirmed),
+                        SubmissionOutcome::Uncertain => Err(DirectFailure::OwnedUnconfirmed),
+                        _ => Err(DirectFailure::AgentUnavailable),
+                    },
+            }
+        } else {
+            Err(DirectFailure::AgentUnavailable)
+        };
+        (DirectDeliveryRoute::SessionSocket, outcome)
     } else {
         match input {
+            #[cfg(unix)]
             Some((host, agents)) => {
                 submit_body(
                     worker,
@@ -193,6 +281,13 @@ pub(super) async fn submit(
                 )
                 .await
             }
+            #[cfg(not(unix))]
+            Some(_) if offer.message.as_option().is_none() => (
+                DirectDeliveryRoute::Unspecified,
+                Err(DirectFailure::MissingBody),
+            ),
+            #[cfg(not(unix))]
+            Some(_) => submit_current(std::future::ready(DirectInput::Unobserved)).await,
             None => (
                 DirectDeliveryRoute::Unspecified,
                 Err(DirectFailure::AgentUnavailable),
@@ -216,6 +311,14 @@ async fn report_attempt(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
+    #[cfg(unix)]
+    let outcome = if matches!(outcome, Err(DirectFailure::NativeSessionChanged))
+        && (offer.retransmission || tracking.retransmission)
+    {
+        Err(DirectFailure::NativeUnconfirmed)
+    } else {
+        outcome
+    };
     let disposition = disposition(&outcome);
     let message = offer
         .message
@@ -236,7 +339,8 @@ async fn report_attempt(
         }
         _ => false,
     };
-    if matches!(disposition, AttemptOutcome::Uncertain) {
+    #[cfg(any(unix, test))]
+    if disposition == AttemptOutcome::Uncertain {
         tracking.window.remember_uncertain(&offer);
     }
     emit(
@@ -247,7 +351,7 @@ async fn report_attempt(
                 "event": "direct_delivery_attempt",
                 "delivery_id": offer.delivery_id,
                 "route": format!("{route:?}"),
-                "outcome": if outcome.is_ok() { "handed_off" } else if awaiting_endpoint || matches!(disposition, AttemptOutcome::Uncertain | AttemptOutcome::RetryUnconfirmed | AttemptOutcome::CodexRetryUnconfirmed | AttemptOutcome::RecheckOnReconnect) {
+                "outcome": if outcome.is_ok() { "handed_off" } else if awaiting_endpoint || disposition.is_unconfirmed() {
                     "unconfirmed"
                 } else { "not_handed_off" },
             })
@@ -258,22 +362,28 @@ async fn report_attempt(
         && (matches!(outcome, Err(DirectFailure::CodexAwaitingPickup))
             || (!retrying && matches!(outcome, Err(DirectFailure::CodexUnconfirmed))))
     {
+        if let Some(report) = &tracking.end_report {
+            report.lock().unwrap().route = route.into();
+        }
         if route == DirectDeliveryRoute::CodexQueued
             && worker.supports_codex_awaiting_pickup()
             && !tracking
                 .queue_reported
                 .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
-            worker
-                .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
+            return report_continuing_offer(
+                worker,
+                ReportDirectDeliveryOutcomeRequest {
                     delivery_id: offer.delivery_id,
                     outcome: DirectDeliveryOutcome::CodexAwaitingPickup.into(),
                     route: route.into(),
                     window_id: offer.window_id,
                     direct_offer_reference: offer.direct_offer_reference,
                     ..Default::default()
-                })
-                .await?;
+                },
+                AttemptOutcome::CodexRetryUnconfirmed,
+            )
+            .await;
         }
         // Keep the offer open for read-only reconciliation or the original Receipt.
         return Ok(AttemptOutcome::CodexRetryUnconfirmed);
@@ -286,12 +396,18 @@ async fn report_attempt(
     {
         if !retrying {
             // Keep the Server's offer unresolved while the local retry can submit.
+            if let (Some(report), Err(reason)) = (&tracking.end_report, &outcome) {
+                let mut report = report.lock().unwrap();
+                report.outcome = DirectDeliveryOutcome::NotHandedOff.into();
+                report.route = route.into();
+                report.reason = reason.to_string();
+            }
             return Ok(disposition);
         }
         disposition = AttemptOutcome::Complete;
     } else if retrying
         && (matches!(disposition, AttemptOutcome::Retry)
-            || (matches!(disposition, AttemptOutcome::RetryUnconfirmed) && tracking.retransmission))
+            || (disposition == AttemptOutcome::RetryUnconfirmed && tracking.retransmission))
     {
         return Ok(disposition);
     }
@@ -306,39 +422,74 @@ async fn report_attempt(
         tracking.cancelled.send_replace(true);
     }
     let (outcome, reason) = match outcome {
+        Ok(()) if offer.owned_message_placement.is_some() => {
+            (DirectDeliveryOutcome::OwnedMessageReceived, String::new())
+        }
         Ok(()) => (DirectDeliveryOutcome::HandedOff, String::new()),
-        Err(reason)
-            if awaiting_endpoint
-                || matches!(
-                    disposition,
-                    AttemptOutcome::RetryUnconfirmed
-                        | AttemptOutcome::CodexRetryUnconfirmed
-                        | AttemptOutcome::Uncertain
-                        | AttemptOutcome::RecheckOnReconnect
-                ) =>
-        {
+        Err(reason) if awaiting_endpoint || disposition.is_unconfirmed() => {
             (DirectDeliveryOutcome::InputUnknown, reason.to_string())
         }
         Err(reason) => (DirectDeliveryOutcome::NotHandedOff, reason.to_string()),
     };
-    worker
-        .report_direct_delivery_outcome(ReportDirectDeliveryOutcomeRequest {
-            delivery_id: offer.delivery_id,
-            outcome: outcome.into(),
-            route: route.into(),
-            reason,
-            window_id: offer.window_id,
-            codex_check: codex_held
-                .then(|| azami_client::CodexDeliveryCheck {
-                    state: azami_client::codex_delivery_check::State::HeldBeforeInput.into(),
-                    ..Default::default()
-                })
-                .into(),
-            direct_offer_reference: offer.direct_offer_reference,
-            ..Default::default()
-        })
-        .await?;
+    let reconciliation_pending = (outcome == DirectDeliveryOutcome::InputUnknown
+        && matches!(
+            route,
+            DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued
+        ))
+    .then_some(awaiting_endpoint || disposition == AttemptOutcome::CodexRetryUnconfirmed);
+    let mut report = ReportDirectDeliveryOutcomeRequest {
+        delivery_id: offer.delivery_id,
+        outcome: outcome.into(),
+        route: route.into(),
+        reason,
+        window_id: offer.window_id,
+        codex_check: codex_held
+            .then(|| azami_client::CodexDeliveryCheck {
+                state: azami_client::codex_delivery_check::State::HeldBeforeInput.into(),
+                ..Default::default()
+            })
+            .into(),
+        direct_offer_reference: offer.direct_offer_reference,
+        reconciliation_pending,
+        ..Default::default()
+    };
+    if disposition.ends_attempt()
+        && let Some(end_report) = &tracking.end_report
+    {
+        report.reconciliation_pending = Some(false);
+        *end_report.lock().unwrap() = report;
+    } else if reconciliation_pending == Some(true) {
+        return report_continuing_offer(worker, report, disposition).await;
+    } else {
+        worker.report_direct_delivery_outcome(report).await?;
+    }
     Ok(disposition)
+}
+
+async fn report_continuing_offer(
+    worker: &ConnectedWorker,
+    report: ReportDirectDeliveryOutcomeRequest,
+    disposition: AttemptOutcome,
+) -> Result<AttemptOutcome, ClientError> {
+    match worker.report_direct_delivery_outcome(report).await {
+        // The Server no longer tracks this offer. Keep the subscription open.
+        Err(error) if error.code() == "direct_delivery_offer_unavailable" => {
+            Ok(AttemptOutcome::Complete)
+        }
+        result => result.map(|()| disposition),
+    }
+}
+
+fn unconfirmed_end(offer: &Delivery) -> ReportDirectDeliveryOutcomeRequest {
+    ReportDirectDeliveryOutcomeRequest {
+        delivery_id: offer.delivery_id.clone(),
+        window_id: offer.window_id.clone(),
+        direct_offer_reference: offer.direct_offer_reference.clone(),
+        outcome: DirectDeliveryOutcome::InputUnknown.into(),
+        reason: "Could not confirm input before the Worker stopped handling the offer.".into(),
+        reconciliation_pending: Some(false),
+        ..Default::default()
+    }
 }
 
 fn seating_notice_text(notice: &SeatingNotice) -> String {
@@ -409,6 +560,32 @@ async fn submit_seating_notice(host: &dyn WorkerHost, offer: &Delivery) {
     );
 }
 
+fn rendered_body(offer: &Delivery, raw: &str, retransmission: bool) -> String {
+    let message = offer.message.as_option().expect("Message payload");
+    let mut body = if retransmission || offer.retransmission {
+        format!("[再送 / Resent delivery {}]\n\n{}", offer.delivery_id, raw)
+    } else {
+        raw.to_owned()
+    };
+    if offer.delivery_id.starts_with("delivery:message:")
+        && !message.operator_sender
+        && let Some(reply) = azami_message::formation::message_reply_command(
+            &message.source_team_id,
+            &message.source_member_id,
+            &offer.run_id,
+            &offer.member_id,
+        )
+    {
+        body = format!("{reply}\n\n{body}");
+    }
+    if offer.short_reference.is_empty() {
+        body
+    } else {
+        azami_message::DeliveryFrame::append_reference(&body, &offer.short_reference)
+    }
+}
+
+#[cfg(unix)]
 async fn submit_body(
     worker: &ConnectedWorker,
     host: &dyn WorkerHost,
@@ -424,84 +601,52 @@ async fn submit_body(
         );
     };
     let target = TargetId(offer.pane_id.clone());
-    #[cfg(unix)]
     let deadline = Instant::now() + budget;
-    let mut body = if tracking.retransmission || offer.retransmission {
-        format!(
-            "[再送 / Resent delivery {}]\n\n{}",
-            offer.delivery_id, message.body
-        )
-    } else {
-        message.body.clone()
-    };
-    if offer.delivery_id.starts_with("delivery:message:")
-        && !message.operator_sender
-        && let Some(reply) = azami_message::formation::message_reply_command(
-            &message.source_team_id,
-            &message.source_member_id,
-            &offer.run_id,
-            &offer.member_id,
-        )
-    {
-        body = format!("{reply}\n\n{body}");
-    }
-    let text = if offer.short_reference.is_empty() {
-        body
-    } else {
-        azami_message::DeliveryFrame::append_reference(&body, &offer.short_reference)
-    };
+    let text = rendered_body(offer, &message.body, tracking.retransmission);
     let native = async {
-        #[cfg(unix)]
-        {
-            use crate::delivery::native_input::CodexReconciliation;
-            use sha2::{Digest, Sha256};
+        use crate::delivery::native_input::CodexReconciliation;
+        use sha2::{Digest, Sha256};
 
-            let digest = Sha256::digest(offer.short_reference.as_bytes()).into();
-            let reconciliation = if tracking.codex_unconfirmed && message.body.is_empty() {
-                CodexReconciliation::WaitForListener
-            } else if tracking.retransmission || offer.retransmission {
-                CodexReconciliation::Check
-            } else {
-                CodexReconciliation::None
-            };
-            crate::delivery::native_input::try_direct_input(
-                host,
-                agents,
-                offer,
-                &target,
-                &text,
-                (
-                    deadline,
-                    reconciliation,
-                    tracking.codex_unconfirmed
-                        || (reconciliation != CodexReconciliation::None
-                            && message.message_id.starts_with("message:")),
-                    &tracking.history_scans,
-                ),
-                (
-                    |session: &str, route| {
-                        if *tracking.cancelled.borrow() {
-                            return false;
-                        }
-                        worker.watch_direct_start(
-                            &offer.short_reference,
-                            digest,
-                            session,
-                            route,
-                            &tracking.started,
-                        );
-                        tracking.started.route().is_none() && !*tracking.cancelled.borrow()
-                    },
-                    || check_saved_receipt(tracking.receipt.as_ref(), deadline),
-                ),
-            )
-            .await
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (worker, agents);
-            DirectInput::Unobserved
-        }
+        let digest = Sha256::digest(offer.short_reference.as_bytes()).into();
+        let reconciliation = if tracking.codex_unconfirmed && message.body.is_empty() {
+            CodexReconciliation::WaitForListener
+        } else if tracking.retransmission || offer.retransmission {
+            CodexReconciliation::Check
+        } else {
+            CodexReconciliation::None
+        };
+        crate::delivery::native_input::try_direct_input(
+            host,
+            agents,
+            offer,
+            &target,
+            &text,
+            (
+                deadline,
+                reconciliation,
+                tracking.codex_unconfirmed
+                    || (reconciliation != CodexReconciliation::None
+                        && message.message_id.starts_with("message:")),
+                &tracking.history_scans,
+            ),
+            (
+                |session: &str, route| {
+                    if *tracking.cancelled.borrow() {
+                        return false;
+                    }
+                    worker.watch_direct_start(
+                        &offer.short_reference,
+                        digest,
+                        session,
+                        route,
+                        &tracking.started,
+                    );
+                    tracking.started.route().is_none() && !*tracking.cancelled.borrow()
+                },
+                || check_saved_receipt(tracking.receipt.as_ref(), deadline),
+            ),
+        )
+        .await
     };
     submit_current(native, async {
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
@@ -515,7 +660,6 @@ async fn submit_body(
             return Ok(SubmissionOutcome::Unavailable);
         };
         let deadline = Instant::now() + budget;
-        #[cfg(unix)]
         check_saved_receipt(tracking.receipt.as_ref(), deadline)
             .await
             .map_err(DirectFailure::Window)?;
@@ -596,10 +740,8 @@ async fn check_saved_receipt(
 
 async fn submit_current(
     native: impl Future<Output = DirectInput>,
-    terminal: impl Future<Output = Result<SubmissionOutcome, DirectFailure>>,
+    #[cfg(unix)] terminal: impl Future<Output = Result<SubmissionOutcome, DirectFailure>>,
 ) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
-    #[cfg(not(unix))]
-    let _ = terminal;
     match native.await {
         #[cfg(unix)]
         DirectInput::Window(error) => (
@@ -647,6 +789,9 @@ async fn submit_current(
                     azami_plugin::NonSubmissionReason::DeadlineExpired,
                 ) => Err(DirectFailure::NativeDeadline),
                 SubmissionOutcome::DefinitiveNonSubmission(
+                    azami_plugin::NonSubmissionReason::SessionMismatch,
+                ) => Err(DirectFailure::NativeSessionChanged),
+                SubmissionOutcome::DefinitiveNonSubmission(
                     azami_plugin::NonSubmissionReason::RejectedBeforeInput,
                 ) => Err(DirectFailure::NativeRefused),
                 _ => Err(DirectFailure::NativeUnavailable),
@@ -679,6 +824,7 @@ struct DirectWindow {
 }
 
 impl DirectWindow {
+    #[cfg(any(unix, test))]
     fn remember_uncertain(&self, offer: &Delivery) {
         self.uncertain
             .lock()
@@ -704,10 +850,13 @@ pub(super) struct DirectTracking {
     #[cfg(unix)]
     history_scans: Arc<std::sync::atomic::AtomicU8>,
     started: Arc<DirectStart>,
+    #[cfg(any(unix, test))]
     window: Arc<DirectWindow>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
+    #[cfg(any(unix, test))]
     codex_unconfirmed: bool,
+    end_report: Option<Arc<Mutex<ReportDirectDeliveryOutcomeRequest>>>,
     #[cfg(unix)]
     receipt: Option<ReceiptProbe>,
 }
@@ -722,7 +871,8 @@ impl DirectWindows {
                     .unwrap()
                     .retain(|target, _| present.contains(target.as_str()));
             }
-            ObservationPayload::PaneRemoved(target) => {
+            ObservationPayload::PaneRemoved(target)
+            | ObservationPayload::NativeWindowClosed(target) => {
                 self.0.lock().unwrap().remove(target);
             }
             _ => {}
@@ -761,7 +911,9 @@ struct Attempt {
     started: Arc<DirectStart>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
+    #[cfg(any(unix, test))]
     codex_unconfirmed: bool,
+    end_report: Option<Arc<Mutex<ReportDirectDeliveryOutcomeRequest>>>,
     receipt: Option<ReceiptProbe>,
 }
 
@@ -769,10 +921,12 @@ struct ActiveOffer {
     window: Arc<DirectWindow>,
     reference: String,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
+    end_report: Option<Arc<Mutex<ReportDirectDeliveryOutcomeRequest>>>,
 }
 
 enum Event {
     CodexChecked(Result<AttemptOutcome, ClientError>),
+    OfferEnded(Result<(), ClientError>),
     Attempted(Attempt, Result<AttemptOutcome, ClientError>),
     RetryReady(Attempt),
     AwaitingReceipt,
@@ -786,16 +940,19 @@ pub(super) struct DirectDeliveries {
     events: JoinSet<Event>,
     heartbeat: Option<tokio::sync::watch::Receiver<bool>>,
     waiting_for_codex: HashMap<String, Attempt>,
+    worker: Option<ConnectedWorker>,
 }
 
 impl DirectDeliveries {
     pub(super) fn with_heartbeat(
         windows: Arc<DirectWindows>,
         heartbeat: tokio::sync::watch::Receiver<bool>,
+        worker: Option<ConnectedWorker>,
     ) -> Self {
         Self {
             windows,
             heartbeat: Some(heartbeat),
+            worker,
             ..Default::default()
         }
     }
@@ -841,30 +998,53 @@ impl DirectDeliveries {
         let window = self
             .windows
             .window(&offer.pane_id, offer.window_id.as_deref());
+        if self.offers.get(&offer.delivery_id).is_some_and(|current| {
+            let current_reference = current
+                .end_report
+                .as_ref()
+                .and_then(|report| report.lock().unwrap().direct_offer_reference.clone());
+            match (
+                current_reference.as_deref(),
+                offer.direct_offer_reference.as_deref(),
+            ) {
+                (Some(current), Some(incoming)) => current == incoming,
+                _ => {
+                    !self.waiting_for_codex.contains_key(&offer.delivery_id)
+                        && !*current.cancelled.borrow()
+                        && Arc::ptr_eq(&current.window, &window)
+                        && (offer.retransmission || current.reference == offer.short_reference)
+                }
+            }
+        }) {
+            return;
+        }
         if window.was_uncertain(&offer) {
+            self.report_end(unconfirmed_end(&offer));
             return;
         }
-        if self.waiting_for_codex.remove(&offer.delivery_id).is_none()
-            && self.offers.get(&offer.delivery_id).is_some_and(|current| {
-                !*current.cancelled.borrow()
-                    && Arc::ptr_eq(&current.window, &window)
-                    && (offer.retransmission || current.reference == offer.short_reference)
-            })
-        {
-            return;
-        }
+        self.finish_offer(&offer.delivery_id);
         let (cancelled, _) = tokio::sync::watch::channel(false);
         let cancelled = Arc::new(cancelled);
-        if let Some(previous) = self.offers.insert(
+        // Seating notices share the pane queue but have no direct outcome RPC.
+        let end_report =
+            (offer.action.as_known() != Some(DeliveryAction::SeatingNotice)).then(|| {
+                let mut report = unconfirmed_end(&offer);
+                if !offer.retransmission {
+                    report.outcome = DirectDeliveryOutcome::NotHandedOff.into();
+                    report.reason =
+                        "The Worker stopped handling the offer before attempting input.".into();
+                }
+                Arc::new(Mutex::new(report))
+            });
+        self.offers.insert(
             offer.delivery_id.clone(),
             ActiveOffer {
                 window: window.clone(),
                 reference: offer.short_reference.clone(),
                 cancelled: Arc::clone(&cancelled),
+                end_report: end_report.clone(),
             },
-        ) {
-            previous.cancelled.send_replace(true);
-        }
+        );
         let attempt = Attempt {
             #[cfg(unix)]
             queue_reported: Arc::default(),
@@ -876,7 +1056,9 @@ impl DirectDeliveries {
             started: Arc::default(),
             cancelled,
             retransmission: false,
+            #[cfg(any(unix, test))]
             codex_unconfirmed: false,
+            end_report,
             receipt,
         };
         if attempt.offer.retransmission {
@@ -905,10 +1087,8 @@ impl DirectDeliveries {
             .offers
             .get(&offer.delivery_id)
             .is_some_and(|current| current.window.id == offer.window_id)
-            && let Some(current) = self.offers.remove(&offer.delivery_id)
         {
-            current.cancelled.send_replace(true);
-            self.waiting_for_codex.remove(&offer.delivery_id);
+            self.finish_offer(&offer.delivery_id);
         }
     }
 
@@ -932,11 +1112,13 @@ impl DirectDeliveries {
                     None => pending().await,
                 }
             }, if !self.waiting_for_codex.is_empty() => {
-                for (id, attempt) in std::mem::take(&mut self.waiting_for_codex) {
-                    if self.windows.is_open(&attempt) {
-                        self.enqueue(attempt, submit);
-                    } else {
-                        self.offers.remove(&id);
+                for (_, attempt) in std::mem::take(&mut self.waiting_for_codex) {
+                    if self.is_current(&attempt) {
+                        if self.windows.is_open(&attempt) {
+                            self.enqueue(attempt, submit);
+                        } else {
+                            self.finish_offer(&attempt.offer.delivery_id);
+                        }
                     }
                 }
                 return Ok(());
@@ -957,6 +1139,7 @@ impl DirectDeliveries {
                 );
             }
             Event::CodexChecked(Ok(_)) => {}
+            Event::OfferEnded(result) => result?,
             Event::Attempted(mut attempt, result) => {
                 let outcome = result?;
                 let target = attempt.offer.pane_id.clone();
@@ -972,8 +1155,11 @@ impl DirectDeliveries {
                                 AttemptOutcome::RetryUnconfirmed
                                     | AttemptOutcome::CodexRetryUnconfirmed
                             );
-                            attempt.codex_unconfirmed |=
-                                outcome == AttemptOutcome::CodexRetryUnconfirmed;
+                            #[cfg(any(unix, test))]
+                            {
+                                attempt.codex_unconfirmed |=
+                                    outcome == AttemptOutcome::CodexRetryUnconfirmed;
+                            }
                             attempt.retransmission |= unconfirmed;
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
@@ -993,14 +1179,16 @@ impl DirectDeliveries {
                             });
                         }
                         AttemptOutcome::Complete => {
-                            self.offers.remove(&attempt.offer.delivery_id);
+                            self.finish_offer(&attempt.offer.delivery_id);
                         }
+                        #[cfg(any(unix, test))]
+                        AttemptOutcome::RecheckOnReconnect => {
+                            self.finish_offer(&attempt.offer.delivery_id);
+                        }
+                        #[cfg(any(unix, test))]
                         AttemptOutcome::Uncertain => {
                             attempt.window.remember_uncertain(&attempt.offer);
-                            self.offers.remove(&attempt.offer.delivery_id);
-                        }
-                        AttemptOutcome::RecheckOnReconnect => {
-                            self.offers.remove(&attempt.offer.delivery_id);
+                            self.finish_offer(&attempt.offer.delivery_id);
                         }
                         #[cfg(unix)]
                         AttemptOutcome::AwaitCodexEndpoint => {
@@ -1026,7 +1214,7 @@ impl DirectDeliveries {
                 if self.windows.is_open(&attempt) {
                     self.enqueue(attempt, submit);
                 } else {
-                    self.offers.remove(&attempt.offer.delivery_id);
+                    self.finish_offer(&attempt.offer.delivery_id);
                 }
             }
             Event::RetryReady(_) | Event::AwaitingReceipt => {}
@@ -1043,6 +1231,25 @@ impl DirectDeliveries {
         self.offers
             .get(&attempt.offer.delivery_id)
             .is_some_and(|current| Arc::ptr_eq(&current.cancelled, &attempt.cancelled))
+    }
+
+    fn finish_offer(&mut self, delivery: &str) {
+        if let Some(offer) = self.offers.remove(delivery) {
+            offer.cancelled.send_replace(true);
+            self.waiting_for_codex.remove(delivery);
+            if let Some(report) = offer.end_report {
+                let report = report.lock().unwrap().clone();
+                self.report_end(report);
+            }
+        }
+    }
+
+    fn report_end(&mut self, report: ReportDirectDeliveryOutcomeRequest) {
+        if let Some(worker) = self.worker.clone() {
+            self.events.spawn(async move {
+                Event::OfferEnded(worker.report_direct_delivery_outcome(report).await)
+            });
+        }
     }
 
     fn enqueue<F: Future<Output = Result<AttemptOutcome, ClientError>> + Send + 'static>(
@@ -1070,7 +1277,7 @@ impl DirectDeliveries {
                     self.start(attempt, submit);
                     return;
                 }
-                self.offers.remove(&attempt.offer.delivery_id);
+                self.finish_offer(&attempt.offer.delivery_id);
             }
         }
         self.waiting.remove(target);
@@ -1081,6 +1288,9 @@ impl DirectDeliveries {
         attempt: Attempt,
         submit: &impl Fn(Delivery, bool, DirectTracking) -> F,
     ) {
+        if let Some(report) = &attempt.end_report {
+            *report.lock().unwrap() = unconfirmed_end(&attempt.offer);
+        }
         let delivery = submit(
             attempt.offer.clone(),
             attempt.retry_delay.is_some(),
@@ -1090,10 +1300,13 @@ impl DirectDeliveries {
                 #[cfg(unix)]
                 history_scans: attempt.history_scans.clone(),
                 started: attempt.started.clone(),
+                #[cfg(any(unix, test))]
                 window: attempt.window.clone(),
                 cancelled: attempt.cancelled.clone(),
                 retransmission: attempt.retransmission,
+                #[cfg(any(unix, test))]
                 codex_unconfirmed: attempt.codex_unconfirmed,
+                end_report: attempt.end_report.clone(),
                 #[cfg(unix)]
                 receipt: attempt.receipt.clone(),
             },
@@ -1232,6 +1445,491 @@ mod tests {
         }
         assert_eq!(terminal.writes.lock().unwrap().as_slice(), [rendered]);
         assert!(server.await.unwrap().is_empty());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[derive(Clone, Copy)]
+    enum ClaudePinFixture {
+        UnreadablePin,
+        UnavailableDirectory,
+        AmbiguousPlugin,
+        SavedAlias { still_reported: bool },
+        ReusedAlias,
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires disposable controlling terminals"]
+    async fn an_unreadable_pin_delivers_once_to_the_current_conversation() {
+        check_claude_pin_delivery(ClaudePinFixture::UnreadablePin).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires disposable controlling terminals"]
+    async fn unavailable_pin_storage_does_not_stop_delivery() {
+        check_claude_pin_delivery(ClaudePinFixture::UnavailableDirectory).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires disposable controlling terminals"]
+    async fn ambiguous_plugin_targets_cannot_receive_direct_delivery() {
+        check_claude_pin_delivery(ClaudePinFixture::AmbiguousPlugin).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires disposable controlling terminals"]
+    async fn ambiguous_plugin_targets_hide_a_saved_alias_that_is_still_reported() {
+        check_claude_pin_delivery(ClaudePinFixture::SavedAlias {
+            still_reported: true,
+        })
+        .await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires disposable controlling terminals"]
+    async fn ambiguous_plugin_targets_hide_a_saved_alias_that_is_absent() {
+        check_claude_pin_delivery(ClaudePinFixture::SavedAlias {
+            still_reported: false,
+        })
+        .await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "requires disposable controlling terminals"]
+    async fn a_reused_plugin_target_delivers_to_its_new_process_during_ambiguity() {
+        check_claude_pin_delivery(ClaudePinFixture::ReusedAlias).await;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn check_claude_pin_delivery(fixture: ClaudePinFixture) {
+        use azami_plugin::{
+            HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot,
+            ObservationSubscription, PaneObservation, SessionObservation,
+            claude_process::{process_stamp, worker_effective_uid},
+            worker::{
+                ContinuityLost, NativeRouteRejection, NativeSessionIdentity, NativeSocket,
+                ObservationUpdates,
+            },
+        };
+        use buffa::Message as _;
+        use sha2::{Digest as _, Sha256};
+        use std::io::{Read as _, Write as _};
+
+        use crate::claude::ClaudeHost;
+
+        const REUSED_TARGET: &str = "plugin-a";
+        const REUSED_WINDOW: &str = "new-plugin-a-window";
+
+        #[derive(Clone)]
+        struct Terminal {
+            process: (u32, std::num::NonZeroU64),
+            panes: &'static [&'static str],
+            reused: Option<(NativeSocket, NativeSessionIdentity)>,
+        }
+
+        impl Terminal {
+            fn reused_at(
+                &self,
+                target: &TargetId,
+            ) -> Option<&(NativeSocket, NativeSessionIdentity)> {
+                self.reused
+                    .as_ref()
+                    .filter(|(_, identity)| &identity.target == target)
+            }
+        }
+
+        impl ObservationUpdates for Terminal {
+            fn next(&mut self) -> HostFuture<'_, Result<ObservationChange, ContinuityLost>> {
+                Box::pin(std::future::pending())
+            }
+
+            fn qualified_foreground_process(
+                &self,
+                target: &TargetId,
+            ) -> Option<(u32, std::num::NonZeroU64)> {
+                Some(self.reused_at(target).map_or(self.process, |(socket, _)| {
+                    (socket.process_id, socket.process_generation)
+                }))
+            }
+
+            fn foreground_claude_conversation(&self, target: &TargetId) -> Option<&str> {
+                Some(
+                    self.reused_at(target)
+                        .map_or("broken", |(_, identity)| identity.id.as_str()),
+                )
+            }
+        }
+
+        impl WorkerHost for Terminal {
+            fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+                let panes = self
+                    .panes
+                    .iter()
+                    .copied()
+                    .map(|id| PaneObservation {
+                        target: TargetId(id.into()),
+                        workspace_id: None,
+                        window_id: Some(
+                            if id == REUSED_TARGET && self.reused.is_some() {
+                                REUSED_WINDOW
+                            } else {
+                                id
+                            }
+                            .into(),
+                        ),
+                        label: None,
+                        session: Some(SessionObservation {
+                            id: SessionId(id.into()),
+                            agent_label: Some("claude".into()),
+                            activity: None,
+                            window_rebind_verified: false,
+                        }),
+                    })
+                    .collect();
+                Box::pin(std::future::ready(Ok(ObservationSubscription {
+                    initial: ObservationSnapshot { panes },
+                    updates: Box::new(self.clone()),
+                })))
+            }
+
+            fn native_sessions(
+                &self,
+            ) -> HostFuture<'_, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+                let identities = self
+                    .reused
+                    .iter()
+                    .map(|(_, identity)| identity.clone())
+                    .collect();
+                Box::pin(std::future::ready(Ok(identities)))
+            }
+
+            fn native_sessions_at<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Vec<NativeSessionIdentity>, HostUnavailable>> {
+                let (_, identity) = self
+                    .reused_at(target)
+                    .expect("direct delivery must not delegate to an ambiguous plugin target");
+                Box::pin(std::future::ready(Ok(vec![identity.clone()])))
+            }
+
+            fn native_socket_with_identity<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<(NativeSocket, NativeSessionIdentity), NativeRouteRejection>>
+            {
+                let route = self
+                    .reused_at(target)
+                    .cloned()
+                    .ok_or(NativeRouteRejection::SocketMissing);
+                Box::pin(std::future::ready(route))
+            }
+
+            fn window_id_at<'a>(
+                &'a self,
+                target: &'a TargetId,
+            ) -> HostFuture<'a, Result<Option<String>, HostUnavailable>> {
+                Box::pin(std::future::ready(Ok(self
+                    .reused_at(target)
+                    .map(|_| REUSED_WINDOW.into()))))
+            }
+
+            fn submit<'a>(
+                &'a self,
+                _: azami_plugin::Submission<'a>,
+            ) -> HostFuture<'a, SubmissionOutcome> {
+                panic!("a native Claude offer cannot use terminal input");
+            }
+        }
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let pins = root.path().join("windows");
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let mut terminals = Vec::new();
+        let mut broken_process = None;
+        let reused_alias = matches!(fixture, ClaudePinFixture::ReusedAlias);
+        let mut delayed_registration = None;
+        for session in ["broken", "healthy"] {
+            let socket = root.path().join(format!("{session}.sock"));
+            let mut terminal = crate::test_terminal::TerminalPeer::spawn("capture", Some(&socket));
+            let pid_number = terminal.ready()[0];
+            if session == "broken" {
+                let (generation, _) =
+                    process_stamp(pid_number, worker_effective_uid().unwrap()).unwrap();
+                broken_process = Some((pid_number, generation));
+            }
+            let registration = serde_json::json!({
+                "pid": pid_number,
+                "sessionId": session,
+                "messagingSocketPath": socket,
+            });
+            let path = sessions.join(format!("{pid_number}.json"));
+            if reused_alias && session == "healthy" {
+                delayed_registration = Some((path, registration));
+            } else {
+                std::fs::write(path, registration.to_string()).unwrap();
+            }
+            terminals.push(terminal);
+        }
+
+        let host = |panes: &'static [&'static str], reused| {
+            let terminal = Arc::new(Terminal {
+                process: broken_process.unwrap(),
+                panes,
+                reused,
+            });
+            ClaudeHost::new(Some(terminal))
+                .with_window_pins(pins.clone(), true)
+                .with_test_config(root.path().to_owned())
+        };
+        let plain = ClaudeHost::new(None).with_test_config(root.path().to_owned());
+        drop(plain.observe().await.unwrap());
+        let identities = plain.native_sessions().await.unwrap();
+        let target = |session| {
+            identities
+                .iter()
+                .find(|identity| identity.id == session)
+                .unwrap()
+                .target
+                .clone()
+        };
+        let broken = target("broken");
+        let offer = |target: &TargetId, binding: &str, reference: &str| {
+            let mut offer = Delivery {
+                delivery_id: format!("offer-{reference}"),
+                action: azami_client::DeliveryAction::DirectHandOff.into(),
+                pane_id: target.0.clone(),
+                window_id: Some(target.0.clone()),
+                expected_session_id: binding.into(),
+                direct_offer_reference: Some(format!("offer-reference-{reference}")),
+                short_reference: reference.into(),
+                ..Default::default()
+            };
+            let message = offer.message.get_or_insert_default();
+            message.message_id = format!("message:{reference}");
+            message.body = "Offer body".into();
+            offer
+        };
+        let saved_alias = reused_alias || matches!(fixture, ClaudePinFixture::SavedAlias { .. });
+        let original = host(if saved_alias { &[REUSED_TARGET] } else { &[] }, None);
+        let published = original.observe().await.unwrap().initial;
+        let pin = pins.join(hex::encode(Sha256::digest(&broken.0)));
+        let saved = std::fs::read(&pin).unwrap();
+        if saved_alias {
+            assert!(
+                published
+                    .panes
+                    .iter()
+                    .any(|pane| pane.target.0 == "plugin-a")
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["alias"]["target"],
+                "plugin-a"
+            );
+        } else if matches!(fixture, ClaudePinFixture::UnavailableDirectory) {
+            std::fs::rename(&pins, root.path().join("saved-windows")).unwrap();
+            std::fs::write(&pins, b"not a directory").unwrap();
+        } else {
+            std::fs::write(&pin, b"invalid pin").unwrap();
+        }
+        for entry in std::fs::read_dir(&sessions).unwrap() {
+            let path = entry.unwrap().path();
+            let mut registration: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if !saved_alias && registration["sessionId"] == "broken" {
+                registration["sessionId"] = "replacement-conversation".into();
+                std::fs::write(path, registration.to_string()).unwrap();
+            }
+        }
+
+        let (healthy, reused) = if let Some((path, registration)) = delayed_registration {
+            std::fs::write(path, registration.to_string()).unwrap();
+            drop(plain.observe().await.unwrap());
+            let target = plain
+                .native_sessions()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|identity| identity.id == "healthy")
+                .unwrap()
+                .target;
+            let (socket, mut identity) = plain.native_socket_with_identity(&target).await.unwrap();
+            identity.target = TargetId(REUSED_TARGET.into());
+            identity.binding = SessionId(REUSED_TARGET.into());
+            #[cfg(target_os = "macos")]
+            let socket = NativeSocket {
+                identity: identity.clone(),
+                ..socket
+            };
+            (identity.target.clone(), Some((socket, identity)))
+        } else {
+            (target("healthy"), None)
+        };
+
+        let (plugin_panes, blocked): (&[_], &[_]) = match fixture {
+            ClaudePinFixture::AmbiguousPlugin
+            | ClaudePinFixture::SavedAlias {
+                still_reported: true,
+            } => (&["plugin-a", "plugin-b"], &["plugin-a", "plugin-b"]),
+            ClaudePinFixture::SavedAlias {
+                still_reported: false,
+            } => (
+                &["plugin-b", "plugin-c"],
+                &["plugin-a", "plugin-b", "plugin-c"],
+            ),
+            ClaudePinFixture::ReusedAlias => (
+                &[REUSED_TARGET, "plugin-b", "plugin-c"],
+                &["plugin-b", "plugin-c"],
+            ),
+            _ => (&[], &[]),
+        };
+        let replacement = Arc::new(host(plugin_panes, reused));
+        let subscription = replacement.observe().await.unwrap();
+        let published = &subscription.initial;
+        let mut published_targets: Vec<_> = published
+            .panes
+            .iter()
+            .map(|pane| pane.target.0.as_str())
+            .collect();
+        published_targets.sort_unstable();
+        let mut expected = [broken.0.as_str(), healthy.0.as_str()];
+        expected.sort_unstable();
+        assert_eq!(published_targets, expected);
+        let mut projected: Vec<_> = replacement
+            .native_sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|identity| identity.target.0)
+            .collect();
+        projected.sort_unstable();
+        assert_eq!(projected, expected);
+        let current_binding = |target: &TargetId| {
+            published
+                .panes
+                .iter()
+                .find(|pane| pane.target == *target)
+                .unwrap()
+                .session
+                .as_ref()
+                .unwrap()
+                .id
+                .0
+                .as_str()
+        };
+        let issued = offer(&broken, current_binding(&broken), "1234abcd");
+
+        let capabilities: Vec<_> = crate::delivery::tests::FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.observations",
+            ])
+            .collect();
+        let outcome_ack = (
+            "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome",
+            "200 OK",
+            "application/proto",
+            Vec::new(),
+        );
+        let attempts = 2 + blocked.len();
+        let (worker, server) = crate::delivery::tests::connect_fixture_worker_with_capabilities(
+            vec![outcome_ack; attempts],
+            &capabilities,
+        )
+        .await;
+        let agents = Arc::new(AgentCatalog::bundled().unwrap());
+        let send = |offer, retransmission, tracking| {
+            let worker = worker.clone();
+            let host = replacement.clone();
+            let agents = agents.clone();
+            async move {
+                submit(
+                    &worker,
+                    Some((&*host, &agents)),
+                    offer,
+                    retransmission,
+                    tracking,
+                )
+                .await
+            }
+        };
+        let (_heartbeat, heartbeat) = tokio::sync::watch::channel(false);
+        let mut deliveries = DirectDeliveries::with_heartbeat(
+            Arc::new(DirectWindows::default()),
+            heartbeat,
+            Some(worker.clone()),
+        );
+        deliveries.push(issued.clone(), &send);
+        deliveries.push(issued, &send);
+        let mut healthy_offer = offer(&healthy, current_binding(&healthy), "abcd1234");
+        if reused_alias {
+            healthy_offer.window_id = Some(REUSED_WINDOW.into());
+            healthy_offer.message.get_or_insert_default().body = "Offer for reused pane".into();
+        }
+        deliveries.push(healthy_offer, &send);
+        for (&target, reference) in blocked.iter().zip(["aa11aa11", "bb22bb22", "cc33cc33"]) {
+            let mut denied = offer(&TargetId(target.into()), target, reference);
+            denied.message.get_or_insert_default().body = "Ambiguous offer body".into();
+            deliveries.push(denied, &send);
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while deliveries.has_work() {
+                deliveries.advance(&send).await.unwrap();
+            }
+        })
+        .await
+        .expect("terminal attempts and their outcome reports");
+        let reports = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("one outcome per offer")
+            .unwrap();
+        assert_eq!(reports.len(), attempts);
+        for bytes in reports {
+            let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+            let expected = match report.delivery_id.as_str() {
+                "offer-1234abcd" | "offer-abcd1234" => DirectDeliveryOutcome::HandedOff,
+                _ => DirectDeliveryOutcome::NotHandedOff,
+            };
+            assert_eq!(report.outcome.as_known(), Some(expected), "{report:?}");
+        }
+        if saved_alias {
+            assert_eq!(std::fs::read(pin).unwrap(), saved);
+        } else if matches!(fixture, ClaudePinFixture::UnavailableDirectory) {
+            assert_eq!(std::fs::read(pins).unwrap(), b"not a directory");
+        } else {
+            assert_eq!(std::fs::read(pin).unwrap(), b"invalid pin");
+        }
+
+        let conversation = if saved_alias {
+            "broken"
+        } else {
+            "replacement-conversation"
+        };
+        for (mut terminal, session) in terminals.into_iter().zip([conversation, "healthy"]) {
+            terminal.input().write_all(b"\n").unwrap();
+            let mut bytes = Vec::new();
+            terminal.output.read_to_end(&mut bytes).unwrap();
+            assert!(terminal.child.wait().unwrap().success());
+            // Parsing exactly one JSON value also rejects a duplicate input.
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["session_id"], session);
+            let content = payload["message"]["content"].as_str().unwrap();
+            let expected = if reused_alias && session == "healthy" {
+                "Offer for reused pane"
+            } else {
+                "Offer body"
+            };
+            assert!(content.contains(expected));
+            assert!(!content.contains("Ambiguous offer body"));
+        }
     }
 
     #[cfg(unix)]
@@ -1601,7 +2299,10 @@ mod tests {
                 Ok(AttemptOutcome::Retry)
             }
         };
-        let mut deliveries = DirectDeliveries::default();
+        let mut deliveries = DirectDeliveries {
+            worker: Some(worker.clone()),
+            ..Default::default()
+        };
         deliveries.push(
             Delivery {
                 delivery_id: "delivery".into(),
@@ -1648,6 +2349,7 @@ mod tests {
         tokio::time::resume();
         deliveries.advance(&send).await.unwrap();
         assert!(deliveries.offers.is_empty());
+        deliveries.advance(&send).await.unwrap();
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 3);
         let mut expected = vec![
@@ -1657,6 +2359,7 @@ mod tests {
             route as u8,
         ];
         crate::delivery::tests::append_fixture_field(&mut expected, 0x32, b"offered-window");
+        expected.extend([0x48, 0x00]); // reconciliation_pending = false
         assert!(requests[2].ends_with(&expected));
     }
 
@@ -1697,9 +2400,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_unobserved_agent_never_uses_the_terminal() {
-        let (_, result) = submit_current(std::future::ready(DirectInput::Unobserved), async {
-            panic!("a missing observation is not evidence of a terminal-only agent");
-        })
+        let (_, result) = submit_current(
+            std::future::ready(DirectInput::Unobserved),
+            #[cfg(unix)]
+            async {
+                panic!("a missing observation is not evidence of a terminal-only agent");
+            },
+        )
         .await;
         assert!(matches!(result, Err(DirectFailure::AgentUnavailable)));
     }
@@ -2162,13 +2869,411 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_the_window_ends_an_offer_without_an_initial_outcome() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+            .collect();
+        for (route, expected) in [
+            (
+                DirectDeliveryRoute::SessionQueue,
+                DirectDeliveryOutcome::InputUnknown,
+            ),
+            (
+                DirectDeliveryRoute::SessionSocket,
+                DirectDeliveryOutcome::NotHandedOff,
+            ),
+        ] {
+            let (worker, server) = connect_fixture_worker_with_capabilities(
+                vec![(RPC, "200 OK", "application/proto", Vec::new())],
+                &capabilities,
+            )
+            .await;
+            let (_, heartbeat) = tokio::sync::watch::channel(false);
+            let mut deliveries =
+                DirectDeliveries::with_heartbeat(Arc::default(), heartbeat, Some(worker.clone()));
+            let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+                assert!(!retrying, "the closed pane must never be entered again");
+                let worker = worker.clone();
+                async move {
+                    report_attempt(
+                        &worker,
+                        offer,
+                        retrying,
+                        &tracking,
+                        (
+                            route,
+                            Err(if route == DirectDeliveryRoute::SessionQueue {
+                                DirectFailure::CodexUnconfirmed
+                            } else {
+                                DirectFailure::NativeRefused
+                            }),
+                        ),
+                    )
+                    .await
+                }
+            };
+            let mut offer = Delivery {
+                delivery_id: "delivery:message:fixture".into(),
+                pane_id: "pane".into(),
+                window_id: Some("window".into()),
+                direct_offer_reference: Some("original-offer".into()),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().message_id = "message:fixture".into();
+            deliveries.push(offer, &submit);
+            deliveries.advance(&submit).await.unwrap();
+            assert!(
+                !server.is_finished(),
+                "the unanswered input has no initial outcome report"
+            );
+            deliveries
+                .windows()
+                .observe(&ObservationPayload::PaneRemoved("pane".into()));
+            deliveries.advance(&submit).await.unwrap();
+            assert!(deliveries.offers.is_empty());
+            assert!(
+                deliveries.has_work(),
+                "the removed offer must report its end"
+            );
+            deliveries.advance(&submit).await.unwrap();
+            let responses = server.await.unwrap();
+            let [report] = responses.as_slice() else {
+                panic!("expected one end report")
+            };
+            let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(report).unwrap();
+            assert_eq!(report.outcome.as_known(), Some(expected));
+            assert_eq!(report.reconciliation_pending, Some(false));
+            if expected == DirectDeliveryOutcome::NotHandedOff {
+                assert_eq!(report.reason, DirectFailure::NativeRefused.to_string());
+            }
+            assert_eq!(
+                report.direct_offer_reference.as_deref(),
+                Some("original-offer")
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_the_window_reports_the_end_of_codex_reconciliation() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+
+        #[derive(Debug)]
+        enum Resume {
+            Heartbeat,
+            DelayedRetry,
+            PaneQueue,
+        }
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        const DELIVERY: &str = "delivery:message:fixture";
+        const PANE: &str = "pane";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+            .collect();
+        for resume in [Resume::Heartbeat, Resume::DelayedRetry, Resume::PaneQueue] {
+            let (worker, server) = connect_fixture_worker_with_capabilities(
+                vec![(RPC, "200 OK", "application/proto", Vec::new()); 2],
+                &capabilities,
+            )
+            .await;
+            let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+            let mut deliveries =
+                DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
+            let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+                assert!(
+                    !retrying,
+                    "a closed window must not get another input attempt"
+                );
+                let worker = worker.clone();
+                async move {
+                    report_attempt(
+                        &worker,
+                        offer,
+                        retrying,
+                        &tracking,
+                        (
+                            DirectDeliveryRoute::SessionQueue,
+                            Err(DirectFailure::CodexEndpointUnavailable),
+                        ),
+                    )
+                    .await
+                }
+            };
+            let mut offer = Delivery {
+                delivery_id: DELIVERY.into(),
+                pane_id: PANE.into(),
+                window_id: Some("window".into()),
+                direct_offer_reference: Some("original-offer".into()),
+                ..Default::default()
+            };
+            offer.message.get_or_insert_default().message_id = "message:fixture".into();
+            deliveries.push(offer, &submit);
+            deliveries.advance(&submit).await.unwrap();
+            deliveries
+                .windows()
+                .observe(&ObservationPayload::PaneRemoved(PANE.into()));
+            match resume {
+                Resume::Heartbeat => {
+                    heartbeat.send_replace(true);
+                    deliveries.advance(&submit).await.unwrap();
+                }
+                Resume::DelayedRetry => {
+                    let attempt = deliveries.waiting_for_codex.remove(DELIVERY).unwrap();
+                    deliveries
+                        .events
+                        .spawn(async { Event::RetryReady(attempt) });
+                    deliveries.advance(&submit).await.unwrap();
+                }
+                Resume::PaneQueue => {
+                    let attempt = deliveries.waiting_for_codex.remove(DELIVERY).unwrap();
+                    deliveries
+                        .waiting
+                        .insert(PANE.into(), VecDeque::from([attempt]));
+                    deliveries.take_next(PANE, &submit);
+                }
+            }
+            assert!(deliveries.offers.is_empty());
+            assert!(
+                deliveries.has_work(),
+                "missing end report through {resume:?}"
+            );
+            deliveries.advance(&submit).await.unwrap();
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            for (bytes, pending) in requests.into_iter().zip([true, false]) {
+                let request =
+                    ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+                assert_eq!(
+                    request.outcome.as_known(),
+                    Some(DirectDeliveryOutcome::InputUnknown)
+                );
+                assert_eq!(request.reconciliation_pending, Some(pending));
+                assert_eq!(
+                    request.direct_offer_reference.as_deref(),
+                    Some("original-offer")
+                );
+                assert_eq!(request.window_id.as_deref(), Some("window"));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_expired_reconciliation_leaves_other_delivery_work_running() {
+        for queue_found in [false, true] {
+            assert_expired_reconciliation_keeps_other_work_running(queue_found).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn assert_expired_reconciliation_keeps_other_work_running(queue_found: bool) {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([
+                azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY,
+                "worker.codex-awaiting-pickup",
+            ])
+            .collect();
+        let accepted = (RPC, "200 OK", "application/proto", Vec::new());
+        let (worker, server) = connect_fixture_worker_with_capabilities(
+            vec![
+                accepted.clone(),
+                (RPC, "400 Bad Request", "application/json",
+                    br#"{"code":"failed_precondition","message":"direct_delivery_offer_unavailable"}"#.to_vec()),
+                accepted.clone(),
+                accepted,
+            ],
+            &capabilities,
+        ).await;
+        let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut deliveries =
+            DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
+        let other_started = Arc::new(Notify::new());
+        let finish_other = Arc::new(Notify::new());
+        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            let worker = worker.clone();
+            let other_started = other_started.clone();
+            let finish_other = finish_other.clone();
+            async move {
+                let mut route = DirectDeliveryRoute::SessionQueue;
+                let outcome = if offer.pane_id == "other-pane" {
+                    other_started.notify_one();
+                    finish_other.notified().await;
+                    assert!(!*tracking.cancelled.borrow());
+                    Ok(())
+                } else {
+                    if retrying {
+                        assert!(offer.message.body.is_empty());
+                    }
+                    if retrying && queue_found {
+                        route = DirectDeliveryRoute::CodexQueued;
+                        Err(DirectFailure::CodexAwaitingPickup)
+                    } else {
+                        Err(DirectFailure::CodexEndpointUnavailable)
+                    }
+                };
+                report_attempt(&worker, offer, retrying, &tracking, (route, outcome)).await
+            }
+        };
+        for (id, pane) in [("expired", "pane"), ("other", "other-pane")] {
+            let mut offer = Delivery {
+                delivery_id: format!("delivery:message:{id}"),
+                pane_id: pane.into(),
+                window_id: Some(pane.into()),
+                direct_offer_reference: Some(id.into()),
+                ..Default::default()
+            };
+            let message = offer.message.get_or_insert_default();
+            message.message_id = format!("message:{id}");
+            message.body = id.into();
+            deliveries.push(offer, &submit);
+            if id == "expired" {
+                deliveries.advance(&submit).await.unwrap();
+            }
+        }
+        other_started.notified().await;
+        heartbeat.send_replace(true);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert!(!deliveries.offers.contains_key("delivery:message:expired"));
+        assert!(deliveries.offers.contains_key("delivery:message:other"));
+        deliveries.advance(&submit).await.unwrap();
+        finish_other.notify_one();
+        while deliveries.has_work() {
+            deliveries.advance(&submit).await.unwrap();
+        }
+        let requests = server.await.unwrap();
+        let reports: Vec<_> = requests
+            .into_iter()
+            .map(|bytes| {
+                let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+                (
+                    report.direct_offer_reference.unwrap(),
+                    report.reconciliation_pending,
+                    report.outcome.as_known(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            reports,
+            [
+                (
+                    "expired".into(),
+                    Some(true),
+                    Some(DirectDeliveryOutcome::InputUnknown)
+                ),
+                (
+                    "expired".into(),
+                    (!queue_found).then_some(true),
+                    Some(if queue_found {
+                        DirectDeliveryOutcome::CodexAwaitingPickup
+                    } else {
+                        DirectDeliveryOutcome::InputUnknown
+                    })
+                ),
+                (
+                    "expired".into(),
+                    Some(false),
+                    Some(DirectDeliveryOutcome::InputUnknown)
+                ),
+                (
+                    "other".into(),
+                    Some(false),
+                    Some(DirectDeliveryOutcome::HandedOff)
+                ),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_unknown_reports_whether_the_same_offer_stays_live() {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let (worker, server) = connect_fixture_worker_with_capabilities(
+            vec![(RPC, "200 OK", "application/proto", Vec::new()); 2],
+            &FIXTURE_DELIVERY_CAPABILITIES
+                .iter()
+                .copied()
+                .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+                .collect::<Vec<_>>(),
+        )
+        .await;
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:fixture".into(),
+            window_id: Some("window".into()),
+            direct_offer_reference: Some("original-offer".into()),
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "message:fixture".into();
+        for (failure, expected) in [
+            (
+                DirectFailure::CodexEndpointUnavailable,
+                AttemptOutcome::AwaitCodexEndpoint,
+            ),
+            (
+                DirectFailure::CodexRecheckOnReconnect,
+                AttemptOutcome::RecheckOnReconnect,
+            ),
+        ] {
+            let outcome = report_attempt(
+                &worker,
+                offer.clone(),
+                false,
+                &DirectTracking::default(),
+                (DirectDeliveryRoute::SessionQueue, Err(failure)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(outcome, expected);
+        }
+        let requests = server.await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for (bytes, pending) in requests.into_iter().zip([true, false]) {
+            let request = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+            assert_eq!(
+                request.outcome.as_known(),
+                Some(DirectDeliveryOutcome::InputUnknown)
+            );
+            assert_eq!(request.reconciliation_pending, Some(pending));
+            assert_eq!(request.direct_offer_reference, offer.direct_offer_reference);
+        }
+    }
+
+    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_heartbeat_rechecks_the_same_offer_after_the_codex_endpoint_returns() {
         use futures_util::FutureExt as _;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let (heartbeat, ticks) = tokio::sync::watch::channel(false);
-        let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks);
+        let mut deliveries = DirectDeliveries::with_heartbeat(Arc::default(), ticks, None);
         let available = AtomicBool::new(false);
         let (sent, mut attempts) = mpsc::unbounded_channel();
         let submit = |offer: Delivery, _, tracking: DirectTracking| {
@@ -2225,7 +3330,7 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let (heartbeat, ticks) = tokio::sync::watch::channel(false);
-        let mut reconnected = DirectDeliveries::with_heartbeat(Arc::default(), ticks);
+        let mut reconnected = DirectDeliveries::with_heartbeat(Arc::default(), ticks, None);
         let available = AtomicBool::new(false);
         let (sent, mut attempts) = mpsc::unbounded_channel();
         let submit = |offer: Delivery, _, tracking: DirectTracking| {

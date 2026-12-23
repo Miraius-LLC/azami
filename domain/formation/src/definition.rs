@@ -26,7 +26,12 @@ pub struct TaskDefaults {
     pub acceptance: Vec<String>,
 }
 
-/// A validated Formation definition, ready to be used when starting a Run.
+/// Formation definition data shared by the file parser and Ledger decoding.
+///
+/// [`Self::from_toml`] validates user input and reports its source location.
+/// Direct construction and deserialization can produce unchecked data.
+/// [`crate::Run::start`] validates every definition before building lifecycle
+/// state, including when replay starts from a stored Event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormationDefinition {
     pub id: FormationId,

@@ -1,0 +1,11 @@
+{"sample":0,"lost":1797834025012,"attempt":1797834025208,"backoff":193,"recovered":1797834025211}
+{"sample":1,"lost":1797834026396,"attempt":1797834026548,"backoff":149,"recovered":1797834026551}
+{"sample":2,"lost":1797834032765,"attempt":1797834032906,"backoff":139,"recovered":1797834032908}
+{"sample":3,"lost":1797834034097,"attempt":1797834034274,"backoff":174,"recovered":1797834034276}
+{"sample":4,"lost":1797834040484,"attempt":1797834040684,"backoff":197,"recovered":1797834040686}
+{"sample":5,"lost":1797834041886,"attempt":1797834042020,"backoff":131,"recovered":1797834042023}
+{"sample":6,"lost":1797834048238,"attempt":1797834048441,"backoff":200,"recovered":1797834048443}
+{"sample":7,"lost":1797834049642,"attempt":1797834049777,"backoff":132,"recovered":1797834049779}
+{"sample":8,"lost":1797834055994,"attempt":1797834056127,"backoff":129,"recovered":1797834056128}
+{"sample":9,"lost":1797834057311,"attempt":1797834057422,"backoff":108,"recovered":1797834057425}
+{"sample":10,"lost":1797834063622,"attempt":1797834063732,"backoff":107,"recovered":1797834063733}

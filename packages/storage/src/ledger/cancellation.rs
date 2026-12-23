@@ -61,7 +61,10 @@ pub(super) fn registration(
         .task()
         .member
         .clone();
-    let destination = run.seat_binding(&member).cloned();
+    let destination = run.seat_binding(&member).map(|seat| SeatBinding {
+        window_id: None,
+        ..seat.clone()
+    });
     let delivery = DeliveryId(format!("delivery:cancel:{command}"));
     Ok(NewLedgerEvent {
         event_id: delivery.0.clone(),

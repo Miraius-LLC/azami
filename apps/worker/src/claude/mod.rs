@@ -1,11 +1,18 @@
 //! Ordinary Claude terminals and their union with optional plugin observations.
 
 mod mixed;
+mod native_codex;
 mod plain;
 mod qualified;
 mod terminal;
+mod window_pins;
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
@@ -19,15 +26,109 @@ pub(crate) use qualified::{
     ClaudeReconnect, ReconnectDestination, ReconnectRejection, ReconnectSource,
 };
 
+/// A foreground process captured while its local SessionStart hook was connected.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct LocalClaudeStart {
+    pub(crate) pid: u32,
+    pub(crate) start: NonZeroU64,
+    pub(crate) session: String,
+}
+
+/// Private directory used by ordinary-terminal Codex launches.
+pub fn native_codex_directory(root: PathBuf) -> std::io::Result<PathBuf> {
+    native_codex::prepare(root)
+}
+
+/// Return the local launch directory root, without creating it.
+pub fn native_codex_root(receipt: &Path, credentials: &Path, origin: &str) -> PathBuf {
+    native_codex::root(receipt, credentials, origin)
+}
+
+/// Check whether the guardian directory is inside a private registration root.
+pub fn is_native_codex_launch(directory: &Path) -> bool {
+    native_codex::is_launch(directory)
+}
+
+/// Publish the two children of this Codex launch after the listener is ready.
+pub fn publish_native_codex(
+    directory: &std::path::Path,
+    server: u32,
+    tui: u32,
+) -> std::io::Result<()> {
+    native_codex::publish(directory, server, tui)
+}
+
+/// Withdraw the local record owned by this launch.
+pub fn withdraw_native_codex(directory: &std::path::Path) {
+    native_codex::clean(directory);
+}
+
+/// Locate the controlling terminal for a CLI invoked by a native Codex launch.
+pub fn native_codex_caller_target(root: &Path) -> Option<TargetId> {
+    Some(
+        native_codex::caller(Some(root), std::process::id())??
+            .identity
+            .target,
+    )
+}
+
+/// Verify a CLI caller's native Codex conversation before using a Member seat.
+pub async fn native_codex_caller_session(root: PathBuf, target: &TargetId) -> Option<SessionId> {
+    let route =
+        tokio::task::spawn_blocking(move || native_codex::caller(Some(&root), std::process::id()))
+            .await
+            .ok()???;
+    (&route.identity.target == target
+        && crate::native_input::codex_only_loaded(&route.socket, &route.identity.id).await)
+        .then_some(route.identity.binding)
+}
+
+/// Verify a process is the foreground owner of an ordinary terminal.
+pub fn native_foreground(pid: u32) -> Option<(TargetId, azami_plugin::worker::TerminalForeground)> {
+    let window = terminal::TerminalWindow::foreground(
+        pid,
+        azami_plugin::unix_process::worker_effective_uid()?,
+    )?;
+    let window_pins::Leader(leader, birth) = window.leader();
+    Some((
+        TargetId(window.id()),
+        azami_plugin::worker::TerminalForeground {
+            instance: (leader, birth),
+            pids: vec![pid],
+        },
+    ))
+}
+
+type OwnedMessageInput = dyn for<'a> Fn(
+        azami_plugin::worker::OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, azami_plugin::SubmissionOutcome>
+    + Send
+    + Sync;
+
 /// A local native observer with an optional terminal adapter.
 pub struct ClaudeHost {
     plain: plain::PlainClaude,
     terminal: Option<Arc<dyn WorkerHost>>,
     windows: mixed::Windows,
     qualified: Option<Arc<qualified::QualifiedHost>>,
+    owned_messages: std::sync::OnceLock<Arc<OwnedMessageInput>>,
 }
 
 impl ClaudeHost {
+    /// Attach the local relay that owns verified Message input.
+    pub fn enable_owned_messages(
+        &self,
+        relay: Arc<OwnedMessageInput>,
+    ) -> Result<(), HostUnavailable> {
+        self.owned_messages.set(relay).map_err(|_| HostUnavailable)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_config(mut self, config: PathBuf) -> Self {
+        self.plain = plain::PlainClaude::from_test_config(config);
+        self
+    }
+
     /// Attach plugin observations to an independently observed native terminal set.
     pub fn new(terminal: Option<Arc<dyn WorkerHost>>) -> Self {
         Self {
@@ -35,6 +136,7 @@ impl ClaudeHost {
             terminal,
             windows: mixed::Windows::default(),
             qualified: None,
+            owned_messages: std::sync::OnceLock::new(),
         }
     }
 
@@ -71,6 +173,29 @@ impl ClaudeHost {
         }
     }
 
+    /// Subscribe to process-verified native owned launches from the local Worker.
+    pub fn enable_owned_observations(
+        &self,
+        launches: tokio::sync::watch::Receiver<
+            std::collections::BTreeMap<String, azami_plugin::worker::OwnedLaunch>,
+        >,
+    ) -> Result<(), HostUnavailable> {
+        self.plain.owned.set(launches).map_err(|_| HostUnavailable)
+    }
+
+    /// Restore the address published by the previous delivery Worker.
+    #[must_use]
+    pub fn with_window_pins(mut self, directory: PathBuf, publishes_observations: bool) -> Self {
+        self.windows = mixed::Windows::persistent(directory, publishes_observations);
+        self
+    }
+
+    /// Use only the launch records for this Worker's local configuration.
+    pub fn with_native_codex_root(mut self, root: Option<PathBuf>) -> Self {
+        self.plain.codex_root = root;
+        self
+    }
+
     /// Resolve a CLI caller using its own verified process ancestry.
     pub fn local_caller_target(session: &str) -> Option<TargetId> {
         plain::calling_target(session)
@@ -87,9 +212,9 @@ impl ClaudeHost {
             .map(|identity| identity.binding))
     }
 
-    /// Refresh observed configuration paths from a local lifecycle hook.
-    pub async fn refresh_local_terminal(&self, session: String, peer: u32) {
-        self.plain.refresh(session, peer).await;
+    /// Learn the configuration of a still-matching local startup observation.
+    pub async fn refresh_local_terminal(&self, observation: LocalClaudeStart) {
+        self.plain.refresh(observation).await;
     }
 
     fn native_target(&self, target: &TargetId) -> Option<TargetId> {
@@ -115,19 +240,19 @@ impl ClaudeHost {
         if target == native {
             return Ok((socket, identity));
         }
-        let (current, observation) = self
+        let (current, proof) = self
             .windows
             .alias(target)
             .ok_or(NativeRouteRejection::ForegroundChanged)?;
-        if &current != native {
+        if &current != native
+            || proof.verified_conversation.as_deref() != Some(identity.id.as_str())
+            || proof.process != (socket.process_id, socket.process_generation)
+        {
             return Err(NativeRouteRejection::ForegroundChanged);
         }
         let identity = NativeSessionIdentity {
             target: target.clone(),
-            binding: observation
-                .session
-                .ok_or(NativeRouteRejection::AgentSessionMissing)?
-                .id,
+            binding: SessionId(proof.binding),
             ..identity
         };
         #[cfg(target_os = "macos")]
@@ -149,6 +274,14 @@ impl ClaudeHost {
 }
 
 impl ContinuationHost for ClaudeHost {
+    fn observe_session_start<'a>(
+        &'a self,
+        target: &'a str,
+        session: &'a str,
+    ) -> HostFuture<'a, ()> {
+        Box::pin(self.refresh_session_start(target, session))
+    }
+
     fn capture_claude_hook_caller<'a>(
         &'a self,
         session: &'a str,
@@ -217,13 +350,35 @@ impl ClaudeHost {
             }
         })
     }
+
+    /// Ask the observer to refresh after the pane provider sees the reported session.
+    pub async fn refresh_session_start(&self, target: &str, session: &str) {
+        let target = TargetId(target.to_owned());
+        if let Some(qualified) = &self.qualified {
+            qualified.refresh_session_start(&target, session).await;
+        }
+    }
 }
 
 impl WorkerHost for ClaudeHost {
+    fn submit_owned_message<'a>(
+        &'a self,
+        message: azami_plugin::worker::OwnedMessageSubmission<'a>,
+    ) -> HostFuture<'a, azami_plugin::SubmissionOutcome> {
+        match self.owned_messages.get() {
+            Some(owner) => owner(message),
+            None => Box::pin(std::future::ready(
+                azami_plugin::SubmissionOutcome::Unavailable,
+            )),
+        }
+    }
+
     fn supports_owned_observations(&self) -> bool {
-        self.terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.supports_owned_observations())
+        self.plain.owned.get().is_some()
+            || self
+                .terminal
+                .as_ref()
+                .is_some_and(|terminal| terminal.supports_owned_observations())
     }
 
     fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
@@ -245,10 +400,7 @@ impl WorkerHost for ClaudeHost {
                 if &native == target {
                     return Ok(Some(target.0.clone()));
                 }
-                return Ok(self
-                    .windows
-                    .alias(target)
-                    .and_then(|(_, observation)| observation.window_id));
+                return Ok(self.windows.alias(target).map(|(_, proof)| proof.window));
             }
             match self.plugin_target(target) {
                 Some(terminal) => terminal.window_id_at(target).await,
@@ -327,12 +479,43 @@ impl WorkerHost for ClaudeHost {
         }
     }
 
+    fn native_codex_hook_matches<'a>(
+        &'a self,
+        peer: u32,
+        session: &'a str,
+    ) -> HostFuture<'a, Option<bool>> {
+        let root = self.plain.codex_root.clone();
+        Box::pin(async move {
+            let candidate =
+                tokio::task::spawn_blocking(move || native_codex::caller(root.as_deref(), peer))
+                    .await
+                    .ok()??;
+            let Some(route) = candidate else {
+                return Some(false);
+            };
+            Some(
+                route.identity.id == session
+                    && crate::native_input::codex_only_loaded(&route.socket, session).await,
+            )
+        })
+    }
+
     fn native_socket_for_window<'a>(
         &'a self,
         identity: &'a NativeSessionIdentity,
         window_id: &'a str,
     ) -> HostFuture<'a, Result<Option<NativeSocket>, NativeRouteRejection>> {
         Box::pin(async move {
+            if let Some(native) = self.native_target(&identity.target) {
+                let (socket, current) = self.local_socket(&identity.target, &native).await?;
+                if current != *identity || current.agent_label != "codex" || window_id != native.0 {
+                    return Err(NativeRouteRejection::ForegroundMismatch);
+                }
+                if !crate::native_input::codex_only_loaded(&socket, &current.id).await {
+                    return Err(NativeRouteRejection::CodexThreadMissing);
+                }
+                return Ok(Some(socket));
+            }
             match self.plugin_target(&identity.target) {
                 Some(terminal) => terminal.native_socket_for_window(identity, window_id).await,
                 None => Ok(None),

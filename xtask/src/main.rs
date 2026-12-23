@@ -2,6 +2,7 @@
 
 mod command_surface;
 mod decisions;
+mod experiments;
 mod figures;
 mod git_environment;
 #[cfg(test)]
@@ -29,6 +30,34 @@ fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("xtask must be inside the workspace")
+}
+
+fn check_tracked_fixture_sources(root: &Path) -> bool {
+    let output = git_environment::command("git")
+        .current_dir(root)
+        .args(["ls-files", "--", "*.py"])
+        .output();
+    match output {
+        Ok(output) if output.status.success() && output.stdout.is_empty() => true,
+        Ok(output) if output.status.success() => {
+            eprintln!(
+                "Use shell, TypeScript, or Rust for fixtures. Replace these tracked files:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+            );
+            false
+        }
+        Ok(output) => {
+            eprintln!(
+                "Could not list tracked fixture sources: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!("Could not list tracked fixture sources ({error}).");
+            false
+        }
+    }
 }
 
 fn validate_openspec() -> bool {
@@ -74,6 +103,9 @@ fn run_openspec_validator(
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("experiment") {
+        return experiments::run(args);
+    }
     match (
         command.as_deref(),
         args.next().as_deref(),
@@ -107,6 +139,7 @@ fn main() -> ExitCode {
         }
         (Some("check"), postgres @ (None | Some("--postgres")), None, None) => {
             let ok = (postgres.is_none() || check_postgres_test_targets())
+                && check_tracked_fixture_sources(workspace_root())
                 && check_workspace()
                 && check_skill_revisions(false)
                 && command_surface::check(workspace_root())
@@ -195,6 +228,7 @@ fn main() -> ExitCode {
             eprintln!("usage: cargo xtask check [--postgres]");
             eprintln!("       cargo xtask release-workflow [--write]");
             eprintln!("       cargo xtask trial");
+            eprintln!("       cargo xtask experiment <name> [arguments...]");
             eprintln!("       cargo xtask check-command-surface");
             eprintln!("       cargo xtask figures [--write]");
             eprintln!("       cargo xtask decisions [--write]");
@@ -257,8 +291,8 @@ fn check_postgres_test_targets() -> bool {
     ])
 }
 
-// PostgreSQL integration tests use the postgres_ prefix, regardless of binary.
-const POSTGRES_TEST_FILTER: &str = r"test(/(^|::)postgres_[^:]*$/)";
+// The Nextest group selects the PostgreSQL cases and shares the service's connection budget.
+const POSTGRES_TEST_FILTER: &str = "group(postgres)";
 const POSTGRES_TEST_ARGS: &[&str] = &[
     "--workspace",
     "--locked",
@@ -269,6 +303,45 @@ const POSTGRES_TEST_ARGS: &[&str] = &[
 ];
 // Every other ignored case must be accounted for by its exact nextest identity.
 const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
+    // The compatibility test launches this server in a child test process.
+    (
+        "azami::shared_entry_compat",
+        "serve_fixture_with_bound_listeners",
+    ),
+    // The burst trial is a manual measurement, separate from its normal assertions.
+    (
+        "azami-server",
+        "workers::tests::capacity::twelve_task_capacity_burst_trial",
+    ),
+    // These native terminal cases require external PTY fixtures.
+    (
+        "azami-worker",
+        "claude::terminal::tests::native_terminal_observer_requires_pty_master_hangup",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::a_reused_plugin_target_delivers_to_its_new_process_during_ambiguity",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_cannot_receive_direct_delivery",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_hide_a_saved_alias_that_is_absent",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::ambiguous_plugin_targets_hide_a_saved_alias_that_is_still_reported",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::an_unreadable_pin_delivers_once_to_the_current_conversation",
+    ),
+    (
+        "azami-worker",
+        "connection::direct::tests::unavailable_pin_storage_does_not_stop_delivery",
+    ),
     // These process matrices require pinned binaries outside the CI checkout.
     (
         "azami::shared_entry_compat",
@@ -323,6 +396,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "stock_claude_round_trip_after_worker_restart",
     ),
     (
+        "azami::shared_entry_compat",
+        "stock_claude_keeps_both_seat_addresses_after_server_and_worker_replacement",
+    ),
+    (
         "azami-worker",
         "claude::terminal::tests::live_terminal_identity_survives_foreground_process_replacement",
     ),
@@ -375,6 +452,18 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     ("azami-client", "tests::latency::connect_latency"),
     (
         "azami-storage",
+        "ledger::member_discovery_tests::directory_trial::sqlite_directory_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::member_discovery_tests::sqlite_discovery_rows_trial",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::sqlite_prepared_write_replay_trial",
+    ),
+    (
+        "azami-storage",
         "ledger::report_content::tests::measure_report_decoders",
     ),
     (
@@ -416,6 +505,14 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
     (
         "azami-storage",
         "ledger::messages::tests::writer_history_keeps_nine_teams_postgres",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::delivery_history_trial::worker_delivery_history_trial_sqlite",
+    ),
+    (
+        "azami-storage",
+        "ledger::messages::tests::delivery_history_trial::worker_delivery_history_trial_postgres",
     ),
     (
         "azami-plugin-herdr",
@@ -906,6 +1003,30 @@ fn check_skill_revisions(write: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn source_check_rejects_tracked_experiment_fixtures() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(
+                super::git_test_support::isolated_command("git")
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir_all(root.join("docs/experiments")).unwrap();
+        std::fs::write(root.join("docs/experiments/existing.py"), b"").unwrap();
+        assert!(super::check_tracked_fixture_sources(root));
+        git(&["add", "-f", "docs/experiments/existing.py"]);
+        assert!(!super::check_tracked_fixture_sources(root));
+    }
+
     use super::*;
 
     #[test]

@@ -20,10 +20,16 @@ struct Fixture {
     assignee: RunPrincipal,
     stale_leader: RunPrincipal,
     initial_event_count: usize,
+    sqlite_fixture: Option<azami_storage::test_fixtures::SqliteFixture>,
 }
 
 async fn seated_run() -> Fixture {
-    seated_run_in("sqlite://:memory:").await
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    let mut fixture = seated_run_in(sqlite_fixture.url()).await;
+    fixture.sqlite_fixture = Some(sqlite_fixture);
+    fixture
 }
 
 async fn seated_run_in(database: &str) -> Fixture {
@@ -94,6 +100,7 @@ async fn seated_run_in(database: &str) -> Fixture {
         assignee: worker_principal,
         stale_leader: stale_lead,
         initial_event_count: first.sequences.len(),
+        sqlite_fixture: None,
     }
 }
 
@@ -966,6 +973,7 @@ async fn assigns_and_reports_only_for_the_authorized_current_member() {
         assignee,
         stale_leader,
         initial_event_count,
+        sqlite_fixture: _sqlite_fixture,
     } = seated_run().await;
     let RunPrincipal::Member {
         member, binding, ..
@@ -1275,6 +1283,7 @@ async fn ends_only_for_the_authorized_caller_and_replays_the_committed_end() {
         assignee,
         stale_leader,
         initial_event_count,
+        sqlite_fixture: _sqlite_fixture,
     } = seated_run().await;
     let end = RunCommand {
         run: &run,
@@ -1325,6 +1334,7 @@ async fn records_the_verified_coordinator_as_the_end_actor() {
         run,
         leader,
         stale_leader,
+        sqlite_fixture: _sqlite_fixture,
         ..
     } = seated_run().await;
     let RunPrincipal::Member {
@@ -1541,9 +1551,7 @@ async fn receipts_replay_once_and_keep_hook_proof_separate_from_pane_handoff() {
     );
 }
 
-async fn reserved_delivery_with_result(
-    reference: Option<&str>,
-) -> (Fixture, TaskId, DeliveryId, String) {
+async fn reserved_delivery(reference: Option<&str>) -> (Fixture, TaskId, DeliveryId, String) {
     use sha2::{Digest as _, Sha256};
 
     let f = seated_run().await;
@@ -1589,18 +1597,98 @@ async fn reserved_delivery_with_result(
         )
         .await
         .unwrap();
+    (f, task.id, delivery, binding)
+}
+
+async fn reserved_delivery_with_result(
+    reference: Option<&str>,
+) -> (Fixture, TaskId, DeliveryId, String) {
+    let (f, task, delivery, binding) = reserved_delivery(reference).await;
     f.lifecycle
         .report_with_body(
-            &command("input-result"),
+            &RunCommand {
+                run: &f.run,
+                command_id: "input-result",
+                occurred_at: 2,
+            },
             &f.assignee,
-            &task.id,
+            &task,
             ReportId("result".into()),
             ReportKind::Result,
             "Fixture report",
         )
         .await
         .unwrap();
-    (f, task.id, delivery, binding)
+    (f, task, delivery, binding)
+}
+
+#[tokio::test]
+async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
+    for kind in [ReportKind::Progress, ReportKind::Result] {
+        let (f, task, delivery, bind) = reserved_delivery(None).await;
+        f.storage
+            .append_delivery_input_admission(
+                &delivery,
+                "node",
+                DeliveryInputBinding {
+                    generation: "generation",
+                    expected_session_id: "session-worker",
+                    bind_event_id: &bind,
+                },
+                (60_000, 60_000),
+                || Ok(()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let coordinator = MemberId("leader".into());
+        let read_inbox = async |open_only| {
+            f.lifecycle
+                .read_inbox_with_entry(&f.leader, &f.run, &coordinator, None, open_only, None)
+                .await
+                .unwrap()
+        };
+        let before = read_inbox(true).await;
+        assert_eq!(
+            before.entries[0].delivery_recovery[0].reason_code,
+            "input_outcome_unknown"
+        );
+        f.lifecycle
+            .report_with_body(
+                &RunCommand {
+                    run: &f.run,
+                    command_id: "report",
+                    occurred_at: 3,
+                },
+                &f.assignee,
+                &task,
+                ReportId("report".into()),
+                kind,
+                "Fixture report",
+            )
+            .await
+            .unwrap();
+        for open_only in [true, false] {
+            let page = read_inbox(open_only).await;
+            let entry = page
+                .entries
+                .iter()
+                .find(|entry| entry.task == task)
+                .unwrap();
+            assert!(entry.delivery_receipts.is_empty());
+            assert_eq!(entry.delivery_recovery[0].state, "uncertain");
+            assert_eq!(
+                entry.delivery_recovery[0].reason_code,
+                "report_recorded_input_unconfirmed"
+            );
+        }
+        let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
+        assert_eq!(
+            status.delivery_recovery[0].reason_code,
+            "input_outcome_unknown"
+        );
+        assert!(status.delivery_receipts.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -1774,7 +1862,27 @@ async fn coordinator_abandons_registered_input_and_replays_with_the_full_id() {
         .await
         .unwrap()
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    let events = f.storage.read_run_events(&f.run).await.unwrap();
+    let abandon_after_ms = events
+        .iter()
+        .find_map(|row| match &row.entry.event.transition {
+            RunTransition::AdmitDeliveryInput {
+                delivery: id,
+                admission,
+            } if id == &delivery => Some(admission.abandon_after_ms),
+            _ => None,
+        })
+        .expect("the original admission records its abandonment deadline");
+    let expires = std::time::UNIX_EPOCH
+        + std::time::Duration::from_millis(u64::try_from(abandon_after_ms).unwrap());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    tokio::time::timeout_at(deadline, async {
+        while std::time::SystemTime::now() < expires {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the recorded input lease must expire before abandonment");
 
     let command = RunCommand {
         run: &f.run,
@@ -2521,4 +2629,106 @@ async fn task_list_cursor_tracks_team_and_seat_placement() {
             .iter()
             .any(|entry| entry.kind == azami_application::InboxKind::TaskCanceled)
     );
+}
+
+#[tokio::test]
+async fn task_list_rejects_the_previous_placement_cursor_after_rebind() {
+    let f = seated_run().await;
+    let RunPrincipal::Member {
+        run,
+        member,
+        role,
+        binding,
+        ..
+    } = &f.leader
+    else {
+        unreachable!("the fixture leader is a seated Member");
+    };
+    for id in ["first", "second"] {
+        f.lifecycle
+            .create_task(
+                &RunCommand {
+                    run,
+                    command_id: id,
+                    occurred_at: 2,
+                },
+                &f.leader,
+                Task {
+                    id: TaskId(id.into()),
+                    member: member.clone(),
+                    summary: "Review the change".into(),
+                    touching: vec![],
+                    acceptance: vec!["Record the result".into()],
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let history = f
+        .lifecycle
+        .read_inbox(&f.leader, run, member, None)
+        .await
+        .unwrap();
+    let cursor = history.cursor_after(history.entries[0].sequence);
+    let continuation = f
+        .lifecycle
+        .read_inbox(&f.leader, run, member, Some(&cursor))
+        .await
+        .unwrap();
+    assert_eq!(continuation.entries.len(), 1);
+    assert_eq!(continuation.entries[0].task.0, "second");
+
+    let origin = "http://127.0.0.1:7413";
+    azami_storage::test_fixtures::seed_enrolled_worker(
+        &f.storage,
+        &binding.node_id,
+        origin,
+        &[32; 32],
+    )
+    .await
+    .unwrap();
+    let authority = azami_storage::RebindAuthority::Owner("operator");
+    let (_, previous) = f
+        .storage
+        .read_rebind_placement(run, &authority, member)
+        .await
+        .unwrap();
+    let destination = SeatBinding {
+        session_id: "replacement-session".into(),
+        ..binding.clone()
+    };
+    f.storage
+        .rebind_member(
+            azami_storage::MemberRebind {
+                run,
+                member,
+                previous_placement: &previous,
+                destination: &destination,
+                binding_revision: "verified-revision",
+                command_id: "rebind",
+                occurred_at: 3,
+            },
+            authority,
+            |_| async { Ok(((), Ok(()))) },
+        )
+        .await
+        .unwrap();
+    let rebound = RunPrincipal::Member {
+        run: run.clone(),
+        member: member.clone(),
+        role: role.clone(),
+        binding: destination,
+        placement_event: None,
+    };
+    let restarted = f
+        .lifecycle
+        .read_inbox(&rebound, run, member, None)
+        .await
+        .unwrap();
+    assert_eq!(restarted.entries.len(), 2);
+    let stale = f
+        .lifecycle
+        .read_inbox(&rebound, run, member, Some(&cursor))
+        .await;
+    assert!(matches!(stale, Err(ReadRunError::InvalidCursor)));
 }

@@ -1,6 +1,6 @@
 [package]
 name = "azami-message"
-description = "Bounded text handoff and evidence for azami."
+description = "Correlation markers for text delivered by Azami."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,5 +1,6 @@
 //! Terminal presentation of the seating picker.
 
+use azami_plugin::input_closed;
 use crossterm::{
     cursor::MoveTo,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
@@ -1537,7 +1538,7 @@ pub async fn run(output: &mut impl Write, session: &mut impl Session) -> io::Res
         let (width, height) = terminal::size()?;
         session.draw(output, width, height)?;
         loop {
-            if input_closed()? {
+            if input_closed(io::stdin())? {
                 return Ok(());
             }
             let loading = session.loading();
@@ -1552,11 +1553,11 @@ pub async fn run(output: &mut impl Write, session: &mut impl Session) -> io::Res
                 continue 'redraw;
             }
         }
-        if input_closed()? {
+        if input_closed(io::stdin())? {
             return Ok(());
         }
         if let Event::Key(key) = event::read()? {
-            if input_closed()? {
+            if input_closed(io::stdin())? {
                 return Ok(());
             }
             if matches!(key.kind, KeyEventKind::Release) {
@@ -1581,19 +1582,6 @@ pub async fn run(output: &mut impl Write, session: &mut impl Session) -> io::Res
             }
         }
     }
-}
-
-/// Return whether the terminal has disconnected, even when no key is queued.
-pub fn input_closed() -> io::Result<bool> {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-
-    let input = io::stdin();
-    // Darwin only reports a PTY hangup when polled for input.
-    let mut fds = [PollFd::new(&input, PollFlags::IN)];
-    poll(&mut fds, Some(&Timespec::default()))?;
-    Ok(fds[0]
-        .revents()
-        .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL))
 }
 
 #[cfg(test)]

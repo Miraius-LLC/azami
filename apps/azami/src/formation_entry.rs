@@ -34,6 +34,81 @@ async fn prepare(
     .await
 }
 
+#[cfg(all(
+    any(feature = "bundled-herdr", test),
+    any(target_os = "macos", target_os = "linux")
+))]
+async fn verify_picker_binding(
+    host: &dyn azami_plugin::WorkerHost,
+    origin: &MemberConnectionBinding,
+    deadline: Instant,
+) -> Result<(), Failure> {
+    tokio::time::timeout_at(
+        deadline,
+        azami_worker::check_local_member_binding(host, &origin.pane, &origin.session),
+    )
+    .await
+    .map_err(|_| Failure::MemberPreparationTimedOut {
+        deadline: deadline.into_std(),
+    })?
+    .map_err(|reason| Failure::MemberConnection(ClientError::MemberBinding(reason)))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn picker_distinguishes_missing_from_changed_member_observations() {
+    use azami_plugin::{
+        HostFuture, HostUnavailable, ObservationSubscription, Submission, SubmissionOutcome,
+    };
+
+    struct Host(Option<&'static str>);
+
+    impl azami_plugin::WorkerHost for Host {
+        fn observe(&self) -> HostFuture<'_, Result<ObservationSubscription, HostUnavailable>> {
+            unreachable!("only the point-in-time binding is checked")
+        }
+
+        fn member_binding_at<'a>(
+            &'a self,
+            _: &'a TargetId,
+            _: Option<&'a SessionId>,
+        ) -> HostFuture<'a, Result<Option<SessionId>, HostUnavailable>> {
+            Box::pin(std::future::ready(Ok(self
+                .0
+                .map(|id| SessionId(id.into())))))
+        }
+
+        fn submit<'a>(&'a self, _: Submission<'a>) -> HostFuture<'a, SubmissionOutcome> {
+            unreachable!("verification never delivers input")
+        }
+    }
+
+    let binding = MemberConnectionBinding {
+        origin: "http://127.0.0.1:7420".into(),
+        pane: TargetId("pane".into()),
+        session: SessionId("original".into()),
+        owned_generation: String::new(),
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    for (observed, expected) in [
+        (None, MemberBindingFailure::ObservationMissing),
+        (Some("replacement"), MemberBindingFailure::BindingChanged),
+    ] {
+        let failure = verify_picker_binding(&Host(observed), &binding, deadline).await;
+        assert!(
+            matches!(
+                failure,
+                Err(Failure::MemberConnection(ClientError::MemberBinding(reason))) if reason == expected
+            ),
+            "{failure:?}"
+        );
+    }
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "macos", target_os = "linux")
+))]
 pub(super) async fn picker_statuses(
     client: Client,
     host: &dyn azami_plugin::WorkerHost,
@@ -60,24 +135,7 @@ pub(super) async fn picker_statuses(
     else {
         return Ok(None);
     };
-    let unchanged = tokio::time::timeout_at(
-        deadline,
-        azami_worker::verify_local_binding(host, &origin.pane, &origin.session),
-    )
-    .await
-    .map_err(|_| Failure::MemberPreparationTimedOut {
-        deadline: deadline.into_std(),
-    })?
-    .map_err(|_| {
-        Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::ObservationUnavailable(None),
-        ))
-    })?;
-    if !unchanged {
-        return Err(Failure::MemberConnection(ClientError::MemberBinding(
-            MemberBindingFailure::BindingChanged,
-        )));
-    }
+    verify_picker_binding(host, origin, deadline).await?;
 
     let actors = prepared.scope.actors.clone();
     let result = prepared
@@ -120,6 +178,7 @@ struct EntryPreparation<'a> {
     message: Option<MessagePreparation<'a>>,
 }
 
+#[cfg(feature = "bundled-herdr")]
 pub(super) async fn close_from_picker(
     selector: &MemberArgs,
     origin: &MemberConnectionBinding,
@@ -128,7 +187,7 @@ pub(super) async fn close_from_picker(
     language: Language,
 ) -> Result<azami_client::EndRunResponse, Failure> {
     let mut binding = Some(origin.clone());
-    let deadline = deadline()? + azami_client::TEAM_CLOSE_NOTICE_WAIT;
+    let deadline = deadline().await? + azami_client::TEAM_CLOSE_NOTICE_WAIT;
     let proof = prepare_entry(
         selector,
         Intent::TeamClose,
@@ -159,7 +218,6 @@ pub(super) async fn close_from_picker(
         .await
         .map_err(|failure| {
             azami_cli::team_close_notice_failure(failure, &selected.run, command_id)
-                .for_member(&selected)
         })?;
     match result {
         WireResult::ClosedTeam(result) if result.run_id == selected.run => Ok(*result),
@@ -179,8 +237,10 @@ async fn prepare_entry(
     use azami_client::formation_entry::Targets;
 
     let EntryPreparation { pane, message } = entry;
-    let configuration =
-        pane.map_or_else(MemberConfiguration::capture, MemberConfiguration::for_pane)?;
+    let configuration = match pane {
+        Some(pane) => MemberConfiguration::for_pane(pane)?,
+        None => MemberConfiguration::capture().await?,
+    };
     let settings = configuration.resolve()?;
     let (_, selected) = tokio::time::timeout_at(
         deadline,
@@ -214,6 +274,7 @@ async fn prepare_entry(
                 team_name: use_name.then(|| actor.run.clone()),
                 pane_id: selected.pane.0.clone(),
                 session_id: selected.session.0.clone(),
+                owned_generation: selected.owned_generation.clone(),
                 target_ids: targets,
                 command_id: command_id.unwrap_or_default().to_owned(),
                 payload_digest: intent.payload_digest().to_vec(),
@@ -313,7 +374,7 @@ pub(super) async fn send_message(
         .map_err(|_| Failure::InvalidArguments)?;
     let intent = Intent::MessageWrite(digest);
     let mut binding = None;
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     let mut accepted = None;
     let proof = prepare_entry(
         &selector,
@@ -558,12 +619,18 @@ pub(super) fn incompatible() -> Failure {
     Failure::MemberConnection(ClientError::ProtocolIncompatible)
 }
 
-fn deadline() -> Result<Instant, Failure> {
-    let configuration = MemberConfiguration::capture()?;
-    let budget_ms = configuration
-        .resolve()?
-        .non_replayable_unary_deadline_ms()
-        .get();
+async fn deadline() -> Result<Instant, Failure> {
+    let budget_ms = LocalWorkerConfiguration::load().and_then(|configuration| {
+        Ok(configuration
+            .resolve()?
+            .non_replayable_unary_deadline_ms()
+            .get())
+    });
+    if budget_ms.is_err() {
+        // Keep the unseated diagnostic ahead of configuration errors.
+        MemberConfiguration::capture().await?;
+    }
+    let budget_ms = budget_ms?;
     azami_client::formation_entry::deadline_within_invocation(std::time::Duration::from_millis(
         budget_ms,
     ))
@@ -831,7 +898,7 @@ async fn complete_task(
     request: impl FnOnce(&MemberArgs) -> WireCommand,
     binding: &mut Option<MemberConnectionBinding>,
 ) -> Result<(MemberArgs, String, WireResult), Failure> {
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     let prepared = prepare(selector, intent, Some(id), false, binding, deadline)
         .await
         .map_err(|error| Failure::SelectedActor {
@@ -862,6 +929,7 @@ async fn complete_task(
             subcommand,
             id,
             azami_cli::team_inspection_command(&selected.run, false),
+            &selected.run,
         )
         .for_member(&selected);
         let (task, reason) = match &command {
@@ -930,15 +998,8 @@ pub(super) async fn dispatch_team_mutation(
         _ => return Ok(false),
     };
     let rename = matches!(intent, Intent::TeamRename { .. });
-    let reconcile_only = matches!(
-        action,
-        RunSubcommand::End {
-            reconcile_only: true,
-            ..
-        }
-    );
     let preparation_deadline = if rename {
-        deadline()?
+        deadline().await?
     } else {
         azami_client::formation_entry::invocation_deadline().ok_or_else(incompatible)?
     };
@@ -946,7 +1007,7 @@ pub(super) async fn dispatch_team_mutation(
         &selector,
         intent,
         Some(&id),
-        reconcile_only,
+        false,
         binding,
         preparation_deadline,
     )
@@ -961,14 +1022,12 @@ pub(super) async fn dispatch_team_mutation(
                 "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
                     inspect: azami_cli::team_inspection_command(&selector.run, true),
                 },
-                "member_selection_no_match" if !reconcile_only => {
-                    Failure::ExplicitTeamSeatUnavailable {
-                        inspect: format!(
-                            "azami team show --operator --team {}",
-                            azami_cli::quote_shell_word(&selector.run)
-                        ),
-                    }
-                }
+                "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
+                    inspect: format!(
+                        "azami team show --operator --team {}",
+                        azami_cli::quote_shell_word(&selector.run)
+                    ),
+                },
                 _ => error,
             };
             Failure::SelectedActor {
@@ -1090,7 +1149,7 @@ pub(super) async fn dispatch_single_task(
             (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Create(args)) => {
-            let deadline = deadline()?;
+            let deadline = deadline().await?;
             let reconcile_only = args.has_explicit_command_id() && args.actor.run.is_empty();
             let mut request = args.prepare_request();
             let Some(prepared) = prepare(
@@ -1191,7 +1250,7 @@ pub(super) async fn dispatch_single_task(
             (selected, Some(recorded))
         }
         Command::Task(TaskCommand::Write(args)) => {
-            let configuration = MemberConfiguration::capture()?;
+            let configuration = MemberConfiguration::capture().await?;
             let settings = configuration.resolve()?;
             let budget_ms = settings.unary_deadline_ms.value.get();
             let configured_origin = settings
@@ -1356,7 +1415,7 @@ pub(super) async fn dispatch_single_task(
         Command::Task(TaskCommand::Reports(args)) => {
             let mut request = args.prepare_request();
             let after = azami_cli::TaskReportsArgs::page_position(&request)?;
-            let deadline = deadline()?;
+            let deadline = deadline().await?;
             let Some(prepared) = prepare(
                 &args.actor,
                 Intent::TaskRead {
@@ -1373,6 +1432,12 @@ pub(super) async fn dispatch_single_task(
             .await
             .map_err(|failure| match failure {
                 Failure::MemberConnection(error) if error.code() == "assignment_not_found" => {
+                    azami_cli::TaskReportsArgs::read_failure(&request, error)
+                }
+                Failure::MemberConnection(error)
+                    if error.explicitly_requires_team_actor()
+                        && !request.assignment_id.is_empty() =>
+                {
                     azami_cli::TaskReportsArgs::read_failure(&request, error)
                 }
                 Failure::MemberConnection(
@@ -1584,7 +1649,7 @@ pub(super) async fn read_message(
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     read_message_from(&selector, request, &mut None, deadline).await
 }
 
@@ -1626,7 +1691,7 @@ pub(super) async fn contexts(
         run: team.unwrap_or_default().into(),
         as_member: String::new(),
     };
-    let deadline = deadline()?;
+    let deadline = deadline().await?;
     let Some(prepared) = prepare(&selector, intent, None, false, binding, deadline).await? else {
         return Ok(None);
     };
@@ -1955,6 +2020,46 @@ pub(super) fn write_prepared_scoped_read(
     }
 }
 
+fn rebind_coordinator_failure(error: Failure) -> Failure {
+    use azami_client::MemberBindingFailure;
+    match error {
+        Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
+        | Failure::MemberConnection(ClientError::MemberBinding(
+            MemberBindingFailure::NoPaneContext
+            | MemberBindingFailure::CallerSessionMismatch
+            | MemberBindingFailure::BindingChanged,
+        )) => Failure::CoordinatorRecoveryNeedsOwner(Box::new(error)),
+        other => other,
+    }
+}
+
+fn rebind_member_id(
+    overview: &azami_client::RunMemberOverview,
+    target: &str,
+    actor: &MemberArgs,
+    operator: bool,
+) -> Result<String, Failure> {
+    azami_cli::member_current::select_overview_member(
+        overview.members.iter().filter(|row| row.seat.is_set()),
+        target,
+    )
+    .map(str::to_owned)
+    .ok_or_else(|| {
+        let mode = if operator { " --operator" } else { "" };
+        let failure = Failure::RebindMemberNotFound {
+            inspect: format!(
+                "azami member list --team {}{mode}",
+                azami_cli::quote_shell_word(&actor.run)
+            ),
+        };
+        if operator {
+            failure.for_operator()
+        } else {
+            failure.for_member(actor)
+        }
+    })
+}
+
 pub(super) async fn rebind_member(
     args: &azami_cli::member_current::RebindArgs,
     binding: &mut Option<MemberConnectionBinding>,
@@ -1964,7 +2069,7 @@ pub(super) async fn rebind_member(
     use azami_cli::member_current::rebind_message;
     use azami_client::formation_entry::{PreviewMemberRebind, RebindMember};
 
-    let selector = MemberArgs {
+    let mut selector = MemberArgs {
         run: args.team.clone().unwrap_or_default(),
         as_member: String::new(),
     };
@@ -1974,19 +2079,6 @@ pub(super) async fn rebind_member(
             .map_or_else(|| target.clone(), |reference| reference.to_string())
     });
     let lookup = args.operator && args.target.is_none() && command_id.is_some();
-    let intent = match (target.as_deref(), lookup) {
-        (Some(target), _) => Intent::MemberRebind {
-            member: &args.member,
-            target,
-        },
-        (None, true) => Intent::MemberRebind {
-            member: &args.member,
-            target: "",
-        },
-        (None, false) => Intent::MemberRebindPreview {
-            member: &args.member,
-        },
-    };
     if ((args.operator || args.reconcile)
         && !selector
             .run
@@ -2008,8 +2100,70 @@ pub(super) async fn rebind_member(
     {
         return Err(Failure::InvalidArguments);
     }
-    let (prepared, selected) = if args.operator {
-        let client = super::configured_operator_client().map_err(Failure::for_operator)?;
+    let operator_client = args
+        .operator
+        .then(super::configured_operator_client)
+        .transpose()
+        .map_err(Failure::for_operator)?;
+    let mut member_id = args.member.clone();
+    if !args.reconcile && !lookup {
+        if let Some(client) = &operator_client {
+            let status = client
+                .read_run_status(azami_client::ReadRunStatusRequest {
+                    run_id: selector.run.clone(),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|error| Failure::OperatorConnection(error).for_operator())?;
+            let overview = status
+                .member_overview
+                .as_option()
+                .filter(|overview| status.run_id == selector.run && overview.scope == "run")
+                .ok_or_else(|| incompatible().for_operator())?;
+            member_id = rebind_member_id(overview, &member_id, &selector, true)?;
+        } else {
+            let contexts = contexts(args.team.as_deref(), Intent::MemberShow, binding)
+                .await
+                .map_err(rebind_coordinator_failure)?
+                .ok_or_else(incompatible)?;
+            let ContextViews::Status(statuses) = contexts.views else {
+                return Err(incompatible());
+            };
+            let mut coordinators =
+                contexts
+                    .actors
+                    .into_iter()
+                    .zip(&statuses)
+                    .filter_map(|(actor, status)| {
+                        status
+                            .member_overview
+                            .as_option()
+                            .filter(|overview| overview.scope == "run")
+                            .map(|overview| (actor, overview))
+                    });
+            if let Some((actor, overview)) = coordinators.next() {
+                if coordinators.next().is_some() {
+                    return Err(Failure::MemberSelection(
+                        azami_cli::member_selection::SelectionError::Ambiguous,
+                    ));
+                }
+                member_id = rebind_member_id(overview, &member_id, &actor, false)?;
+                selector = actor;
+            }
+        }
+    }
+    let intent = match (target.as_deref(), lookup) {
+        (Some(target), _) => Intent::MemberRebind {
+            member: &member_id,
+            target,
+        },
+        (None, true) => Intent::MemberRebind {
+            member: &member_id,
+            target: "",
+        },
+        (None, false) => Intent::MemberRebindPreview { member: &member_id },
+    };
+    let (prepared, selected) = if let Some(client) = operator_client {
         let deadline = client
             .formation_entry_deadline()
             .map_err(|error| Failure::OperatorConnection(error).for_operator())?;
@@ -2019,7 +2173,7 @@ pub(super) async fn rebind_member(
                     version: 1,
                     route: i32::from(intent.route() as u8).into(),
                     team_id: selector.run.clone(),
-                    target_ids: vec![args.member.clone()],
+                    target_ids: vec![member_id.clone()],
                     command_id: command_id.clone().unwrap_or_default(),
                     payload_digest: intent.payload_digest().to_vec(),
                     reconcile_only: lookup,
@@ -2039,42 +2193,38 @@ pub(super) async fn rebind_member(
             command_id.as_deref(),
             args.reconcile,
             binding,
-            deadline()?,
+            deadline().await?,
         )
         .await
-        .map_err(|error| {
-            use azami_client::MemberBindingFailure;
-            match error {
-                Failure::MemberSelection(azami_cli::member_selection::SelectionError::NoMatch)
-                | Failure::MemberConnection(ClientError::MemberBinding(
-                    MemberBindingFailure::NoPaneContext
-                    | MemberBindingFailure::CallerSessionMismatch
-                    | MemberBindingFailure::BindingChanged,
-                )) => Failure::CoordinatorRecoveryNeedsOwner(Box::new(error)),
-                other => other,
-            }
-        })?
+        .map_err(rebind_coordinator_failure)?
         .ok_or_else(incompatible)?;
         let selected = actor(&proof)?;
+        if !selector.as_member.is_empty()
+            && (selector.run != selected.run || selector.as_member != selected.as_member)
+        {
+            return Err(Failure::MemberConnection(
+                ClientError::MemberCredentialRejected,
+            ));
+        }
         (proof, selected)
     };
     let request = match (target.as_ref(), command_id.as_ref()) {
         (target, Some(id)) => WireCommand::from(RebindMember {
             team_id: selected.run.clone(),
-            member_id: args.member.clone(),
+            member_id: member_id.clone(),
             target: target.cloned().unwrap_or_default(),
             command_id: id.clone(),
             ..Default::default()
         }),
         _ => WireCommand::from(PreviewMemberRebind {
             team_id: selected.run.clone(),
-            member_id: args.member.clone(),
+            member_id: member_id.clone(),
             ..Default::default()
         }),
     };
     let team = azami_cli::quote_shell_word(&selected.run);
     let operator = if args.operator { " --operator" } else { "" };
-    let member = azami_cli::quote_shell_word(&args.member);
+    let member = azami_cli::quote_shell_word(&member_id);
     let candidate_command = |target: &str| {
         format!(
             "azami member rebind {member} {} --team {team}",
@@ -2165,6 +2315,9 @@ pub(super) async fn rebind_member(
                     "node_id": candidate.node_id, "target_id": candidate.target_id, "label": candidate.label,
                     "short_session_id": candidate.short_session_id, "target": candidate.target,
                     "next_command": format!("{}{operator}", candidate_command(&candidate.target)),
+                    "other_team_seats": candidate.other_team_seats.iter().map(|seat| serde_json::json!({
+                        "team_id": seat.team_id, "team_name": seat.team_name, "member_id": seat.member_id,
+                    })).collect::<Vec<_>>(),
                 })).collect();
                 azami_cli::write_json(&mut output, &serde_json::json!({"result":{
                     "team_id": selected.run, "previous": seat_value(seat), "candidates": candidates,
@@ -2185,6 +2338,25 @@ pub(super) async fn rebind_member(
                         candidate.label.as_deref().unwrap_or("").escape_debug(),
                         candidate.short_session_id.escape_debug()
                     ))?;
+                    if !candidate.other_team_seats.is_empty() {
+                        let seats = candidate
+                            .other_team_seats
+                            .iter()
+                            .map(|seat| {
+                                let team = seat.team_name.as_deref().unwrap_or(&seat.team_id);
+                                format!(
+                                    "{} / {}",
+                                    team.escape_debug(),
+                                    seat.member_id.escape_debug()
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        line(format!(
+                            "  {} {seats}",
+                            rebind_message(language, "other-team-seats")
+                        ))?;
+                    }
                     line(format!(
                         "  {}{operator}",
                         candidate_command(&candidate.target)
@@ -2278,7 +2450,7 @@ pub(super) async fn prepare_managed_restart(
         Some(command),
         false,
         binding,
-        deadline()?,
+        deadline().await?,
     )
     .await
     .and_then(|proof| proof.ok_or_else(incompatible))

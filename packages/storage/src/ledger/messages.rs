@@ -17,7 +17,10 @@ use super::{
     transaction_time_ms, write_secrets,
 };
 use azami_formation::{MemberId, SeatBinding, SeatingActor, TeamName};
-pub use direct::{CODEX_HOLD_EXPIRED, CODEX_QUEUED, DirectMessageOutcome, NON_DELIVERY_PREFIX};
+pub use direct::{
+    CODEX_HOLD_EXPIRED, CODEX_QUEUED, DELIVERY_BODY_EXPIRED, DirectMessageOutcome,
+    NON_DELIVERY_PREFIX, WindowNoticeStatus, WindowTaskNoticeRenderer,
+};
 
 const PREPARE_MS: i64 = 120_000;
 const BODY_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -73,6 +76,8 @@ pub enum MessageError {
     ObservationUnavailable,
     #[error("the destination is unavailable")]
     DestinationUnavailable,
+    #[error("only a coordinator can message another Team")]
+    CrossTeamCoordinatorRequired,
     #[error("the verified destination has changed")]
     DestinationChanged,
     #[error("the announcement has too many active Teams or eligible coordinators")]
@@ -507,39 +512,54 @@ async fn message_team_start(
     }
 }
 
+async fn check_own_member_route(
+    tx: &mut LedgerTransaction,
+    actor: &MessagePlacement,
+    route: &MessageRoute,
+) -> Result<(), MessageError> {
+    let sender = &actor.endpoint.member;
+    // The common peer case does not need to read the Team's coordinator Role.
+    if route.allows(true, true, false, sender) {
+        return Ok(());
+    }
+    let (coordinator, _) = message_team_start(tx, &actor.endpoint.team).await?;
+    if route.allows(true, true, actor.role == coordinator, sender) {
+        Ok(())
+    } else {
+        Err(MessageError::DestinationUnavailable)
+    }
+}
+
 async fn projected_destination(
     tx: &mut LedgerTransaction,
     actor: &MessagePlacement,
     route: &MessageRoute,
 ) -> Result<(MessagePlacement, SeatBinding), MessageError> {
     let source_team = &actor.endpoint.team;
-    if let MessageRoute::OwnMember(member) = route
-        && member != &actor.endpoint.member
-    {
+    if let MessageRoute::OwnMember(member) = route {
+        check_own_member_route(tx, actor, route).await?;
         return other_member_destination(tx, source_team, member).await;
     }
     let target_team = route.team(source_team);
     let same_team = target_team == source_team;
     let (coordinator, owner) = message_team_start(tx, source_team).await?;
     let is_coordinator = actor.role == coordinator;
+    if !same_team && !is_coordinator {
+        return Err(MessageError::CrossTeamCoordinatorRequired);
+    }
+    let sender = &actor.endpoint.member;
+    if !route.allows(same_team, owner.is_some(), is_coordinator, sender) {
+        return Err(MessageError::DestinationUnavailable);
+    }
     let target_coordinator = if same_team {
         coordinator
     } else {
-        if !is_coordinator || owner.is_none() {
-            return Err(MessageError::DestinationUnavailable);
-        }
         let (target_coordinator, target_owner) = message_team_start(tx, target_team).await?;
-        if owner != target_owner {
+        if !route.allows(same_team, owner == target_owner, is_coordinator, sender) {
             return Err(MessageError::DestinationUnavailable);
         }
         target_coordinator
     };
-    if !route.allows(same_team, true, is_coordinator, &actor.endpoint.member) {
-        return Err(MessageError::DestinationUnavailable);
-    }
-    if let MessageRoute::OwnMember(member) = route {
-        return other_member_destination(tx, target_team, member).await;
-    }
     for seat in current_team_seats(tx, target_team).await? {
         let placement = member_placement(tx, &seat).await?;
         if placement.role == target_coordinator {
@@ -574,22 +594,34 @@ async fn member_selector(
 
 async fn named_message_team(
     tx: &mut LedgerTransaction,
-    source: &RunId,
+    actor: &MessagePlacement,
     name: &TeamName,
 ) -> Result<(RunId, String), MessageError> {
-    let (_, owner) = message_team_start(tx, source).await?;
-    let owner = owner.ok_or(MessageError::DestinationUnavailable)?;
-    let (run_id, allocation) = query!(tx, |conn| {
+    let source = &actor.endpoint.team;
+    let (coordinator, owner) = message_team_start(tx, source).await?;
+    let can_send_across_teams = actor.role == coordinator;
+    let unavailable = || {
+        if can_send_across_teams {
+            MessageError::DestinationUnavailable
+        } else {
+            MessageError::CrossTeamCoordinatorRequired
+        }
+    };
+    let owner = owner.ok_or_else(unavailable)?;
+    let allocation = query!(tx, |conn| {
         sqlx::query_as::<_, (String, String)>(
             "SELECT run_id, allocation_event_id FROM azami_active_team_names
-             WHERE operator_id = $1 AND name = $2",
+             WHERE operator_id = $1 AND name = $2 AND ($3 OR run_id = $4)",
         )
         .bind(owner)
         .bind(name.as_str())
+        .bind(can_send_across_teams)
+        .bind(&source.0)
         .fetch_optional(conn)
-    })?
-    .ok_or(MessageError::DestinationUnavailable)?;
-    Ok((RunId(run_id), allocation))
+    })?;
+    allocation
+        .map(|(run_id, id)| (RunId(run_id), id))
+        .ok_or_else(unavailable)
 }
 
 async fn preparation(
@@ -725,15 +757,11 @@ async fn reserve_message(
         MessageDestination::Route(MessageRoute::OwnMember(selector)) => {
             let team = &actor.endpoint.team;
             let seat = member_selector(&mut tx.0, team, &selector).await?;
-            let member = MemberId(seat.member_id.clone());
-            if member == actor.endpoint.member
-                && message_team_start(&mut tx.0, team).await?.0 != actor.role
-            {
-                return Err(MessageError::DestinationUnavailable);
-            }
+            let route = MessageRoute::OwnMember(MemberId(seat.member_id.clone()));
+            check_own_member_route(&mut tx.0, actor, &route).await?;
             let placement = member_placement(&mut tx.0, &seat).await?;
             let (recipient, _) = seat_destination(&mut tx.0, &seat, placement).await?;
-            (MessageRoute::OwnMember(member), None, recipient)
+            (route, None, recipient)
         }
         MessageDestination::ExactOwnMember(member) => {
             let route = MessageRoute::OwnMember(member);
@@ -745,8 +773,7 @@ async fn reserve_message(
             (route, None, recipient)
         }
         MessageDestination::TeamName(name) => {
-            let (target, allocation_event_id) =
-                named_message_team(&mut tx.0, &actor.endpoint.team, &name).await?;
+            let (target, allocation_event_id) = named_message_team(&mut tx.0, actor, &name).await?;
             let route = MessageRoute::TeamCoordinator(target);
             let (recipient, _) = projected_destination(&mut tx.0, actor, &route).await?;
             (
@@ -1040,15 +1067,14 @@ impl Storage {
             message_savepoint(&mut tx, "SAVEPOINT message_submission").await?;
             let pending = async {
                 if let Some(pinned) = &intent.name {
-                    let (target, allocation) =
-                        named_message_team(&mut tx.0, &actor.endpoint.team, &pinned.name)
-                            .await
-                            .map_err(|error| match error {
-                                MessageError::DestinationUnavailable => {
-                                    MessageError::DestinationChanged
-                                }
-                                error => error,
-                            })?;
+                    let (target, allocation) = named_message_team(&mut tx.0, &actor, &pinned.name)
+                        .await
+                        .map_err(|error| match error {
+                            MessageError::DestinationUnavailable => {
+                                MessageError::DestinationChanged
+                            }
+                            error => error,
+                        })?;
                     if allocation != pinned.allocation_event_id
                         || target != intent.recipient.endpoint.team
                     {
@@ -1718,7 +1744,7 @@ impl Storage {
         let result = async {
             let now = database_time_ms(&mut tx).await?;
             let mut senders = message_notices::expire(&mut tx, now, CLEANUP_BATCH).await?;
-            direct::notice_expired_codex(&mut tx, now, CLEANUP_BATCH, &mut senders).await?;
+            direct::notice_expired_messages(&mut tx, now, CLEANUP_BATCH, &mut senders).await?;
             let sealed = execute!(&mut tx, |conn| {
                 sqlx::query(
                     "DELETE FROM azami_message_preparations WHERE command_id IN

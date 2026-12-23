@@ -359,28 +359,44 @@ A hook settings failure SHALL identify the affected provider and the local reaso
 
 ### Requirement: Refuse unavailable local protected state on Windows
 
-On Windows, a valid invocation requiring protected local state SHALL report `local_protected_state_unsupported`, exit 69, and `retry_safe: false`. Terminal and JSON SHALL share that classification. Refusal SHALL precede terminal checks, input reads, backend access, locks, file changes, and RPCs. Existing protected state SHALL remain intact. The typed failure SHALL bypass credential storage fallback.
+On Windows, a valid invocation requiring an unsupported protected-state
+operation SHALL report `local_protected_state_unsupported`, exit 69, and
+`retry_safe: false` in terminal and JSON. Refusal SHALL precede terminal
+checks, input reads, backend access, locks, file changes, RPCs, and credential
+fallback. Existing protected state SHALL remain intact.
+
+#### Scenario: Use protected state with approval codes and the foreground Worker
+
+- **WHEN** a standard Windows user starts or resumes approval-code enrollment for a Client, a Worker, or both
+- **THEN** the CLI uses Credential Manager for active credentials and protected LocalAppData for pending registration
+- **AND** Worker recovery and foreground startup can use the saved Worker credential and origin
 
 #### Scenario: Preserve argument syntax failures
 
 - **WHEN** Clap rejects the arguments for an operation that would require protected local state
 - **THEN** the CLI reports the ordinary parser failure
 
-#### Scenario: Refuse enrollment that requires protected storage
+#### Scenario: Refuse legacy Worker join
 
-- **WHEN** a Windows invocation starts or resumes enrollment that needs local protected state
+- **WHEN** a Windows invocation starts a legacy Worker join without an approval code
 - **THEN** the CLI reports the typed refusal before preparing local state, checking for a terminal, or sending a handshake, lookup, or mutation RPC
 - **AND** an existing attempt can still be recovered on its supported environment
 
-#### Scenario: Refuse saving or forgetting a credential
+#### Scenario: Refuse manual Operator credential storage changes
 
-- **WHEN** a Windows invocation requests a protected credential save or removal
+- **WHEN** a Windows invocation runs `operator save` or `operator forget`
 - **THEN** the CLI reports the typed refusal and leaves the profile and existing credential contents untouched
 
-#### Scenario: Keep a private trust requirement
+#### Scenario: Import private CA trust for the Worker
 
-- **WHEN** a Windows invocation imports an exact-origin private CA, or its matching trust slot is present, broken, or unreadable
-- **THEN** the CLI reports the typed refusal before writing or opening the connection
+- **WHEN** a Windows user imports a valid Worker trust bundle for an exact HTTPS origin
+- **THEN** the CLI stores it under protected LocalAppData for Worker connections to that origin
+- **AND** an unusable matching Worker trust slot causes a typed trust failure before connecting
+
+#### Scenario: Keep a private trust requirement for other connections
+
+- **WHEN** a Windows connection outside the supported Worker trust path finds a matching private trust slot that is present, broken, or unreadable
+- **THEN** the CLI reports the unsupported-state failure before opening the connection
 - **AND** the client uses public roots only when absence of the matching slot is established
 
 #### Scenario: Use explicit invocation credentials without local storage

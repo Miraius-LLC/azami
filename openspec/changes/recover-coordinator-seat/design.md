@@ -260,3 +260,18 @@ Keep the fixture transcript and Ledger available for read-only inspection.
    counts. Keep credentials, account details and private content out of
    release evidence. If the local session does not change, the check
    does not exercise recovery and remains open.
+
+
+## Start a separate Team from a replaced source window
+
+Reuse enrolled Team creation. The CLI may use its pinned Worker binding when
+the old Member credential is refused. The picker and the Ledger writer
+treat only that source pane as vacant when its verified current conversation
+differs from every existing seat there and a complete observation establishes
+that their recorded windows are gone. Independent launches cannot conceal a
+terminal window. Verify the source and target revision under the existing
+observation guard. Leave the old seats and their work in the original Team.
+
+A pane number can be reused by another provider instance. Where the existing
+reconnect proof cannot identify the original seat, direct the caller to the
+owning Operator or current coordinator for an authorized rebind.

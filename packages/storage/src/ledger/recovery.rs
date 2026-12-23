@@ -137,6 +137,8 @@ pub(super) fn decode(text: &str) -> serde_json::Result<RunTransition> {
 
 #[derive(Debug, Clone)]
 pub struct DeliveryRecoveryCandidate {
+    pub registration_sequence: i64,
+    pub deferral: Option<azami_formation::DeliveryDeferralReason>,
     pub run: RunId,
     pub team_name: Option<String>,
     pub delivery: DeliveryId,
@@ -165,7 +167,7 @@ impl Storage {
             let cursor = rows.last().map_or(0, |row| row.0);
             let mut candidates = Vec::new();
             let mut teams = HashMap::new();
-            for (_, run, delivery) in rows {
+            for (registration_sequence, run, delivery) in rows {
                 let run = RunId(run);
                 let Some(projection) =
                     restore_delivery_scan_team(&mut teams, &mut tx, &run, skipped).await?
@@ -174,6 +176,8 @@ impl Storage {
                 if let Some(destination) = projection.delivery_recovery_target(&delivery) {
                     let (task, _) = projection.delivery_binding(&delivery).ok_or(LedgerError::InvalidEvent)?;
                     candidates.push(DeliveryRecoveryCandidate {
+                        registration_sequence,
+                        deferral: projection.delivery_deferral_reason(&delivery),
                         last_outcome: projection.delivery_recovery_outcome(&delivery),
                         team_name: projection.name().map(|name| name.as_str().to_owned()),
                         run, root: projection.delivery_root(&delivery).ok_or(LedgerError::InvalidEvent)?.clone(),

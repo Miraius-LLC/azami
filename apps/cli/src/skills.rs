@@ -194,6 +194,8 @@ pub enum SkillsError {
     NoAgent,
     #[error("HOME must be an absolute existing directory.")]
     Home,
+    #[error("CODEX_HOME must resolve to an existing directory.")]
+    CodexHome,
     #[error("Unsupported skill discovery layout at {0:?}.")]
     Layout(PathBuf),
     #[error("Codex configuration disables {skill}. Review {config:?} before installing.")]
@@ -243,6 +245,7 @@ impl SkillsError {
             | Self::CrossDevice(path)
             | Self::Io { path, .. }
             | Self::DisabledByCodex { config: path, .. } => Some(path),
+            Self::CodexHome => Some(std::path::Path::new("CODEX_HOME")),
             Self::NoAgent | Self::Home => None,
         }
     }
@@ -258,6 +261,7 @@ impl SkillsError {
             Self::Home | Self::Layout(_) | Self::Linked(_) | Self::CrossDevice(_) => {
                 ("skills_layout_unsupported", false, "azami skills show", 2)
             }
+            Self::CodexHome => ("skills_layout_unsupported", false, "azami skills status", 2),
             Self::DisabledByCodex { .. } => {
                 ("skills_codex_disabled", false, "azami skills show", 2)
             }
@@ -272,6 +276,7 @@ impl SkillsError {
         let (key, path) = match self {
             Self::NoAgent => ("cli-skills-agent-required", None),
             Self::Home => ("cli-skills-home", None),
+            Self::CodexHome => ("cli-skills-codex-home", None),
             Self::Layout(p) => ("cli-skills-layout", Some(p)),
             Self::DisabledByCodex { skill, config } => {
                 let path = format!("{config:?}");

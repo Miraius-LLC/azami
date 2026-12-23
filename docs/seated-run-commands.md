@@ -121,8 +121,15 @@ If the command gives an uncertain result, use
 write. If the local listener closes without a reply, update the Worker
 and restart its managed service before inspecting the original Command
 ID. A successful reconnect suggests `azami task list --team TEAM-ID` to
-read the Team's open Tasks. For lost Worker history, unsupported providers,
-or a changed Herdr instance, follow the authorized recovery steps below.
+read the Team's open Tasks.
+
+If Herdr restarts and the Worker cannot connect the old seat to the new
+foreground, ask the current coordinator to [rebind the Member's seat](#restore-a-members-seat).
+For a coordinator seat, ask the owning Operator to [restore the coordinator](#restore-the-coordinators-seat).
+
+To start a separate Team from that pane, run `azami team create` with the
+registered Worker. The new Team uses the verified current conversation.
+The old Team keeps its seat, Tasks, and Messages.
 
 ## Restore a Member's seat
 
@@ -133,6 +140,11 @@ replacement candidates and copy the command for the target you verified.
 ```sh
 azami member rebind member-2 --team 'run:example'
 ```
+
+An older ordinary Claude seat may identify only its terminal. If Azami cannot
+verify the conversation used when the seat was assigned, preview its replacements
+and run `azami member rebind <MEMBER> <TARGET> --team <TEAM>` with the
+verified TARGET from the preview.
 
 The preview shows the old placement and each candidate's target and short
 session identifier. The confirmed replacement session inherits the Member's
@@ -152,7 +164,8 @@ The current coordinator can inspect the recorded result without writing.
 
 The Operator who owns the Team can restore its coordinator on the same
 enrolled Worker and target after the verified local session changes.
-Use the immutable Team ID from `azami team list --operator`.
+Use the immutable Team ID from `azami team list --operator`. This also applies
+when an older ordinary Claude coordinator seat needs to be restored.
 
 ```sh
 azami member rebind leader --team 'run:example' --operator
@@ -160,6 +173,10 @@ azami member rebind leader --team 'run:example' --operator
 
 Verify the Node, target, and replacement session in the preview. Run the
 command it prints with the selected target and a Command ID you can keep.
+
+```sh
+azami member rebind leader <TARGET> --team 'run:example' --operator --command-id 'recovery-1'
+```
 The new session inherits the same coordinator's management authority,
 Tasks, Reports, and access to unexpired private Messages. The result
 includes commands to read Tasks and Messages from the restored seat.

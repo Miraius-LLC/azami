@@ -32,19 +32,17 @@ part of the historical record.
 
 ### Baselines at the cutover
 
-A fresh baseline and retirement of legacy credentials are release cutover
-work. A compatible development replacement retains PostgreSQL migrations
-0001–0019 and SQLite migrations 0001–0023, including the matching SQLx
-history. Those numbers belong to the retained history and cannot be reused
-for a new baseline. Choose and verify the release baseline separately.
+Mainline integration and daily deployment are separate decisions. Each backend
+ships a single v0.0.3 baseline numbered `0001_v003_baseline`. It includes
+the current delivery projections and indexes and creates the code
+enrollment schema directly.
 
-The development Ledger initialized by revision `451bfe41` uses the fresh
-baseline. Its migration history starts at PostgreSQL `0016_v003_baseline`
-or SQLite `0020_v003_baseline`. A retained-history replacement expects
-the applied versions and checksums to match a prefix of its own migration
-history, so it refuses that database at startup. Deploy the retained-history
-build against the approved Ledger with the retained history. Keep the
-fresh-baseline database paired with its matching build.
+The Server creates the schema in an empty database in one transaction. To
+reopen a Ledger, it requires exactly one successful SQLx history record with
+the matching version and checksum. It rejects a different history before
+changing schema or data. A deployment using an earlier Ledger stays on its
+matching build until a separate cutover to an empty database is approved.
+Event-reader agreement applies independently of database initialization.
 
 Obtain maintainer approval before replacing the development Ledger and
 keep the original build, effective configuration, and verified backup

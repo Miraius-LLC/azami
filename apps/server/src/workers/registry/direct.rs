@@ -1,6 +1,6 @@
 //! Direct delivery uses the existing subscription without the legacy reservation queue.
 use super::*;
-use crate::workers::direct_delivery::DirectRetry;
+use crate::workers::direct_delivery::{DirectOfferOutcome, DirectRetry};
 use azami_protocol::WORKER_DIRECT_DELIVERY_CAPABILITY;
 
 pub(super) struct DirectSubscription {
@@ -22,18 +22,51 @@ struct DirectOffer {
     reference: Option<String>,
     placement: String,
     window_reused: bool,
-    handed_off: Option<bool>,
+    outcome: Option<DirectOfferOutcome>,
     retry_ready: bool,
     codex_waiting: bool,
-    expires_ms: Option<i64>,
+    owned_message: bool,
+    expiry: Option<DirectOfferExpiry>,
     withdrawn: bool,
     superseded_windows: HashSet<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::workers) struct DirectOfferExpiry {
+    deadline_ms: i64,
+    remaining: Duration,
+    sampled_at: Instant,
+}
+
+impl DirectOfferExpiry {
+    pub(in crate::workers) fn new(deadline_ms: i64, as_of_ms: i64, sampled_at: Instant) -> Self {
+        let remaining =
+            Duration::from_millis(deadline_ms.saturating_sub(as_of_ms).max(0).unsigned_abs());
+        Self {
+            deadline_ms,
+            remaining,
+            sampled_at,
+        }
+    }
+}
+
 impl DirectOffer {
+    fn withdraw(&mut self, delivery: &str, sender: &mpsc::UnboundedSender<Delivery>) {
+        if !self.withdrawn && self.outcome != Some(DirectOfferOutcome::HandedOff) {
+            let _ = sender.send(Delivery {
+                delivery_id: delivery.to_owned(),
+                pane_id: self.pane.clone(),
+                window_id: self.window_id.clone(),
+                action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
+                ..Default::default()
+            });
+            self.withdrawn = true;
+        }
+    }
+
     fn waits_for_codex(&self, window: &str, session: &str) -> bool {
         self.codex_waiting
-            && self.handed_off == Some(false)
+            && self.outcome == Some(DirectOfferOutcome::Failed)
             && !self.withdrawn
             && self.window_id.as_deref() == Some(window)
             && self.session == session
@@ -44,6 +77,8 @@ impl DirectOffer {
 pub(in crate::workers) struct DirectWindow {
     pub(in crate::workers) window_id: Option<String>,
     pub(in crate::workers) session: Option<String>,
+    pub(in crate::workers) native_claude: bool,
+    pub(in crate::workers) owned_message_revision: Option<String>,
     foreground_launch: Option<String>,
 }
 
@@ -89,7 +124,7 @@ impl WorkerConnections {
             .and_then(|connection| connection.direct.as_ref())
             .filter(|direct| !direct.sender.is_closed())
             .and_then(|direct| direct.offered.get(delivery))
-            .is_some_and(|offer| !offer.withdrawn && offer.handed_off.is_none())
+            .is_some_and(|offer| !offer.withdrawn && offer.outcome.is_none())
     }
 
     pub(crate) fn send_seating_notice(&self, node_id: &str, sequence: i64, offer: Delivery) {
@@ -168,14 +203,14 @@ impl WorkerConnections {
     ) -> Option<HashMap<String, DirectWindow>> {
         let nodes = self.nodes();
         let node = nodes.get(node_id)?;
-        if !node
-            .connection
-            .as_ref()
-            .is_some_and(Connection::supports_direct)
-            || !node.projection.is_current()
-        {
+        let connection = node.connection.as_ref()?;
+        if !connection.supports_direct() || !node.projection.is_current() {
             return None;
         }
+        let owned_messages = connection
+            .capabilities
+            .iter()
+            .any(|capability| capability == azami_protocol::WORKER_OWNED_MESSAGE_CAPABILITY);
         Some(
             node.projection
                 .panes()
@@ -185,11 +220,32 @@ impl WorkerConnections {
                         .session
                         .as_ref()
                         .filter(|session| !session.continuity_only);
+                    let owned = observation
+                        .owned_codex()
+                        .filter(|launch| owned_messages && launch.message_delivery_supported)
+                        .and_then(|launch| {
+                            let binding = SeatBinding {
+                                node_id: node_id.to_owned(),
+                                pane_id: observation.pane_id.clone(),
+                                session_id: launch.session(),
+                                window_id: observation.window_id.clone(),
+                            };
+                            let revision = super::owned_offer_revision(&binding, &pane.revision)?;
+                            Some((binding.session_id, revision))
+                        });
+                    let (session_id, owned_message_revision) = match owned {
+                        Some((session, revision)) => (Some(session), Some(revision)),
+                        None => (session.map(|session| session.session_id.clone()), None),
+                    };
                     (
                         observation.pane_id.clone(),
                         DirectWindow {
                             window_id: observation.window_id.clone(),
-                            session: session.map(|session| session.session_id.clone()),
+                            session: session_id,
+                            owned_message_revision,
+                            native_claude: session.is_some_and(|session| {
+                                session.agent_runtime_id.as_deref() == Some("claude-code")
+                            }),
                             foreground_launch: session
                                 .and_then(|session| session.foreground_launch.clone()),
                         },
@@ -266,7 +322,12 @@ impl WorkerConnections {
             && let Some(direct) = &mut connection.direct
         {
             for offer in direct.offered.values_mut() {
-                if offer.handed_off == Some(false) && !offer.codex_waiting && offer.pane == pane {
+                if matches!(
+                    offer.outcome,
+                    Some(DirectOfferOutcome::Failed | DirectOfferOutcome::ReconcilingCodex)
+                ) && !offer.codex_waiting
+                    && offer.pane == pane
+                {
                     offer.retry_ready = true;
                 }
             }
@@ -313,7 +374,7 @@ impl WorkerConnections {
         generation: &str,
         placement: String,
         mut offer: Delivery,
-        expires_ms: Option<i64>,
+        expiry: Option<DirectOfferExpiry>,
     ) {
         let mut nodes = self.nodes();
         if let Ok(connection) = current(&mut nodes, node_id, generation)
@@ -332,6 +393,7 @@ impl WorkerConnections {
             let pane = offer.pane_id.clone();
             let session = offer.expected_session_id.clone();
             let window_id = offer.window_id.clone();
+            let owned_message = offer.owned_message_placement.is_some();
             let codex_retry = !offer.recovery_check_id.is_empty();
             let reference = uuid::Uuid::new_v4().to_string();
             offer.direct_offer_reference = Some(reference.clone());
@@ -353,10 +415,11 @@ impl WorkerConnections {
                 current.team = team;
                 current.member = member;
                 current.window_id = window_id;
-                current.handed_off = None;
+                current.outcome = None;
                 current.retry_ready = false;
                 current.codex_waiting = codex_retry;
-                current.expires_ms = expires_ms;
+                current.owned_message = owned_message;
+                current.expiry = expiry;
                 current.withdrawn = false;
             }
         }
@@ -364,6 +427,7 @@ impl WorkerConnections {
 
     pub(in crate::workers) fn withdraw_direct_where(
         &self,
+        terminal: bool,
         mut should_withdraw: impl FnMut(&str, &str, &str, &str, &str, Option<&str>) -> bool,
     ) {
         for (node, entry) in self.nodes().iter_mut() {
@@ -375,9 +439,9 @@ impl WorkerConnections {
                 continue;
             };
             for (delivery, offer) in &mut direct.offered {
-                if offer.withdrawn
-                    || offer.handed_off == Some(true)
-                    || !should_withdraw(
+                if offer.outcome != Some(DirectOfferOutcome::HandedOff)
+                    && (!offer.withdrawn || terminal)
+                    && should_withdraw(
                         delivery,
                         node,
                         &offer.team,
@@ -386,16 +450,11 @@ impl WorkerConnections {
                         offer.window_id.as_deref(),
                     )
                 {
-                    continue;
+                    offer.withdraw(delivery, &direct.sender);
+                    if terminal {
+                        offer.outcome = Some(DirectOfferOutcome::HandedOff);
+                    }
                 }
-                let _ = direct.sender.send(Delivery {
-                    delivery_id: delivery.clone(),
-                    pane_id: offer.pane.clone(),
-                    window_id: offer.window_id.clone(),
-                    action: azami_protocol::azami::v1::DeliveryAction::WithdrawDirect.into(),
-                    ..Default::default()
-                });
-                offer.withdrawn = true;
             }
         }
     }
@@ -449,22 +508,37 @@ impl WorkerConnections {
         ))
     }
 
+    pub(in crate::workers) fn is_owned_message_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+        reference: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref()?.offered.get(delivery))
+            .is_some_and(|offer| {
+                offer.owned_message && offer.reference.as_deref() == Some(reference)
+            })
+    }
+
     pub(in crate::workers) fn finish_direct_offer(
         &self,
         node: &str,
         generation: &str,
         delivery: &str,
         window: &str,
-        (failed, observed_session, codex_waiting): (bool, Option<&str>, bool),
+        (outcome, observed_session, codex_waiting): (DirectOfferOutcome, Option<&str>, bool),
     ) -> bool {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
             && let Some(offer) = direct.offered.get_mut(delivery)
             && offer.window_id.as_deref() == Some(window)
-            && offer.handed_off != Some(true)
+            && offer.outcome != Some(DirectOfferOutcome::HandedOff)
         {
             let resume_following = offer.codex_waiting && !codex_waiting;
-            offer.handed_off = Some(!failed);
+            offer.outcome = Some(outcome);
             offer.codex_waiting = codex_waiting;
             if observed_session.is_some_and(|observed| observed != offer.session) {
                 offer.retry_ready = !codex_waiting;
@@ -481,6 +555,7 @@ impl WorkerConnections {
         (node, generation): (&str, &str),
         item: &azami_storage::messages::DirectMessage,
         (pane, window, session): (&str, &str, &str),
+        expiry: Option<DirectOfferExpiry>,
     ) -> bool {
         let mut nodes = self.nodes();
         let Some(direct) = current(&mut nodes, node, generation)
@@ -493,7 +568,7 @@ impl WorkerConnections {
         if offer.waits_for_codex(window, session) && offer.pane == pane {
             return offer.retry_ready;
         }
-        if !offer.withdrawn && offer.handed_off.is_none() && offer.window_id.is_some() {
+        if !offer.withdrawn && offer.outcome.is_none() && offer.window_id.is_some() {
             return false;
         }
         if let Some(previous) = offer.window_id.replace(window.to_owned())
@@ -505,10 +580,10 @@ impl WorkerConnections {
         offer.member.clone_from(&item.recipient.member.0);
         offer.pane = pane.to_owned();
         offer.session = session.to_owned();
-        offer.handed_off = Some(false);
+        offer.outcome = Some(DirectOfferOutcome::Failed);
         offer.retry_ready = false;
         offer.codex_waiting = true;
-        offer.expires_ms = item.expires_ms;
+        offer.expiry = expiry;
         offer.withdrawn = false;
         false
     }
@@ -517,20 +592,37 @@ impl WorkerConnections {
         &self,
         node: &str,
         generation: &str,
-        now_ms: i64,
+        now: Instant,
     ) -> HashMap<String, (String, String, String)> {
+        // A heartbeat can start a reconciliation near the end of a lease.
+        let grace = self.lease_timeout.saturating_add(Duration::from_millis(
+            azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get(),
+        ));
         current(&mut self.nodes(), node, generation)
             .ok()
-            .and_then(|connection| connection.direct.as_ref())
+            .and_then(|connection| connection.direct.as_mut())
             .map(|direct| {
+                let before = direct.offered.len();
+                direct.offered.retain(|_, offer| {
+                    offer.expiry.is_none_or(|expiry| {
+                        now.saturating_duration_since(expiry.sampled_at)
+                            <= expiry.remaining.saturating_add(grace)
+                    })
+                });
+                let removed = before - direct.offered.len();
+                if removed != 0 {
+                    tracing::info!(node_id = %node, count = removed, "Discarded stale direct offers");
+                }
                 direct
                     .offered
                     .iter()
                     .filter_map(|(id, offer)| {
                         if !offer.codex_waiting
-                            || offer.handed_off != Some(false)
+                            || offer.outcome != Some(DirectOfferOutcome::Failed)
                             || offer.withdrawn
-                            || offer.expires_ms.is_some_and(|deadline| deadline <= now_ms)
+                            || offer.expiry.is_some_and(|expiry| {
+                                now.saturating_duration_since(expiry.sampled_at) >= expiry.remaining
+                            })
                         {
                             return None;
                         }
@@ -574,7 +666,7 @@ impl WorkerConnections {
                     .offered
                     .iter()
                     .filter(|(_, offer)| {
-                        offer.codex_waiting && !offer.withdrawn && offer.handed_off.is_none()
+                        offer.codex_waiting && !offer.withdrawn && offer.outcome.is_none()
                     })
                     .map(|(id, _)| id.clone())
                     .collect()
@@ -630,21 +722,49 @@ impl WorkerConnections {
         true
     }
 
+    #[cfg(test)]
+    pub(in crate::workers) fn direct_offer_count(&self, node: &str, generation: &str) -> usize {
+        current(&mut self.nodes(), node, generation)
+            .unwrap()
+            .direct
+            .as_ref()
+            .unwrap()
+            .offered
+            .len()
+    }
+
     pub(in crate::workers) fn forget_completed_direct(
         &self,
         node: &str,
         generation: &str,
         pane: Option<&str>,
         waiting: &HashSet<&str>,
+        as_of_ms: i64,
     ) {
         if let Ok(connection) = current(&mut self.nodes(), node, generation)
             && let Some(direct) = &mut connection.direct
         {
             direct.offered.retain(|id, offer| {
-                offer.handed_off != Some(true)
+                if pane.is_some_and(|pane| pane != offer.pane) || waiting.contains(id.as_str()) {
+                    return true;
+                }
+                // Expiry rules out a new offer, but an active attempt may still
+                // report a handoff for input submitted before the deadline.
+                if id.starts_with("delivery:message:")
+                    && offer
+                        .expiry
+                        .is_some_and(|expiry| expiry.deadline_ms <= as_of_ms)
+                    && (offer.withdrawn
+                        || matches!(
+                            offer.outcome,
+                            Some(DirectOfferOutcome::Failed | DirectOfferOutcome::HandedOff)
+                        ))
+                {
+                    offer.withdraw(id, &direct.sender);
+                    return false;
+                }
+                offer.outcome != Some(DirectOfferOutcome::HandedOff)
                     || !offer.superseded_windows.is_empty()
-                    || pane.is_some_and(|pane| pane != offer.pane)
-                    || waiting.contains(id.as_str())
             });
         }
     }
@@ -668,7 +788,7 @@ impl DirectSubscription {
                 || prior.pane != pane
                 || prior.placement != placement
                 || prior.window_id.as_deref() != window)
-                && prior.handed_off != Some(true)
+                && prior.outcome != Some(DirectOfferOutcome::HandedOff)
         })
     }
 }

@@ -48,23 +48,228 @@ async fn connect(fixture: &Fixture, generation: &str, extra: &[&str]) {
 
 #[tokio::test]
 async fn delivery_recovery_capabilities_on_sqlite() {
-    delivery_recovery_capabilities("sqlite://:memory:").await;
+    let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    delivery_recovery_capabilities(sqlite_fixture.url()).await;
+    sqlite_fixture
+        .close()
+        .expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+async fn first_check_and_retry_share_registration_order() {
+    Fixture::sqlite(async |fixture| {
+        let run = RunId("a".into());
+        fixture.seed(&run.0, "owner").await;
+        let generation = "shared-recovery-order";
+        let credential = digest("directory-worker");
+        connect(
+            fixture,
+            generation,
+            &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+        )
+        .await;
+        let transport = &fixture.transport;
+        let create = async |name| {
+            transport
+                .lifecycle
+                .create_task_with_fenced_delivery(
+                    &RunCommand {
+                        run: &run,
+                        command_id: name,
+                        occurred_at: now_ms().unwrap(),
+                    },
+                    &principal(&run),
+                    Task {
+                        id: TaskId(format!("task:{name}")),
+                        member: MemberId("leader".into()),
+                        summary: "Check in registration order".into(),
+                        touching: vec![],
+                        acceptance: vec!["One result".into()],
+                    },
+                    |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+                )
+                .await
+                .unwrap();
+        };
+        let clock = Instant::now();
+        let set_clock = |seconds| {
+            *transport.connections.recovery_clock.lock().unwrap() =
+                Some(clock + Duration::from_secs(seconds));
+        };
+        set_clock(0);
+        create("older").await;
+        let mut stream = transport
+            .subscribe_node_deliveries(
+                "node",
+                generation,
+                (&fixture.origin, credential),
+                NORMAL_WAIT,
+            )
+            .unwrap();
+        let scheduled = async |delivery| {
+            timeout(NORMAL_WAIT, async {
+                while transport
+                    .connections
+                    .recovery_next_retry(delivery)
+                    .is_none()
+                {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        tokio::select! {
+            () = scheduled("delivery:older") => {},
+            offer = stream.next() => panic!("unexpected offer: {offer:?}"),
+        }
+        set_clock(1);
+        let check = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(check.delivery_id, "delivery:older");
+        transport
+            .connections
+            .complete_recovery_check(
+                &transport.storage,
+                "node",
+                (generation, &check.recovery_check_id, &check.delivery_id),
+                azami_formation::DeliveryRecoveryOutcome::Unavailable,
+                (&fixture.origin, &credential),
+            )
+            .await
+            .unwrap();
+        set_clock(2);
+        create("newer").await;
+        tokio::select! {
+            () = scheduled("delivery:newer") => {},
+            offer = stream.next() => panic!("unexpected offer: {offer:?}"),
+        }
+        set_clock(3);
+        let retry = timeout(NORMAL_WAIT, stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry.action.as_known(), Some(DeliveryAction::CheckRecovery));
+        assert_eq!(retry.delivery_id, "delivery:older");
+        assert_ne!(retry.recovery_check_id, check.recovery_check_id);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn first_deferred_check_rechecks_the_task_at_its_due_time() {
+    Fixture::sqlite(async |fixture| {
+    let run = RunId("a".into());
+    fixture.seed(&run.0, "owner").await;
+    let generation = "deferred-first-check";
+    connect(
+        fixture,
+        generation,
+        &[azami_protocol::WORKER_DELIVERY_RECOVERY_CAPABILITY],
+    )
+    .await;
+    let transport = &fixture.transport;
+    let command = RunCommand {
+        run: &run,
+        command_id: "deferred-first-check",
+        occurred_at: now_ms().unwrap(),
+    };
+    let task = TaskId("task:deferred-first-check".into());
+    transport
+        .lifecycle
+        .create_task_with_fenced_delivery(
+            &command,
+            &principal(&run),
+            Task {
+                id: task.clone(),
+                member: MemberId("leader".into()),
+                summary: "Recover only while eligible".into(),
+                touching: vec![],
+                acceptance: vec!["One result".into()],
+            },
+            |_, _| Err(DeliveryDeferralReason::WorkerUnavailable),
+        )
+        .await
+        .unwrap();
+    let mut stream = transport
+        .subscribe_node_deliveries(
+            "node",
+            generation,
+            (&fixture.origin, digest("directory-worker")),
+            NORMAL_WAIT,
+        )
+        .unwrap();
+    let clock = Instant::now();
+    *transport.connections.recovery_clock.lock().unwrap() = Some(clock);
+    tokio::select! {
+        offer = stream.next() => panic!("offered before its due time: {offer:?}"),
+        scheduled = timeout(NORMAL_WAIT, async {
+            while transport.connections.recovery_next_retry("delivery:deferred-first-check").is_none() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        }) => scheduled.unwrap(),
+    }
+    transport
+        .lifecycle
+        .cancel_task(
+            &RunCommand {
+                command_id: "cancel-before-first-check",
+                ..command
+            },
+            &principal(&run),
+            task,
+            "The Task is no longer needed".into(),
+        )
+        .await
+        .unwrap();
+    let cancelled = transport.storage.read_run_events(&run).await.unwrap();
+    *transport.connections.recovery_clock.lock().unwrap() = Some(clock + Duration::from_secs(2));
+    transport.connections.wake_delivery_recovery("node", Some(generation));
+    tokio::select! {
+        biased;
+        offer = stream.next() => panic!("offered after the Task was cancelled: {offer:?}"),
+        checked = timeout(Duration::from_millis(1300), transport.connections.recovery_due_scan_finished.notified()) => {
+            checked.expect("the first due scan must recheck the cancelled Task");
+        }
+    }
+    let after = transport.storage.read_run_events(&run).await.unwrap();
+    let new_events = after.strip_prefix(cancelled.as_slice()).unwrap();
+    assert!(new_events.iter().all(|event| matches!(
+        &event.entry.event.transition,
+        RunTransition::DeferDelivery {
+            delivery,
+            reason: DeliveryDeferralReason::WorkerCancellationUnsupported,
+            ..
+        } if delivery.0 == "delivery:cancel:cancel-before-first-check"
+    )));
+    }).await;
 }
 
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL service"]
 async fn postgres_delivery_recovery_capabilities() {
-    let url = azami_storage::test_postgres_url("AZAMI_TEST_POSTGRES_WORKER_RECOVERY_URL").unwrap();
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    let url = database.url().to_owned();
     delivery_recovery_capabilities(&url).await;
 }
 
 async fn delivery_recovery_capabilities(url: &str) {
-    let fixture = Fixture::with_database(url).await;
-    let run = RunId("a".into());
-    fixture.seed(&run.0, "owner").await;
-    // The fixture's pane and session are named after its Team.
-    task_retry_reoffers_only_with_recovery(&fixture, &run).await;
-    oversized_recovery_uses_the_live_check(&fixture, &run).await;
+    Fixture::with_database(url)
+        .await
+        .run(async |fixture| {
+            let run = RunId("a".into());
+            fixture.seed(&run.0, "owner").await;
+            // The fixture's pane and session are named after its Team.
+            task_retry_reoffers_only_with_recovery(fixture, &run).await;
+            oversized_recovery_uses_the_live_check(fixture, &run).await;
+        })
+        .await;
 }
 
 async fn task_retry_reoffers_only_with_recovery(fixture: &Fixture, run: &RunId) {

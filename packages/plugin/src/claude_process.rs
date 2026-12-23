@@ -1,5 +1,13 @@
 //! Local Claude process and registration evidence shared by native hosts.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod qualification;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use qualification::{
+    ForegroundProcess, ObservedConversation, RegisteredConversation, connect_claude_peer,
+    qualify_foreground,
+};
+
 use std::path::{Path, PathBuf};
 
 use crate::worker::NativeRouteRejection;
@@ -136,7 +144,7 @@ pub fn claude_config_from_environment<'a>(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[derive(Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 /// The session and peer endpoint recorded by the Claude process.
 pub struct ClaudeRegistration {

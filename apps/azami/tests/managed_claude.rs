@@ -2,7 +2,7 @@
 
 use std::{
     fs, io,
-    os::unix::{fs::PermissionsExt as _, process::CommandExt as _},
+    os::unix::process::CommandExt as _,
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ fn managed_claude_retains_its_terminal_without_herdr() {
     let bin = directory.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let claude = bin.join("claude");
-    fs::write(
+    executable_fixture::write_executable(
         &claude,
         r#"#!/bin/sh
 set -eu
@@ -38,9 +38,8 @@ printf 'Fixture Claude child ready\n'
 IFS= read -r line
 test "$line" = /exit
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+        0o700,
+    );
     let mut terminal = pairing_terminal::Terminal::new();
     let original = tcgetattr(&terminal.slave).unwrap();
     let mut parent = Command::new(std::env::current_exe().unwrap())
@@ -101,3 +100,7 @@ fn managed_claude_fixture_terminal_entry() {
         );
     }
 }
+
+#[cfg(unix)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable_fixture;

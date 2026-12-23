@@ -60,3 +60,20 @@ local deadline and reuse the existing renewal and commit checks. A generic
 database error, missing or expired registration, or uncertain transaction
 finish retains the existing fatal path. Log the failure category, stage, and a
 targeted operator action before shutdown.
+
+## PostgreSQL retirement under writer contention
+
+On clean shutdown the server drains before retiring its reader. The removal
+only narrows the set of serving readers. Try the existing PostgreSQL writer
+lock in the retirement transaction. If it is available, remove the reader
+and reevaluate Event activation together. If it is held, commit only the
+removal. Registration and renewal retain the writer lock for activation
+and still account for every live reader. SQLite retains its immediate write
+transaction.
+
+A failed removal can leave the previous registration live until its last
+30-second lease expires. A compatible replacement can register once the
+writer is available. An incompatible stale registration can still delay
+activation of a new Event version until a later registry operation, and
+a deployment that requires confirmed retirement cannot claim a successful
+hand-off. No shutdown deadline or compatibility rule changes.

@@ -86,10 +86,15 @@ A restarted conversation needs a fresh seating selection.
 
 #### Try the installed Windows Worker
 
-Use the Windows x64 Azami candidate with the matching Server and coordinator
-builds. Put the extracted `azami.exe`, native Herdr and the Codex CLI on the
-standard user's PATH. The Codex CLI needs its own login for normal conversation
-use.
+Use a Windows x64 build from the same commit as the Server and coordinator.
+On Windows 11 x64, follow the
+[native Windows toolchain setup](../development.md#verify-on-native-windows),
+then run `cargo build --locked --package azami` in the checkout. Put the
+absolute `target\debug` directory, native Herdr and the Codex CLI on the
+standard user's PATH. Compare the commit from `azami --version` across the
+builds before enrolling. The Codex CLI needs its own login for normal
+conversation use. The [current release workflow](../release.md#release-assets)
+publishes Linux and macOS archives.
 
 1. Open PowerShell in a dedicated Herdr pane. For a private-CA Server, import
    the trust bundle from your Operator with `azami worker trust-import .\trust.json`.
@@ -335,9 +340,11 @@ moves it again, the new placement can receive Deliveries and exercise
 the Member's authority. Moving the seat again leaves those Deliveries
 and operations in place.
 
-Run `azami hooks install` to add the Claude session hooks used to
-verify `/clear`. The seat moves on a subsequent qualifying prompt in
-that session.
+Run `azami hooks install` to add the Claude session hooks. With Herdr,
+a startup, resume, or fork hook lets the Worker check that pane for the
+new conversation immediately. The usual periodic observation still
+covers a missing or delayed report. The `/clear` hook verifies the
+transition for a subsequent qualifying prompt in that session.
 
 A move keeps each Member and Role. If a different Member already
 occupies the destination in a Team, Azami leaves that Team's seat in
@@ -362,6 +369,8 @@ in any foreground terminal.
 Azami starts a private listener and closes it with the terminal session.
 Herdr is optional for launch. Azami currently uses Herdr observation to
 route Messages to this listener, including while a Codex turn is active.
+If an external `SIGSTOP` leaves Codex's display or input modes active, run
+`reset` when you return to the shell.
 
 ## Start a fresh Claude Code conversation in the same terminal
 
@@ -409,8 +418,9 @@ effective public configuration. The checkout manifest is under
 Select the Herdr plugin in `azami setup`, or use Herdr's
 `plugin link PATH` and `plugin enable azami` commands.
 
-With the manifest linked in a development Herdr session, use
-`herdr plugin action invoke azami.open`. Tab and Shift+Tab switch views.
+With the manifest linked, open a workspace and select the source pane.
+Run `herdr plugin action invoke azami.open` in that context. Use Tab, Shift+Tab, or the Left
+and Right arrow keys to switch views.
 Escape backs out of editing and review or closes the popup. An optional
 shortcut can bind the `azami.open` plugin action to any unused Herdr key.
 
@@ -435,8 +445,8 @@ to refresh activity and available seats. Opening from a seated window
 shows its Team name and Role. If the invoking
 directory has a valid `formation.toml`, Picker loads it. Press F to choose
 another [Formation TOML](../formation-file.md#minimal-example) and N to name
-the Team. Use Up and Down to select windows and Left and Right to assign
-Roles. Press Enter to review the seating and C to create. The result shows
+the Team. Use Up and Down to select a window and `e` to cycle through Roles
+(`E` cycles backward). Press Enter to review the seating and C to create. The result shows
 the Team name and ID. If the outcome is unknown, press Enter to check the
 original submission while the popup is open. Keep the Team ID for
 inspection if you close the popup first.
@@ -518,6 +528,9 @@ even if the provider executable is no longer present.
 Codex rules come from `$CODEX_HOME/config.toml`, or `~/.codex/config.toml` by
 default. Azami reads that file, including a symlink to a regular file, and
 installs in `~/.agents/skills`.
+If skill setup reports that `CODEX_HOME` cannot be used, point it to the
+existing Codex directory you want to use, or unset it to use the default.
+Check the resulting layout with `azami skills status`.
 Automatic installation skips disabled Codex role skills, warns with the
 effective rule's file and line, and continues with the other selected skills.
 It excludes legacy Codex copies of skipped roles from duplicate checks.

@@ -19,7 +19,7 @@ pub use workers::WorkerConnections;
 /// Render a Report header from the Team language, Team, Task, author and kind.
 pub type ReportHeaderRenderer = fn(&str, &str, &str, &str, formation::ReportKind) -> Option<String>;
 
-pub use config::{Config, ListenerConfigError, WindowTaskNoticeRenderer};
+pub use config::{Config, ListenerConfigError, ServerConfigurationError, WindowTaskNoticeRenderer};
 pub use run_commands::{FormationNoticeCopy, FormationNoticeRenderer, FormationNoticeSeat};
 
 use std::io;
@@ -42,14 +42,18 @@ use azami_storage::{
     Backend, LedgerError, LedgerReaderLease, MIGRATION_STARTUP_BUDGET, MigrationMode, Storage,
 };
 use secrecy::{ExposeSecret as _, SecretString};
+#[cfg(test)]
 use sha2::{Digest as _, Sha256};
+#[cfg(test)]
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
 use tokio::time::{Instant, timeout};
 use tracing::Instrument as _;
 
-use config::{DEFAULT_DATABASE_URL, TokenHash, TokenHashes};
+#[cfg(test)]
+use config::TokenHash;
+use config::{DEFAULT_DATABASE_URL, TokenHashes};
 
 const STARTUP_BUDGET: Duration = Duration::from_secs(10);
 const LEDGER_PROBE_BUDGET: Duration = Duration::from_secs(1);
@@ -173,6 +177,7 @@ fn workers_for_member(
         .ok_or(workers::MemberAuthFailure::Rejected)
 }
 
+#[cfg(test)]
 fn bearer_principal(
     hashes: TokenHashes,
     headers: &axum::http::HeaderMap,
@@ -190,6 +195,11 @@ fn bearer_principal(
         (false, true) => Ok(RunPrincipal::Worker),
         _ => Err(StatusCode::UNAUTHORIZED),
     }
+}
+
+#[cfg(not(test))]
+fn bearer_principal(_: TokenHashes, _: &axum::http::HeaderMap) -> Result<RunPrincipal, StatusCode> {
+    Err(StatusCode::UNAUTHORIZED)
 }
 
 fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
@@ -258,12 +268,7 @@ fn api_router(
     admission: ApiAdmission,
 ) -> Router {
     if workers.enrollment_recovery_required {
-        if workers.has_local_enrollment_authority() {
-            return Router::new();
-        }
-        return workers
-            .recovery_router()
-            .layer(middleware::from_fn_with_state(admission, admit_api));
+        return Router::new();
     }
     let lifecycle = Arc::clone(&workers.lifecycle);
     let reads = authenticated_api(
@@ -399,10 +404,15 @@ async fn renew_ledger_reader(reader: &LedgerReaderLease) -> io::Result<()> {
     }
 }
 
-async fn purge_expired_reports(storage: &Storage) -> ! {
+async fn purge_expired_reports(storage: &Storage, workers: &workers::WorkerTransport) -> ! {
     loop {
         tokio::time::sleep(REPORT_PURGE_INTERVAL).await;
-        match timeout(REPORT_PURGE_BUDGET, storage.purge_expired_report_bodies()).await {
+        let purge = storage.purge_expired_report_bodies_dispatching(|senders| {
+            for sender in senders {
+                workers.wake_direct(sender);
+            }
+        });
+        match timeout(REPORT_PURGE_BUDGET, purge).await {
             Ok(Ok(0)) => {}
             Ok(Ok(deleted)) => tracing::debug!(deleted, "Expired report bodies deleted"),
             Ok(Err(error)) => tracing::warn!(%error, "Could not delete expired report bodies"),
@@ -694,6 +704,7 @@ async fn migrate_at_startup(database_url: SecretString) -> io::Result<Storage> {
 
 /// Apply pending ledger migrations without starting either listener.
 pub async fn migrate(mut config: Config) -> io::Result<()> {
+    config.reject_configuration_issues()?;
     let remote = !config.require_postgres
         && config.database_url.is_none()
         && config
@@ -706,6 +717,68 @@ pub async fn migrate(mut config: Config) -> io::Result<()> {
         .await
         .map(|_| ())
         .map_err(io::Error::other)
+}
+
+/// Validate the startup configuration without binding or opening the Ledger.
+pub async fn check_config(mut config: Config) -> io::Result<()> {
+    let (addresses, _) = startup_configuration(&mut config).await?;
+    let remote = addresses.iter().any(|address| !address.ip().is_loopback());
+    database_url(&mut config, remote)?;
+    Ok(())
+}
+
+async fn startup_configuration(
+    config: &mut Config,
+) -> io::Result<(Vec<SocketAddr>, Option<RustlsConfig>)> {
+    use config::ConfigurationIssue as Issue;
+
+    let addresses = config.api_addresses().await;
+    if addresses
+        .as_ref()
+        .is_ok_and(|addresses| addresses.iter().any(|address| !address.ip().is_loopback()))
+    {
+        if config.tls.is_none() && !config.issues.contains(&Issue::TlsPair) {
+            config.issues.push(Issue::TlsPair);
+        }
+        if !config.enrollment_configured {
+            config.issues.extend([
+                Issue::EnrollmentDirectory,
+                Issue::EnrollmentOrigin,
+                Issue::EnrollmentBootstrap,
+            ]);
+        }
+    }
+    if config.enrollment_configured && config.deployment_file().is_none() {
+        config.issues.push(Issue::EnrollmentDeployment);
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(directory) = &config.enrollment_runtime_directory
+        && enrollment_admin::verify_directory(directory, nix::unistd::geteuid().as_raw()).is_err()
+    {
+        config.issues.push(Issue::EnrollmentDirectory);
+    }
+    // Retain the listener diagnostic when it is the only configuration problem.
+    if config.issues.is_empty()
+        && addresses.as_ref().is_ok_and(|addresses| {
+            addresses
+                .iter()
+                .any(|address| address.port() == config.health_address().port())
+        })
+    {
+        return Err(ListenerConfigError::PortConflict.into());
+    }
+    let tls = match &config.tls {
+        Some((cert, key)) => match RustlsConfig::from_pem_file(cert, key).await {
+            Ok(tls) => Some(tls),
+            Err(_) => {
+                config.issues.push(Issue::TlsFiles);
+                None
+            }
+        },
+        None => None,
+    };
+    config.reject_configuration_issues()?;
+    Ok((addresses?, tls))
 }
 
 /// Serve the API and loopback health probes until SIGTERM or Ctrl-C.
@@ -730,31 +803,9 @@ async fn serve_inner(
     hooks: &Hooks,
     listeners: Option<(TcpListener, TcpListener)>,
 ) -> io::Result<()> {
-    let addresses = config.api_addresses().await?;
+    let (addresses, tls) = startup_configuration(&mut config).await?;
     let health_address = config.health_address();
-    if addresses
-        .iter()
-        .any(|address| address.port() == health_address.port())
-    {
-        return Err(ListenerConfigError::PortConflict.into());
-    }
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
-    if remote
-        && (config.tls.is_none()
-            || (config.token_hashes.is_empty() && config.enrollment_admin.is_none()))
-    {
-        return Err(invalid(
-            "Non-loopback API listeners require TLS and bearer authentication",
-        ));
-    }
-    let tls = match &config.tls {
-        Some((cert, key)) => Some(
-            RustlsConfig::from_pem_file(cert, key)
-                .await
-                .map_err(|_| invalid("Could not load the TLS certificate and key"))?,
-        ),
-        None => None,
-    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let admin = config
         .enrollment_admin
@@ -805,8 +856,6 @@ async fn serve_inner(
     };
     storage.configure_enrollment_registry(
         config.enrollment_authority().as_ref(),
-        config.token_hashes.client.as_ref(),
-        config.token_hashes.worker.as_ref(),
         enrollment_code_key.as_ref(),
         config.enrollment_recovery_required,
     ).await.map_err(|_| invalid("Enrollment registry configuration conflicts with existing credentials or requires recovery reset"))?;
@@ -912,7 +961,7 @@ async fn serve_inner(
         let renew_reader = renew_ledger_reader(&reader);
         tokio::pin!(api_server, renew_reader);
         let (signal_result, renewal_stopped) = {
-            let purge_reports = purge_expired_reports(&storage);
+            let purge_reports = purge_expired_reports(&storage, &workers);
             let sweep_messages = sweep_expired_messages(&storage, &workers);
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
@@ -1245,8 +1294,11 @@ mod tests {
 
     #[tokio::test]
     async fn readiness_requires_a_current_reader_even_when_storage_is_reachable() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         let storage = Arc::new(
-            migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            migrate_at_startup(SecretString::from(sqlite_fixture.url()))
                 .await
                 .unwrap(),
         );
@@ -1272,9 +1324,12 @@ mod tests {
 
     #[tokio::test]
     async fn team_read_reports_an_unavailable_ledger_reader_without_dispatch() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         use azami_protocol::azami::v1::FORMATION_SERVICE_READ_RUN_STATUS_SPEC;
 
-        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+        let storage = migrate_at_startup(SecretString::from(sqlite_fixture.url()))
             .await
             .unwrap();
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
@@ -1309,10 +1364,13 @@ mod tests {
 
     #[tokio::test]
     async fn drain_refuses_new_commands_before_releasing_the_worker() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         use azami_protocol::azami::v1 as wire;
         use tokio::sync::Notify;
 
-        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+        let storage = migrate_at_startup(SecretString::from(sqlite_fixture.url()))
             .await
             .unwrap();
         let reader = Arc::new(storage.register_ledger_reader().await.unwrap());
@@ -1432,7 +1490,10 @@ mod tests {
 
     #[tokio::test]
     async fn migrated_sqlite_pool_passes_the_ledger_probe() {
-        let storage = migrate_at_startup(SecretString::from("sqlite://:memory:"))
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
+        let storage = migrate_at_startup(SecretString::from(sqlite_fixture.url()))
             .await
             .unwrap();
         assert!(storage.is_reachable().await);
@@ -1467,13 +1528,16 @@ mod tests {
 
     #[tokio::test]
     async fn production_api_distinguishes_retired_rpcs_from_unavailable_admission() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         let token = "test-only-client-token";
         let hashes = TokenHashes {
             client: Some(Sha256::digest(token.as_bytes()).into()),
             worker: None,
         };
         let storage = Arc::new(
-            migrate_at_startup(SecretString::from("sqlite://:memory:"))
+            migrate_at_startup(SecretString::from(sqlite_fixture.url()))
                 .await
                 .unwrap(),
         );
@@ -1483,7 +1547,7 @@ mod tests {
             workers::WorkerTransport::new(
                 storage,
                 Duration::from_secs(30),
-                azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+                azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
                 hashes,
             )
             .with_server_phase(view.clone()),
@@ -1551,7 +1615,7 @@ mod tests {
         let token = "test-only-client-token";
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let workers = api_auth_fixture(&base, Some(token)).await;
+        let (workers, _sqlite_fixture) = api_auth_fixture(&base, Some(token)).await;
         let router = workers::with_request_origin(api(TokenHashes::default()), false)
             .layer(axum::Extension(workers));
         let task = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -1582,9 +1646,18 @@ mod tests {
         }
         task.abort();
     }
-    async fn api_auth_fixture(origin: &str, token: Option<&str>) -> Arc<workers::WorkerTransport> {
+    async fn api_auth_fixture(
+        origin: &str,
+        token: Option<&str>,
+    ) -> (
+        Arc<workers::WorkerTransport>,
+        azami_storage::test_fixtures::SqliteFixture,
+    ) {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         let storage = Arc::new(
-            Storage::open_ledger("sqlite://:memory:", MigrationMode::Explicit)
+            Storage::open_ledger(sqlite_fixture.url(), MigrationMode::Explicit)
                 .await
                 .unwrap(),
         );
@@ -1598,12 +1671,13 @@ mod tests {
             .await
             .unwrap();
         }
-        Arc::new(workers::WorkerTransport::new(
+        let workers = Arc::new(workers::WorkerTransport::new(
             storage,
             Duration::from_secs(30),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes::default(),
-        ))
+        ));
+        (workers, sqlite_fixture)
     }
 
     #[tokio::test]
@@ -1628,7 +1702,8 @@ mod tests {
         for client_configured in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            let workers = api_auth_fixture(&base, client_configured.then_some(client_token)).await;
+            let (workers, _sqlite_fixture) =
+                api_auth_fixture(&base, client_configured.then_some(client_token)).await;
             let api = workers::with_request_origin(
                 authenticated_api(router(), TokenHashes::default()),
                 false,

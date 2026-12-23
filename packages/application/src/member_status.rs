@@ -2,9 +2,7 @@
 
 use std::collections::HashSet;
 
-use azami_formation::{
-    MemberId, Report, ReportKind, RoleId, Run, RunTransition, SeatBinding, TaskId,
-};
+use azami_formation::{MemberId, Report, RoleId, Run, RunTransition, SeatBinding, TaskId};
 use azami_storage::{HistoryEvents, LedgerEvent};
 
 use crate::RunPrincipal;
@@ -114,10 +112,7 @@ pub(crate) fn member_overview(
                     Some(OpenTaskStatus {
                         task: task.id.clone(),
                         summary: state.task().summary.clone(),
-                        has_result: state
-                            .reports()
-                            .iter()
-                            .any(|report| report.kind == ReportKind::Result),
+                        has_result: state.has_current_result(),
                         latest_report: events
                             .iter()
                             .rev()

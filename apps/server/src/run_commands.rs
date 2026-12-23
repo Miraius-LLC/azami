@@ -8,8 +8,9 @@ use azami_application::{
     RunLifecycle, RunPrincipal, SeatingCommand,
 };
 use azami_formation::{
-    DeliveryId, EnrolledCreate, FormationDefinition, MemberId, ReportId, ReportKind, RoleId, Run,
-    RunId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task, TaskId, TransitionError,
+    DeliveryDeferralReason, DeliveryId, EnrolledCreate, FormationDefinition, MemberId, ReportId,
+    ReportKind, RoleId, Run, RunId, RunStart, SeatBinding, SeatingActor, SeatingChange, Task,
+    TaskId, TransitionError,
 };
 use azami_protocol::azami::v1::{
     AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ApplySeatingPlanRequest,
@@ -183,9 +184,11 @@ pub(crate) fn router(
                 cancel.method(),
                 FnHandler::new({
                     let lifecycle = Arc::clone(&lifecycle);
+                    let workers = Arc::clone(&workers);
                     move |context, request| {
                         let lifecycle = Arc::clone(&lifecycle);
-                        async move { cancel_task(&lifecycle, hashes, context, request).await }
+                        let workers = Arc::clone(&workers);
+                        async move { cancel_task(&lifecycle, &workers, hashes, context, request).await }
                     }
                 }),
             )
@@ -327,7 +330,17 @@ async fn start_run(
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
         }),
     };
-    check_owned_coordinator(&definition.coordinator, &plan.changes)?;
+    check_owned_coordinator(&definition.coordinator, &plan.changes, |binding| {
+        binding.pane_id.starts_with("tty:")
+            && ExternalSession::classify(&binding.session_id).is_owned_codex()
+            && worker_create
+                .as_ref()
+                .is_some_and(|(source, _, _, identity)| {
+                    binding.node_id == identity.node_id
+                        && binding.pane_id == identity.pane_id
+                        && binding.session_id == source.session_id
+                })
+    })?;
     let start = RunStart {
         definition,
         enrolled_create: worker_create
@@ -375,7 +388,12 @@ async fn start_run(
                     let guide = source.coordinator_guide
                         && azami_protocol::valid_coordinator_guide_team_id(&run.0)
                         && workers.supports_coordinator_guide(&identity.node_id);
-                    Ok((guard, guide))
+                    let observation = workers.observed_create_source(
+                        &identity.node_id,
+                        &identity.pane_id,
+                        &source.session_id,
+                    );
+                    Ok((guard, guide, observation))
                 },
                 workers.owned_seating_commit(&plan.targets),
             )
@@ -688,17 +706,24 @@ async fn read_picker_view(
             }));
         }
         let mut panes = workers.picker_observations();
-        if !panes.iter().any(|pane| {
-            pane.node_id == identity.node_id
-                && pane.pane.pane_id == identity.pane_id
-                && pane.binding_revision.is_some()
-                && pane
-                    .pane
-                    .session
-                    .as_option()
-                    .is_some_and(|session| session.session_id == source.session_id)
-        }) {
-            return Err(worker_create_denied());
+        let observation_unavailable =
+            || ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE);
+        let current = panes
+            .iter()
+            .find(|pane| {
+                pane.node_id == identity.node_id
+                    && pane.pane.pane_id == identity.pane_id
+                    && pane.freshness == ObservationFreshness::Current
+            })
+            .ok_or_else(observation_unavailable)?;
+        match current.pane.session.as_option() {
+            Some(session)
+                if session.session_id == source.session_id
+                    && current.binding_revision.is_some() => {}
+            None if current.seating_issue.is_set() || current.binding_revision.is_some() => {
+                return Err(observation_unavailable());
+            }
+            _ => return Err(worker_create_denied()),
         }
         // Keep pending observations in the same vacancy check so the CLI
         // can explain why a selected pane cannot be seated.
@@ -707,8 +732,18 @@ async fn read_picker_view(
             .iter()
             .map(|pane| (pane.node_id.clone(), pane.pane.pane_id.clone()))
             .collect();
+        let observation = workers.observed_create_source(
+            &identity.node_id,
+            &identity.pane_id,
+            &source.session_id,
+        );
         let vacant = lifecycle
-            .enrolled_vacancies(&identity.node_id, (origin, &digest), &candidates)
+            .enrolled_vacancies(
+                &identity.node_id,
+                (origin, &digest),
+                &candidates,
+                observation.as_ref(),
+            )
             .await
             .map_err(ledger_error)?;
         panes.retain(|pane| vacant.contains(&(pane.node_id.clone(), pane.pane.pane_id.clone())));
@@ -985,10 +1020,15 @@ pub(super) async fn create_task_with_authority(
         }
     };
     let delivery = DeliveryId(format!("delivery:{}", request.command_id));
-    let (projection, reoffer_error, commit_unknown) = match result {
-        Ok(result) => (result.projection, result.delivery_reoffer_error, false),
+    let (projection, reoffer_error, commit_unknown, first_sequence) = match result {
+        Ok(result) => (
+            result.projection,
+            result.delivery_reoffer_error,
+            false,
+            result.sequences.first().copied(),
+        ),
         Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
-            (*projection, None, true)
+            (*projection, None, true, None)
         }
         Err(error) => return Err(command_error(error)),
     };
@@ -1042,6 +1082,11 @@ pub(super) async fn create_task_with_authority(
         )
     } else {
         let reason = projection.current_task_delivery_deferral(&delivery);
+        if reason == Some(DeliveryDeferralReason::WorkerQueueFull)
+            && let Some(destination) = projection.delivery_destination(&delivery)
+        {
+            workers.wake_queued_task_recovery(&destination.node_id, first_sequence);
+        }
         if reason.is_some()
             && let Some(dispatcher) = dispatcher
             && let Some(member) =
@@ -1166,16 +1211,18 @@ pub(crate) async fn close_task_with_authority(
 
 async fn cancel_task(
     lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
     hashes: TokenHashes,
     context: RequestContext,
     request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
     let principal = require_run_operator(hashes, &context).await?;
-    cancel_task_with_authority(lifecycle, principal, request, None).await
+    cancel_task_with_authority(lifecycle, workers, principal, request, None).await
 }
 
 pub(crate) async fn cancel_task_with_authority(
     lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
     principal: RunPrincipal,
     request: CancelAssignmentRequest,
     admission: Option<azami_storage::MemberWriteAdmission<'_>>,
@@ -1215,14 +1262,18 @@ pub(crate) async fn cancel_task_with_authority(
                 admission,
             )
             .await
-    }
-    .map_err(|error| match error {
-        RunCommandError::Authorization(RunAuthorizationError::Denied) => {
-            ledger_error(LedgerError::RunActorRequired)
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(RunCommandError::Authorization(RunAuthorizationError::Denied)) => {
+            return Err(ledger_error(LedgerError::RunActorRequired));
         }
-        RunCommandError::Load(error) => load_error(error),
-        other => command_error(other),
-    })?;
+        Err(RunCommandError::Load(error)) => return Err(load_error(error)),
+        Err(RunCommandError::Ledger(error)) => {
+            return Err(input_rejection(lifecycle, workers, error).await);
+        }
+        Err(other) => return Err(command_error(other)),
+    };
     let notice = result
         .projection
         .cancellation_notice_summaries()
@@ -1358,7 +1409,11 @@ async fn apply_seating_plan(
             .await
             .map_err(load_error)?
             .ok_or_else(|| ConnectError::not_found("Team is unavailable"))?;
-        check_owned_coordinator(&current.start_facts().definition.coordinator, &plan.changes)?;
+        check_owned_coordinator(
+            &current.start_facts().definition.coordinator,
+            &plan.changes,
+            |_| false,
+        )?;
     }
     let revision = expected_seating_revision(&run, &request.seating_plan_revision, &plan.changes)?;
     let command = RunCommand {
@@ -1405,14 +1460,42 @@ async fn apply_seating_plan(
             || intent.pairs.iter().zip(&plan.changes).any(|(entry, change)| !matches!(change, SeatingChange::Add { role, .. } if role.0 == entry.role)) {
             return Err(ConnectError::invalid_argument("Invalid Role addition plan"));
         }
-        lifecycle.add_roles(&command, &principal, &revision, &plan.changes, intent.digest, admission, confirm_actor).await
+        lifecycle
+            .add_roles(
+                &command,
+                &principal,
+                &revision,
+                &plan.changes,
+                intent.digest,
+                admission,
+                confirm_actor,
+            )
+            .await
     } else {
-        let digest = request.seating_intent.as_deref().map(seating_intent_digest).transpose()?;
-        lifecycle.seat_with_admission(&command, &principal, &revision, &plan.changes, digest, admission).await
-    }.map_err(|error| match error {
-        RunCommandError::Ledger(error) => seating_ledger_error(error, confirmed),
-        other => command_error(other),
-    })?;
+        let digest = request
+            .seating_intent
+            .as_deref()
+            .map(seating_intent_digest)
+            .transpose()?;
+        lifecycle
+            .seat_with_admission(
+                &command,
+                &principal,
+                &revision,
+                &plan.changes,
+                digest,
+                admission,
+            )
+            .await
+    };
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(RunCommandError::Ledger(error @ LedgerError::InvalidSeatingPlan(_))) => {
+            return Err(input_rejection(lifecycle, workers, error).await);
+        }
+        Err(RunCommandError::Ledger(error)) => return Err(seating_ledger_error(error, confirmed)),
+        Err(other) => return Err(command_error(other)),
+    };
     let transport = crate::workers_for_member(context.extensions()).ok();
     if new_seating {
         finish_seating(
@@ -1690,6 +1773,7 @@ fn seating_intent_digest(intent: &[u8]) -> Result<[u8; 32], ConnectError> {
 fn check_owned_coordinator(
     coordinator: &RoleId,
     changes: &[SeatingChange],
+    allow_native_owned: impl Fn(&SeatBinding) -> bool,
 ) -> Result<(), ConnectError> {
     for (role, binding) in changes.iter().filter_map(|change| match change {
         SeatingChange::Add { role, binding, .. }
@@ -1701,7 +1785,10 @@ fn check_owned_coordinator(
         } => Some((destination, binding)),
         SeatingChange::Vacate { .. } => None,
     }) {
-        if role == coordinator && !ExternalSession::classify(&binding.session_id).is_native() {
+        if role == coordinator
+            && !ExternalSession::classify(&binding.session_id).is_native()
+            && !allow_native_owned(binding)
+        {
             return Err(ConnectError::failed_precondition(
                 "target_session_ineligible",
             ));
@@ -2013,6 +2100,62 @@ fn seating_ledger_error(
     ledger_error(error)
 }
 
+async fn input_rejection(
+    lifecycle: &RunLifecycle,
+    workers: &WorkerConnections,
+    error: LedgerError,
+) -> ConnectError {
+    let delivery = match &error {
+        LedgerError::DeliveryTransition(TransitionError::DeliveryInputUnresolved { delivery }) => {
+            Some(delivery)
+        }
+        LedgerError::InvalidSeatingPlan(rejection) => rejection.blocking_delivery.as_ref(),
+        _ => None,
+    };
+    let Some(delivery) = delivery else {
+        return ledger_error(error);
+    };
+    let mut response =
+        ConnectError::failed_precondition(error.code()).with_detail(ErrorDetail::from_message(
+            "azami.v1.UnresolvedDeliveryInput",
+            &azami_protocol::azami::v1::UnresolvedDeliveryInput {
+                delivery_id: delivery.0.clone(),
+                ..Default::default()
+            },
+        ));
+    if let Ok(Some((admitted, deadline, now))) =
+        lifecycle.delivery_input_lease_times(delivery).await
+    {
+        let after = match workers.confirm_input_lease(
+            delivery,
+            admitted,
+            deadline,
+            now,
+            tokio::time::Instant::now(),
+        ) {
+            Ok(()) => Some(deadline),
+            Err(LedgerError::DeliveryTransition(TransitionError::DeliveryInputLeaseActive {
+                abandon_after_ms,
+            })) => Some(abandon_after_ms),
+            Err(_) => None,
+        };
+        if let Some(after) = after {
+            response = response.with_detail(input_lease_detail(after));
+        }
+    }
+    response
+}
+
+fn input_lease_detail(abandon_after_ms: i64) -> ErrorDetail {
+    ErrorDetail::from_message(
+        "azami.v1.DeliveryInputLeaseActive",
+        &DeliveryInputLeaseActive {
+            abandon_after_unix_ms: abandon_after_ms,
+            ..Default::default()
+        },
+    )
+}
+
 pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::InvalidCommand
@@ -2057,15 +2200,8 @@ pub(crate) fn ledger_error(error: LedgerError) -> ConnectError {
         }
         LedgerError::DeliveryTransition(TransitionError::DeliveryInputLeaseActive {
             abandon_after_ms,
-        }) => {
-            ConnectError::failed_precondition(error.code()).with_detail(ErrorDetail::from_message(
-                "azami.v1.DeliveryInputLeaseActive",
-                &DeliveryInputLeaseActive {
-                    abandon_after_unix_ms: abandon_after_ms,
-                    ..Default::default()
-                },
-            ))
-        }
+        }) => ConnectError::failed_precondition(error.code())
+            .with_detail(input_lease_detail(abandon_after_ms)),
         LedgerError::CommandConflict
         | LedgerError::TeamNameConflict
         | LedgerError::TaskClosure(_)
@@ -2576,8 +2712,11 @@ id = 'lead'
 
     #[tokio::test]
     async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
+        let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
+            .await
+            .unwrap();
         const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
-        let storage = Arc::new(Storage::connect("sqlite://:memory:").await.unwrap());
+        let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
         storage.migrate(MigrationMode::Explicit).await.unwrap();
         let _reader = storage.register_ledger_reader().await.unwrap();
         let lifecycle = Arc::new(RunLifecycle::new(Arc::clone(&storage)));

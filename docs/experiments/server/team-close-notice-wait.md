@@ -218,3 +218,24 @@ not hold the Team open. The decisive difference is the removed fixed
 wait, while CLI overhead and Ledger round-trip times depend on the
 machine. Capture subscription state at notice dispatch if the
 five-second wait recurs with no subscribed recipients.
+
+## Integration measurement
+
+Use the installed-CLI baseline fixture from `726301458` on the
+combined revision. Measure the same synthetic auxiliary Team with
+one seat. Use ordinary CLI process time from launch to exit. For each
+backend and subscription state, take the first observation and 20
+warm observations, retaining range, median and nearest-rank p95.
+Keep SQLite WAL and disposable PostgreSQL 19, the Worker heartbeat,
+the existing command budget and the same outcome assertions. The
+subscribed cohort must deliver the advance notice and confirm its
+receipt before Close. The unsubscribed cohort must report the
+unconfirmed Role and complete without the five-second wait.
+The earlier baseline evidence remains separate and unchanged.
+
+The integrated CLI uses Team show for inspection and supplies the
+exact close request in `retry_same_command` after exit 9. A manual
+repeat uses the original Team, Command ID and authority. The
+lost-response fixture checks the resulting replay and one End
+Event. The previously measured procedure used a separate
+reconciliation flag.

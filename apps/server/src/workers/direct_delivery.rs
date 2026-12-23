@@ -17,7 +17,14 @@ use std::{
     pin::Pin,
 };
 
-use super::registry::DirectWindow;
+use super::registry::{DirectOfferExpiry, DirectWindow};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectOfferOutcome {
+    HandedOff,
+    Failed,
+    ReconcilingCodex,
+}
 
 impl WorkerTransport {
     pub(crate) async fn cancel_closure_notices(
@@ -41,7 +48,7 @@ impl WorkerTransport {
             .cancel_run_end_notices(team, command, recipients, render)
             .await;
         self.connections
-            .withdraw_direct_where(|delivery, _, _, _, _, _| ids.contains(delivery));
+            .withdraw_direct_where(false, |delivery, _, _, _, _, _| ids.contains(delivery));
         drop(gates);
         match canceled {
             Ok((recipients, mut unconfirmed)) => {
@@ -123,7 +130,7 @@ impl WorkerTransport {
                 .storage
                 .record_window_task_notices(node, window, confirm(), render)
                 .await;
-            finish(false);
+            finish(result.is_err());
             match result {
                 Ok(recipients) => {
                     for recipient in recipients {
@@ -203,8 +210,9 @@ impl WorkerTransport {
         );
         match (seats, coordinator_deliveries) {
             (Ok(seats), Ok(coordinator_deliveries)) => {
-                self.connections
-                    .withdraw_direct_where(|id, node, run, member, pane, window| {
+                self.connections.withdraw_direct_where(
+                    false,
+                    |id, node, run, member, pane, window| {
                         run == team.0
                             && (coordinator_deliveries.get(id).is_some_and(
                                 |(recipient, offered)| recipient != member || !offered,
@@ -215,7 +223,8 @@ impl WorkerTransport {
                                         && current_window.as_deref() == window
                                 },
                             ))
-                    });
+                    },
+                );
                 self.connections
                     .withdraw_seating_notices(team, |node, notice| {
                         seats.get(&notice.member_id).is_some_and(
@@ -239,7 +248,7 @@ impl WorkerTransport {
                 }
             }
             Err(error) => {
-                tracing::warn!(%error, "Could not read committed notices for changed Message seats")
+                tracing::warn!(%error, "Could not read committed delivery notices for changed seats")
             }
         }
     }
@@ -250,12 +259,13 @@ impl WorkerTransport {
         withdraw_original: bool,
     ) {
         let _dispatch = Self::lock_direct_dispatch(self.connections.direct_dispatch_gates()).await;
-        self.connections.withdraw_direct_where(|id, _, _, _, _, _| {
-            (withdraw_original && id == delivery)
-                || (delivery.starts_with("delivery:message:")
-                    && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
-                        == Some(delivery))
-        });
+        self.connections
+            .withdraw_direct_where(true, |id, _, _, _, _, _| {
+                (withdraw_original && id == delivery)
+                    || (delivery.starts_with("delivery:message:")
+                        && id.strip_prefix(azami_storage::messages::NON_DELIVERY_PREFIX)
+                            == Some(delivery))
+            });
     }
 
     async fn lock_direct_dispatch(
@@ -268,14 +278,17 @@ impl WorkerTransport {
         guards
     }
 
-    pub(super) async fn check_waiting_codex(&self, node: &str, generation: &str) {
-        let Ok(now) = now_ms() else {
-            return;
-        };
-        self.check_waiting_codex_at(node, generation, now).await;
+    pub(super) async fn maintain_direct_offers(&self, node: &str, generation: &str) {
+        self.maintain_direct_offers_at(node, generation, Instant::now())
+            .await;
     }
 
-    pub(super) async fn check_waiting_codex_at(&self, node: &str, generation: &str, now: i64) {
+    pub(super) async fn maintain_direct_offers_at(
+        &self,
+        node: &str,
+        generation: &str,
+        now: Instant,
+    ) {
         let waiting = self.connections.codex_waits(node, generation, now);
         if waiting.is_empty() {
             return;
@@ -471,7 +484,43 @@ impl WorkerTransport {
     }
 
     pub(crate) async fn push_direct_node(&self, node: &str, pane: Option<&str>) {
-        self.direct_dispatcher().push_node(node, pane, None).await;
+        let dispatcher = self.direct_dispatcher();
+        dispatcher.push_node(node, pane, None).await;
+        if let Some(render) = self.window_task_notice_renderer {
+            let node = node.to_owned();
+            let pane = pane.map(str::to_owned);
+            tokio::spawn(async move {
+                #[cfg(test)]
+                {
+                    let gate = dispatcher
+                        .state
+                        .before_pending_window_notice
+                        .lock()
+                        .unwrap()
+                        .take();
+                    if let Some(gate) = gate {
+                        let (release, wait) = tokio::sync::oneshot::channel();
+                        if gate.send(release).is_ok() {
+                            let _ = wait.await;
+                        }
+                    }
+                }
+                match dispatcher
+                    .storage
+                    .address_pending_window_notices(&node, pane.as_deref(), render)
+                    .await
+                {
+                    Ok(recipients) => {
+                        for recipient in recipients {
+                            dispatcher.push_to(&recipient, None).await;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not address pending window loss notices");
+                    }
+                }
+            });
+        }
     }
 
     fn direct_dispatcher(&self) -> DirectDispatcher {
@@ -503,6 +552,9 @@ pub(super) struct DirectDispatchState {
     pub(super) pending_recipients:
         Mutex<HashMap<(RunId, MemberId), Option<crate::AdmittedRequest>>>,
     pub(super) logged_malformed: Mutex<HashSet<String>>,
+    #[cfg(test)]
+    pub(super) before_pending_window_notice:
+        Mutex<Option<tokio::sync::oneshot::Sender<tokio::sync::oneshot::Sender<()>>>>,
     #[cfg(test)]
     pub(super) fail_seat: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -733,6 +785,8 @@ impl DirectDispatcher {
                 return false;
             }
         };
+        // Start the remaining time after the read so query time cannot shorten it.
+        let sampled_at = Instant::now();
         for row in &waiting.malformed {
             if self
                 .state
@@ -750,8 +804,13 @@ impl DirectDispatcher {
             .map(|item| item.delivery_id.as_str())
             .chain(waiting.malformed.iter().map(|row| row.delivery_id.as_str()))
             .collect();
-        self.connections
-            .forget_completed_direct(node, generation, pane, &waiting_ids);
+        self.connections.forget_completed_direct(
+            node,
+            generation,
+            pane,
+            &waiting_ids,
+            waiting.as_of_ms,
+        );
         let mut notices = Vec::new();
         let mut blocked_codex = std::collections::HashSet::new();
         let codex_in_flight = self.connections.codex_retries_in_flight(node, generation);
@@ -775,6 +834,13 @@ impl DirectDispatcher {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
                 };
+                let owned = observation.owned_message_revision.as_ref();
+                if owned.is_some() && !message.delivery_id.starts_with("delivery:message:") {
+                    continue;
+                }
+                let expiry = message
+                    .expires_ms
+                    .map(|deadline| DirectOfferExpiry::new(deadline, waiting.as_of_ms, sampled_at));
                 if message.require_loaded_codex
                     && (!self
                         .connections
@@ -784,6 +850,7 @@ impl DirectDispatcher {
                                 (node, generation),
                                 &message,
                                 (pane, window, session),
+                                expiry,
                             )))
                 {
                     continue;
@@ -816,7 +883,11 @@ impl DirectDispatcher {
                             node,
                             window,
                             session,
-                            (&message.recipient.member, pane),
+                            (
+                                &message.recipient.member,
+                                pane,
+                                observation.native_claude || owned.is_some(),
+                            ),
                             &reference,
                         )
                         .await
@@ -829,10 +900,24 @@ impl DirectDispatcher {
                 let (reference, retransmission, task_body, placement) = match claim {
                     Ok(Some(claim)) if !held => claim,
                     Ok(_) => {
-                        let reason = if held {
-                            "Delivery cannot be checked until the recipient's Worker is updated."
+                        let (condition, reason) = if held {
+                            (
+                                (true, None),
+                                "Delivery cannot be checked until the recipient's Worker is updated.",
+                            )
+                        } else if observation.native_claude
+                            || window.starts_with("tty:")
+                            || message.report.is_some()
+                        {
+                            (
+                                (false, Some(session)),
+                                "The seated conversation could not be verified. Check the seat and rebind it to the intended target if needed.",
+                            )
                         } else {
-                            "The previous delivery route could not verify the recipient's conversation."
+                            (
+                                (true, None),
+                                "The previous delivery route could not verify the recipient's conversation.",
+                            )
                         };
                         match self
                             .storage
@@ -841,7 +926,7 @@ impl DirectDispatcher {
                                 node,
                                 &message.pane_id,
                                 window,
-                                true,
+                                condition,
                                 reason,
                             )
                             .await
@@ -889,14 +974,15 @@ impl DirectDispatcher {
                 {
                     message.body = body;
                 }
-                let expires_ms = message.expires_ms;
-                self.connections.send_direct(
-                    node,
-                    generation,
-                    placement,
-                    wire_offer(message, session, reference, retransmission, action),
-                    expires_ms,
-                );
+                // For a Claude offer, Report, or notice, the claim matched
+                // this session against the committed placement.
+                let mut offer = wire_offer(message, session, reference, retransmission, action);
+                if let Some(revision) = owned {
+                    offer.owned_binding_revision = Some(revision.clone());
+                    offer.owned_message_placement = Some(placement.clone());
+                }
+                self.connections
+                    .send_direct(node, generation, placement, offer, expiry);
             } else if !blocked {
                 let notice = async {
                     #[cfg(test)]
@@ -913,7 +999,7 @@ impl DirectDispatcher {
                             node,
                             &message.pane_id,
                             window,
-                            false,
+                            (false, None),
                             "The recipient's seated window is no longer available.",
                         )
                         .await
@@ -1132,6 +1218,14 @@ impl DirectDeliveryService for WorkerTransport {
         }
         let codex_waiting = state == Some(State::HeldBeforeInput);
         let outcome = match request.outcome.as_known() {
+            Some(DirectDeliveryOutcome::OwnedMessageReceived)
+                if message
+                    && request.reason.is_empty()
+                    && reported_route == Some(DirectDeliveryRoute::SessionSocket)
+                    && request.direct_offer_reference.is_some() =>
+            {
+                DirectMessageOutcome::OwnedMessageReceived
+            }
             Some(DirectDeliveryOutcome::NotHandedOff) if codex_waiting => {
                 DirectMessageOutcome::CodexNotLoaded
             }
@@ -1143,6 +1237,14 @@ impl DirectDeliveryService for WorkerTransport {
             }
             Some(DirectDeliveryOutcome::HandedOff) if request.reason.is_empty() => {
                 DirectMessageOutcome::HandedOff
+            }
+            Some(DirectDeliveryOutcome::NotHandedOff)
+                if request.delivery_id.starts_with("delivery:report:")
+                    && request.reconciliation_pending == Some(false)
+                    && request.direct_offer_reference.is_some()
+                    && !request.reason.trim().is_empty() =>
+            {
+                DirectMessageOutcome::ReportNotSubmitted(&request.reason)
             }
             Some(DirectDeliveryOutcome::NotHandedOff) if !request.reason.trim().is_empty() => {
                 if message
@@ -1173,7 +1275,9 @@ impl DirectDeliveryService for WorkerTransport {
         };
         let failed = !matches!(
             outcome,
-            DirectMessageOutcome::HandedOff | DirectMessageOutcome::CodexQueued
+            DirectMessageOutcome::HandedOff
+                | DirectMessageOutcome::CodexQueued
+                | DirectMessageOutcome::OwnedMessageReceived
         );
         let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let refused = message
@@ -1181,21 +1285,59 @@ impl DirectDeliveryService for WorkerTransport {
                 outcome,
                 DirectMessageOutcome::NotHandedOff(_) | DirectMessageOutcome::CodexNotLoaded
             );
+        let codex_unknown = message
+            && request.outcome.as_known() == Some(DirectDeliveryOutcome::InputUnknown)
+            && matches!(
+                reported_route,
+                Some(DirectDeliveryRoute::SessionQueue | DirectDeliveryRoute::CodexQueued)
+            );
+        let offer_outcome = if !failed {
+            DirectOfferOutcome::HandedOff
+        } else if codex_unknown && request.reconciliation_pending.unwrap_or(true) {
+            DirectOfferOutcome::ReconcilingCodex
+        } else {
+            DirectOfferOutcome::Failed
+        };
         let Some((_, gate)) = self.connections.direct_gate(&node) else {
             return Err(ConnectError::failed_precondition(
                 "direct_delivery_offer_unavailable",
             ));
         };
         let dispatch = gate.lock().await;
-        let Some(placement) = self.connections.direct_offer_placement(
+        if matches!(outcome, DirectMessageOutcome::OwnedMessageReceived)
+            && !self.connections.is_owned_message_offer(
+                &node,
+                generation,
+                delivery,
+                request
+                    .direct_offer_reference
+                    .as_deref()
+                    .unwrap_or_default(),
+            )
+        {
+            return Err(ConnectError::failed_precondition(
+                "direct_delivery_offer_unavailable",
+            ));
+        }
+        let placement = self.connections.direct_offer_placement(
             &node,
             generation,
             delivery,
             window,
             request.direct_offer_reference.as_deref(),
-        )?
-        else {
-            return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+        );
+        let placement = match placement {
+            Ok(Some(placement)) => placement,
+            Ok(None) => return Response::ok(ReportDirectDeliveryOutcomeResponse::default()),
+            Err(error)
+                if request.reconciliation_pending == Some(false)
+                    && error.message.as_deref() == Some("direct_delivery_offer_unavailable") =>
+            {
+                // A concurrent withdrawal or cleanup may already have ended
+                // this offer. A repeated end report has no Ledger effect.
+                return Response::ok(ReportDirectDeliveryOutcomeResponse::default());
+            }
+            Err(error) => return Err(error),
         };
         let outcome = self
             .storage
@@ -1254,7 +1396,7 @@ impl DirectDeliveryService for WorkerTransport {
                 generation,
                 delivery,
                 window,
-                (failed, observed.as_deref(), codex_waiting),
+                (offer_outcome, observed.as_deref(), codex_waiting),
             ) {
                 self.direct_dispatcher().retry_node(&node, generation, None);
             }

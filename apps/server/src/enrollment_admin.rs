@@ -123,7 +123,7 @@ impl Endpoint {
         let admin = admin_config(config)?;
         let ledger = ledger_identity(config, admin)?;
         let uid = nix::unistd::geteuid().as_raw();
-        let directory = admin.runtime_directory.clone();
+        let directory = enrollment_directory(config)?.to_owned();
         verify_directory(&directory, uid)?;
         let lock = OpenOptions::new()
             .read(true)
@@ -262,7 +262,7 @@ impl SelectedEndpoint {
         let deployment = deployment_path(Some(&config_path))?;
         let admin = admin_config(config)?;
         let uid = nix::unistd::geteuid().as_raw();
-        let directory = admin.runtime_directory.clone();
+        let directory = enrollment_directory(config)?.to_owned();
         verify_directory(&directory, uid)?;
         let identity = identity_file(&directory.join(IDENTITY), uid)?;
         if identity.origin != admin.origin
@@ -329,6 +329,13 @@ fn admin_config(config: &crate::Config) -> Result<&EnrollmentAdmin, Error> {
         .ok_or(Error::MissingConfiguration)
 }
 
+fn enrollment_directory(config: &crate::Config) -> Result<&Path, Error> {
+    config
+        .enrollment_runtime_directory
+        .as_deref()
+        .ok_or(Error::MissingConfiguration)
+}
+
 fn ledger_identity(config: &crate::Config, admin: &EnrollmentAdmin) -> Result<Digest, Error> {
     let url = config
         .database_url
@@ -369,7 +376,7 @@ fn deployment_path(path: Option<&Path>) -> Result<PathBuf, Error> {
     fs::canonicalize(path.ok_or(Error::MissingConfiguration)?).map_err(Error::Connection)
 }
 
-fn verify_directory(path: &Path, uid: u32) -> Result<(), Error> {
+pub(crate) fn verify_directory(path: &Path, uid: u32) -> Result<(), Error> {
     let metadata = fs::symlink_metadata(path).map_err(Error::Connection)?;
     let canonical = fs::canonicalize(path).map_err(Error::Connection)?;
     if !metadata.is_dir()
@@ -499,7 +506,6 @@ async fn execute(
                 origin,
                 source: "local",
                 code_key,
-                legacy_client: None,
             },
             operation,
         )
@@ -663,7 +669,7 @@ mod tests {
         let workers = crate::workers::WorkerTransport::new(
             Arc::clone(&storage),
             Duration::from_secs(30),
-            azami_config::ServerCredentialLifetimes::resolve(None, None).unwrap(),
+            azami_config::ServerCredentialLifetimes::resolve(None).unwrap(),
             crate::config::TokenHashes {
                 client: None,
                 worker: None,
@@ -673,20 +679,13 @@ mod tests {
         let candidate = [24; 32];
         let proof = [25; 32];
         storage
-            .configure_enrollment_registry(
-                Some(&admin.bootstrap),
-                None,
-                None,
-                Some(&code_key),
-                false,
-            )
+            .configure_enrollment_registry(Some(&admin.bootstrap), Some(&code_key), false)
             .await
             .unwrap();
         let registry = || enrollment::Registry {
             origin,
             source: "fixture",
             code_key: &code_key,
-            legacy_client: None,
         };
         let Ok(Reply::Started(started)) = storage
             .code_enrollment(

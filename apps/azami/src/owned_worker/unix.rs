@@ -10,7 +10,7 @@ use std::{
 };
 
 use azami_plugin::{
-    HostFuture, HostUnavailable, TargetId,
+    HostFuture, HostUnavailable, TargetId, WorkerHost,
     unix_process::{process_stamp, worker_effective_uid},
     worker::{OwnedLaunch, TerminalForeground},
 };
@@ -24,7 +24,7 @@ use tokio::{
 
 pub(super) type PaneLaunches = BTreeMap<String, OwnedLaunch>;
 pub(super) type Foreground = Arc<
-    dyn Fn(TargetId) -> HostFuture<'static, Result<TerminalForeground, HostUnavailable>>
+    dyn Fn(TargetId, u32) -> HostFuture<'static, Result<TerminalForeground, HostUnavailable>>
         + Send
         + Sync,
 >;
@@ -34,28 +34,60 @@ const RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 pub(super) struct Launches {
     executable: (u64, u64),
     foreground: Foreground,
+    windows: Arc<dyn WorkerHost>,
     panes: watch::Sender<PaneLaunches>,
     // One registration per live launcher. A disconnected owner cannot return
     // with the same process, even if it still knows the old launch ID.
     used: Mutex<HashMap<u32, NonZeroU64>>,
+    callers: Mutex<HashMap<TargetId, (OwnedLaunch, OwnedLaunchVerifier)>>,
 }
 
 impl Launches {
     pub(super) fn new(
         executable: &std::fs::File,
         foreground: Foreground,
+        windows: Arc<dyn WorkerHost>,
     ) -> Result<Self, HostUnavailable> {
         let file = executable.metadata().map_err(|_| HostUnavailable)?;
         Ok(Self {
             executable: (file.dev(), file.ino()),
             foreground,
+            windows,
             panes: watch::Sender::default(),
             used: Mutex::default(),
+            callers: Mutex::default(),
         })
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<PaneLaunches> {
         self.panes.subscribe()
+    }
+
+    pub(super) async fn caller(&self, stream: &UnixStream) -> Option<(String, String, String)> {
+        let uid = worker_effective_uid()?;
+        let peer = Process::from_peer(stream, uid)?;
+        let (target, launch, verifier) = {
+            let callers = self.callers.lock().expect("owned terminal callers");
+            let mut entries = callers
+                .iter()
+                .filter(|(_, (_, verifier))| peer.below(verifier.peers.provider, uid));
+            let (target, (launch, verifier)) = entries.next()?;
+            if entries.next().is_some() {
+                return None;
+            }
+            (target.clone(), launch.clone(), verifier.clone())
+        };
+        if !verifier.verify().await
+            || !peer.below(verifier.peers.provider, uid)
+            || self.panes.borrow().get(&target.0) != Some(&launch)
+        {
+            return None;
+        }
+        Some((
+            target.0,
+            azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(launch.id)),
+            launch.connection_generation.to_string(),
+        ))
     }
 
     fn publish(
@@ -102,6 +134,11 @@ struct Registration<'a> {
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
         self.live.send_replace(false);
+        self.launches
+            .callers
+            .lock()
+            .expect("owned terminal callers")
+            .remove(&self.pane);
         self.launches.panes.send_if_modified(|panes| {
             if panes.get(&self.pane.0) != Some(&self.launch) {
                 return false;
@@ -242,6 +279,7 @@ impl Peers {
 #[derive(Clone)]
 pub(super) struct OwnedLaunchVerifier {
     foreground: Foreground,
+    windows: Arc<dyn WorkerHost>,
     pane: TargetId,
     peers: Peers,
     instance: (u32, NonZeroU64),
@@ -252,7 +290,7 @@ async fn foreground_instance(
     pane: &TargetId,
     owner: u32,
 ) -> Result<(u32, NonZeroU64), HostUnavailable> {
-    let facts = timeout(CHECK_BUDGET, foreground(pane.clone()))
+    let facts = timeout(CHECK_BUDGET, foreground(pane.clone(), owner))
         .await
         .map_err(|_| HostUnavailable)??;
     if !facts.pids.contains(&owner) {
@@ -267,6 +305,15 @@ impl OwnedLaunchVerifier {
             .await
             .is_ok_and(|instance| instance == self.instance)
             && self.peers.current()
+    }
+
+    pub(super) async fn window_matches(&self, window: &str) -> bool {
+        if self.pane.0.starts_with("tty:") {
+            return self.pane.0 == window;
+        }
+        timeout(CHECK_BUDGET, self.windows.window_id_at(&self.pane))
+            .await
+            .is_ok_and(|current| current.is_ok_and(|id| id.as_deref() == Some(window)))
     }
 }
 
@@ -302,6 +349,7 @@ impl Launches {
         let instance = foreground_instance(&self.foreground, pane, peers.owner.pid).await?;
         let verifier = OwnedLaunchVerifier {
             foreground: Arc::clone(&self.foreground),
+            windows: Arc::clone(&self.windows),
             pane: pane.clone(),
             peers,
             instance,
@@ -315,7 +363,13 @@ impl Launches {
         {
             return Err(HostUnavailable);
         }
-        let registration = self.publish(pane, launch, peers.owner, peers.uid)?;
+        let registration = self.publish(pane, launch.clone(), peers.owner, peers.uid)?;
+        if pane.0.starts_with("tty:") {
+            self.callers
+                .lock()
+                .expect("owned terminal callers")
+                .insert(pane.clone(), (launch, verifier.clone()));
+        }
         timeout(CHECK_BUDGET, async {
             owner.write_all(&[1]).await?;
             tool.write_all(&[1]).await
@@ -340,7 +394,7 @@ impl Launches {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "bundled-herdr"))]
 mod tests {
     use std::{
         path::Path,
@@ -458,13 +512,15 @@ mod tests {
             }
         });
         let host = Arc::new(HerdrWorkerProvider::new(herdr_path).host(None).unwrap());
+        let windows = host.clone();
         let launches = Arc::new(
             Launches::new(
                 &std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
-                Arc::new(move |pane| {
+                Arc::new(move |pane, _owner| {
                     let host = Arc::clone(&host);
                     Box::pin(async move { host.terminal_foreground(&pane).await })
                 }),
+                windows,
             )
             .unwrap(),
         );
@@ -501,6 +557,7 @@ mod tests {
                             id: [1; 16],
                             connection_generation: "generation".into(),
                             task_delivery_supported: false,
+                            message_delivery_supported: false,
                         },
                         (provider_pid, image),
                         worker,

@@ -51,7 +51,7 @@ the web UI, and bundled plugins.
 | Crate | Responsibility |
 | --- | --- |
 | `apps/azami` | Assemble the executable and wire the available application surfaces and bundled providers. |
-| `apps/cli` | Present command-line operations. Hosts the planned interactive picker. |
+| `apps/cli` | Define and present command-line operations. |
 | `apps/mcp` | Reserved for exposing central server operations as MCP tools. |
 | `apps/server` | Own the central API, authenticated request and Worker connection boundaries, and observation projection. |
 | `apps/web` | Reserved for presenting central server data and operations through the Web UI. |
@@ -68,7 +68,7 @@ the web UI, and bundled plugins.
 | `packages/protocol` | Define and generate the central API types, services, and protocol versions. |
 | `packages/storage` | Provide transactions and SQLite or PostgreSQL adapters for the deployment's single database. |
 | `domain/formation` | Own the pure Formation vocabulary, models, and invariants. |
-| `plugins/herdr` | Implement Herdr I/O and register the bundled startup action. The UI manifest is planned. |
+| `plugins/herdr` | Implement Herdr I/O and provide the bundled picker and its manifest. |
 
 [ADR 0005](0005-storage-and-speed.md#storage-boundary) defines the storage
 boundary and PostgreSQL support requirements. [ADR 0006](0006-plugins.md)
@@ -93,12 +93,11 @@ decisions and durable Formation state.
 ### CLI and picker
 
 The CLI command handlers use the server's projections and Team commands
-through the shared client. The planned picker uses the same boundary. Command handlers own arguments and
-terminal output. The picker owns its editable draft, keyboard input, and
-confirmation. The design provides a CLI entry point for the picker. Each
-uses shared client operations directly, without importing the other's
-handlers or view resolution. The server decides whether a submitted
-command can update a Team.
+through the shared client. Command handlers own arguments and terminal
+output. The Herdr plugin owns its editable picker draft, keyboard input,
+and confirmation. Azami supplies authorized views and seating operations
+through the [host plugin boundary](0018-keep-azami-independent-of-host-plugins.md).
+The server decides whether a submitted command can update a Team.
 
 ### Configuration consumers
 

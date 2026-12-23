@@ -1,0 +1,10 @@
+{"mode":"before","index":0,"kind":"targeted-read-order","prior":{"current":false,"ms":105.516},"after":{"current":true,"ms":0.747}}
+{"mode":"before","index":1,"kind":"targeted-read-order","prior":{"current":false,"ms":5.186},"after":{"current":true,"ms":104.168}}
+{"mode":"before","index":2,"kind":"targeted-read-order","prior":{"current":false,"ms":3.189},"after":{"current":true,"ms":108.347}}
+{"mode":"before","index":3,"kind":"targeted-read-order","prior":{"current":false,"ms":109.024},"after":{"current":true,"ms":112.996}}
+{"mode":"before","index":4,"kind":"targeted-read-order","prior":{"current":false,"ms":1.835},"after":{"current":true,"ms":0.629}}
+{"mode":"before","index":5,"kind":"targeted-read-order","prior":{"current":false,"ms":2.662},"after":{"current":true,"ms":102.156}}
+{"mode":"before","index":6,"kind":"targeted-read-order","prior":{"current":false,"ms":2.28},"after":{"current":true,"ms":0.452}}
+{"mode":"before","index":7,"kind":"targeted-read-order","prior":{"current":false,"ms":1.251},"after":{"current":true,"ms":7.607}}
+{"mode":"before","index":8,"kind":"targeted-read-order","prior":{"current":false,"ms":112.334},"after":{"current":true,"ms":0.477}}
+{"mode":"before","index":9,"kind":"targeted-read-order","prior":{"current":false,"ms":4.165},"after":{"current":true,"ms":2.625}}

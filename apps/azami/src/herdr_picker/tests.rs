@@ -489,7 +489,7 @@ command = "azami.open"
         .unwrap();
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(name));
-        assert!(rendered.contains("azami operator save"));
+        assert!(rendered.contains("azami login SERVER"));
         assert!(rendered.contains("prefix+f, ctrl+alt+f"));
         assert!(rendered.contains(&label(&catalog, "herdr-picker-shortcut-set")));
         assert!(rendered.contains("azami config explain"));
@@ -541,7 +541,7 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
         (
             Failure::MissingOperatorCredential,
             true,
-            "azami operator save",
+            "azami login SERVER",
         ),
         (
             Failure::InvalidConfiguration {
@@ -581,8 +581,8 @@ async fn operator_setup_guidance_precedes_details_in_a_short_popup() {
         let rendered = String::from_utf8(output).unwrap();
         assert!(rendered.contains(expected), "{rendered}");
         assert!(!rendered.contains("private fixture"));
-        if expected != "azami operator save" {
-            assert!(!rendered.contains("azami operator save"));
+        if expected != "azami login SERVER" {
+            assert!(!rendered.contains("azami login SERVER"));
         }
     }
 }

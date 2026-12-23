@@ -1,7 +1,8 @@
 # Upgrade to v0.0.3
 
 Public v0.0.3 starts with a fresh Ledger and matching server, Worker, and CLI
-builds. Keep the v0.0.2 Ledger with its matching deployment. Use the
+builds. Keep an earlier Ledger with its matching deployment. Mainline
+integration and replacing a running deployment require separate approval. Use the
 [development replacement procedure](#replace-a-development-build) for a
 build with a separate decision about reusing its Ledger.
 [Cutover policy](../adr/0013-fresh-ledger-release-cutover.md)
@@ -200,6 +201,13 @@ a verified seat, with `--team` to select among Teams. Use explicit
 
 ## 5. Start the server, then clients
 
+Use matching builds with code-only enrollment. Use a separate effective
+configuration and data profile for the new origin. Keep the old pending
+registration state with its original profile.
+
+Prepare the [code-only Server configuration](server.md#local-enrollment-administration)
+for the new HTTPS origin.
+
 On the server host, verify the fresh database destination once more.
 Start the matched server and check readiness using the same configuration.
 
@@ -216,25 +224,24 @@ artifact.
 
 [Set the effective client origin](#verify-client-destinations) to the new
 deployment in every Worker and CLI context. Preserve the old credentials,
-Worker configuration, and launch environment for rollback.
+Worker configuration, and launch environment for rollback. In the new
+profile's shell, remove the inherited token with `unset AZAMI_TOKEN` before
+requesting enrollment. In PowerShell, use `Remove-Item Env:AZAMI_TOKEN -ErrorAction SilentlyContinue`.
 
-1. For code enrollment over HTTPS, follow the
-   [Server enrollment procedure](server.md#connect-a-worker-on-another-machine).
-   Use the deployment Operator token for approval.
-2. For HTTP loopback, a Server without code enrollment, or a Worker moving
-   from a different saved origin, use the
-   [legacy pairing procedure](../conventions/cli.md#legacy-worker-pairing).
-   Use the new deployment's Operator token on standard input for pairing,
-   and use the fresh pairing input for the new origin. If you use a
-   bootstrap token for ordinary Operator commands, set `AZAMI_TOKEN` to
-   the new deployment's token. Review the previous Worker enrollment and
-   its seats before confirming a replacement. Keep the old Node
-   registration and its credential for rollback. Stop the old Worker and
-   defer revoking its Node until the rollback window closes.
-3. Run `azami --json config explain` in each CLI context. Verify the new
-   `server_url` and, in the Operator terminal, `credential_source`. Check
-   the protected input source for commands that read a token from stdin,
-   including legacy pairing and Worker revocation, separately.
+1. Once the new Server is Ready, verify the new HTTPS name and port and
+   import trust for its private CA if required. Request the first Client
+   enrollment code at that origin. A local administrator on the Server
+   approves the request. Complete enrollment and save the Client credential.
+2. Run `azami --json config explain` in the Operator terminal. Confirm
+   that `server_url` is the new origin and `credential_source` is
+   `keyring` or `protected_file`. Then run `azami team list --operator` to
+   verify an authenticated read.
+3. Enroll the Workers at the new HTTPS origin using code approval.
+   Verify each Worker context uses the new origin. Review the previous
+   Worker enrollment and seating before changing the client context.
+   Keep the old Node registrations and credentials for rollback. Keep the
+   old Workers stopped and defer revoking the old Nodes until the rollback
+   window closes.
 4. Run `azami setup` in each client account to refresh the local agent
    integrations. Select managed service installation in setup for a
    Worker using the default service settings. For a managed Worker with
@@ -275,9 +282,9 @@ read on that deployment to verify the CLI before resuming agent commands.
 ## Replace a development build
 
 Verify that the new build is approved to reuse the Ledger before switching.
-A retained-history build refuses a Ledger initialized by the fresh-baseline
-build at revision `451bfe41`. Point the replacement at an approved Ledger
-with matching migration versions and checksums. See
+The mainline build accepts only a Ledger with the matching v0.0.3 baseline
+version and checksum. Keep a deployment using the earlier chain on its
+matching build until an approved fresh cutover. See
 [ADR 0013](../adr/0013-fresh-ledger-release-cutover.md#baselines-at-the-cutover).
 
 If no decision exists or the Ledger is incompatible, follow the

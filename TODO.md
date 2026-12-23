@@ -18,6 +18,31 @@ This comes before every release item.
 
 - [ ] Bound the Ledger reads for conversation recovery on Worker heartbeats. Close when the returned rows scale with placements needing recovery. Today each eligible heartbeat reads every distinct pane, window and session placement on that Node that has a window ID.
 
+## Keep contracts checked
+
+Compatibility and test discipline that today rely on reviewers.
+
+- [ ] Removing an RPC or field that the previous build still uses fails the
+  workspace check. Close when a descriptor comparison against an explicitly
+  pinned everyday build, and after v0.0.3 against the previous stable
+  release, fails on the removal behind the 70-second incident in
+  [ADR 0003](docs/adr/0003-protocol-transport-and-auth.md#rpc-and-request-retirement),
+  allows only listed intended retirements, and fails when the baseline
+  cannot be read.
+- [ ] CI runs the current Server with the previous build's CLI and Worker.
+  Close when the existing real-binary tests carry a Message, a Task, and a
+  Result with its body across that mix on Linux with SQLite, and a missing
+  or mismatched previous build fails once a compatible release exists.
+- [ ] A version mismatch names the side that is out of date. Close when a
+  failed handshake reports the missing capability and the peer build it
+  received, an undeclared build or unknown update path returns a lookup
+  step instead of a guess, and the received build grants nothing.
+- [ ] Updating Azami updates the agent skills without reinstalling them.
+  Close when installed skills are short entry points to `azami skills show`,
+  an update between two builds changes the body without a reinstall, hand
+  edits survive the one-time migration, and the text an agent reads per seat
+  does not grow.
+
 ## Install and stay current
 
 - [ ] Install and update from the supported channel on macOS, Linux, and Windows. Close when a new user can register to a remote Server, upgrade, and uninstall, with matching hooks and skills and no manual recovery. [Local updates](openspec/changes/converge-local-installations/tasks.md) · [Windows](openspec/changes/support-native-windows-worker/tasks.md)

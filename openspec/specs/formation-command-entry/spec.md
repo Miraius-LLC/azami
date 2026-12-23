@@ -18,6 +18,12 @@ diagnostic and SHALL disclose no additional information about a Task.
 - **WHEN** a verified coordinator reads a full Task ID missing from the selected Team
 - **THEN** the CLI returns `task_not_found` without indicating whether the ID exists in another Team
 
+#### Scenario: The caller lacks authority to read the requested Task
+
+- **WHEN** an explicit Task report read returns an actor-authorization refusal
+- **THEN** the CLI preserves `team_actor_required` without disclosing whether the Task exists
+- **AND** it shows a first-page command for the Task assignee or Team coordinator to run from their authorized seat
+
 #### Scenario: Uncertain Task create without a known Team
 
 - **WHEN** Task creation cannot establish its outcome or Team

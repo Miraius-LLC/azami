@@ -7,7 +7,6 @@ mod unix {
     use super::git_test_support;
     use std::fs;
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
     use std::process::{Command, Output, Stdio};
 
@@ -121,12 +120,11 @@ mod unix {
 
         fs::create_dir(root.join("bin")).unwrap();
         let mise = root.join("bin/mise");
-        fs::write(
+        super::executable_fixture::write_executable(
             &mise,
             "#!/bin/sh\nfor name in $(git rev-parse --local-env-vars); do eval \"present=\\${$name+x}\"; [ -z \"$present\" ] || exit 98; done\ncase \"$*\" in\n'run check:shared') printf 'shared\\n' >> \"$TRACE\" ;;\n'exec -- cargo run --quiet --locked --package xtask -- check-release-version '*) printf 'version\\n' >> \"$TRACE\"; shift 9; exec \"$XTASK\" \"$@\" ;;\n*) exit 99 ;;\nesac\n",
-        )
-        .unwrap();
-        fs::set_permissions(&mise, fs::Permissions::from_mode(0o755)).unwrap();
+            0o755,
+        );
 
         let zero = "0".repeat(release.len());
         let branch = format!("refs/heads/main {release} refs/heads/main {zero}\n");
@@ -527,3 +525,7 @@ mod unix {
         assert!(!formula.exists());
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../tests/support/executable.rs"]
+mod executable_fixture;

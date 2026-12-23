@@ -45,6 +45,10 @@ impl TerminalWindow {
         })
     }
 
+    pub(super) fn leader(self) -> super::window_pins::Leader {
+        super::window_pins::Leader(self.leader, self.leader_start)
+    }
+
     /// Stable across foreground child and conversation changes.
     pub(super) fn id(self) -> String {
         #[cfg(target_os = "linux")]
@@ -55,6 +59,44 @@ impl TerminalWindow {
             "tty:{boot}:{:x}:{:x}:{:x}",
             self.device, self.leader, self.leader_start
         )
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct TerminalHangup(rustix::fd::OwnedFd);
+
+#[cfg(target_os = "linux")]
+impl TerminalHangup {
+    pub(super) fn open(window: TerminalWindow, pid: u32, uid: u32) -> Option<Self> {
+        use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+
+        // Only hold the slave of the already verified controlling terminal.
+        // Do not open the master, read keystrokes or acquire a controlling terminal.
+        for fd in 0..3 {
+            let Ok(slave) = open(
+                format!("/proc/{pid}/fd/{fd}"),
+                OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) else {
+                continue;
+            };
+            let stat = fstat(&slave).ok()?;
+            if FileType::from_raw_mode(stat.st_mode) == FileType::CharacterDevice
+                && stat.st_rdev == u64::from(window.device)
+                && TerminalWindow::foreground(pid, uid) == Some(window)
+            {
+                return Some(Self(slave));
+            }
+        }
+        None
+    }
+
+    pub(super) fn closed(&self) -> bool {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        let mut descriptors = [PollFd::new(&self.0, PollFlags::empty())];
+        poll(&mut descriptors, Some(&Timespec::default())).is_ok()
+            && descriptors[0].revents().contains(PollFlags::HUP)
     }
 }
 
@@ -106,68 +148,26 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires Python 3 and a disposable controlling terminal"]
+    #[ignore = "requires a disposable controlling terminal"]
     fn live_terminal_identity_survives_foreground_process_replacement() {
-        use std::{
-            io::{BufRead as _, BufReader, Write as _},
-            process::{Command, Stdio},
-        };
+        use std::io::Write as _;
 
-        let lab = r#"
-import os
-import pty
-import signal
-
-control_input, control_output = os.dup(0), os.dup(1)
-leader, master = pty.fork()
-if leader:
-    _, status = os.waitpid(leader, 0)
-    os.close(master)
-    raise SystemExit(os.waitstatus_to_exitcode(status))
-
-signal.signal(signal.SIGTTOU, signal.SIG_IGN)
-for _ in range(2):
-    foreground = os.fork()
-    if foreground == 0:
-        os.setpgid(0, 0)
-        signal.pause()
-        os._exit(0)
-    try:
-        os.setpgid(foreground, foreground)
-        os.tcsetpgrp(0, foreground)
-        os.write(control_output, f"{os.getpid()} {foreground}\n".encode())
-        if not os.read(control_input, 1):
-            break
-    finally:
-        os.kill(foreground, signal.SIGTERM)
-        os.waitpid(foreground, 0)
-os._exit(0)
-"#;
-
-        let mut fixture = Command::new("python3")
-            .args(["-c", lab])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start controlling terminal fixture");
-        let mut input = fixture.stdin.take().unwrap();
-        let output = BufReader::new(fixture.stdout.take().unwrap());
+        let mut terminal = crate::test_terminal::TerminalPeer::spawn("replace", None);
+        let mut input = terminal.input();
         let uid = azami_plugin::claude_process::worker_effective_uid().unwrap();
-        let samples: Vec<_> = output
-            .lines()
-            .take(2)
-            .map(|line| {
-                let line = line.unwrap();
-                let (leader, process) = line.split_once(' ').unwrap();
-                let leader: u32 = leader.parse().unwrap();
-                let process: u32 = process.parse().unwrap();
-                let window = TerminalWindow::foreground(process, uid);
+        let samples: Vec<_> = (0..2)
+            .map(|_| {
+                let ids = terminal.ready();
+                let [leader, process] = ids.as_slice() else {
+                    panic!("expected two terminal process IDs");
+                };
+                let window = TerminalWindow::foreground(*process, uid);
                 input.write_all(b"\n").unwrap();
-                (leader, process, window)
+                (*leader, *process, window)
             })
             .collect();
         drop(input);
-        assert!(fixture.wait().unwrap().success());
+        assert!(terminal.child.wait().unwrap().success());
         let [(leader, first, Some(before)), (_, replacement, Some(after))] = samples.as_slice()
         else {
             panic!("expected two verified foreground processes");
@@ -178,6 +178,23 @@ os._exit(0)
         assert_eq!(after.leader, *leader);
         assert_eq!(before.id(), after.id());
         assert!(before.id().len() <= 256);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a disposable controlling terminal"]
+    fn native_terminal_observer_requires_pty_master_hangup() {
+        let mut terminal = crate::test_terminal::TerminalPeer::spawn("idle", None);
+        let input = terminal.input();
+        let pid = terminal.ready()[0];
+        let uid = azami_plugin::claude_process::worker_effective_uid().unwrap();
+        let window = TerminalWindow::foreground(pid, uid).unwrap();
+        let watcher = TerminalHangup::open(window, pid, uid).unwrap();
+        assert!(!watcher.closed());
+        drop(terminal.master.take());
+        assert!(watcher.closed());
+        drop(input);
+        assert!(terminal.child.wait().unwrap().success());
     }
 
     #[test]

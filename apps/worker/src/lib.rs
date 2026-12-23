@@ -29,17 +29,22 @@ pub use connection::{
 };
 pub use delivery::{
     DeferralReason, DeliveryDisposition, DeliveryInputGate, NativeDelivery, OfferDeferralReason,
-    OwnedTaskSubmission, defer_unroutable_offer, handle_owned_task_offer, route_delivery,
-    select_native_route,
+    OwnedTaskSubmission, codex_steer_refusal, defer_unroutable_offer, handle_owned_task_offer,
+    route_delivery, select_native_route,
 };
 #[cfg(unix)]
 pub use delivery::{hook_receipts, native_input};
-pub use host::{ActiveHost, IndependentLaunchChange, ObservationSources, start_host};
+pub use host::{
+    ActiveHost, IndependentLaunchChange, ObservationPayload, ObservationReports,
+    ObservationSources, start_host,
+};
 pub use member_credentials::{
     MemberCredentialExchangeError, discover_member_seats, exchange_member_credential,
     request_member_credential,
 };
-pub use observations::{WorkerObservations, observed_member_session, verify_local_binding};
+pub use observations::{
+    WorkerObservations, check_local_member_binding, observed_member_session, verify_local_binding,
+};
 
 /// Shared server failure classification for this surface.
 pub use azami_client::ClientError as ServerFailure;
@@ -67,6 +72,13 @@ pub fn activate_provider(
 
 #[cfg(unix)]
 pub use claude_binding::matches_claude_session;
+
+// Synthetic Unix PIDs must not resolve to real processes in parallel tests.
+#[cfg(all(test, unix))]
+const SYNTHETIC_PID: u32 = i32::MAX as u32 + 1;
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod test_terminal;
 
 #[cfg(test)]
 mod tests {

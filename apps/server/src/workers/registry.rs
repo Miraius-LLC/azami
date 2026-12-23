@@ -3,7 +3,7 @@
 mod cancellation;
 mod direct;
 
-pub(super) use direct::DirectWindow;
+pub(super) use direct::{DirectOfferExpiry, DirectWindow};
 mod messages;
 mod recovery;
 use recovery::{DeferredRecovery, RecoveryCheck};
@@ -30,9 +30,7 @@ use azami_protocol::{
         WorkerResources, report_observations_request, report_observations_response,
     },
 };
-use azami_storage::{
-    CommittedDeliveryInput, DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage,
-};
+use azami_storage::{DeliveryReoffer, LedgerError, SeatingCommitCheck, Storage};
 use connectrpc::{ConnectError, ErrorDetail, ServiceStream};
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -45,6 +43,9 @@ use crate::observations::{
 };
 
 use super::{delivery_receipt_error, now_ms};
+
+// Buffer one eight-seat Task burst while the subscription catches up.
+const SUBSCRIPTION_OFFER_CAPACITY: usize = 8;
 
 /// Keeps the active generation and its observation view together for each Node.
 pub struct WorkerConnections {
@@ -71,6 +72,8 @@ pub struct WorkerConnections {
     pub(super) recovery_clock: Mutex<Option<Instant>>,
     #[cfg(test)]
     pub(super) recovery_waiting_for_admission: tokio::sync::Notify,
+    #[cfg(test)]
+    pub(super) recovery_due_scan_finished: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,12 +163,23 @@ impl RetirementPause {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum WorkerCapacity {
+    #[default]
+    Idle,
+    Waiting,
+    Released,
+}
+
 struct Connection {
     disconnect_pending: bool,
     generation: String,
     credential: Option<[u8; 32]>,
     deadline: watch::Sender<Instant>,
     observations_changed: watch::Sender<()>,
+    capacity_reoffer: Option<DeliveryId>,
+    queued_task_scan_after: Option<i64>,
+    worker_capacity: WorkerCapacity,
     resources: WorkerResources,
     capabilities: Vec<String>,
     deliveries: Option<mpsc::Sender<Delivery>>,
@@ -335,6 +349,8 @@ impl WorkerConnections {
             recovery_clock: Mutex::default(),
             #[cfg(test)]
             recovery_waiting_for_admission: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            recovery_due_scan_finished: tokio::sync::Notify::new(),
         }
     }
 
@@ -498,6 +514,9 @@ impl WorkerConnections {
             credential,
             deadline: watch::Sender::new(Instant::now() + self.lease_timeout),
             observations_changed: watch::Sender::new(()),
+            capacity_reoffer: None,
+            queued_task_scan_after: None,
+            worker_capacity: WorkerCapacity::default(),
             resources,
             capabilities,
             deliveries: None,
@@ -627,7 +646,7 @@ impl WorkerConnections {
             if connection.deliveries.is_some() {
                 return Err(ConnectError::already_exists("Worker is already subscribed"));
             }
-            let (deliveries, receiver) = mpsc::channel(1);
+            let (deliveries, receiver) = mpsc::channel(SUBSCRIPTION_OFFER_CAPACITY);
             connection.deliveries = Some(deliveries);
             let direct = connection.subscribe_direct();
             Subscription {
@@ -689,6 +708,60 @@ impl WorkerConnections {
                     .map(|offer| offer.map(|item| (item, recovery)))
             },
         ))
+    }
+
+    pub(crate) fn wake_delivery_recovery(&self, node: &str, generation: Option<&str>) {
+        if let Some(connection) = self
+            .nodes()
+            .get(node)
+            .and_then(|node| node.connection.as_ref())
+            && generation.is_none_or(|generation| connection.generation == generation)
+        {
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(crate) fn wake_queued_task_recovery(&self, node: &str, first_sequence: Option<i64>) {
+        if let Some(connection) = self
+            .nodes()
+            .get_mut(node)
+            .and_then(|node| node.connection.as_mut())
+        {
+            if let Some(after) = first_sequence.map(|sequence| sequence.saturating_sub(1)) {
+                connection.queued_task_scan_after = Some(
+                    connection
+                        .queued_task_scan_after
+                        .map_or(after, |pending| pending.min(after)),
+                );
+            }
+            connection.observations_changed.send_replace(());
+        }
+    }
+
+    pub(super) fn delivery_capacity_progress(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &DeliveryId,
+        worker_queue_busy: bool,
+    ) {
+        let mut nodes = self.nodes();
+        let Ok(connection) = current(&mut nodes, node, generation) else {
+            return;
+        };
+        let recovered = connection.capacity_reoffer.as_ref() == Some(delivery);
+        if recovered {
+            connection.capacity_reoffer = None;
+        }
+        let released = !worker_queue_busy && connection.worker_capacity == WorkerCapacity::Waiting;
+        if released {
+            connection.worker_capacity = WorkerCapacity::Released;
+        } else if worker_queue_busy && connection.worker_capacity == WorkerCapacity::Idle {
+            connection.worker_capacity = WorkerCapacity::Waiting;
+        }
+        if recovered || released {
+            connection.observations_changed.send_replace(());
+        }
     }
 
     pub(super) fn recovery_observations(
@@ -1284,17 +1357,25 @@ impl WorkerConnections {
             PaneView::Current(pane) | PaneView::Stale(pane) => pane,
             PaneView::Unavailable => return unavailable("not_observed"),
         };
-        let Some(session) = pane
-            .observation
-            .session
-            .as_ref()
-            .filter(|s| s.session_id == binding.session_id)
-        else {
-            return unavailable("session_mismatch");
+        let activity = if let Some(launch) = pane.observation.owned_codex() {
+            if launch.session() != binding.session_id {
+                return unavailable("session_mismatch");
+            }
+            None
+        } else {
+            let Some(session) = pane
+                .observation
+                .session
+                .as_ref()
+                .filter(|session| session.session_id == binding.session_id)
+            else {
+                return unavailable("session_mismatch");
+            };
+            if self.stock_codex_retired() && session.is_stock_codex() {
+                return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
+            }
+            session.activity.clone()
         };
-        if self.stock_codex_retired() && session.is_stock_codex() {
-            return unavailable(azami_protocol::CODEX_OWNED_LAUNCH_REQUIRED);
-        }
         let now = Instant::now();
         let received = pane
             .received_at
@@ -1312,7 +1393,7 @@ impl WorkerConnections {
                 "stale"
             }
             .into(),
-            activity: session.activity.clone(),
+            activity,
             label: pane.observation.label.clone(),
             received_at_unix_ms: received.filter(|_| age.is_some()),
             age_ms: age.filter(|_| received.is_some()),
@@ -1321,10 +1402,21 @@ impl WorkerConnections {
     }
 
     pub(crate) fn picker_observations(&self) -> Vec<PickerPaneObservation> {
+        self.picker_observations_for_node(None)
+    }
+
+    pub(super) fn rebind_observations(&self, node: &str) -> Vec<PickerPaneObservation> {
+        self.picker_observations_for_node(Some(node))
+    }
+
+    fn picker_observations_for_node(&self, requested: Option<&str>) -> Vec<PickerPaneObservation> {
         let nodes = self.nodes();
         let now = Instant::now();
         let mut observations = Vec::new();
         for (node_id, node) in nodes.iter() {
+            if requested.is_some_and(|requested| requested != node_id) {
+                continue;
+            }
             let current = node.projection.is_current() && node.has_live_connection(now);
             let freshness = if current {
                 ObservationFreshness::Current
@@ -1339,6 +1431,12 @@ impl WorkerConnections {
                         node_id: node_id.clone(),
                         pane: ObservedPane {
                             pane_id: observation.pane_id.clone(),
+                            window_id: requested
+                                .and(observation.window_id.as_deref())
+                                .map(str::to_owned),
+                            workspace_id: requested
+                                .and(observation.workspace_id.as_deref())
+                                .map(str::to_owned),
                             label: observation.label.clone(),
                             session: ObservedSession {
                                 session_id: launch.session(),
@@ -1364,6 +1462,9 @@ impl WorkerConnections {
                     pane: ObservedPane {
                         pane_id: observation.pane_id.clone(),
                         window_id: observation.window_id.clone(),
+                        workspace_id: requested
+                            .and(observation.workspace_id.as_deref())
+                            .map(str::to_owned),
                         label: observation.label.clone(),
                         session: observation
                             .session
@@ -1516,6 +1617,45 @@ impl WorkerConnections {
         .unwrap_or(false)
     }
 
+    pub(crate) fn observed_create_source(
+        &self,
+        node: &str,
+        pane: &str,
+        session: &str,
+    ) -> Option<azami_storage::ObservedCreateSource> {
+        self.with_active_projection(node, |_, projection| {
+            if !projection.is_current() {
+                return None;
+            }
+            let PaneView::Current(current) = projection.pane(pane) else {
+                return None;
+            };
+            current.observation.foreground_launch()?;
+            projection.current_input_binding_revision(node, pane, session)?;
+            let window = unique_seating_window(projection, pane)?;
+            if projection
+                .panes()
+                .any(|pane| pane.observation.may_hide_window())
+            {
+                return None;
+            }
+            let current_windows = projection
+                .panes()
+                .filter_map(|pane| pane.observation.window_id.clone())
+                .collect();
+            Some(azami_storage::ObservedCreateSource {
+                binding: SeatBinding {
+                    node_id: node.into(),
+                    pane_id: pane.into(),
+                    session_id: session.into(),
+                    window_id: Some(window),
+                },
+                current_windows,
+            })
+        })
+        .flatten()
+    }
+
     pub(super) fn observed_seat_identity(
         &self,
         binding: &SeatBinding,
@@ -1574,25 +1714,11 @@ impl WorkerConnections {
         .ok_or(LedgerError::TargetSessionIneligible)
     }
 
-    fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
+    pub(super) fn note_input_admission(&self, delivery: &DeliveryId, now: Instant) {
         self.input_admissions
             .lock()
             .expect("Delivery lease mutex")
-            .entry(delivery.clone())
-            .or_insert(now);
-    }
-
-    pub(super) fn observe_committed_input_admission(
-        &self,
-        delivery: &DeliveryId,
-        committed: Result<Option<CommittedDeliveryInput>, LedgerError>,
-        now: impl FnOnce() -> Instant,
-    ) -> Result<Option<CommittedDeliveryInput>, LedgerError> {
-        let admission = committed?;
-        if admission.is_some() {
-            self.note_input_admission(delivery, now());
-        }
-        Ok(admission)
+            .insert(delivery.clone(), now);
     }
 
     pub(crate) fn forget_input_admission(&self, delivery: &DeliveryId) {
@@ -1600,6 +1726,15 @@ impl WorkerConnections {
             .lock()
             .expect("Delivery lease mutex")
             .remove(delivery);
+    }
+
+    #[cfg(test)]
+    pub(super) fn input_admission_observed_at(&self, delivery: &DeliveryId) -> Option<Instant> {
+        self.input_admissions
+            .lock()
+            .expect("Delivery lease mutex")
+            .get(delivery)
+            .copied()
     }
 
     pub(crate) fn confirm_input_lease(
@@ -1767,6 +1902,12 @@ impl WorkerConnections {
                     .any(|capability| capability == azami_protocol::WORKER_OWNED_CODEX_CAPABILITY));
         let project = |pane| projectable_pane(pane, owned_observations);
         use report_observations_request::Report;
+        if request.native_window_closed && !matches!(request.report, Some(Report::PaneRemovedId(_)))
+        {
+            return Err(ConnectError::invalid_argument(
+                "Invalid Worker observation report",
+            ));
+        }
         let report = match request.report {
             Some(Report::Snapshot(snapshot)) => ObservationReport::Snapshot(
                 snapshot
@@ -1776,6 +1917,9 @@ impl WorkerConnections {
                     .collect::<Result<_, _>>()?,
             ),
             Some(Report::PaneUpdated(pane)) => ObservationReport::PaneUpdated(project(*pane)?),
+            Some(Report::PaneRemovedId(id)) if request.native_window_closed => {
+                ObservationReport::NativeWindowClosed(id)
+            }
             Some(Report::PaneRemovedId(id)) => ObservationReport::PaneRemoved(id),
             Some(Report::ContinuityLost(lost))
                 if matches!(
@@ -1830,19 +1974,19 @@ impl WorkerConnections {
         })
     }
 
-    pub(super) fn reconcile_window_snapshot(
+    pub(super) fn reconcile_window_report(
         &self,
         node: &str,
         generation: &str,
         sequence: u64,
-        seated: &std::collections::HashSet<String>,
+        seated: Option<&std::collections::HashSet<String>>,
     ) -> Option<Vec<String>> {
         let mut nodes = self.nodes();
         current(&mut nodes, node, generation).ok()?;
         let projection = &mut nodes.get_mut(node)?.projection;
         projection
             .is_current()
-            .then(|| projection.reconcile_window_snapshot(sequence, seated))
+            .then(|| projection.reconcile_window_report(sequence, seated))
     }
 
     pub(super) fn finish_window_loss(
@@ -1934,6 +2078,10 @@ fn projectable_pane(
 ) -> Result<PaneObservation, ConnectError> {
     let mut projection = PaneObservation {
         window_id: pane.window_id.filter(|id| !id.is_empty()),
+        workspace_id: pane
+            .workspace_id
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .map(String::into_boxed_str),
         pane_id: pane.pane_id,
         label: pane.label,
         session: None,
@@ -1970,6 +2118,7 @@ fn projectable_pane(
             id: launch.launch_id,
             provider,
             task_delivery_supported: launch.task_delivery_supported,
+            message_delivery_supported: launch.message_delivery_supported,
         });
     } else {
         if !ExternalSession::classify(&session.session_id).is_native() {
@@ -2195,7 +2344,14 @@ impl DeliveryRecovery {
                 let remaining = prior
                     .deadline
                     .saturating_duration_since(self.connections.recovery_now());
-                sleep(prior.retry.min(remaining)).await;
+                tokio::select! {
+                    () = sleep(prior.retry.min(remaining)) => {}
+                    changed = self.observations_changed.changed() => {
+                        if changed.is_err() {
+                            return Ok(None);
+                        }
+                    }
+                }
                 prior.retry = (prior.retry * 2).min(RECOVERY_RETRY_MAX);
                 continue;
             }
@@ -2370,8 +2526,21 @@ impl DeliveryRecovery {
     }
 
     async fn wait_for_scan_or_observation(&mut self) -> bool {
+        let deadline = if self
+            .connections
+            .recovery_check_pending(&self.node, &self.generation)
+        {
+            self.next_scan
+        } else {
+            self.deferred
+                .next_first_check()
+                .map_or(self.next_scan, |due| {
+                    let remaining = due.saturating_duration_since(self.connections.recovery_now());
+                    self.next_scan.min(Instant::now() + remaining)
+                })
+        };
         tokio::select! {
-            () = sleep_until(self.next_scan) => true,
+            () = sleep_until(deadline.min(self.next_message_scan)) => true,
             changed = self.observations_changed.changed() => changed.is_ok(),
         }
     }
@@ -2404,7 +2573,12 @@ impl Subscription {
                 changed = self.deadline.changed() => changed.ok()?,
                 () = sleep_until(deadline) => return None,
                 offer = direct::receive(&mut self.direct) => return offer,
-                offer = self.receiver.recv() => return offer,
+                offer = self.receiver.recv() => {
+                    if self.receiver.capacity() == 1 {
+                        self.owner.wake_delivery_recovery(&self.node_id, Some(&self.generation));
+                    }
+                    return offer;
+                }
             }
         }
     }
@@ -2425,6 +2599,54 @@ mod tests {
         WORKER_DELIVERY_OFFERS_CAPABILITY,
     };
     use futures_util::StreamExt as _;
+
+    #[tokio::test]
+    async fn an_idle_recovery_stream_wakes_at_the_message_scan_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            directory.path().join("ledger.db").display()
+        );
+        let storage = Arc::new(
+            Storage::open_ledger(&url, azami_storage::MigrationMode::Explicit)
+                .await
+                .unwrap(),
+        );
+        let (_observations, observations_changed) = watch::channel(());
+        tokio::time::pause();
+        let now = Instant::now();
+        let mut recovery = DeliveryRecovery {
+            connections: Arc::new(WorkerConnections::new(Duration::from_secs(10))),
+            lifecycle: Arc::new(RunLifecycle::new(Arc::clone(&storage))),
+            storage,
+            node: "node".into(),
+            generation: "generation".into(),
+            credential: (String::new(), [0; 32]),
+            observations_changed,
+            admission_wait: Duration::from_secs(1),
+            gate_retry: None,
+            candidates: VecDeque::new(),
+            scanned_through: 0,
+            unreadable_teams: HashSet::new(),
+            next_scan: now + Duration::from_secs(2),
+            in_flight: None,
+            deferred: DeferredRecovery::default(),
+            cancellation_cursor: 0,
+            next_cancellation_scan: now + Duration::from_secs(2),
+            next_message_scan: now + Duration::from_secs(1),
+        };
+        let woke = tokio::time::timeout_at(
+            now + Duration::from_millis(1_010),
+            recovery.wait_for_scan_or_observation(),
+        )
+        .await;
+        assert_eq!(
+            woke,
+            Ok(true),
+            "an eligible Message scan must wake the stream"
+        );
+        assert!(Instant::now() >= recovery.next_message_scan);
+    }
 
     #[test]
     fn continuity_preserves_existing_access_and_rejects_a_previous_picker_reference() {
@@ -2449,6 +2671,7 @@ mod tests {
                     ObservationReport::Snapshot(vec![PaneObservation {
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
+                        workspace_id: None,
                         label: None,
                         owned_launch: None,
                         session: Some(SessionObservation {
@@ -2521,6 +2744,7 @@ mod tests {
         let report = ObservationReport::Snapshot(vec![PaneObservation {
             pane_id: binding.pane_id.clone(),
             window_id: None,
+            workspace_id: None,
             label: None,
             owned_launch: None,
             session: Some(SessionObservation {
@@ -2587,6 +2811,7 @@ mod tests {
                         owned_launch: None,
                         pane_id: binding.pane_id.clone(),
                         window_id: None,
+                        workspace_id: None,
                         label: None,
                         session: Some(SessionObservation {
                             window_rebind_verified: false,
@@ -2624,6 +2849,7 @@ mod tests {
                     owned_launch: None,
                     pane_id: old.pane_id.clone(),
                     window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: None,
                 }),
@@ -2682,6 +2908,7 @@ mod tests {
                     1,
                     ObservationReport::Snapshot(vec![PaneObservation {
                         window_id: None,
+                        workspace_id: None,
                         pane_id: binding.pane_id.clone(),
                         label: None,
                         owned_launch: None,
@@ -2718,6 +2945,7 @@ mod tests {
                 2,
                 ObservationReport::PaneUpdated(PaneObservation {
                     window_id: None,
+                    workspace_id: None,
                     pane_id: old.pane_id.clone(),
                     label: None,
                     owned_launch: None,
@@ -2845,6 +3073,7 @@ mod tests {
                 1,
                 ObservationReport::Snapshot(vec![PaneObservation {
                     window_id: None,
+                    workspace_id: None,
                     pane_id: destination.pane_id.clone(),
                     label: None,
                     owned_launch: None,
@@ -2858,7 +3087,9 @@ mod tests {
                     }),
                 }]),
             );
-        let first = reserve().unwrap();
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerQueueFull)
@@ -2866,7 +3097,7 @@ mod tests {
         connections
             .update_retirement("node", "generation", "switch", Action::Pause)
             .unwrap();
-        drop(first);
+        drop(reservations);
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerMaintenance)
@@ -2928,6 +3159,7 @@ mod tests {
                     owned_launch: None,
                     pane_id: destination.pane_id.clone(),
                     window_id: None,
+                    workspace_id: None,
                     label: None,
                     session: Some(SessionObservation {
                         window_rebind_verified: false,
@@ -2939,7 +3171,9 @@ mod tests {
                     }),
                 }]),
             );
-        let first = reserve().unwrap();
+        let reservations: Vec<_> = (0..SUBSCRIPTION_OFFER_CAPACITY)
+            .map(|_| reserve().unwrap())
+            .collect();
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerQueueFull)
@@ -2947,7 +3181,7 @@ mod tests {
         connections
             .update_retirement("node", "generation", "switch", Action::Pause)
             .unwrap();
-        drop(first);
+        drop(reservations);
         assert!(matches!(
             reserve(),
             Err(DeliveryDeferralReason::WorkerMaintenance)
@@ -3033,34 +3267,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_admission_commit_does_not_start_the_next_permits_lease() {
+    fn a_new_admission_does_not_inherit_an_earlier_observation() {
         let connections = WorkerConnections::new(Duration::from_secs(5));
         let delivery = DeliveryId("delivery".into());
-        assert_eq!(
-            connections.observe_committed_input_admission(
-                &delivery,
-                Err(LedgerError::Write),
-                || panic!("a failed commit has no admission timestamp"),
-            ),
-            Err(LedgerError::Write),
-        );
-        assert_eq!(
-            connections.observe_committed_input_admission(&delivery, Ok(None), || panic!(
-                "a missing Delivery has no admission timestamp"
-            ),),
-            Ok(None),
-        );
-        let committed_at = Instant::now() + Duration::from_secs(10);
-        let admission = || CommittedDeliveryInput {
-            event_id: "event".into(),
-            validity_ms: 5_000,
-        };
-        assert_eq!(
-            connections.observe_committed_input_admission(&delivery, Ok(Some(admission())), || {
-                committed_at
-            },),
-            Ok(Some(admission()))
-        );
+        let earlier = Instant::now();
+        let committed_at = earlier + Duration::from_secs(10);
+        connections.note_input_admission(&delivery, earlier);
+        connections.note_input_admission(&delivery, committed_at);
 
         let wall_clock_after_jump = 30_000;
         let check = |now| {
@@ -3445,6 +3658,7 @@ mod tests {
                     id: launch_id.into(),
                     provider: OwnedProvider::Codex,
                     task_delivery_supported: false,
+                    message_delivery_supported: false,
                 }),
             );
             assert!(pane.observation.session.is_none());
@@ -3613,6 +3827,7 @@ mod member_status_tests {
                 ObservationReport::Snapshot(vec![PaneObservation {
                     pane_id: "pane".into(),
                     window_id: None,
+                    workspace_id: None,
                     label: Some("Review".into()),
                     owned_launch: None,
                     session: Some(SessionObservation {

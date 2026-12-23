@@ -277,7 +277,12 @@ must agree with the current process reported by launchd and the OS. Log
 retention cannot erase this record. A bounded stderr tail is a fallback for
 older evidence; missing/invalid evidence yields `unknown`, never the selected build.
 `sysinfo` uses the same macOS system-only dependency already used by Herdr,
-refreshing only that PID and no environment. No new startup logging format,
+refreshing only that PID and no environment. Worker status reads the active
+delivery child PID from the supervisor, checks its parent and pinned
+executable, and uses the same bounded `--version` probe as for the selected
+build. Text shows that build on the running delivery line and shows the
+supervisor separately when it differs. JSON keeps the supervisor in
+`running_build` and adds optional `delivery_build`. No new startup logging format,
 RPC, migration, or auto-update supervisor is added.
 
 

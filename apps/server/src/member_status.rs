@@ -128,7 +128,7 @@ fn report(value: azami_application::StatusReport) -> Result<wire::StatusReport, 
 mod tests {
     use super::*;
     use azami_storage::{MigrationMode, Storage};
-    use std::{sync::Arc, time::Duration};
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn display_name_projection_uses_authorized_registrations() {
@@ -145,15 +145,8 @@ mod tests {
         let origin = "https://server.example";
         let node = "fixture-node".to_owned();
         let second = "fixture-second-node".to_owned();
-        for (id, pairing, digest) in [(&node, [91; 32], [92; 32]), (&second, [94; 32], [95; 32])] {
-            assert!(
-                storage
-                    .create_worker_pairing(id, origin, &pairing, Duration::from_secs(60))
-                    .await
-                    .unwrap()
-            );
-            storage
-                .redeem_worker_pairing(origin, &pairing, &digest)
+        for (id, _pairing, digest) in [(&node, [91; 32], [92; 32]), (&second, [94; 32], [95; 32])] {
+            azami_storage::test_fixtures::seed_enrolled_worker(&storage, id, origin, &digest)
                 .await
                 .unwrap();
             storage

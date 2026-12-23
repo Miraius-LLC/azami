@@ -2,80 +2,46 @@
 
 #[cfg(any(test, unix))]
 use azami_cli::team_messages::MessageFailure;
+#[cfg(all(test, unix))]
+use azami_cli::team_messages::render;
 use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
 use azami_cli::team_messages::{MessageCommand, message_failure};
-use azami_cli::team_messages::{escape_body, render};
-use azami_client::team_messages::MessageCallError;
 #[cfg(any(test, unix))]
-use azami_client::team_messages::{
-    CoordinatorAnnouncementReceipt, SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt,
-};
+use azami_client::team_messages::CoordinatorAnnouncementReceipt;
+use azami_client::team_messages::MessageCallError;
 #[cfg(unix)]
 use azami_client::team_messages::{
     ListSentTeamMessages, LookupTeamMessage, PrepareTeamMessage, ReadTeamMessage,
     TeamMessageRequest, prepare_team_message::Destination, team_message_request::Action,
     team_message_response::Result as WireResult,
 };
-#[cfg(any(test, unix))]
-use serde_json::{Value, json};
+#[cfg(test)]
+use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt};
+#[cfg(test)]
+use serde_json::Value;
 #[cfg(unix)]
 use sha2::{Digest as _, Sha256};
 use std::io::{IsTerminal as _, Read as _};
 
-use azami_storage::messages::DeliveryIssue;
+#[cfg(any(test, unix))]
+mod presentation;
 
-use super::formation_copy::{bounded_line, delivery_action, delivery_reason};
+#[cfg(test)]
+use presentation::render_announcement;
+#[cfg(all(test, unix))]
+use presentation::render_message_notice;
+#[cfg(unix)]
+use presentation::{write_announcement, write_receipt};
+#[cfg(any(test, unix))]
+use presentation::{write_page, write_sent};
+
+#[cfg(test)]
+use super::server_copy::window_task_notice;
 use super::*;
 
 const WRITE_HELP: &str = "azami message write --help";
 #[cfg(any(test, unix))]
 const READ_HELP: &str = "azami message read --help";
-
-pub(super) fn window_task_notice(
-    tag: Option<&str>,
-    team: &azami_formation::RunId,
-    member: &azami_formation::MemberId,
-    tasks: &[&azami_formation::TaskId],
-) -> Option<String> {
-    use azami_i18n::MessageValue;
-
-    const KEY: &str = "formation-notice-member-window-missing";
-    let language = tag.and_then(Language::from_locale).unwrap_or_default();
-    let command = format!(
-        "azami member rebind --team {} {}",
-        azami_cli::quote_shell_word(&team.0),
-        azami_cli::quote_shell_word(&member.0),
-    );
-    let count = tasks.len().to_string();
-    let remaining = tasks.len().saturating_sub(5);
-    let listed = tasks
-        .iter()
-        .take(5)
-        .map(|task| task.0.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let more = if remaining == 0 {
-        String::new()
-    } else {
-        azami_cli::team_messages::render(
-            language,
-            "formation-notice-member-window-missing-more",
-            &[("remaining", MessageValue::Text(&remaining.to_string()))],
-        )
-    };
-    let body = azami_cli::team_messages::render(
-        language,
-        KEY,
-        &[
-            ("member", MessageValue::Text(&member.0)),
-            ("count", MessageValue::Text(&count)),
-            ("tasks", MessageValue::Text(&listed)),
-            ("more", MessageValue::Text(&more)),
-            ("command", MessageValue::Text(&command)),
-        ],
-    );
-    (body != KEY).then_some(body)
-}
 
 pub(super) async fn run(
     command: MessageCommand,
@@ -197,124 +163,6 @@ fn sent_list_unsupported() -> Failure {
         MessageCallError::SentListUnsupported,
         "azami message list --help",
     )
-}
-
-#[cfg(any(test, unix))]
-fn write_sent(
-    output: &mut impl Write,
-    page: &SentTeamMessagePage,
-    json_output: bool,
-    language: Language,
-) -> io::Result<()> {
-    let mut messages = Vec::new();
-    for item in &page.messages {
-        let receipt = item.receipt.as_option().ok_or(io::ErrorKind::InvalidData)?;
-        let stage = receipt.delivery_stage.as_deref().unwrap_or("unknown");
-        if json_output {
-            let mut row = message_metadata_json(receipt);
-            row["delivery_stage"] = json!(stage);
-            row["delivery_unix_ms"] = json!(item.delivery_unix_ms);
-            row["reason"] = json!(receipt.notice_reason);
-            row["preview"] = json!(item.preview);
-            messages.push(row);
-        } else {
-            let time = azami_cli::format_unix_millis(receipt.accepted_unix_ms)
-                .unwrap_or_else(|| receipt.accepted_unix_ms.to_string());
-            let delivery_time = azami_cli::format_unix_millis(item.delivery_unix_ms)
-                .unwrap_or_else(|| item.delivery_unix_ms.to_string());
-            let label = render(
-                language,
-                delivery_stage_key(stage, receipt.notice_reason.as_deref())
-                    .unwrap_or("cli-message-delivery-unknown"),
-                &[],
-            );
-            write!(
-                output,
-                "{}  {} / {}  {}",
-                time,
-                sent_line(&receipt.recipient_team_id),
-                sent_line(&receipt.recipient_member_id),
-                label
-            )?;
-            if delivery_time != time {
-                write!(output, "  {delivery_time}")?;
-            }
-            let issue = receipt
-                .notice_reason
-                .as_deref()
-                .and_then(DeliveryIssue::from_legacy_reason);
-            if let Some(reason) = receipt.notice_reason.as_deref() {
-                let localized = match reason {
-                    "codex_queued" if stage == "waiting" => {
-                        render(language, "cli-message-delivery-codex-awaiting-pickup", &[])
-                    }
-                    "codex_queued" => {
-                        render(language, "cli-message-delivery-codex-queued-reason", &[])
-                    }
-                    "expired" => render(language, "cli-message-notice-short-expired", &[]),
-                    "awaiting_first_turn" => render(
-                        language,
-                        "cli-message-notice-short-awaiting-first-turn",
-                        &[],
-                    ),
-                    "legacy_pending" => render(language, "cli-message-notice-short-pending", &[]),
-                    "unconfirmed" => render(language, "cli-message-sent-unconfirmed", &[]),
-                    "skipped_capacity" | "suppressed" => {
-                        render(language, &notice_label(reason, None, true), &[])
-                    }
-                    _ => issue
-                        .map(|issue| render(language, delivery_reason(issue), &[]))
-                        .unwrap_or_else(|| {
-                            render(language, "formation-delivery-reason-unavailable", &[])
-                        }),
-                };
-                write!(output, "  {}", sent_line(&localized))?;
-            }
-            if let Some(preview) = item.preview.as_deref() {
-                let line = bounded_line(preview, 80);
-                if !line.is_empty() {
-                    write!(output, "  {line}")?;
-                }
-            }
-            if receipt
-                .notice_reason
-                .as_deref()
-                .is_some_and(|reason| reason != "codex_queued")
-                && matches!(stage, "waiting" | "unknown")
-            {
-                let action = render(language, delivery_action(issue, stage == "unknown"), &[]);
-                write!(output, "  {}", sent_line(&action))?;
-            }
-            write!(output, "  {}", sent_line(&receipt.message_id))?;
-            writeln!(output)?;
-        }
-    }
-    if json_output {
-        serde_json::to_writer(
-            output.by_ref(),
-            &json!({"messages": messages, "remaining": page.remaining}),
-        )?;
-        writeln!(output)?;
-    } else if page.messages.is_empty() {
-        writeln!(output, "{}", render(language, "cli-message-sent-none", &[]))?;
-    } else if page.remaining != 0 {
-        let count = page.remaining.to_string();
-        writeln!(
-            output,
-            "{}",
-            render(
-                language,
-                "cli-message-sent-remaining",
-                &[("count", azami_i18n::MessageValue::Text(&count))]
-            )
-        )?;
-    }
-    Ok(())
-}
-
-#[cfg(any(test, unix))]
-fn sent_line(text: &str) -> String {
-    escape_body(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 #[cfg(unix)]
@@ -469,11 +317,25 @@ async fn send(
         });
     let (actor, command_id, result) = match sent {
         Err(Failure::Message(mut failure))
-            if args.destination.as_deref() == Some("member")
-                && args.member_id.is_none()
-                && matches!(failure.error, MessageCallError::DestinationUnavailable) =>
+            if matches!(failure.error, MessageCallError::DestinationUnavailable)
+                || (team_address
+                    && matches!(
+                        failure.error,
+                        MessageCallError::CrossTeamCoordinatorRequired
+                    )) =>
         {
-            if let Some((scope, candidates)) = message_recipient_candidates(team).await {
+            if team_address {
+                if let (Some(team), Some(target)) = (team, args.destination.as_deref())
+                    && let Some(next) = same_team_recipient_hint(team, target).await
+                {
+                    failure.error = MessageCallError::DestinationUnavailable;
+                    failure.next = next;
+                    failure.team_address = false;
+                }
+            } else if args.destination.as_deref() == Some("member")
+                && args.member_id.is_none()
+                && let Some((scope, candidates)) = message_recipient_candidates(team).await
+            {
                 failure.next = format!("azami member list --team={}", quote_shell_word(&scope));
                 failure.candidates = candidates;
             }
@@ -499,6 +361,39 @@ async fn send(
         }
         _ => Err(message_failure(MessageCallError::Unknown, recovery)),
     }
+}
+
+#[cfg(unix)]
+pub(super) async fn complete_invalid_destination(mut failure: Failure) -> Failure {
+    if let Failure::Message(message) = &mut failure
+        && let Some((target, Some(team))) = &message.invalid_destination
+        && let Some(next) = same_team_recipient_hint(team, target).await
+    {
+        message.next = next;
+    }
+    failure
+}
+
+#[cfg(unix)]
+async fn same_team_recipient_hint(team: &str, target: &str) -> Option<String> {
+    let (team, candidates) = message_recipient_candidates(Some(team)).await?;
+    let (member, role) = azami_formation::select_member(
+        target,
+        candidates
+            .iter()
+            .map(|(member, role)| (member.as_str(), role.as_str(), (member, role))),
+    )?;
+    let recipient = if member == target {
+        format!("--member-id={}", quote_shell_word(member))
+    } else if role.starts_with('-') {
+        format!("--member={}", quote_shell_word(role))
+    } else {
+        quote_shell_word(role)
+    };
+    Some(format!(
+        "azami message write member {recipient} --team={}",
+        quote_shell_word(&team)
+    ))
 }
 
 #[cfg(unix)]
@@ -695,6 +590,7 @@ fn write_failure(
         | Error::EmptyAudience
         | Error::AnnouncementExpired
         | Error::DestinationUnavailable
+        | Error::CrossTeamCoordinatorRequired
         | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
         Error::Connection(ClientError::ExactMessageRecipientUnsupported) => "azami --version",
@@ -706,6 +602,7 @@ fn write_failure(
         prepare_timed_out: recovery.is_none()
             && matches!(error, Error::Connection(ClientError::DeadlineExceeded)),
         team_address,
+        invalid_destination: None,
         error,
         next: next.into(),
         lookup: false,
@@ -729,6 +626,7 @@ pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>, operator: 
         .into(),
         lookup: false,
         team_address: false,
+        invalid_destination: None,
         candidates: Vec::new(),
         skipped_unseated_teams: skipped_unseated_teams.into_boxed_slice(),
     }))
@@ -762,6 +660,7 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         prepare_timed_out: false,
         skipped_unseated_teams: Box::default(),
         team_address: false,
+        invalid_destination: None,
     }))
 }
 
@@ -807,387 +706,6 @@ fn read_body(input: impl io::Read) -> Result<String, Failure> {
         )
     })?;
     Ok(body)
-}
-
-#[cfg(any(test, unix))]
-fn message_metadata_json(receipt: &TeamMessageReceipt) -> Value {
-    let mut result = json!({
-        "message_id": receipt.message_id,
-        "source_team_id": receipt.source_team_id,
-        "source_member_id": receipt.source_member_id,
-        "recipient_team_id": receipt.recipient_team_id,
-        "recipient_member_id": receipt.recipient_member_id,
-        "accepted_unix_ms": receipt.accepted_unix_ms,
-    });
-    if receipt.operator_sender {
-        result["source_mode"] = json!("operator");
-        result.as_object_mut().unwrap().remove("source_team_id");
-        result.as_object_mut().unwrap().remove("source_member_id");
-    }
-    result
-}
-
-#[cfg(any(test, unix))]
-fn notice_label(state: &str, reason: Option<&str>, short: bool) -> String {
-    let state = match state {
-        "pending" => "pending",
-        "awaiting_first_turn" => "awaiting-first-turn",
-        "binding_changed" => "binding-changed",
-        "observation_unavailable" => "observation-unavailable",
-        "retrying" => "retrying",
-        "skipped_capacity" => "capacity",
-        "expired" => "expired",
-        "suppressed" => "suppressed",
-        "deferred" => "deferred",
-        "received" => "received",
-        "turn_started" => "turn-started",
-        "input_unknown" => "unknown",
-        _ => "unavailable",
-    };
-    let state = match (state, reason) {
-        ("retrying", Some("codex_thread_missing")) => "retrying-codex-thread-missing",
-        ("expired", Some("codex_thread_missing")) => "expired-codex-thread-missing",
-        ("deferred", Some("codex_thread_missing")) => "deferred-codex-thread-missing",
-        _ => state,
-    };
-    if short {
-        format!("cli-message-notice-short-{state}")
-    } else {
-        format!("cli-message-notice-{state}")
-    }
-}
-
-#[cfg(any(test, unix))]
-fn notice_status(state: &str) -> &'static str {
-    match state {
-        "received" | "turn_started" => "delivered",
-        "pending" | "awaiting_first_turn" => "pending",
-        "binding_changed" | "observation_unavailable" | "retrying" => "held",
-        "skipped_capacity" | "expired" | "suppressed" | "deferred" | "not_registered" => {
-            "not_delivered"
-        }
-        _ => "unknown",
-    }
-}
-
-#[cfg(any(test, unix))]
-fn notice_needs_follow_up(state: &str) -> bool {
-    matches!(notice_status(state), "held" | "not_delivered" | "unknown")
-}
-
-#[cfg(any(test, unix))]
-fn add_notice_json(result: &mut Value, state: &str, reason: Option<&str>) {
-    result["notice_state"] = json!(state);
-    if let Some(reason) = reason {
-        result["notice_reason"] = json!(reason);
-    }
-    result["notice_status"] = json!(notice_status(state));
-}
-
-#[cfg(any(test, unix))]
-fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str> {
-    if matches!(stage, "waiting" | "handed_off") && reason == Some("codex_queued") {
-        return Some("cli-message-delivery-codex-queued");
-    }
-    Some(match stage {
-        "waiting" => "cli-message-delivery-waiting",
-        "handed_off" => "cli-message-delivery-handed-off",
-        "started" => "cli-message-delivery-started",
-        "unknown" => "cli-message-delivery-unknown",
-        _ => return None,
-    })
-}
-
-#[cfg(unix)]
-fn render_message_notice(
-    language: Language,
-    stage: Option<&str>,
-    state: &str,
-    reason: Option<&str>,
-    short: bool,
-) -> String {
-    let Some(label) = stage.and_then(|stage| delivery_stage_key(stage, reason)) else {
-        return render(language, &notice_label(state, reason, short), &[]);
-    };
-    let stage = render(language, label, &[]);
-    if label == "cli-message-delivery-codex-queued" {
-        let reason = render(language, "cli-message-delivery-codex-queued-reason", &[]);
-        return format!("{stage} ({reason})");
-    }
-    let detail = match state {
-        "pending" | "received" | "turn_started" => return stage,
-        "not_registered" if short => "cli-message-announcement-no-separate-notice".into(),
-        _ => notice_label(state, reason, short),
-    };
-    format!("{stage} ({})", render(language, &detail, &[]))
-}
-
-#[cfg(unix)]
-fn write_announcement(
-    receipt: &CoordinatorAnnouncementReceipt,
-    json: bool,
-    language: Language,
-    command: &str,
-    recovery: String,
-) -> Result<(), Failure> {
-    let mut output = io::stdout().lock();
-    render_announcement(&mut output, receipt, json, language, command, &recovery)
-        .and_then(|()| output.flush())
-        .map_err(|error| Failure::MessageRecordedOutput {
-            next: recovery,
-            error,
-        })
-}
-
-#[cfg(any(test, unix))]
-fn render_announcement(
-    mut output: impl Write,
-    receipt: &CoordinatorAnnouncementReceipt,
-    json: bool,
-    language: Language,
-    command: &str,
-    recovery: &str,
-) -> io::Result<()> {
-    let next = receipt
-        .recipients
-        .iter()
-        .any(|recipient| {
-            recipient.notice_state != "not_registered"
-                && notice_needs_follow_up(&recipient.notice_state)
-        })
-        .then(|| render(language, "cli-message-announcement-follow-up", &[]));
-    if json {
-        let recipients: Vec<_> = receipt
-            .recipients
-            .iter()
-            .map(|recipient| {
-                let mut result =
-                    json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
-                add_notice_json(
-                    &mut result,
-                    &recipient.notice_state,
-                    recipient.notice_reason.as_deref(),
-                );
-                if let Some(stage) = &recipient.delivery_stage {
-                    result["delivery_stage"] = json!(stage);
-                }
-                result
-            })
-            .collect();
-        let mut result = json!({
-            "command_id": command, "recorded": recipients.len(), "recipients": recipients,
-            "lookup_command": recovery,
-        });
-        if !receipt.skipped_unseated_teams.is_empty() {
-            result["skipped_unseated_teams"] = json!(receipt.skipped_unseated_teams);
-        }
-        if let Some(next) = next {
-            result["notice_next"] = json!(next);
-        }
-        write_json(&mut output, &json!({"result": result}))?;
-    } else {
-        let count = receipt.recipients.len().to_string();
-        writeln!(
-            output,
-            "{}",
-            render(
-                language,
-                "cli-message-announcement-recorded",
-                &[("count", azami_i18n::MessageValue::Text(&count))]
-            )
-        )?;
-        for recipient in &receipt.recipients {
-            let label = if recipient.notice_state == "not_registered"
-                && recipient.delivery_stage.is_none()
-            {
-                render(language, "cli-message-announcement-no-separate-notice", &[])
-            } else {
-                render_message_notice(
-                    language,
-                    recipient.delivery_stage.as_deref(),
-                    &recipient.notice_state,
-                    recipient.notice_reason.as_deref(),
-                    true,
-                )
-            };
-            writeln!(
-                output,
-                "{} / {}: {}",
-                recipient.team_id.escape_debug(),
-                recipient.member_id.escape_debug(),
-                label
-            )?;
-        }
-        if let Some(skipped) = azami_cli::team_messages::announcement_skipped_line(
-            language,
-            &receipt.skipped_unseated_teams,
-        ) {
-            writeln!(output, "{skipped}")?;
-        }
-        if let Some(next) = next {
-            writeln!(output, "{next}")?;
-            writeln!(
-                output,
-                "{}",
-                render(language, "cli-message-announcement-read", &[])
-            )?;
-        }
-        writeln!(output, "{recovery}")?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn write_receipt(
-    receipt: &TeamMessageReceipt,
-    json: bool,
-    language: Language,
-    command_id: &str,
-    recovery: String,
-) -> Result<(), Failure> {
-    let mut output = io::stdout().lock();
-    let next = notice_needs_follow_up(&receipt.notice_state).then(|| {
-        let team = quote_shell_word(&receipt.recipient_team_id);
-        render(
-            language,
-            "cli-message-notice-follow-up",
-            &[("team", azami_i18n::MessageValue::Text(&team))],
-        )
-    });
-    let result = if json {
-        let mut result = message_metadata_json(receipt);
-        add_notice_json(
-            &mut result,
-            &receipt.notice_state,
-            receipt.notice_reason.as_deref(),
-        );
-        if let Some(stage) = &receipt.delivery_stage {
-            result["delivery_stage"] = json!(stage);
-        }
-        if let Some(next) = next {
-            result["notice_next"] = json!(next);
-        }
-        result["command_id"] = json!(command_id);
-        result["lookup_command"] = json!(recovery);
-        write_json(&mut output, &json!({"result": result}))
-    } else {
-        (|| {
-            writeln!(
-                output,
-                "{} {} → {} / {}\n{}: {}",
-                render(language, "cli-message-recorded", &[]),
-                receipt.message_id.escape_debug(),
-                receipt.recipient_team_id.escape_debug(),
-                receipt.recipient_member_id.escape_debug(),
-                render(language, "cli-message-notice", &[]),
-                render_message_notice(
-                    language,
-                    receipt.delivery_stage.as_deref(),
-                    &receipt.notice_state,
-                    receipt.notice_reason.as_deref(),
-                    false
-                ),
-            )?;
-            if let Some(next) = next {
-                writeln!(output, "{next}")?;
-            }
-            writeln!(
-                output,
-                "{}",
-                render(language, "cli-message-recipient-can-read", &[])
-            )?;
-            writeln!(output, "{recovery}")
-        })()
-    };
-    result
-        .and_then(|()| output.flush())
-        .map_err(|error| Failure::MessageRecordedOutput {
-            next: recovery,
-            error,
-        })
-}
-
-#[cfg(any(test, unix))]
-fn write_page(
-    mut output: impl Write,
-    page: &TeamMessagePage,
-    actor: &MemberArgs,
-    page_size: Option<u32>,
-    exact: bool,
-    json: bool,
-    language: Language,
-) -> Result<(), Failure> {
-    if json {
-        let messages = page
-            .messages
-            .iter()
-            .map(|item| {
-                let mut result = item
-                    .receipt
-                    .as_option()
-                    .map(message_metadata_json)
-                    .unwrap_or_else(|| json!({}));
-                result["body"] = json!(item.body);
-                result
-            })
-            .collect::<Vec<_>>();
-        return write_json(&mut output, &json!({"result": {
-            "messages": messages, "next_page_token": (!page.next_page_token.is_empty()).then_some(&page.next_page_token),
-        }})).map_err(Failure::OutputFailed);
-    }
-    if page.messages.is_empty() {
-        writeln!(output, "{}", render(language, "cli-message-none", &[]))
-            .map_err(Failure::OutputFailed)?;
-    }
-    for item in &page.messages {
-        let receipt = item
-            .receipt
-            .as_option()
-            .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), READ_HELP))?;
-        if !exact {
-            let sender = if receipt.operator_sender {
-                render(language, "cli-message-operator", &[])
-            } else {
-                format!(
-                    "{} / {}",
-                    receipt.source_team_id.escape_debug(),
-                    receipt.source_member_id.escape_debug()
-                )
-            };
-            writeln!(output, "{}  {sender}", receipt.message_id.escape_debug())
-                .map_err(Failure::OutputFailed)?;
-        }
-        if !receipt.operator_sender
-            && actor.run == receipt.recipient_team_id
-            && actor.as_member == receipt.recipient_member_id
-            && let Some(reply) = azami_message::formation::message_reply_command(
-                &receipt.source_team_id,
-                &receipt.source_member_id,
-                &receipt.recipient_team_id,
-                &receipt.recipient_member_id,
-            )
-        {
-            writeln!(output, "{reply}").map_err(Failure::OutputFailed)?;
-        }
-        let body = item
-            .body
-            .as_deref()
-            .map(escape_body)
-            .unwrap_or_else(|| render(language, "cli-message-expired", &[]));
-        writeln!(output, "{body}").map_err(Failure::OutputFailed)?;
-    }
-    if !page.next_page_token.is_empty() {
-        let command = message_history_command(&actor.run);
-        let page_size = page_size.map_or_else(String::new, |size| format!(" --page-size={size}"));
-        writeln!(
-            output,
-            "{} {command}{page_size} --page-token={}",
-            render(language, "cli-message-continue", &[]),
-            quote_shell_word(&page.next_page_token)
-        )
-        .map_err(Failure::OutputFailed)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1303,7 +821,7 @@ mod tests {
             (None, "The seated window for reader could not be found"),
             (Some("ja-JP"), "reader の席の窓が見つかりません"),
         ] {
-            let body = window_task_notice(tag, &team, &member, &[&task]).unwrap();
+            let body = window_task_notice(tag, &team, &member, 1, &[&task]).unwrap();
             assert_eq!(body.lines().count(), 1);
             assert!(body.contains(expected));
             assert!(body.contains("task:review"));
@@ -1323,7 +841,7 @@ mod tests {
             ("en", "Remaining Tasks (600)", "and 595 more"),
             ("ja", "残っている Task 600 件", "ほか 595 件"),
         ] {
-            let body = window_task_notice(Some(tag), &team, &member, &tasks).unwrap();
+            let body = window_task_notice(Some(tag), &team, &member, tasks.len(), &tasks).unwrap();
             assert!(body.contains(total));
             assert!(body.contains(remaining));
             for task in &tasks[..5] {

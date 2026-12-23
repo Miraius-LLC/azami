@@ -27,6 +27,7 @@
 
 ### Improvements
 
+- **Keep SQLite writes moving during reads.** File-backed Servers use write-ahead logging so a Ledger read can hold its snapshot while a write commits.
 - **Check a write before resending.** The first terminal error line shows the original Command ID when the outcome is unknown. Use it to look up a recorded or pending Message, Report, or other write. A recorded Task or Team keeps its ID even when Delivery or printing the result cannot be confirmed. Before a write is dispatched, eligible commands can retry a temporary observation or Server interruption for the same verified seat.
 - **Keep reads and Delivery moving through temporary interruptions.** Task reads and waits can recover when the same seat's observation returns; waits resume within their original deadline. Message preparation can retry an observation refresh for the same session. Workers retry eligible deferred notices and Deliveries, keep other Teams moving if one Team history cannot be read, and continue after a retirement pause when safe. On macOS, native Delivery can identify Claude Code alongside MCP and language servers in the same foreground group. Canceling a Task records the reason and notifies its assigned Member.
 - **Explain what is blocking a command or Delivery.** Member refusals identify the local observation, Server preparation, or Server execution stage. Task and Team status distinguish current deferrals, possible input, and recovery. `delivery_input_lease_active` gives retry timing. `task_wait_timeout` is reserved for the wait deadline. Worker diagnostics identify native input and Receipt failures, oversized input, and where the Delivery budget was spent. The Server distinguishes `ledger_migration_timeout` from a required migration and logs slow Ledger writers.
@@ -171,7 +172,7 @@ These December 6–7 development entries describe the
   command that reads its body from standard input. The header also gives
   the `azami inbox` command for that Run and Member. In the terminal, the
   inbox shows the Assignment's recorded allowed paths and acceptance
-  conditions. See [the first Run guide](docs/getting-started.md#start-a-formation-run).
+  conditions. See [the first Team guide](docs/getting-started.md#start-a-team-with-herdr).
 - `azami assign` rejects a new command ID that is blank or contains
   control characters, such as a line break, before saving the Assignment.
   If such an ID was stored earlier, the Worker defers that Delivery with
@@ -291,7 +292,7 @@ These December 6–7 development entries describe the
   HTTPS origin or an HTTP origin with a loopback IP literal.
 - The release guidance points to the CLI for Run setup and seating
   while the Herdr Formation picker is unavailable. See
-  [starting a Formation Run](docs/getting-started.md#start-a-formation-run).
+  [the current Team setup guide](docs/getting-started.md#start-a-team-with-herdr).
 - Formation help shows Member status with `--as-member`, Assignment
   summaries and repeatable acceptance conditions, report lookup, and
   command ID examples for recovering uncertain results.

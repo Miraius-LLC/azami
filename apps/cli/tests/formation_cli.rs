@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-
 use std::cell::Cell;
 
 use azami_cli::{
@@ -34,9 +32,7 @@ fn missing_formation_server_origin_uses_the_display_language() {
     let invocation = Invocation::default();
     let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
     let store = CredentialStore::new(None, NoKeyring);
-    let failure = operator_client(&settings, &store, None, None, true)
-        .err()
-        .unwrap();
+    let failure = operator_client(&settings, &store).err().unwrap();
     let english = failure.report();
     let japanese = failure.terminal_report(Language::Japanese);
     assert_eq!(english.code, "invalid_configuration");
@@ -81,9 +77,7 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
         }
     }
 
-    let failure = operator_client(&settings, &store, None, None, cfg!(unix))
-        .err()
-        .unwrap();
+    let failure = operator_client(&settings, &store).err().unwrap();
     let failure = failure.report();
     assert_eq!(failure.code, "client_authentication_failed");
     assert!(!failure.retry_safe);
@@ -101,55 +95,8 @@ fn uses_the_enrolled_client_for_the_resolved_origin_only() {
         store
             .save_enrollment(&target, Ok(SecretString::from("fixture-operator")))
             .unwrap();
-        assert!(operator_client(&settings, &store, None, None, true).is_ok());
+        assert!(operator_client(&settings, &store).is_ok());
     }
-    #[cfg(not(unix))]
-    {
-        let failure = operator_client(&settings, &store, None, None, true)
-            .err()
-            .unwrap();
-        let failure = failure.report();
-        assert_eq!(failure.code, "local_protected_state_unsupported");
-        assert_eq!(failure.exit_code, 69);
-        assert!(!failure.retry_safe);
-        assert!(!directory.path().join("credentials").exists());
-    }
-}
-
-#[test]
-fn reads_explicit_input_before_the_environment_and_never_falls_back_after_rejection() {
-    let environment = Environment::default();
-    let invocation = Invocation {
-        server_url: Some("https://operator.example.test".into()),
-        ..Invocation::default()
-    };
-    let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
-    let store = CredentialStore::new(None, NoKeyring);
-    let mut valid = b"fixture-stdin\n".as_slice();
-    assert!(
-        operator_client(
-            &settings,
-            &store,
-            Some(&mut valid),
-            Some(OsString::new()),
-            false
-        )
-        .is_ok()
-    );
-
-    let mut invalid = b"private fixture value\n".as_slice();
-    let failure = operator_client(
-        &settings,
-        &store,
-        Some(&mut invalid),
-        Some("fixture-environment".into()),
-        true,
-    )
-    .err()
-    .unwrap();
-    let failure = failure.report();
-    assert_eq!(failure.code, "invalid_configuration");
-    assert!(!failure.message.contains("private fixture value"));
 }
 
 #[test]
@@ -171,9 +118,7 @@ fn missing_endpoint_rejects_before_looking_up_credentials() {
     let settings = resolve(ResolveInputs::default(), &environment, &invocation).unwrap();
     let reads = Cell::new(0);
     let store = CredentialStore::new(None, ReadCounter(&reads));
-    let failure = operator_client(&settings, &store, None, None, true)
-        .err()
-        .unwrap();
+    let failure = operator_client(&settings, &store).err().unwrap();
     let failure = failure.report();
     assert_eq!(failure.code, "invalid_configuration");
     assert_eq!(reads.get(), 0);

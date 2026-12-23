@@ -269,17 +269,6 @@ impl Console {
         Ok(())
     }
 
-    fn drain_echo(&self, display: &mut impl Write) -> io::Result<()> {
-        let mut bytes = [0; 4096];
-        loop {
-            match rustix::io::read(&self.master, &mut bytes) {
-                Ok(0) | Err(rustix::io::Errno::AGAIN) => return display.flush(),
-                Ok(size) => display.write_all(&bytes[..size])?,
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-
     async fn insert(&mut self, value: &str, display: &mut impl Write) -> io::Result<()> {
         let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
         if normalized.len() > MAX_DRAFT.saturating_sub(self.draft_bytes)
@@ -307,7 +296,7 @@ impl Console {
         self.write(b"\n").await?;
         let mut bytes = vec![0; MAX_DRAFT + 1];
         let size = editor_io(|| rustix::io::read(&self.slave, bytes.as_mut_slice())).await?;
-        self.drain_echo(display)?;
+        drain_echo(display, |bytes| rustix::io::read(&self.master, bytes))?;
         self.typing = false;
         self.draft_bytes = 0;
         let line = bytes[..size]
@@ -417,6 +406,43 @@ impl Drop for Console {
             let _ = tcsetattr(&stdin, OptionalActions::Now, original);
         }
     }
+}
+
+fn drain_echo(
+    display: &mut impl Write,
+    mut read: impl FnMut(&mut [u8]) -> rustix::io::Result<usize>,
+) -> io::Result<()> {
+    let mut bytes = [0; 4096];
+    loop {
+        match rustix::io::retry_on_intr(|| read(&mut bytes)) {
+            Ok(0) | Err(rustix::io::Errno::AGAIN) => return display.flush(),
+            Ok(size) => display.write_all(&bytes[..size])?,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn interrupted_echo_read_preserves_the_submitted_line_display() {
+    let mut reads = [
+        Ok(1),
+        Err(rustix::io::Errno::INTR),
+        Ok(1),
+        Err(rustix::io::Errno::AGAIN),
+    ]
+    .into_iter();
+    let mut output = Vec::new();
+    let mut echo = b"ab".iter();
+    drain_echo(&mut output, |bytes| {
+        let read = reads.next().unwrap();
+        if read == Ok(1) {
+            bytes[0] = *echo.next().unwrap();
+        }
+        read
+    })
+    .unwrap();
+    assert_eq!(output, b"ab");
 }
 
 async fn ready<T>(mut operation: impl FnMut() -> rustix::io::Result<T>) -> io::Result<T> {

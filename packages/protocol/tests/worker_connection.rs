@@ -1,9 +1,9 @@
 use azami_protocol::WORKER_CONNECTION_CAPABILITY;
 use azami_protocol::azami::v1::{
-    Delivery, DeliveryAction, DeliveryReceipt, EnrollRequest, EnrollResponse, EnrollmentScope,
-    HandshakeRequest, HandshakeResponse, PeerCompatibility, ReceiptSource, ReceiptStage,
-    RecordDeliveryReceiptRequest, SubscribeDeliveriesRequest, WorkerConnection, WorkerHandshake,
-    WorkerHeartbeatRequest, WorkerResources, enroll_response, handshake_response,
+    Delivery, DeliveryAction, DeliveryReceipt, HandshakeRequest, HandshakeResponse,
+    PeerCompatibility, ReceiptSource, ReceiptStage, RecordDeliveryReceiptRequest,
+    SubscribeDeliveriesRequest, WorkerConnection, WorkerHandshake, WorkerHeartbeatRequest,
+    WorkerResources, handshake_response,
 };
 use buffa::{Message, MessageField};
 
@@ -20,27 +20,6 @@ fn direct_outcome_offer_reference_leaves_field_seven_for_codex_checks() {
         ..Default::default()
     };
     assert_eq!(request.encode_to_vec(), b"\x42\x03ref");
-}
-
-#[test]
-fn pairing_confirmation_keeps_scope_and_node_binding() {
-    let request = EnrollRequest {
-        scope: EnrollmentScope::Worker.into(),
-        ..Default::default()
-    };
-    let response = EnrollResponse {
-        outcome: Some(enroll_response::Outcome::Enrolled(Box::new(
-            azami_protocol::azami::v1::Enrollment {
-                scope: request.scope,
-                node_id: Some("node-1".to_owned()),
-                ..Default::default()
-            },
-        ))),
-        ..Default::default()
-    };
-
-    assert_eq!(roundtrip(&request), request);
-    assert_eq!(roundtrip(&response), response);
 }
 
 #[test]

@@ -151,7 +151,7 @@ impl ReceiptHost {
     /// Set the forwarding identity after the local control boundary verifies it.
     ///
     /// # Errors
-    /// Rejects attempts to reuse the store for a different origin or Node.
+    /// Rejects a different origin or a conflicting active child.
     pub fn attach(&self, child: ReceiptChild) -> Result<(), ReceiptHostError> {
         self.attach_with_pid(child, None)
     }
@@ -165,7 +165,6 @@ impl ReceiptHost {
         let mut queue = self.queue.lock().expect("receipt host queue");
         let (origin, node) = queue.store.scope();
         if child.origin != origin
-            || node.is_some_and(|node| node != child.node)
             || child.node.is_empty()
             || child.instance.is_empty()
             || child.generation.is_empty()
@@ -175,12 +174,12 @@ impl ReceiptHost {
         if queue.child.as_ref().is_some_and(|active| active != &child) {
             return Err(ReceiptHostError::StaleChild);
         }
-        if queue.store.scope().1.is_none() {
-            queue
+        if node != Some(child.node.as_str()) {
+            let pending = queue
                 .store
-                .select_node(&child.node)
+                .load_and_select_node(&child.node)
                 .map_err(ReceiptHostError::Store)?;
-            queue.pending = load_pending(&queue.store)?;
+            queue.pending = pending.into_iter().map(PendingHookReceipt::new).collect();
         }
         queue.child = Some(child);
         queue.child_pid = pid;
@@ -243,23 +242,25 @@ impl ReceiptHost {
                 }
             }
         };
-        let saved = self
-            .queue
-            .lock()
-            .expect("receipt host queue")
-            .pending
-            .iter()
-            .any(|item| same_receipt_evidence(&item.request, &request));
+        let (saved, node) = {
+            let queue = self.queue.lock().expect("receipt host queue");
+            let saved = queue
+                .pending
+                .iter()
+                .any(|item| same_receipt_evidence(&item.request, &request));
+            (saved, queue.store.scope().1.map(str::to_owned))
+        };
         if saved {
             acknowledge_intake(&mut peer).await;
             return Ok(());
         }
         let request = validate_intake(provider, request, budget, &peer).await?;
         let delivery_id = receipt_delivery_id(&request).map(str::to_owned);
-        self.save(request).inspect_err(|error| {
+        self.save(request, node.as_deref()).inspect_err(|error| {
             let (reason, kind) = match error {
                 ReceiptHostError::Full => ("queue_full", None),
                 ReceiptHostError::Store(error) => ("store_unavailable", Some(error.kind())),
+                ReceiptHostError::StaleChild => ("node_changed", None),
                 _ => ("store_unavailable", None),
             };
             log_intake_failure("persist", reason, delivery_id.as_deref(), kind);
@@ -268,8 +269,15 @@ impl ReceiptHost {
         Ok(())
     }
 
-    fn save(&self, request: RecordDeliveryReceiptRequest) -> Result<(), ReceiptHostError> {
+    fn save(
+        &self,
+        request: RecordDeliveryReceiptRequest,
+        node: Option<&str>,
+    ) -> Result<(), ReceiptHostError> {
         let mut queue = self.queue.lock().expect("receipt host queue");
+        if node != queue.store.scope().1 {
+            return Err(ReceiptHostError::StaleChild);
+        }
         Self::persist(&mut queue, request)
     }
 
@@ -433,6 +441,57 @@ mod tests {
     use super::*;
     use crate::hook_receipts::ReceiptPayload;
 
+    #[test]
+    fn verified_new_node_opens_its_own_receipt_queue_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let old = ReceiptChild {
+            origin: "https://example.test:8443".into(),
+            node: "old-node".into(),
+            instance: "old-child".into(),
+            generation: "old-generation".into(),
+        };
+        let new = ReceiptChild {
+            node: "new-node".into(),
+            instance: "new-child".into(),
+            generation: "new-generation".into(),
+            ..old.clone()
+        };
+        let open =
+            || ReceiptHost::new(ReceiptStore::open(root.path(), &old.origin).unwrap()).unwrap();
+        let host = open();
+        host.attach_with_pid(old.clone(), Some(101)).unwrap();
+        let receipt = serde_json::from_value::<ReceiptPayload>(serde_json::json!({
+            "command_id": "hook-turn-started:old-delivery",
+            "delivery_id": "old-delivery",
+            "native_session": "old-session",
+            "token_digest": vec![1; 32],
+        }))
+        .unwrap()
+        .into_request();
+        host.save(receipt.clone(), Some(&old.node)).unwrap();
+        assert!(matches!(
+            host.attach_with_pid(new.clone(), Some(102)),
+            Err(ReceiptHostError::StaleChild)
+        ));
+        drop(host);
+
+        let host = open();
+        host.attach_with_pid(new.clone(), Some(102)).unwrap();
+        host.check_intake().unwrap();
+        assert!(matches!(
+            host.save(receipt.clone(), Some(&old.node)),
+            Err(ReceiptHostError::StaleChild)
+        ));
+        assert!(host.claim(&new).unwrap().is_none());
+        assert!(matches!(
+            host.claim(&old),
+            Err(ReceiptHostError::StaleChild)
+        ));
+        host.detach(&new);
+        host.attach_with_pid(old.clone(), Some(103)).unwrap();
+        assert_eq!(host.claim(&old).unwrap().unwrap().request(), &receipt);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn retained_receipt_backs_off_without_blocking_later_receipts() {
         let root = tempfile::tempdir().unwrap();
@@ -457,8 +516,8 @@ mod tests {
         };
         let first = request("first");
         let later = request("later");
-        host.save(first.clone()).unwrap();
-        host.save(later.clone()).unwrap();
+        host.save(first.clone(), Some(&child.node)).unwrap();
+        host.save(later.clone(), Some(&child.node)).unwrap();
 
         let original = host.claim(&child).unwrap().unwrap();
         assert_eq!(original.request(), &first);

@@ -1,0 +1,53 @@
+--- a/apps/server/src/workers.rs
++++ b/apps/server/src/workers.rs
+@@ -1371,7 +1371,11 @@
+         ctx: RequestContext,
+         request: ServiceRequest<'_, ReportObservationsRequest>,
+     ) -> ServiceResult<impl Encodable<ReportObservationsResponse> + Send + use<'a>> {
++        #[cfg(test)]
++        let wait_started = Instant::now();
+         let _admission = self.admission.lock().await;
++        #[cfg(test)]
++        let admitted = Instant::now();
+         let (origin, digest) = request_credential(&ctx)?;
+         let node = self.authenticate_credential(origin, &digest).await?;
+         let request = request.to_owned_message();
+@@ -1385,6 +1389,8 @@
+         let notice_transport = snapshot
+             .and_then(|_| ctx.extensions().get::<Arc<WorkerTransport>>())
+             .filter(|transport| transport.window_task_notice_renderer.is_some());
++        #[cfg(test)]
++        let read_started = Instant::now();
+         let seated = match snapshot.filter(|_| notice_transport.is_some()) {
+             Some(snapshot)
+                 if self
+@@ -1413,6 +1419,8 @@
+             Some(_) => Some(Default::default()),
+             None => None,
+         };
++        #[cfg(test)]
++        let read_elapsed = read_started.elapsed();
+         let _observations = self.connections.create_observations.write().await;
+         let gate = self.connections.authorization_gate(&node);
+         let authorization = gate.lock().await;
+@@ -1431,7 +1439,20 @@
+         });
+         drop(authorization);
+         drop(_observations);
++        #[cfg(test)]
++        let held = admitted.elapsed();
+         drop(_admission);
++        #[cfg(test)]
++        if matches!(node.as_str(), "node") || node.starts_with("h6-node-") {
++            if std::env::var_os("AZAMI_H6_MODE").is_some() {
++                eprintln!(
++                    "H6,{sequence},{node},{},{},{}",
++                    admitted.duration_since(wait_started).as_nanos(),
++                    read_elapsed.as_nanos(),
++                    held.as_nanos()
++                );
++            }
++        }
+         let _observation_response = notice_transport
+             .zip(lost_windows.filter(|windows| !windows.is_empty()))
+             .map(|(transport, windows)| {
