@@ -178,9 +178,7 @@ async fn repeat_install_preserves_saved_registration_and_process_state() {
     )
     .await
     .unwrap();
-    let mut visible = plan.clone();
-    set_adapter(&mut visible, None, "plugin").unwrap();
-    assert_eq!(result.plan, Some(visible));
+    assert_eq!(result.plan, Some(plan.clone()));
     assert_eq!(result.pid, None);
     assert!(
         result

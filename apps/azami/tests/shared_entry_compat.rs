@@ -104,6 +104,7 @@ struct Fixture {
     directory: FixtureDirectory,
     origin: String,
     socket: PathBuf,
+    member_runtime: Option<PathBuf>,
     server: Child,
     health: SocketAddr,
     listeners: Option<[TcpListener; 2]>,
@@ -226,6 +227,7 @@ impl Fixture {
             directory,
             origin,
             socket,
+            member_runtime: None,
             server,
             health: health_address,
             listeners,
@@ -328,6 +330,29 @@ impl Fixture {
         (status.success(), value)
     }
 
+    fn member_command(&self, binary: &Path, pane: &str) -> Command {
+        let mut command = fixture_command(self.directory.path(), binary);
+        if let Some(runtime) = &self.member_runtime {
+            command.env("XDG_RUNTIME_DIR", runtime);
+        }
+        command
+            .env("HERDR_PANE_ID", pane)
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &self.socket);
+        command
+    }
+
+    // Keep local terminal discovery separate from observations sent to the Server.
+    fn publish_local_terminal(&self) -> azami_worker::hook_receipts::Listener {
+        let runtime = self
+            .member_runtime
+            .clone()
+            .unwrap_or_else(|| self.directory.path().join("runtime"));
+        let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(&runtime)).unwrap();
+        let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
+        worker.publish_provider_socket(&self.socket).unwrap();
+        worker
+    }
+
     async fn invoke_from(
         &self,
         binary: &Path,
@@ -336,13 +361,11 @@ impl Fixture {
         body: Option<&str>,
         operator: bool,
     ) -> (ExitStatus, serde_json::Value) {
-        let mut command = fixture_command(self.directory.path(), binary);
+        let mut command = self.member_command(binary, pane);
         if !operator {
             command.env_remove(azami_config::CLIENT_TOKEN_ENV);
         }
         let mut child = command
-            .env("HERDR_PANE_ID", pane)
-            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &self.socket)
             .args(["--lang", "en", "--json"])
             .args(args)
             .stdin(if body.is_some() {
@@ -1466,6 +1489,14 @@ fn start_fake_herdr_with_reviewer_and_process(
 async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_member_commands() {
     let binary = Path::new(CURRENT);
     let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    #[cfg(feature = "bundled-herdr")]
+    let _local_worker = {
+        let config = fixture.directory.path().join("config");
+        herdr_registration::register(&config);
+        azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
+            .unwrap();
+        fixture.publish_local_terminal()
+    };
     let herdr = start_fake_herdr_with_source(&fixture.socket, "herdr:claude");
     let operator =
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
@@ -2935,6 +2966,9 @@ async fn check_message_send(database: Option<&str>) {
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
+    let local_runtime = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local_runtime.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     let destination = ["message", "write", "member", "reviewer", "--team", TEAM];
     let (arrived, resume) = trace.pause_execute();
     let mut sending = seated_json_command(&fixture, PANE, &destination)
@@ -4766,11 +4800,9 @@ async fn seed_message(fixture: &Fixture, binary: &Path) -> (String, String) {
 }
 
 fn seated_json_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Command {
-    let mut command = fixture_command(fixture.directory.path(), Path::new(CURRENT));
+    let mut command = fixture.member_command(Path::new(CURRENT), pane);
     command
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env("HERDR_PANE_ID", pane)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--lang", "en", "--json"])
         .args(args)
         .stdin(Stdio::null())
@@ -5315,7 +5347,7 @@ async fn typed_seating_preparation_unavailability_retains_its_reason_at_the_dead
         std::fs::write(
             fixture.directory.path().join("config/azami/config.toml"),
             format!(
-                "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 500\n",
+                "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 500\n[plugins.herdr.worker]\nenabled = true\n",
                 fixture.origin
             ),
         )
@@ -5990,10 +6022,12 @@ async fn check_wait_replacement(all_open: bool) {
     let (opening, release_opening) = trace.pause_execute();
     let deadline = Instant::now() + Duration::from_secs(WAIT_SECONDS);
     let stage_deadline = |seconds| deadline.min(Instant::now() + Duration::from_secs(seconds));
-    let wait = fixture_command(fixture.directory.path(), binary)
+    let local = tempfile::tempdir_in("/tmp").unwrap();
+    fixture.member_runtime = Some(local.path().into());
+    let _local_worker = fixture.publish_local_terminal();
+    let wait = fixture
+        .member_command(binary, PANE)
         .env_remove(azami_config::CLIENT_TOKEN_ENV)
-        .env("HERDR_PANE_ID", PANE)
-        .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -7345,7 +7379,7 @@ async fn open_task_wait_reprepares_after_its_initial_unary_budget() {
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 600\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 600\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10723,6 +10757,7 @@ async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
             result = arrived => result.unwrap(),
         }
         stop(&mut worker).await;
+        let local_worker = fixture.publish_local_terminal();
         wait_for_worker_observation_gap(&operator, PANE).await;
         resume.send(()).unwrap();
         let (status, result) = operation.await;
@@ -10738,6 +10773,7 @@ async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
             paths.len() > 1 && paths[1..].iter().all(|path| *path == EXECUTE_ENTRY),
             "{args:?}: {paths:?}"
         );
+        drop(local_worker);
         (worker, _) = start_worker(&fixture, binary, &operator).await;
     }
     stop(&mut worker).await;
@@ -10803,6 +10839,7 @@ async fn verified_members_can_correspond_after_server_restart_without_worker_obs
     )
     .unwrap();
     stop(&mut worker).await;
+    let _local_worker = fixture.publish_local_terminal();
     wait_for_worker_observation_gap(&operator, PANE).await;
     fixture.restart(binary).await;
     let trace = fixture.trace.as_ref().unwrap();
@@ -10810,7 +10847,7 @@ async fn verified_members_can_correspond_after_server_restart_without_worker_obs
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 4000\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 4000\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10860,7 +10897,7 @@ async fn message_prepare_keeps_observation_unavailability_at_the_invocation_dead
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10910,7 +10947,7 @@ async fn report_read_keeps_observation_unavailability_at_the_invocation_deadline
     std::fs::write(
         fixture.directory.path().join("config/azami/config.toml"),
         format!(
-            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n",
+            "version = 1\nserver_url = {:?}\n[client]\nunary_deadline_ms = 5000\n[plugins.herdr.worker]\nenabled = true\n",
             fixture.origin
         ),
     )
@@ -10957,6 +10994,8 @@ async fn report_read_tolerates_a_missing_session_but_refuses_a_different_session
     let worker_session = fixture.socket.with_file_name("fixture-leader-session");
     let local = tempfile::tempdir_in("/tmp").unwrap();
     fixture.socket = local.path().join("local-herdr");
+    fixture.member_runtime = Some(local.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     let local_herdr = start_fake_herdr(&fixture.socket);
     let published = async |session: Option<&str>| {
         std::fs::write(&worker_session, session.unwrap_or_default()).unwrap();
@@ -11113,6 +11152,8 @@ async fn report_reads_wait_through_local_gaps_without_resetting_the_deadline() {
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     let local = tempfile::tempdir_in("/tmp").unwrap();
     fixture.socket = local.path().join("cli-herdr");
+    fixture.member_runtime = Some(local.path().into());
+    let _local_worker = fixture.publish_local_terminal();
     let local_herdr = start_fake_herdr(&fixture.socket);
     let session = fixture.socket.with_file_name("fixture-leader-session");
     let observed = session.with_extension("observed");
@@ -11250,6 +11291,7 @@ async fn same_session_revision_change_keeps_report_proof_and_directory_requires_
         .filter_map(|entry| entry.pane.into_option())
         .collect();
     stop(&mut worker).await;
+    let _local_worker = fixture.publish_local_terminal();
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
             .unwrap();

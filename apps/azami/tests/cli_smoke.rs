@@ -4559,9 +4559,6 @@ mod worker_connection {
         let socket_dir = tempfile::tempdir_in("/tmp").unwrap();
         let socket = socket_dir.path().join("herdr.sock");
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        let _member_terminal = popup
-            .is_none()
-            .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket));
         let proxy = if matches!(popup, Some(picker::Scenario::Create(_))) {
             let proxy =
                 response_loss::Proxy::preserving_backend_origin(fixture.listeners.api_address())
@@ -4587,6 +4584,8 @@ mod worker_connection {
         } else {
             None
         };
+        let _member_terminal = (!matches!(popup, Some(picker::Scenario::ReadGuards)))
+            .then(|| crate::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket));
         if popup.is_some() {
             assert!(
                 std::process::Command::new("git")
