@@ -726,6 +726,7 @@ async fn read_picker_view(
                 }
             };
             if let Some(status) = request.enrolled_team_status.take() {
+                let missing = || ConnectError::not_found("run_not_found");
                 let invalid = || ConnectError::invalid_argument("invalid_arguments");
                 if status.message_recipients_only
                     || status.team_name.is_some() != status.run_id.is_empty()
@@ -748,10 +749,10 @@ async fn read_picker_view(
                     )
                     .await
                     .map_err(ledger_error)?
-                    .ok_or_else(run_not_found)?;
+                    .ok_or_else(missing)?;
                 let response = azami_protocol::azami::v1::EnrolledTeamSummary {
                     team_id: team.id().0.clone(),
-                    team_name: team.name().ok_or_else(run_not_found)?.as_str().to_owned(),
+                    team_name: team.name().ok_or_else(missing)?.as_str().to_owned(),
                     formation_id: team.start_facts().definition.id.0.clone(),
                     has_open_work: team.has_open_tasks(),
                     roles: team

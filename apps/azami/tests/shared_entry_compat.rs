@@ -1907,30 +1907,25 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
 
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
-    for (command, help) in [
-        (&["team", "show"][..], "azami team show --help"),
-        (
-            &["member", "show", "coordinator"][..],
-            "azami member show --help",
-        ),
-        (&["member", "show", "self"][..], "azami member show"),
+    for command in [
+        &["team", "show"][..],
+        &["member", "show", "coordinator"][..],
+        &["member", "show", "self"][..],
     ] {
         let args = [command, &["--team", "run:other-team"]].concat();
         for (pane, unseated) in [(REVIEW_PANE, true), (PANE, false)] {
             let (status, report) = fixture.invoke_from(binary, pane, &args, None, false).await;
-            assert_eq!(status.code(), Some(2), "{report}");
-            assert_eq!(report["code"], "member_selection_no_match");
+            let node_lookup = unseated && command.last() != Some(&"self");
+            if node_lookup {
+                assert_eq!(status.code(), Some(5), "{report}");
+                assert_eq!(report["code"], "team_not_found", "{report}");
+            } else {
+                assert_eq!(status.code(), Some(2), "{report}");
+                assert_eq!(report["code"], "member_selection_no_match", "{report}");
+                assert_eq!(report["next_commands"][0], "azami member show");
+            }
             let message = report["message"].as_str().unwrap();
-            let offer_operator = unseated && command.last() != Some(&"self");
-            assert_eq!(message.contains("--operator"), offer_operator, "{report}");
-            assert_eq!(
-                report["next_commands"][0],
-                if offer_operator {
-                    help
-                } else {
-                    "azami member show"
-                }
-            );
+            assert!(!message.contains("--operator"), "{report}");
             assert!(!message.contains(TEAM), "{report}");
             let paths = trace.take();
             assert!(
@@ -2261,13 +2256,26 @@ async fn check_seated_lists(database: Option<&str>) {
     denied("Team ended", proofs, "run_actor_required").await;
     for (kind, args) in list_commands(TEAM) {
         let (exit, value) = fixture.invoke_from(binary, PANE, &args, None, false).await;
-        assert!(
-            !exit.success() && value.get("result").is_none(),
-            "{args:?}: {value}"
-        );
-        if kind == "pane" {
-            assert_eq!(value["code"], "member_selection_no_match");
-            assert_eq!(value["actor"], serde_json::json!({"mode":"member"}));
+        match kind {
+            "team" => {
+                assert!(exit.success(), "{value}");
+                assert_eq!(value["actor"]["mode"], "enrolled_node");
+                assert_eq!(value["result"]["teams"], serde_json::json!([]));
+            }
+            "pane" => {
+                assert!(exit.success(), "{value}");
+                let panes = value["result"]["panes"].as_array().unwrap();
+                assert!(!panes.is_empty(), "{value}");
+                assert!(
+                    panes.iter().all(|pane| pane["node_id"] == binding.node_id),
+                    "{value}"
+                );
+            }
+            "member" => {
+                assert!(!exit.success() && value.get("result").is_none(), "{value}");
+                assert_eq!(value["code"], "team_not_found");
+            }
+            _ => unreachable!(),
         }
     }
 
