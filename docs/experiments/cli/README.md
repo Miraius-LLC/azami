@@ -29,6 +29,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Reuse the Formation connection for seated Member changes | Adopted | Seated changes used one connection and two RPCs, and median PostgreSQL exchanges fell from 108 to 47 for add and from 86 to 34 for move and delete. | [Record](../cli/member/seated-seating-entry.md#results) |
 | 2026-12-21 | Latency | Compare time to the first populated Picker overlay | Adopted | The final renderer stayed within the registered warmed overlay-opening tolerance in the local Herdr fixture. | [Record](../cli/pane/picker-overlay-opening.md) |
 | 2026-12-21 | Latency | Display Picker windows before the Team view completes | Adopted | The staged read showed the Team roster without the two-second timeout in the live samples. | [Record](../cli/pane/picker-staged-opening.md) |
 | 2026-12-21 | Latency | Measure TCP_NODELAY on routine HTTPS reads | Adopted | After deployment, the new CLI lowered p50 for all four reads against the same Server. The p90 result is inconclusive. | [Record](../cli/startup/tcp-nodelay-routine-reads.md) |

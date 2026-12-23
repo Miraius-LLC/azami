@@ -18,6 +18,7 @@ for the source format.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | cli | Reuse the Formation connection for seated Member changes | Adopted | Seated changes used one connection and two RPCs, and median PostgreSQL exchanges fell from 108 to 47 for add and from 86 to 34 for move and delete. | [Record](../cli/member/seated-seating-entry.md#results) |
 | 2026-12-24 | server | Keep Team close notices available during Worker reconnect | Adopted | PostgreSQL 19 median close times were 48.923 ms without a live recipient connection, 167.081 ms for a subscribed recipient, and 172.398 ms during controlled resubscription. Reconnected recipients confirmed the notice before End. | [Record](../server/team-close-notice-wait.md#postgresql-19-reconnect-results) |
 | 2026-12-23 | storage | Separate Ledger reader renewal writer and commit time | Adopted | Unchanged SQLite renewals omit one activation statement. Four-reader median hold fell from 0.989 to 0.426 ms in the confirmation, with one sync per renewal on both revisions. | [Record](../storage/ledger-reader-renewal-writer.md) |
 | 2026-12-22 | check | Compare SQLite Ledger fixture runtime under default parallelism | Adopted | A private-cache WAL fixture preserves the production read and write overlap. Library test timings are descriptive. | [Record](../check/sqlite-runtime-fixtures.md) |
