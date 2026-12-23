@@ -16,8 +16,11 @@ command without moving that path would break first seating.
   ID reconciliation path, and matching-version non-Unix behavior.
 - Leave Operator commands, `--operator`, credentials, and RPC policy to
   the separate Operator change. Only update the Node ID diagnostic.
-- Keep `hook-receipt`, `herdr-picker-popup`, `team abandon-input`,
-  `worker forget`, and same-Node `worker join --replace`.
+- Keep `hook-receipt`, `team abandon-input`, `worker forget`, and
+  same-Node `worker join --replace`.
+- The separate Herdr picker migration owns the popup, its command, and
+  its integration. Leave `herdr-picker-popup` and `herdr_picker` outside
+  this change.
   Keep frozen upgrade evidence, old-command rejection tests that protect
   the current boundary, and current Ledger readers.
 
