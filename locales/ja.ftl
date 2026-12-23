@@ -1135,13 +1135,10 @@ cli-error-member-rebind-target-not-found = この Team に、指定された Mem
 cli-error-member-rebind-unknown = Command ID { $command } の結果は未確認です。もう一度立て直す前に、読み取り専用の照合コマンドで結果を確認してください。
 cli-member-rebind-registered = 後継の Delivery を登録しました。登録時点では入力は未確認です。現在の配送状態を確認してください
 cli-option-reconcile = 元の Command ID と確認済みの TARGET で、書き込みをせずに結果を確かめます。不変のチーム ID を指定してください。
-cli-member-rebind-owner-preview = 新しい会話に、このコーディネーターのチーム管理権限と、有効期限内の非公開 Message を読む権限が移ります。
 cli-member-rebind-messages = 立て直したコーディネーターの席から、保持されている非公開 Message を確認してください
-cli-member-rebind-owner-no-candidates = 同じ窓に確認済みの候補がありません。Worker が現在のローカル会話を確かめてから、候補を表示し直してください。
-cli-error-coordinator-recovery-needs-owner = コーディネーターが席を失った場合は、そのチームを所有する Operator に member rebind --operator での復旧を頼んでください。
+cli-error-coordinator-recovery-needs-admin = 司令塔が席を失った場合は、Server の管理者に復旧を依頼してください。
 cli-option-rebind-target = 候補一覧が示す 8 桁の確認用参照を 5 分以内に指定します。省くと候補を表示します。
 cli-option-rebind-team = チームを名前か不変の ID で指定します。--operator では不変の ID が必要です。
-cli-option-rebind-operator = チームを所有する Operator としてコーディネーターの席を復旧します。
 cli-option-rebind-command-id = Command ID を指定します。--operator を付けて TARGET を省くと、書き込まずに同じ ID の結果を確認します。
 
 cli-command-agent = この端末で対話型エージェントを起動します。
@@ -1576,3 +1573,10 @@ cli-window-loss-notice = 窓の消失の通知 { $id } — { $state ->
    *[other] 配送結果を確認できません
 }
 cli-window-loss-pending-work = Member { $member } の未完了 Task { $count } 件（{ $tasks }）
+
+cli-coordinator-recovery-review = 司令塔の復旧を確認するチーム
+cli-coordinator-recovery-confirm = 確認した窓で司令塔を復旧しますか？ [y/N]
+cli-coordinator-recovery-recorded = 司令塔を復旧しました。
+cli-error-coordinator-recovery-ineligible = この窓で司令塔を引き継ぐ会話を確認できません。
+cli-error-coordinator-recovery-changed = 席・確認内容・観測が変わりました。今の司令塔の席を確認し直してください。
+cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。

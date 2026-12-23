@@ -104,10 +104,25 @@ impl TrustFailure {
     }
 }
 
+#[derive(Debug, Error)]
+pub enum CoordinatorRecoveryFailure {
+    #[error("No verified replacement is available for the coordinator in this window.")]
+    Ineligible,
+    #[error("The reviewed placement or observation changed. Review the current coordinator again.")]
+    Changed,
+    #[error("The coordinator recovery could not be confirmed.")]
+    Unknown,
+}
+
 /// Failure categories shared by CLI commands.
 #[derive(Debug, Error)]
 #[error("{}", self.report().message)]
 pub enum Failure {
+    CoordinatorRecovery {
+        error: CoordinatorRecoveryFailure,
+        next: String,
+        command_id: Option<String>,
+    },
     Reconnect {
         error: crate::member_current::ReconnectFailure,
         no_response: bool,
@@ -186,7 +201,7 @@ pub enum Failure {
         member: String,
         error: Box<Failure>,
     },
-    CoordinatorRecoveryNeedsOwner(Box<Failure>),
+    CoordinatorRecoveryNeedsAdmin(Box<Failure>),
     SelectedActor {
         mode: &'static str,
         error: Box<Failure>,
@@ -966,6 +981,7 @@ impl Failure {
             credential_id: None,
             command_id: match self {
                 Self::Reconnect { command, .. } => Some(command),
+                Self::CoordinatorRecovery { command_id, .. } => command_id.as_deref(),
                 _ => None,
             },
             keychain: self.macos_keychain_save(),

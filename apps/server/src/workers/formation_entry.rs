@@ -735,79 +735,6 @@ impl WorkerTransport {
         rejection
     }
 
-    async fn execute_operator_rebind(
-        &self,
-        command: WireCommand,
-        pending: &OperatorEntry,
-        token: &str,
-    ) -> Result<WireResult, ConnectError> {
-        use super::rebind::{rebind_error, rebind_result};
-        use azami_formation::{MemberId, RunId};
-        use azami_storage::RebindAuthority;
-
-        let scope = &pending.request;
-        let (team, member, id, intent) = match &command {
-            WireCommand::PreviewMemberRebind(request) => (
-                &request.team_id,
-                &request.member_id,
-                None,
-                Intent::MemberRebindPreview {
-                    member: &request.member_id,
-                },
-            ),
-            WireCommand::RebindMember(request)
-                if request.target.is_empty() == scope.reconcile_only =>
-            {
-                (
-                    &request.team_id,
-                    &request.member_id,
-                    Some(request.command_id.as_str()),
-                    Intent::MemberRebind {
-                        member: &request.member_id,
-                        target: &request.target,
-                    },
-                )
-            }
-            _ => return Err(EntryError::Rejected.rpc_error()),
-        };
-        if scope.route != intent.route()
-            || scope.team.as_ref() != Some(team)
-            || scope.targets.as_slice() != [member.as_str()]
-            || scope.command_id.as_deref() != id
-            || scope.payload_digest != intent.payload_digest()
-        {
-            return Err(EntryError::Rejected.rpc_error());
-        }
-        self.consume_operator_entry_proof(pending, token)
-            .map_err(rebind_error)?;
-        let authority = RebindAuthority::Owner(&pending.operator);
-        Ok(match command {
-            WireCommand::PreviewMemberRebind(request) => WireResult::MemberRebindPreview(Box::new(
-                self.preview_rebind(&RunId(request.team_id), &authority, request.member_id)
-                    .await
-                    .map_err(rebind_error)?,
-            )),
-            WireCommand::RebindMember(request) if scope.reconcile_only => {
-                let member = MemberId(request.member_id);
-                let result = self
-                    .storage
-                    .recorded_owner_rebind(
-                        &RunId(request.team_id),
-                        &member,
-                        &pending.operator,
-                        &request.command_id,
-                    )
-                    .await
-                    .map_err(rebind_error)?;
-                WireResult::MemberRebound(Box::new(rebind_result(result, &member)?))
-            }
-            WireCommand::RebindMember(request) => {
-                WireResult::MemberRebound(Box::new(self.execute_rebind(*request, authority).await?))
-            }
-            _ => return Err(EntryError::Rejected.rpc_error()),
-        })
-    }
-
     pub(super) fn consume_operator_entry_proof(
         &self,
         scope: &OperatorEntry,
@@ -945,18 +872,10 @@ impl WorkerTransport {
                 return Err(self.formation_proof_rejection());
             }
             let command = command.ok_or_else(|| EntryError::InvalidScope.rpc_error())?;
-            let result = if matches!(
-                pending.request.route,
-                Route::MemberRebind | Route::MemberRebindPreview
-            ) {
-                self.execute_operator_rebind(command, &pending, token)
-                    .await?
-            } else {
-                let message = self
-                    .execute_operator_message(command, &pending, token, admission)
-                    .await?;
-                WireResult::Message(Box::new(message))
-            };
+            let message = self
+                .execute_operator_message(command, &pending, token, admission)
+                .await?;
+            let result = WireResult::Message(Box::new(message));
             return Response::ok(ExecuteFormationEntryResponse {
                 result: Some(result),
                 ..Default::default()

@@ -252,7 +252,7 @@ impl Storage {
     }
 }
 
-async fn require_bootstrap_worker_authority(
+pub(crate) async fn require_bootstrap_worker_authority(
     tx: &mut LedgerWriteTx,
     authority: &[u8; 32],
 ) -> Result<(), LedgerError> {

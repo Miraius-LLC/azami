@@ -39,7 +39,8 @@ pub use config::{
 };
 pub use diagnostics::{Diagnostic, DiagnosticReason, ParseDiagnostic};
 pub use failure::{
-    Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure, WorkerRetirementReason,
+    CoordinatorRecoveryFailure, Failure, FailureReport, OperatorRead, ServiceFailure, TrustFailure,
+    WorkerRetirementReason,
 };
 pub use formation::provisioned_ca;
 pub use formation::{
@@ -328,9 +329,20 @@ pub enum ServerCommand {
     },
 }
 
+pub const COORDINATOR_RECOVERY_COMMAND: &str = "recover-coordinator";
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Subcommand)]
 pub enum EnrollmentAdminCommand {
+    /// Review and restore the coordinator in the same Node window.
+    #[command(name = COORDINATOR_RECOVERY_COMMAND)]
+    RecoverCoordinator {
+        /// Immutable Team ID.
+        team_id: String,
+        /// Look up an earlier recovery without changing the Team.
+        #[arg(long)]
+        command_id: Option<String>,
+    },
     /// Preview and approve a live request using its verification phrase.
     Approve,
     /// Read the enrolled Client's current status without modifying it.

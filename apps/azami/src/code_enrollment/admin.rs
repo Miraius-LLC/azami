@@ -1,11 +1,18 @@
 //! Interactive use of the server-local enrollment management endpoint.
 
-use std::{cell::OnceCell, io, path::Path};
+use std::{
+    cell::OnceCell,
+    io::{self, BufRead as _},
+    path::Path,
+};
 
-use azami_cli::{EnrollmentAdminCommand, Failure, Language, SuccessReport, write_json};
+use azami_cli::{
+    COORDINATOR_RECOVERY_COMMAND, CoordinatorRecoveryFailure, EnrollmentAdminCommand, Failure,
+    Language, SuccessReport, quote_shell_word, write_json,
+};
 use azami_server::{
     Config,
-    enrollment_admin::{self, Request, Response, SelectedEndpoint},
+    enrollment_admin::{self, RecoveryRefusal, Request, Response, SelectedEndpoint},
 };
 use azami_storage::code_enrollment::{ClientStatus, Refusal};
 
@@ -33,6 +40,12 @@ pub(crate) async fn run(
         .ok_or_else(|| configuration(enrollment_admin::Error::MissingConfiguration))?;
 
     let (request, credential_id) = match action {
+        EnrollmentAdminCommand::RecoverCoordinator {
+            team_id,
+            command_id,
+        } => {
+            return recover_coordinator(&config, team_id, command_id, json, language, output).await;
+        }
         EnrollmentAdminCommand::Approve => {
             return review_approval(
                 &LocalApproval {
@@ -105,6 +118,137 @@ pub(crate) async fn run(
         writeln!(output, "{origin} {status}")
     }
     .map_err(Failure::OutputFailed)
+}
+
+async fn recover_coordinator(
+    config: &Config,
+    team: String,
+    lookup: Option<String>,
+    json: bool,
+    language: Language,
+    mut output: impl io::Write,
+) -> std::result::Result<(), Failure> {
+    let command = format!("azami server admin {COORDINATOR_RECOVERY_COMMAND}");
+    let mut review_command = format!("{command} {}", quote_shell_word(&team));
+    if let Some(path) = config.deployment_file() {
+        review_command.push_str(&format!(
+            " --config {}",
+            quote_shell_word(&path.to_string_lossy())
+        ));
+    }
+    if lookup.is_none() {
+        require_terminal(json).map_err(|error| error.failure(format!("{command} --help")))?;
+    }
+    let selected = SelectedEndpoint::select(config).map_err(configuration)?;
+    let id = lookup
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let inspect = format!("{review_command} --command-id {}", quote_shell_word(&id));
+    let failure = |error| Failure::CoordinatorRecovery {
+        next: if matches!(error, CoordinatorRecoveryFailure::Unknown) {
+            inspect.clone()
+        } else {
+            review_command.clone()
+        },
+        command_id: Some(id.clone()),
+        error,
+    };
+    let response = if lookup.is_some() {
+        selected
+            .request(Request::CoordinatorRecoveryLookup {
+                team,
+                command: id.clone(),
+            })
+            .await
+    } else {
+        let preview = selected
+            .request(Request::CoordinatorRecoveryPreview { team: team.clone() })
+            .await
+            .map_err(configuration)?;
+        let Response::CoordinatorRecoveryReview(preview) = preview else {
+            return Err(failure(CoordinatorRecoveryFailure::Ineligible));
+        };
+        writeln!(
+            output,
+            "{} {team}",
+            azami_cli::service_message(language, "cli-coordinator-recovery-review")
+        )
+        .map_err(Failure::OutputFailed)?;
+        writeln!(
+            output,
+            "{} / {} @ {} / {} ({:?} → {:?})",
+            preview.member.escape_debug(),
+            preview.role.escape_debug(),
+            preview.node.escape_debug(),
+            preview.pane.escape_debug(),
+            preview.before_session,
+            preview.after_session
+        )
+        .map_err(Failure::OutputFailed)?;
+        writeln!(output, "Command ID: {id}").map_err(Failure::OutputFailed)?;
+        write!(
+            output,
+            "{} ",
+            azami_cli::service_message(language, "cli-coordinator-recovery-confirm")
+        )
+        .and_then(|()| output.flush())
+        .map_err(Failure::OutputFailed)?;
+        let mut confirmation = String::new();
+        io::stdin()
+            .lock()
+            .read_line(&mut confirmation)
+            .map_err(Failure::OutputFailed)?;
+        if !confirmation.trim().eq_ignore_ascii_case("y") {
+            return Ok(());
+        }
+        selected
+            .request(Request::CoordinatorRecoveryConfirm {
+                team,
+                member: preview.member,
+                reference: preview.reference,
+                command: id.clone(),
+            })
+            .await
+    };
+    let response = match response {
+        Ok(response) => response,
+        Err(enrollment_admin::Error::ResponseLost) => {
+            return Err(failure(CoordinatorRecoveryFailure::Unknown));
+        }
+        Err(error) => return Err(configuration(error)),
+    };
+    let recorded = match response {
+        Response::CoordinatorRecoveryRecorded(recorded) => recorded,
+        Response::CoordinatorRecoveryRefused(refusal) => {
+            return Err(failure(match refusal {
+                RecoveryRefusal::Ineligible => CoordinatorRecoveryFailure::Ineligible,
+                RecoveryRefusal::Changed => CoordinatorRecoveryFailure::Changed,
+                RecoveryRefusal::Unknown => CoordinatorRecoveryFailure::Unknown,
+            }));
+        }
+        _ => return Err(failure(CoordinatorRecoveryFailure::Unknown)),
+    };
+    if json {
+        write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({
+                    "command_id": id, "restored": recorded,
+                }),
+            },
+        )
+        .map_err(Failure::OutputFailed)
+    } else {
+        writeln!(
+            output,
+            "{} {} @ {} ({}), Command ID: {id}",
+            azami_cli::service_message(language, "cli-coordinator-recovery-recorded"),
+            recorded.member.escape_debug(),
+            recorded.pane.escape_debug(),
+            recorded.session.escape_debug(),
+        )
+        .map_err(Failure::OutputFailed)
+    }
 }
 
 fn approval_failure(error: super::Error) -> Failure {

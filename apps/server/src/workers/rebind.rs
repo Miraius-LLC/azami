@@ -237,7 +237,7 @@ impl WorkerTransport {
             .collect();
         let mut candidates = Vec::new();
         let epoch = self.rebind_epoch.as_ref().ok_or(LedgerError::Read)?;
-        let owner = matches!(authority, RebindAuthority::Owner(_));
+        let same_pane = authority.requires_same_pane();
         for observation in &observations {
             let (Some(revision), Some(pane)) = (
                 observation.binding_revision.as_ref(),
@@ -257,7 +257,7 @@ impl WorkerTransport {
                 server_epoch: epoch.clone(),
             };
             let binding = target.binding();
-            if (!owner || old.pane_id == binding.pane_id)
+            if (!same_pane || old.pane_id == binding.pane_id)
                 && run.rebind_target_is_vacant(&member, &binding)
                 && let Ok(window) = self
                     .connections
@@ -336,12 +336,12 @@ impl WorkerTransport {
         request: RebindMember,
         authority: RebindAuthority<'_>,
     ) -> Result<MemberRebindResult, ConnectError> {
-        let owner = matches!(authority, RebindAuthority::Owner(_));
+        let same_pane = authority.requires_same_pane();
         let team = RunId(request.team_id);
         let member = MemberId(request.member_id);
         let reference = ShortReference::parse(&request.target)
             .ok_or_else(|| rebind_error(LedgerError::TargetSessionIneligible))?;
-        if owner {
+        if same_pane {
             self.storage
                 .read_rebind_placement(&team, &authority, &member)
                 .await
@@ -352,6 +352,11 @@ impl WorkerTransport {
             .read_rebind_reference(&team, &member, &authority, reference)
             .await
             .map_err(rebind_error)?;
+        if matches!(authority, RebindAuthority::LocalRecovery { .. })
+            && self.rebind_epoch.as_deref() != Some(saved.server_epoch.as_str())
+        {
+            return Err(rebind_error(LedgerError::TargetSessionIneligible));
+        }
         let target = self
             .confirm_saved_target(&team, &member, saved)
             .map_err(rebind_error)?;
@@ -422,6 +427,60 @@ impl WorkerTransport {
         self.withdraw_moved_direct_offers(&team).await;
         self.push_direct_node(&destination.node_id, Some(&destination.pane_id))
             .await;
+        rebind_result(outcome, &member)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn preview_local_coordinator_recovery(
+        &self,
+        admin: &crate::config::EnrollmentAdmin,
+        team: &RunId,
+    ) -> Result<MemberRebindPreview, ConnectError> {
+        let member = self
+            .storage
+            .local_recovery_coordinator(team)
+            .await
+            .map_err(rebind_error)?;
+        self.preview_rebind(
+            team,
+            &RebindAuthority::LocalRecovery {
+                origin: &admin.origin,
+                bootstrap: &admin.bootstrap,
+            },
+            member.0,
+        )
+        .await
+        .map_err(rebind_error)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn confirm_local_coordinator_recovery(
+        &self,
+        admin: &crate::config::EnrollmentAdmin,
+        request: RebindMember,
+    ) -> Result<MemberRebindResult, ConnectError> {
+        self.execute_rebind(
+            request,
+            RebindAuthority::LocalRecovery {
+                origin: &admin.origin,
+                bootstrap: &admin.bootstrap,
+            },
+        )
+        .await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) async fn lookup_local_coordinator_recovery(
+        &self,
+        origin: &str,
+        team: &RunId,
+        command: &str,
+    ) -> Result<MemberRebindResult, ConnectError> {
+        let (member, outcome) = self
+            .storage
+            .recorded_local_recovery(team, origin, command)
+            .await
+            .map_err(rebind_error)?;
         rebind_result(outcome, &member)
     }
 

@@ -160,37 +160,18 @@ If the rebind response is lost, append `--reconcile` and the original
 `--command-id` to the command with its original TARGET and immutable Team ID.
 The current coordinator can inspect the recorded result without writing.
 
-### Restore the coordinator's seat
+### Restore the coordinator’s seat
 
-The Operator who owns the Team can restore its coordinator on the same
-enrolled Worker and target after the verified local session changes.
-Use the immutable Team ID from `azami team list --operator`. This also applies
-when an older ordinary Claude coordinator seat needs to be restored.
+A Server administrator can restore the coordinator through the private
+administration socket on the Server host. Use the deployment configuration
+and the immutable Team ID. Review the previous placement and the replacement
+session on the same enrolled Node and target before confirming. If no
+replacement is available, wait for the Worker to verify the new session
+and then open a fresh review.
 
-```sh
-azami member rebind leader --team 'run:example' --operator
-```
-
-Verify the Node, target, and replacement session in the preview. Run the
-command it prints with the selected target and a Command ID you can keep.
-
-```sh
-azami member rebind leader <TARGET> --team 'run:example' --operator --command-id 'recovery-1'
-```
-The new session inherits the same coordinator's management authority,
-Tasks, Reports, and access to unexpired private Messages. The result
-includes commands to read Tasks and Messages from the restored seat.
-
-If the write's outcome is uncertain, inspect it with the original
-Command ID and the same Operator authority. Omit the target to make the
-request read-only.
-
-```sh
-azami member rebind leader --team 'run:example' --operator --command-id 'recovery-1'
-```
-
-If the preview has no verified candidate, wait for the Worker to verify
-the new local session and run the preview again.
+The restored coordinator keeps their Role, Tasks, Reports, and access to
+unexpired private Messages. If confirmation had an uncertain outcome, use
+the printed Command ID to look up the recorded result on the Server host.
 
 ## Close and recover
 

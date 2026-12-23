@@ -1135,13 +1135,10 @@ cli-error-member-rebind-target-not-found = No seated Member matches that Member 
 cli-error-member-rebind-unknown = The outcome of Command ID { $command } is unconfirmed. Use the read-only reconciliation command before submitting another recovery.
 cli-member-rebind-registered = Replacement Deliveries were registered. Input was unconfirmed at registration. Check the current Delivery status with
 cli-option-reconcile = Inspect the original Command ID and confirmed TARGET without writing. Use the immutable Team ID.
-cli-member-rebind-owner-preview = The replacement session will receive this coordinator's Team management authority and access to unexpired private Messages.
 cli-member-rebind-messages = From the restored coordinator's seat, read retained private Messages with
-cli-member-rebind-owner-no-candidates = No verified replacement is available on the same target. Wait for the Worker to verify the current local session, then run this preview again.
-cli-error-coordinator-recovery-needs-owner = If the coordinator lost its seat, ask the Operator who owns the Team to recover it with member rebind --operator.
+cli-error-coordinator-recovery-needs-admin = If the coordinator lost its seat, ask the Server administrator to recover it on the Server host.
 cli-option-rebind-target = Use the preview's eight-digit confirmation reference within five minutes. Omit TARGET to preview.
 cli-option-rebind-team = Select a Team by name or immutable ID. Use the immutable ID with --operator.
-cli-option-rebind-operator = Recover the coordinator as the Operator who owns the Team.
 cli-option-rebind-command-id = Set the Command ID. With --operator and no TARGET, inspect that ID without writing.
 
 cli-command-agent = Launch an interactive agent in this terminal.
@@ -1580,3 +1577,10 @@ cli-window-loss-notice = Window loss notice { $id } — { $state ->
    *[other] outcome unavailable
 }
 cli-window-loss-pending-work = Member { $member }, open Tasks: { $count } ({ $tasks })
+
+cli-coordinator-recovery-review = Review coordinator recovery for
+cli-coordinator-recovery-confirm = Restore this coordinator in the reviewed window? [y/N]
+cli-coordinator-recovery-recorded = Coordinator restored.
+cli-error-coordinator-recovery-ineligible = No verified replacement is available for the coordinator in this window.
+cli-error-coordinator-recovery-changed = Review the current coordinator again because the placement, reference, or observation changed.
+cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.

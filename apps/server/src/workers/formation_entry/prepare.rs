@@ -100,15 +100,6 @@ impl WorkerTransport {
         if request.operator_message {
             return self.prepare_operator_scope(ctx, request, scope).await;
         }
-        if matches!(
-            scope.route,
-            Route::MemberRebind | Route::MemberRebindPreview
-        ) && matches!(
-            self.operator_for_context(ctx).await,
-            Ok(RunPrincipal::Operator { .. })
-        ) {
-            return self.prepare_operator_scope(ctx, request, scope).await;
-        }
         let team_name = request
             .team_name
             .as_deref()
@@ -684,31 +675,17 @@ impl WorkerTransport {
             ));
         };
         let invalid = || EntryError::InvalidScope.rpc_error();
-        let rebind = matches!(
-            scope.route,
-            Route::MemberRebind | Route::MemberRebindPreview
-        );
         if request.team_name.is_some()
             || !request.pane_id.is_empty()
             || !request.session_id.is_empty()
-            || if rebind {
-                request.operator_message
-                    || !scope
-                        .team
-                        .as_deref()
-                        .is_some_and(|team| team.starts_with("run:") && team.len() > 4)
-            } else {
-                scope.team.is_some()
-                    || !matches!(scope.route, Route::MessageRead | Route::MessageWrite)
-            }
+            || scope.team.is_some()
+            || !matches!(scope.route, Route::MessageRead | Route::MessageWrite)
         {
             return Err(invalid());
         }
         let issue = |command_id: Option<String>| {
             let mut scope = scope.clone();
-            if !rebind {
-                scope.command_id = command_id.clone();
-            }
+            scope.command_id = command_id.clone();
             let mut registry = self
                 .formation_preparations
                 .lock()

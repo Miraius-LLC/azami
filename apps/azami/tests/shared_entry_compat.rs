@@ -134,6 +134,7 @@ impl Fixture {
             database_url,
             traced,
             reader_lifetime_ms,
+            false,
             |_, _| {},
         )
         .await
@@ -145,6 +146,7 @@ impl Fixture {
         database_url: Option<&str>,
         traced: bool,
         reader_lifetime_ms: Option<u64>,
+        recovery_admin: bool,
         before_spawn: impl FnOnce(SocketAddr, SocketAddr),
     ) -> Self {
         // Task wait checks the permissions of every checkpoint ancestor.
@@ -192,10 +194,15 @@ impl Fixture {
         } else {
             None
         };
-        let origin = format!(
-            "http://{}",
-            trace.as_ref().map_or(address, |proxy| proxy.address)
-        );
+        let origin = if recovery_admin {
+            assert!(!traced);
+            install_recovery_fixture_tls(path, &configuration, address)
+        } else {
+            format!(
+                "http://{}",
+                trace.as_ref().map_or(address, |proxy| proxy.address)
+            )
+        };
         std::fs::write(
             path.join("config/azami/config.toml"),
             format!("version = 1\nserver_url = '{origin}'\n"),
@@ -487,6 +494,7 @@ async fn parallel_fixture_starts_keep_both_ports_owned_at_handoff() {
                 None,
                 false,
                 None,
+                false,
                 |api, health| {
                     assert_reserved(api);
                     assert_reserved(health);
@@ -5311,6 +5319,43 @@ async fn credential_fixture_with_lifetime(
     seated_fixture(Path::new(CURRENT), None, reader_lifetime_ms).await
 }
 
+fn install_recovery_fixture_tls(path: &Path, config: &Path, address: SocketAddr) -> String {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+    use std::io::Write as _;
+
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let key = KeyPair::generate().unwrap();
+    let pem = params.self_signed(&key).unwrap().pem();
+    let issuer = Issuer::new(params, key);
+    let leaf = CertificateParams::new(vec![address.ip().to_string()]).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let certificate = leaf.signed_by(&key, &issuer).unwrap();
+    let path = path.canonicalize().unwrap();
+    let cert = path.join("server.pem");
+    let private_key = path.join("server.key");
+    let ca = path.join("ca.pem");
+    std::fs::write(&cert, certificate.pem()).unwrap();
+    std::fs::write(&private_key, key.serialize_pem()).unwrap();
+    std::fs::write(&ca, &pem).unwrap();
+    let origin = format!("https://{address}");
+    let slot = azami_config::worker_trust_path(Some(&path.join("config")), None, &origin).unwrap();
+    azami_config::save_worker_trust(&slot, pem.as_bytes()).unwrap();
+    let runtime = path.join("admin");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&runtime)
+        .unwrap();
+    writeln!(
+        std::fs::OpenOptions::new().append(true).open(config).unwrap(),
+        "tls_cert = {cert:?}\ntls_key = {private_key:?}\ntls_ca = {ca:?}\n[enrollment_admin]\nruntime_directory = {runtime:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {:?}",
+        "12".repeat(32),
+    )
+    .unwrap();
+    origin
+}
+
 async fn seated_fixture(
     binary: &Path,
     database: Option<&str>,
@@ -5321,6 +5366,17 @@ async fn seated_fixture(
             .await;
     let herdr = start_fake_herdr(&fixture.socket);
     seat_fixture(fixture, binary, herdr).await
+}
+
+fn with_fixture_ca(fixture: &Fixture, client: Client) -> Client {
+    if fixture.origin.starts_with("https://") {
+        let pem = std::fs::read(fixture.directory.path().join("ca.pem")).unwrap();
+        client
+            .with_private_ca(azami_client::CaCertificates::from_pem(&pem).unwrap())
+            .unwrap()
+    } else {
+        client
+    }
 }
 
 async fn seat_fixture(
@@ -5334,6 +5390,7 @@ async fn seat_fixture(
         Credential::Client(SecretString::from(OPERATOR)),
     )
     .unwrap();
+    let operator = with_fixture_ca(&fixture, operator);
     register_worker(&fixture, &operator).await;
     let (worker, seats) = start_worker(&fixture, binary, &operator).await;
     operator
@@ -7243,13 +7300,13 @@ async fn open_task_wait_keeps_large_and_expired_report_matches() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
-async fn sqlite_owner_recovers_coordinator_and_pending_notice() {
+async fn sqlite_admin_recovers_coordinator_and_pending_notice() {
     check_coordinator_recovery(None).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
-async fn postgres_owner_recovers_coordinator_and_pending_notice() {
+async fn postgres_admin_recovers_coordinator_and_pending_notice() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
     let url = database.url().to_owned();
     check_coordinator_recovery(Some(&url)).await;
@@ -7257,20 +7314,67 @@ async fn postgres_owner_recovers_coordinator_and_pending_notice() {
 
 async fn check_coordinator_recovery(database: Option<&str>) {
     use azami_formation::{MemberId, Run, RunTransition};
+    use azami_server::enrollment_admin::{RecoveryRefusal, Request, Response, request};
 
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
+    let fixture =
+        Fixture::start_before_spawn(binary, false, database, false, None, true, |_, _| {}).await;
+    let herdr = start_fake_herdr(&fixture.socket);
+    let (mut fixture, mut worker, herdr) = seat_fixture(fixture, binary, herdr).await;
+    let operator = with_fixture_ca(
+        &fixture,
+        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap(),
+    );
     let storage = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
-    let preview = ["member", "rebind", "lead", "--team", TEAM, "--operator"];
+    let config = azami_server::Config::load(
+        Some(&fixture.directory.path().join("server.toml")),
+        None,
+        None,
+    )
+    .unwrap();
+    let preview = || {
+        request(
+            &config,
+            Request::CoordinatorRecoveryPreview { team: TEAM.into() },
+        )
+    };
+    let confirm = |reference: String, id: &str| {
+        request(
+            &config,
+            Request::CoordinatorRecoveryConfirm {
+                team: TEAM.into(),
+                member: "leader".into(),
+                reference,
+                command: id.into(),
+            },
+        )
+    };
+    let lookup = |id: &str| {
+        request(
+            &config,
+            Request::CoordinatorRecoveryLookup {
+                team: TEAM.into(),
+                command: id.into(),
+            },
+        )
+    };
+    let review = async || {
+        let Response::CoordinatorRecoveryReview(review) = preview().await.unwrap() else {
+            panic!("expected an eligible replacement")
+        };
+        assert_eq!(review.member, "leader");
+        assert_eq!(review.role, "lead");
+        assert_eq!(review.pane, PANE);
+        assert!(azami_formation::ShortReference::parse(&review.reference).is_some());
+        review
+    };
     let send = ["message", "write", "coordinator", "--team", TEAM];
-    let (success, initial) = fixture.invoke(binary, &preview).await;
-    assert!(success, "{initial}");
-    assert_eq!(initial["result"]["previous"]["member_id"], "leader");
-    assert_eq!(initial["result"]["candidates"], serde_json::json!([]));
+    assert!(matches!(
+        preview().await.unwrap(),
+        Response::CoordinatorRecoveryRefused(RecoveryRefusal::Ineligible)
+    ));
 
     successful_member(&fixture, binary, PANE, CREATE, None).await;
     successful_member(&fixture, binary, REVIEW_PANE, WRITE, Some(REPORT)).await;
@@ -7332,51 +7436,38 @@ async fn check_coordinator_recovery(database: Option<&str>) {
                 .success()
         );
     }
-    fixture._saved_operator.clear();
-    let (status, error) = fixture
-        .invoke_from(binary, REVIEW_PANE, &preview, None, false)
-        .await;
-    assert!(!status.success(), "{error}");
-    fixture._saved_operator.replace(OPERATOR);
-    let (success, candidate) = fixture.invoke(binary, &preview).await;
-    assert!(success, "{candidate}");
-    assert_eq!(candidate["actor"]["mode"], "operator");
-    assert!(
-        candidate["result"]["candidates"][0]["next_command"]
-            .as_str()
-            .unwrap()
-            .contains("member rebind 'leader'")
-    );
-    assert_eq!(
-        candidate["result"]["candidates"].as_array().unwrap().len(),
-        1
-    );
-    let stale = candidate["result"]["candidates"][0]["target"]
-        .as_str()
-        .unwrap();
-    assert!(azami_formation::ShortReference::parse(stale).is_some());
-    assert!(!candidate.to_string().contains("leader-session-b"));
-    assert!(!candidate.to_string().contains(MESSAGE_BODY));
-
-    observe("leader-session-c").await;
-    let (success, rejected) = fixture
+    let (success, legacy) = fixture
         .invoke(
             binary,
-            &[
-                "member",
-                "rebind",
-                "leader",
-                stale,
-                "--team",
-                TEAM,
-                "--operator",
-                "--command-id",
-                "stale",
-            ],
+            &["member", "rebind", "leader", "--team", TEAM, "--operator"],
         )
         .await;
-    assert!(!success, "{rejected}");
-    assert_eq!(rejected["code"], "target_session_ineligible");
+    assert!(!success, "{legacy}");
+    assert_eq!(legacy["code"], "invalid_arguments");
+    let intent = Intent::MemberRebindPreview { member: "leader" };
+    let before_remote = history(&storage).await;
+    assert!(
+        operator
+            .clone()
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: TEAM.into(),
+                target_ids: vec!["leader".into()],
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(history(&storage).await, before_remote);
+    let stale = review().await;
+    assert!(!stale.after_session.contains("leader-session-b"));
+    observe("leader-session-c").await;
+    assert!(matches!(
+        confirm(stale.reference, "stale").await.unwrap(),
+        Response::CoordinatorRecoveryRefused(RecoveryRefusal::Changed)
+    ));
 
     let panes = operator
         .read_picker_view(Default::default())
@@ -7398,14 +7489,16 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     .unwrap()
     .unwrap()
     .secret;
-    let connection = Client::new(&fixture.origin, 4_000, Credential::Worker(credential))
-        .unwrap()
-        .connect_observing_worker(WorkerHandshake {
-            heartbeat_interval_ms: 500,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    let connection = with_fixture_ca(
+        &fixture,
+        Client::new(&fixture.origin, 4_000, Credential::Worker(credential)).unwrap(),
+    )
+    .connect_observing_worker(WorkerHandshake {
+        heartbeat_interval_ms: 500,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     let publish = async |sequence, continuity_only| {
         let mut panes = panes.clone();
         panes
@@ -7431,62 +7524,24 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         );
     };
     publish(1, false).await;
-    let (success, full) = fixture.invoke(binary, &preview).await;
-    assert!(success, "{full}");
-    let target = full["result"]["candidates"][0]["target"].as_str().unwrap();
+    let full = review().await;
     publish(2, true).await;
     let before = history(&storage).await;
-    let (success, rejected) = fixture
-        .invoke(
-            binary,
-            &[
-                "member",
-                "rebind",
-                "leader",
-                target,
-                "--team",
-                TEAM,
-                "--operator",
-                "--command-id",
-                "continuity-only",
-            ],
-        )
-        .await;
-    assert!(!success, "{rejected}");
-    assert_eq!(rejected["code"], "target_session_ineligible");
-    let (recorded, _) = fixture
-        .invoke(
-            binary,
-            &[
-                "member",
-                "rebind",
-                "leader",
-                "--team",
-                TEAM,
-                "--operator",
-                "--command-id",
-                "continuity-only",
-            ],
-        )
-        .await;
-    assert!(
-        !recorded,
-        "the failed recovery must leave no recorded Command ID"
-    );
-    assert_eq!(
-        history(&storage).await,
-        before,
-        "placement and pending notice must remain unchanged"
-    );
+    assert!(matches!(
+        confirm(full.reference.clone(), "continuity-only")
+            .await
+            .unwrap(),
+        Response::CoordinatorRecoveryRefused(RecoveryRefusal::Changed)
+    ));
+    assert!(matches!(
+        lookup("continuity-only").await.unwrap(),
+        Response::CoordinatorRecoveryRefused(_)
+    ));
+    assert_eq!(history(&storage).await, before);
     publish(3, false).await;
-    let (success, restored_full) = fixture.invoke(binary, &preview).await;
-    assert!(success, "{restored_full}");
-    let restored_target = &restored_full["result"]["candidates"][0];
-    assert_eq!(
-        restored_target["target_id"],
-        full["result"]["candidates"][0]["target_id"]
-    );
-    assert_ne!(restored_target["target"], target);
+    let restored = review().await;
+    assert_eq!(restored.pane, full.pane);
+    assert_ne!(restored.reference, full.reference);
     let observed = operator
         .read_picker_view(Default::default())
         .await
@@ -7497,86 +7552,67 @@ async fn check_coordinator_recovery(database: Option<&str>) {
         .unwrap();
     let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
 
-    let (success, candidate) = fixture.invoke(binary, &preview).await;
-    assert!(success, "{candidate}");
-    let target = candidate["result"]["candidates"][0]["target"]
-        .as_str()
-        .unwrap();
-
-    let cmd = [
-        "member",
-        "rebind",
-        "leader",
-        target,
-        "--team",
-        TEAM,
-        "--operator",
-        "--command-id",
-        "recover-coordinator",
-    ];
-    let inspect = [
-        "member",
-        "rebind",
-        "leader",
-        "--team",
-        TEAM,
-        "--operator",
-        "--command-id",
-        "recover-coordinator",
-    ];
-    // The alias was issued by the previous Server. The new Server needs
-    // a fresh observation of the original candidate's exact binding.
+    let old_instance = review().await;
     stop(&mut worker).await;
     fixture.restart(binary).await;
     let (mut worker, _) = start_worker_after(&fixture, binary, &operator, Some(&observed)).await;
-
-    let mut mixed = cmd.to_vec();
-    mixed.push("--reconcile");
-    let (success, rejected) = fixture.invoke(binary, &mixed).await;
-    assert!(!success, "{rejected}");
-    let (success, missing) = fixture.invoke(binary, &inspect).await;
-    assert!(!success, "{missing}");
-    fixture.trace.as_ref().unwrap().refuse_after(
-        EXECUTE_ENTRY,
-        RpcFault::LostCommittedReply,
-        false,
-        0,
-    );
-    let (success, lost) = fixture.invoke(binary, &cmd).await;
-    assert!(!success, "{lost}");
-    assert_eq!(lost["retry_safe"], false);
-    let next = lost["next_commands"][0].as_str().unwrap();
-    assert!(
-        next.contains("--command-id 'recover-coordinator'"),
-        "{lost}"
-    );
-    assert_eq!(next.matches("--operator").count(), 1);
-    let (success, recovered) = fixture.invoke(binary, &inspect).await;
-    assert!(success, "{recovered}");
-    assert_eq!(recovered["result"]["restored"]["member_id"], "leader");
-    assert_eq!(recovered["result"]["restored"]["role_id"], "lead");
-    assert!(
-        recovered["result"]["next_commands"]
-            .to_string()
-            .contains("azami message read")
+    assert!(matches!(
+        confirm(old_instance.reference, "old-instance")
+            .await
+            .unwrap(),
+        Response::CoordinatorRecoveryRefused(RecoveryRefusal::Changed)
+    ));
+    let target = review().await.reference;
+    let id = "recover-coordinator";
+    assert!(matches!(
+        lookup(id).await.unwrap(),
+        Response::CoordinatorRecoveryRefused(_)
+    ));
+    assert!(matches!(
+        confirm(target.clone(), id).await.unwrap(),
+        Response::CoordinatorRecoveryRecorded(_)
+    ));
+    let Response::CoordinatorRecoveryRecorded(recovered) = lookup(id).await.unwrap() else {
+        panic!("expected a recorded recovery")
+    };
+    assert_eq!(recovered.member, "leader");
+    assert_eq!(recovered.pane, PANE);
+    let (success, cli_lookup) = fixture
+        .invoke(
+            binary,
+            &[
+                "server",
+                "--config",
+                "server.toml",
+                "admin",
+                azami_cli::COORDINATOR_RECOVERY_COMMAND,
+                TEAM,
+                "--command-id",
+                id,
+            ],
+        )
+        .await;
+    assert!(success, "{cli_lookup}");
+    assert_eq!(
+        cli_lookup["result"]["restored"]["session"],
+        recovered.session
     );
     assert_eq!(
-        azami_storage::test_fixtures::expire_and_sweep_rebind_reference(&storage, target)
+        azami_storage::test_fixtures::expire_and_sweep_rebind_reference(&storage, &target)
             .await
             .unwrap()
             .as_deref(),
-        Some("recover-coordinator")
+        Some(id)
     );
     let stored_result = history(&storage).await;
-    let (success, expired) = fixture.invoke(binary, &cmd).await;
-    assert!(!success, "{expired}");
-    assert_eq!(expired["code"], "target_session_ineligible");
-    assert_eq!(expired["next_commands"][0], next, "{expired}");
-    assert_eq!(history(&storage).await, stored_result);
-    assert_eq!(
-        fixture.invoke(binary, &inspect).await,
-        (true, recovered.clone())
-    );
+    assert!(matches!(
+        confirm(target, id).await.unwrap(),
+        Response::CoordinatorRecoveryRefused(RecoveryRefusal::Changed)
+    ));
+    assert!(matches!(
+        lookup(id).await.unwrap(),
+        Response::CoordinatorRecoveryRecorded(_)
+    ));
     assert_eq!(history(&storage).await, stored_result);
     assert_eq!(
         stored_result
@@ -7640,28 +7676,12 @@ async fn check_coordinator_recovery(database: Option<&str>) {
     // Return to the original session. The previous Delivery is still retired and
     // the two replacements form one chain, even though their notice is still pending.
     observe("fixture-session").await;
-    let (success, candidate) = fixture.invoke(binary, &preview).await;
-    assert!(success, "{candidate}");
-    let target = candidate["result"]["candidates"][0]["target"]
-        .as_str()
-        .unwrap();
-    let (success, next) = fixture
-        .invoke(
-            binary,
-            &[
-                "member",
-                "rebind",
-                "leader",
-                target,
-                "--team",
-                TEAM,
-                "--operator",
-                "--command-id",
-                "recover-again",
-            ],
-        )
-        .await;
-    assert!(success, "{next}");
+    assert!(matches!(
+        confirm(review().await.reference, "recover-again")
+            .await
+            .unwrap(),
+        Response::CoordinatorRecoveryRecorded(_)
+    ));
     let rows = history(&storage).await;
     let handoffs: Vec<_> = rows
         .iter()
@@ -7693,7 +7713,10 @@ async fn check_coordinator_recovery(database: Option<&str>) {
 
     stop(&mut worker).await;
     fixture.restart(binary).await;
-    assert_eq!(fixture.invoke(binary, &inspect).await, (true, recovered));
+    let Response::CoordinatorRecoveryRecorded(recorded) = lookup(id).await.unwrap() else {
+        panic!("expected recovery lookup after restart")
+    };
+    assert_eq!(recorded.session, recovered.session);
     stop(&mut fixture.server).await;
     herdr.abort();
 }

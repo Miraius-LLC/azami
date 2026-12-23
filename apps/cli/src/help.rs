@@ -240,7 +240,6 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("member") && name == "rebind" => match id {
                 "target" => "rebind-target",
                 "team" => "rebind-team",
-                "operator" => "rebind-operator",
                 "command_id" => "rebind-command-id",
                 "member" => "member",
                 _ => id,

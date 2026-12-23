@@ -13,6 +13,17 @@ impl Failure {
             Self::LocalProtectedStateUnsupported { next_command } => {
                 protected_state_classification(next_command)
             }
+            Self::CoordinatorRecovery { error, next, .. } => match error {
+                CoordinatorRecoveryFailure::Ineligible => {
+                    ("coordinator_recovery_ineligible", false, next, 5)
+                }
+                CoordinatorRecoveryFailure::Changed => {
+                    ("coordinator_recovery_changed", false, next, 5)
+                }
+                CoordinatorRecoveryFailure::Unknown => {
+                    ("coordinator_recovery_unknown", false, next, 9)
+                }
+            },
             Self::Reconnect { error, .. } => (
                 error.code(),
                 error.retry_safe(),
@@ -96,7 +107,7 @@ impl Failure {
                 ("member_rebind_target_not_found", false, inspect.as_str(), 2)
             }
             Self::TaskWaitContext { .. }
-            | Self::CoordinatorRecoveryNeedsOwner(_)
+            | Self::CoordinatorRecoveryNeedsAdmin(_)
             | Self::SelectedActor { .. }
             | Self::SelectedMember { .. } => unreachable!(),
             Self::OpenTaskWaitCoordinator => {
