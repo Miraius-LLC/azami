@@ -8471,11 +8471,8 @@ mod worker_connection {
                     &[
                         "task",
                         "create",
-                        "reviewer",
-                        "--summary",
-                        "Fixture for two reader pages",
-                        "--acceptance",
-                        "Find the final report",
+                        "--team",
+                        run,
                         "--command-id",
                         "continuation-task",
                     ],
