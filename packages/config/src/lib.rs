@@ -1,5 +1,9 @@
 //! Shared configuration file discovery and decoding.
 
+/// Whether the executable was built with the integration-test dependencies.
+#[doc(hidden)]
+pub const TEST_FIXTURES_ENABLED: bool = cfg!(feature = "test-fixtures");
+
 mod credentials;
 mod explain;
 #[cfg(unix)]

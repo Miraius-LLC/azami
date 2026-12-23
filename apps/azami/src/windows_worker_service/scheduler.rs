@@ -66,6 +66,11 @@ pub(super) async fn request(
     registration: Option<&Registration>,
     deadline: Instant,
 ) -> Result<State, ServiceFailure> {
+    if azami_config::TEST_FIXTURES_ENABLED
+        && let Some(root) = std::env::var_os("AZAMI_TEST_SERVICE_HOME").map(PathBuf::from)
+    {
+        return fixture_request(operation, &root);
+    }
     let system = winsafe::GetSystemDirectory().map_err(|_| ServiceFailure::ManagerUnavailable)?;
     let executable = PathBuf::from(system).join(r"WindowsPowerShell\v1.0\powershell.exe");
     let input = serde_json::to_vec(&Request {
@@ -109,4 +114,29 @@ pub(super) async fn request(
             SchedulerFailure::StopUnverified => ServiceFailure::StopTimeout,
         }),
     }
+}
+
+fn fixture_request(operation: Operation, root: &std::path::Path) -> Result<State, ServiceFailure> {
+    if std::env::var_os("LOCALAPPDATA").as_deref() != Some(root.as_os_str())
+        || !root.join(".azami-service-fixture").is_file()
+    {
+        return Err(ServiceFailure::ConfigurationInvalid);
+    }
+    let state = root.join("scheduler-fixture-task");
+    match operation {
+        Operation::Inspect => {}
+        Operation::Register | Operation::Start => {
+            std::fs::write(&state, "azami-worker-fixture")
+                .map_err(|_| ServiceFailure::OperationFailed)?;
+        }
+        Operation::Remove if state.exists() => {
+            std::fs::remove_file(&state).map_err(|_| ServiceFailure::OperationFailed)?;
+        }
+        Operation::Remove => {}
+    }
+    Ok(State {
+        task_state: state.is_file().then_some(TaskState::Ready),
+        registered: state.is_file(),
+        ..State::default()
+    })
 }

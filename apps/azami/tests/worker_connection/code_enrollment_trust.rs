@@ -273,7 +273,7 @@ async fn a_retained_client_can_read_teams_over_private_tls_until_revoked() {
     let report: serde_json::Value = serde_json::from_slice(&member.stderr).unwrap();
     assert_eq!(report["code"], "client_member_credential_rejected");
 
-    let other = Server::start(&scratch.path().join("other"), &ca, false).await;
+    let other = Server::start(&scratch.path().join("other"), &FixtureCa::new(), false).await;
     store.save_client(&other.origin, candidate.into()).unwrap();
     let tls_refusal = cli()
         .env("AZAMI_SERVER_URL", &other.origin)
@@ -618,10 +618,7 @@ async fn pending_worker_registration_refuses_before_redisplaying_the_code_after_
         diagnostic.contains("original registration origin"),
         "{diagnostic}"
     );
-    assert!(
-        diagnostic.contains("next: azami worker status"),
-        "{diagnostic}"
-    );
+    assert!(diagnostic.contains("next: azami node show"), "{diagnostic}");
     assert!(!diagnostic.contains("--replace"), "{diagnostic}");
     assert!(
         store

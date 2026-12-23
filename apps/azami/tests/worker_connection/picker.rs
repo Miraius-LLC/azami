@@ -534,12 +534,16 @@ pub(super) async fn exercise(
     assert!(offer.message.coordinator_guide_team_name.is_none());
     if guide != Guide::Supported {
         let mut command = fixture.directory.azami();
-        command.env("AZAMI_SERVER_URL", &fixture.origin).args([
-            "message",
-            "write",
-            "--all",
-            "--operator",
-        ]);
+        command
+            .env("HERDR_PANE_ID", "verify-pane")
+            .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, socket)
+            .args([
+                "message",
+                "write",
+                "coordinator",
+                "--team",
+                &listed[0].team_id,
+            ]);
         let output = tokio::process::Command::from(command)
             .stdin(File::open(fixture.directory.0.join("formation.toml")).unwrap())
             .output()

@@ -203,6 +203,7 @@ impl Fixture {
         let mut command = Command::new(env!("CARGO_BIN_EXE_azami"));
         command
             .env("LOCALAPPDATA", root)
+            .env("AZAMI_TEST_SERVICE_HOME", root)
             .env("SSL_CERT_FILE", root.join("trusted.pem"))
             // A matching explicit origin must not mask a missing saved origin on resume.
             .env("AZAMI_SERVER_URL", &self.peer.origin)
@@ -211,6 +212,8 @@ impl Fixture {
             .current_dir(root)
             .args(["--lang", "en"])
             .kill_on_drop(true);
+        assert!(azami_config::TEST_FIXTURES_ENABLED);
+        fs::write(root.join(".azami-service-fixture"), "").unwrap();
         command
     }
 

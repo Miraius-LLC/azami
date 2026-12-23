@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{managed_worker::InstallOutcome, private_state::ExclusiveFileLock};
 
+mod fixture_manager;
 #[cfg(target_os = "macos")]
 pub(super) mod logging;
 mod systemd;
@@ -2092,7 +2093,18 @@ fn service_paths() -> Result<Paths, Failure> {
     if uid == 0 {
         return Err(Failure::Service(Error::ConfigurationInvalid));
     }
-    Ok(Paths::new(home, uid, LABEL.into()))
+    let fixture = fixture_manager::FixtureManager::new(&home).map_err(Failure::Service)?;
+    let label = if fixture.is_some() {
+        "org.azami.test.worker"
+    } else {
+        LABEL
+    };
+    let mut paths = Paths::new(home, uid, label.into());
+    if fixture.is_some() && paths.platform == Platform::Linux {
+        paths.label = "azami-worker-fixture.service".into();
+        paths.plist.set_file_name(&paths.label);
+    }
+    Ok(paths)
 }
 
 pub(super) async fn inspect_setup_state(
@@ -2100,7 +2112,7 @@ pub(super) async fn inspect_setup_state(
     enrolled: bool,
 ) -> Result<(), Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = service_path(std::env::var_os("PATH").as_deref()).map_err(Failure::Service)?;
     if path.is_empty() {
         return Err(Failure::Service(Error::WorkerPathEmpty));
@@ -2201,7 +2213,9 @@ pub(super) async fn setup_adapter_pending() -> bool {
     let Ok(paths) = service_paths() else {
         return false;
     };
-    let manager = systemd::NativeManager(paths.platform);
+    let Ok(manager) = systemd::NativeManager::new(&paths) else {
+        return false;
+    };
     describe_registration(&paths, &manager, false)
         .await
         .is_ok_and(|status| status.adapter_settings == Some(AdapterSettings::Pending))
@@ -2209,7 +2223,7 @@ pub(super) async fn setup_adapter_pending() -> bool {
 
 pub(super) async fn setup_install(discover_adapter: bool) -> Result<Status, Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = std::env::var_os("PATH");
     apply_action_with_adapter(
         &paths,
@@ -2238,7 +2252,7 @@ pub(super) async fn run_with_output(
     write_result: bool,
 ) -> Result<(), Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let path = std::env::var_os("PATH");
     let result = apply_action(
         &paths,
@@ -2258,7 +2272,7 @@ pub(super) async fn run_with_output(
 
 pub(crate) async fn remove_for_node() -> Result<Vec<PathBuf>, Failure> {
     let paths = service_paths()?;
-    let manager = systemd::NativeManager(paths.platform);
+    let manager = systemd::NativeManager::new(&paths).map_err(Failure::Service)?;
     let status = apply_action(&paths, &manager, None, &WorkerAction::Uninstall, None, None).await?;
     Ok(status.retained_files)
 }

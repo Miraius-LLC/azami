@@ -558,7 +558,7 @@ id = 'worker'
 }
 
 #[tokio::test]
-async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
+async fn enrolled_create_rejects_replaced_local_seats_and_remote_seats() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
@@ -620,10 +620,10 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
             )
             .unwrap();
     };
-    connect("source", "source-generation");
-    snapshot("source", "source-generation", 1, "source-session");
-    connect("remote", "old-generation");
-    snapshot("remote", "old-generation", 1, "remote-session");
+    connect("source", "old-generation");
+    snapshot("source", "old-generation", 1, "source-session");
+    connect("remote", "remote-generation");
+    snapshot("remote", "remote-generation", 1, "remote-session");
     let actor = SeatingActor::EnrolledWorker {
         node_id: "source".into(),
     };
@@ -651,6 +651,7 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
         let targets = workers
             .picker_observations()
             .into_iter()
+            .filter(|pane| id == "revoked-target" || pane.node_id == "source")
             .map(|pane| {
                 (
                     SeatBinding {
@@ -674,9 +675,11 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
         let run = RunId(format!("run:{id}"));
         let initial = InitialSeating {
             start: RunStart {
-                definition: FormationDefinition::from_toml(
+                definition: FormationDefinition::from_toml(if id == "revoked-target" {
                     "version = 1\nid = 'team'\ncoordinator = 'source'\n[[roles]]\nid = 'source'\n[[roles]]\nid = 'remote'\n"
-                ).unwrap(),
+                } else {
+                    "version = 1\nid = 'team'\ncoordinator = 'source'\n[[roles]]\nid = 'source'\n"
+                }).unwrap(),
                 definition_digest: "fixture".into(), azami_version: "test".into(), policy_version: "1".into(),
                 enrolled_create: Some(EnrolledCreate { node_id: "source".into(), pane_id: "pane".into(), intent_digest: [1; 32] }),
             },
@@ -700,10 +703,10 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                     );
                     // This callback runs after writing the draft in the open transaction.
                     if id == "generation-race" {
-                        connect("remote", generation);
-                        snapshot("remote", generation, 1, "remote-session");
+                        connect("source", generation);
+                        snapshot("source", generation, 1, "source-session");
                     } else {
-                        snapshot("remote", generation, 2, "replacement-session");
+                        snapshot("source", generation, 2, "replacement-session");
                     }
                     let guard = Arc::clone(&workers.create_observations).read_owned().await;
                     workers
@@ -714,7 +717,17 @@ async fn enrolled_create_rejects_replaced_or_revoked_remote_seats() {
                 None,
             )
             .await;
-        assert!(matches!(outcome, Err(LedgerError::TargetSessionIneligible)));
+        if id == "revoked-target" {
+            assert!(
+                matches!(outcome, Err(LedgerError::RunActorRequired)),
+                "{outcome:?}"
+            );
+        } else {
+            assert!(
+                matches!(outcome, Err(LedgerError::TargetSessionIneligible)),
+                "{outcome:?}"
+            );
+        }
         assert!(storage.read_run_events(&run).await.unwrap().is_empty());
     }
 }
