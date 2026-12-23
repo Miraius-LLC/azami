@@ -11487,10 +11487,12 @@ async fn stock_claude_round_trip(mode: &str) {
                     .zip([("lead", "leader"), ("review", "reviewer")])
                     .filter_map(|(id, (role, member))| {
                         let target = view.panes.iter().find(|view| {
-                            view.pane
-                                .label
-                                .as_deref()
-                                .is_some_and(|name| name.ends_with(&format!("({id})")))
+                            (mode != "herdr" || !view.pane.session.session_id.is_empty())
+                                && view
+                                    .pane
+                                    .label
+                                    .as_deref()
+                                    .is_some_and(|name| name.ends_with(&format!("({id})")))
                         })?;
                         assert_eq!(
                             view.panes
@@ -11516,7 +11518,7 @@ async fn stock_claude_round_trip(mode: &str) {
                     })
                     .collect();
                 if seats.len() == 2 {
-                    assert_eq!(view.panes.len(), 2);
+                    assert_eq!(view.panes.len(), 2, "{last_view}");
                     let windows = view
                         .panes
                         .iter()

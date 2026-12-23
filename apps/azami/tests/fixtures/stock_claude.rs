@@ -226,6 +226,11 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
             reports::native_prompt(&mut windows, role, "fixture bootstrap").await;
         }
     }
+    if mode == "herdr" {
+        for role in roles {
+            windows.connect_registered(role).await;
+        }
+    }
     if report_mode {
         reports::run(&mut windows).await;
     } else {
@@ -456,7 +461,7 @@ impl Drop for Window {
 
 fn uses_pid_socket(mode: &str) -> bool {
     // The Herdr observation path looks up Claude's socket by PID.
-    matches!(mode, "reports" | "herdr" | "mixed" | "alias-restart")
+    matches!(mode, "reports" | "mixed" | "alias-restart")
 }
 
 fn pid_socket(pid: u32) -> PathBuf {
@@ -544,7 +549,7 @@ impl Windows {
         }
     }
 
-    async fn submit(&self, role: &str, prompt: &str) {
+    async fn connect_registered(&self, role: &str) -> (tokio::net::UnixStream, Value) {
         let registration = self.registration(role);
         let path = PathBuf::from(registration["messagingSocketPath"].as_str().unwrap())
             .canonicalize()
@@ -555,7 +560,7 @@ impl Windows {
         } else {
             assert!(path.starts_with(&self.root), "{path:?}");
         }
-        let mut stream = timeout(
+        let stream = timeout(
             Duration::from_secs(3),
             tokio::net::UnixStream::connect(path),
         )
@@ -564,6 +569,11 @@ impl Windows {
         .unwrap();
         use azami_plugin::claude_process::{verify_claude_peer, worker_effective_uid};
         verify_claude_peer(&stream, pid, worker_effective_uid().unwrap()).unwrap();
+        (stream, registration)
+    }
+
+    async fn submit(&self, role: &str, prompt: &str) {
+        let (mut stream, registration) = self.connect_registered(role).await;
         let frame = json!({"type":"user","session_id":registration["sessionId"],
             "message":{"role":"user","content":prompt}});
         timeout(
