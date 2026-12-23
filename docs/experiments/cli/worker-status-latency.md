@@ -247,6 +247,102 @@ already known. [Member binding verification](../worker/member-local-binding.md)
 also distinguishes unavailable evidence from a known mismatch. Its fixture
 establishes correctness, with no latency result for the local check.
 
+### Follow-up: availability, build identity, and service manager reads
+
+Reused the same installed Worker and detailed release probe. In each
+round, ran the traced status, the two direct manager reads, and a single
+Herdr snapshot query, in that order. The first observation and 20 warm
+ones all completed. Load was 13.87–16.34 and the observed host PID stayed
+the same. The direct probes have different boundaries from the calls
+wrapped by status. Order and load were not balanced for a
+replacement-policy A/B comparison. [Procedure and raw samples](fixtures/worker-status-latency/followup.md).
+
+| Interval | Calls in 20 warm rounds | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Traced status, end to end | 20 | 458.602 | 802.967 |
+| Herdr availability during status | 20 | 322.043 | 666.304 |
+| ↳ Lifecycle subscription | 20 | 106.279 | 111.122 |
+| ↳ Stable snapshot | 20 | 1.441 | 115.472 |
+| ↳ Initial Claude reconciliation | 20 | 3.542 | 214.545 |
+| ↳ Window/session verification | 20 | 147.768 | 517.873 |
+| Direct Herdr `session.snapshot` control | 20 | 108.134 | 112.650 |
+| Managed Worker local reply in status | 20 | 0.154 | 1.559 |
+| Azami version children, summed in each status | 40 | 49.472 | 55.038 |
+| launchctl reads wrapped by status, summed | 40 | 57.644 | 61.574 |
+| Direct `launchctl print` | 20 | 4.418 | 5.934 |
+| Direct `launchctl print-disabled` | 20 | 4.799 | 5.835 |
+| Direct launchctl reads, summed | 40 | 9.423 | 11.193 |
+
+All direct snapshots agreed with the full probe's available state in
+the 21 healthy rounds. The one-shot control still adds a local
+request. It does not verify that an existing subscription is usable.
+
+**Herdr state from the Worker.** In all 21 replies, the active
+Worker's adapter endpoint matched the installed plan. The reply
+contains the endpoint alone, with no observation timestamp or outcome.
+The mixed observer already receives subscription, loss of continuity,
+failed reconnection and renewed snapshot signals. Native observation
+can remain healthy while Herdr is down. Use the health of the Herdr
+source in the current delivery generation, bound to the endpoint.
+Count a successful empty snapshot as available and clear the live state
+on continuity loss. Report last attempt/outcome and last success
+separately. An idle stream can emit no pane changes. Successful refresh
+in the provider's existing five-second quiet reconciliation provides
+a timestamp even when the layout has not changed. The steady path can
+reuse these facts in one Worker status reply. One direct read is a
+fallback to evaluate for missing Worker evidence. This would report
+latest observed health with a possible observation lag. The healthy
+samples do not validate equivalence to an immediate fresh probe under
+failure.
+
+**Versions.** The host build is already read from the startup identity
+file. The status reply carries a delivery PID and executable
+fingerprint, with no reported build version. The actual child can
+supply its build through the existing ready/attachment path to remove
+the running child's `--version` process. The selected executable
+describes what will run on the next start. It matched the delivery
+build in these 21 live samples, but replacing the executable on disk
+can change it while the Worker is still running. To remove both
+probes while preserving both meanings, the selected build needs
+verified metadata from installation/selection, or an explicit decision
+about which build the display needs. Publishing only the running
+Worker's version covers one probe.
+
+**Service manager.** Direct `print` returned the same running PID as
+status in all 21 rounds and supplied the loaded job state. It had no
+explicit top-level disabled field in this live shape.
+`print-disabled` supplied the separate enablement override decision,
+which matched the current CLI on all 21 rounds. A running process
+does not establish what the manager will start at the next login.
+One query is sufficient for the loaded job and PID. If the live
+Worker can answer its own running state from an identified local
+endpoint, one separate query can supply current enablement. Today
+managed status takes its host PID from the manager job before
+querying the socket. Trying the socket first requires binding the
+reply to the current registered host through the existing local
+identity checks. A stopped or missing Worker cannot supply that
+evidence. Keep that case in the manager fallback comparison. The
+9.423 ms direct median makes the current 20 ms polling wait a
+candidate for separate evaluation if both manager facts are kept.
+The direct control does not measure a changed wait or its benefit.
+
+| Path | Server connections / RPC / SQL | Worker IPC | CLI Herdr | Manager reads | Version subprocesses |
+| --- | --- | ---: | --- | --- | --- |
+| Measured healthy status | 0 / 0 / 0 | 1 | 1 full observation | 2 | 2 |
+| Candidate, matching Worker provides fresh state and child build | 0 / 0 / 0 | 1 | 0 | 1 if current manager enablement is displayed separately | 1 for selected build unless trusted selection metadata exists |
+| Worker unavailable | 0 / 0 / 0 | Unavailable | At most one direct availability read to evaluate | Existing manager fallback | Only build data applicable to the state |
+
+The candidate rows are a count budget. PostgreSQL 19 remains the
+primary backend for Server experiments. These controls are local.
+
+Three existing local fixtures passed: a real disposable LaunchAgent
+showed the selected build change before the running build; a recreated
+Herdr socket discarded its invalidated snapshot before recovering;
+and the mixed Worker kept a native pane across adapter start and
+stop. The fixture command is in the [reproduction notes](fixtures/worker-status-latency/followup.md#isolated-correctness-fixtures).
+These are checks of the existing guarantees, not of a status field
+that the Worker has yet to publish.
+
 ## Decision
 
 **On hold.** Prioritize the status-only availability question. Its
