@@ -33,6 +33,7 @@ use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, UnixStream},
     process::Command as AsyncCommand,
+    sync::Notify,
     time::{sleep, timeout},
 };
 
@@ -43,13 +44,46 @@ const COMMAND_ID: &str = "native-owned-fixture-task";
 const TASK: &str = "task:native-owned-fixture-task";
 const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
+const BUSY_PROMPT: &str = "Hold the fixture model response";
+const BUSY_MESSAGE: &str = "Fixture Message for the working Codex window.";
+const IDLE_MESSAGE: &str = "Fixture Message for the idle Codex window.";
 const READY: &str = "Codex conversation ready.";
 const IDLE: &str = "Ctrl+D";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 type Steps = Arc<Mutex<HashMap<String, String>>>;
 
-async fn response(State(steps): State<Steps>, Json(body): Json<Value>) -> Response<Body> {
+#[derive(Default)]
+struct BusyTurn {
+    entered: Notify,
+    release: Notify,
+    received: Notify,
+    idle_received: Notify,
+}
+
+async fn response(
+    State((steps, busy)): State<(Steps, Arc<BusyTurn>)>,
+    Json(body): Json<Value>,
+) -> Response<Body> {
+    let user_text = body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|item| item["role"] == "user")
+        .into_iter()
+        .flat_map(|item| item["content"].as_array().into_iter().flatten())
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>();
+    if user_text.iter().any(|text| text.contains(IDLE_MESSAGE)) {
+        busy.idle_received.notify_one();
+    } else if user_text.iter().any(|text| text.contains(BUSY_MESSAGE)) {
+        busy.received.notify_one();
+    } else if user_text.contains(&BUSY_PROMPT) {
+        busy.entered.notify_one();
+        busy.release.notified().await;
+    }
+
     let mut commands = steps.lock().unwrap();
     let command = body["input"]
         .as_array()
@@ -580,20 +614,29 @@ async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerE
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn owned_codex_terminal_round_trip() {
-    terminal_round_trip(None).await;
+    terminal_round_trip(None, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
+async fn message_reaches_busy_owned_codex_terminal() {
+    terminal_round_trip(None, true).await;
 }
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and native binaries in AZAMI_TEST_CODEX and AZAMI_TEST_HERDR"]
 async fn dedicated_codex_terminal_receives_the_first_task() {
-    terminal_round_trip(Some(PathBuf::from(
-        std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
-    )))
+    terminal_round_trip(
+        Some(PathBuf::from(
+            std::env::var_os("AZAMI_TEST_HERDR").expect("native Herdr binary"),
+        )),
+        false,
+    )
     .await;
 }
 
-async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
+async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     let codex =
         fs::canonicalize(std::env::var_os("AZAMI_TEST_CODEX").expect("native Codex binary"))
             .unwrap();
@@ -608,13 +651,14 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
             .environment
             .push(("HERDR_SESSION", "fresh-codex-fixture".into()));
     }
+    let busy = Arc::new(BusyTurn::default());
     let app = Router::new()
         .route("/v1/responses", axum::routing::post(response))
         .route(
             "/v1/models",
             get(async || Json(json!({"data":[],"models":[]}))),
         )
-        .with_state(fixture.steps.clone());
+        .with_state((fixture.steps.clone(), Arc::clone(&busy)));
     let _model = tokio::spawn(async move { axum::serve(model, app).await.unwrap() });
 
     let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -963,14 +1007,90 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
         assert!(messages.to_string().contains(message));
     }
     assert_eq!(receipts(&storage, &team_id).await, first_receipts);
+    if check_busy || herdr_binary.is_some() {
+        let idle = fixture
+            .step(
+                &mut lead,
+                "IDLE-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(IDLE_MESSAGE),
+            )
+            .await;
+        timeout(TIMEOUT, busy.idle_received.notified())
+            .await
+            .expect("an idle owned window starts a turn with the Message");
+        let idle_delivery = format!(
+            "delivery:{}",
+            idle["result"]["message_id"].as_str().unwrap()
+        );
+        until("one durable idle Message receipt", async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                &storage,
+                &idle_delivery,
+            )
+            .await
+            .unwrap();
+            (count == 1).then_some(())
+        })
+        .await;
+        assert_eq!(
+            count_user_input(&fixture.profile.join("sessions"), IDLE_MESSAGE),
+            1
+        );
+    }
+    if check_busy {
+        let reviewer = reviewer.as_mut().expect("ordinary terminal");
+        let previous = fs::read_to_string(fixture.root.join("worker.log")).unwrap();
+        reviewer
+            .terminal
+            .send(format!("{BUSY_PROMPT}\r").as_bytes());
+        timeout(TIMEOUT, busy.entered.notified())
+            .await
+            .expect("the model response is pending");
+        let sent = fixture
+            .step(
+                &mut lead,
+                "BUSY-MESSAGE",
+                &["message", "write", "member", "reviewer", "--team", TEAM],
+                Some(BUSY_MESSAGE),
+            )
+            .await;
+        let message_id = sent["result"]["message_id"].as_str().expect("Message ID");
+        until("a delivery attempt before the model response", async || {
+            let logs = fs::read_to_string(fixture.root.join("worker.log")).ok()?;
+            logs.get(previous.len()..)?
+                .contains(message_id)
+                .then_some(())
+        })
+        .await;
+        busy.release.notify_one();
+        timeout(TIMEOUT, busy.received.notified())
+            .await
+            .expect("the real Codex receives the Message body");
+        let delivery_id = format!("delivery:{message_id}");
+        until("one durable Message receipt", async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                &storage,
+                &delivery_id,
+            )
+            .await
+            .unwrap();
+            (count == 1).then_some(())
+        })
+        .await;
+        assert_eq!(
+            count_user_input(&fixture.profile.join("sessions"), BUSY_MESSAGE),
+            1
+        );
+    }
 
-    fn count_task_turns(directory: &Path) -> usize {
+    fn count_user_input(directory: &Path, needle: &str) -> usize {
         fs::read_dir(directory)
             .unwrap()
             .map(|entry| {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    return count_task_turns(&path);
+                    return count_user_input(&path, needle);
                 }
                 fs::read_to_string(path)
                     .unwrap()
@@ -986,7 +1106,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
                                 .any(|part| {
                                     part["text"]
                                         .as_str()
-                                        .is_some_and(|text| text.contains(TASK))
+                                        .is_some_and(|text| text.contains(needle))
                                 })
                     })
                     .count()
@@ -994,7 +1114,7 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>) {
             .sum()
     }
 
-    assert_eq!(count_task_turns(&fixture.profile.join("sessions")), 1);
+    assert_eq!(count_user_input(&fixture.profile.join("sessions"), TASK), 1);
 }
 
 async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: &str) {

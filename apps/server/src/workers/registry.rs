@@ -2098,6 +2098,7 @@ fn projectable_pane(
             id: launch.launch_id,
             provider,
             task_delivery_supported: launch.task_delivery_supported,
+            message_delivery_supported: launch.message_delivery_supported,
         });
     } else {
         if !ExternalSession::classify(&session.session_id).is_native() {
@@ -3637,6 +3638,7 @@ mod tests {
                     id: launch_id.into(),
                     provider: OwnedProvider::Codex,
                     task_delivery_supported: false,
+                    message_delivery_supported: false,
                 }),
             );
             assert!(pane.observation.session.is_none());

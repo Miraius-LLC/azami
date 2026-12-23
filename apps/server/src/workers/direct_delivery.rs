@@ -828,6 +828,10 @@ impl DirectDispatcher {
                 let Some(session) = observation.session.as_deref() else {
                     continue;
                 };
+                let owned = observation.owned_message_revision.as_ref();
+                if owned.is_some() && !message.delivery_id.starts_with("delivery:message:") {
+                    continue;
+                }
                 let expiry = message
                     .expires_ms
                     .map(|deadline| DirectOfferExpiry::new(deadline, waiting.as_of_ms, sampled_at));
@@ -873,7 +877,11 @@ impl DirectDispatcher {
                             node,
                             window,
                             session,
-                            (&message.recipient.member, pane, observation.native_claude),
+                            (
+                                &message.recipient.member,
+                                pane,
+                                observation.native_claude || owned.is_some(),
+                            ),
                             &reference,
                         )
                         .await
@@ -962,13 +970,13 @@ impl DirectDispatcher {
                 }
                 // For a Claude offer, Report, or notice, the claim matched
                 // this session against the committed placement.
-                self.connections.send_direct(
-                    node,
-                    generation,
-                    placement,
-                    wire_offer(message, session, reference, retransmission, action),
-                    expiry,
-                );
+                let mut offer = wire_offer(message, session, reference, retransmission, action);
+                if let Some(revision) = owned {
+                    offer.owned_binding_revision = Some(revision.clone());
+                    offer.owned_message_placement = Some(placement.clone());
+                }
+                self.connections
+                    .send_direct(node, generation, placement, offer, expiry);
             } else if !blocked {
                 let notice = async {
                     #[cfg(test)]
@@ -1204,6 +1212,14 @@ impl DirectDeliveryService for WorkerTransport {
         }
         let codex_waiting = state == Some(State::HeldBeforeInput);
         let outcome = match request.outcome.as_known() {
+            Some(DirectDeliveryOutcome::OwnedMessageReceived)
+                if message
+                    && request.reason.is_empty()
+                    && reported_route == Some(DirectDeliveryRoute::SessionSocket)
+                    && request.direct_offer_reference.is_some() =>
+            {
+                DirectMessageOutcome::OwnedMessageReceived
+            }
             Some(DirectDeliveryOutcome::NotHandedOff) if codex_waiting => {
                 DirectMessageOutcome::CodexNotLoaded
             }
@@ -1253,7 +1269,9 @@ impl DirectDeliveryService for WorkerTransport {
         };
         let failed = !matches!(
             outcome,
-            DirectMessageOutcome::HandedOff | DirectMessageOutcome::CodexQueued
+            DirectMessageOutcome::HandedOff
+                | DirectMessageOutcome::CodexQueued
+                | DirectMessageOutcome::OwnedMessageReceived
         );
         let queued = matches!(outcome, DirectMessageOutcome::CodexAwaitingPickup);
         let refused = message
@@ -1280,6 +1298,21 @@ impl DirectDeliveryService for WorkerTransport {
             ));
         };
         let dispatch = gate.lock().await;
+        if matches!(outcome, DirectMessageOutcome::OwnedMessageReceived)
+            && !self.connections.is_owned_message_offer(
+                &node,
+                generation,
+                delivery,
+                request
+                    .direct_offer_reference
+                    .as_deref()
+                    .unwrap_or_default(),
+            )
+        {
+            return Err(ConnectError::failed_precondition(
+                "direct_delivery_offer_unavailable",
+            ));
+        }
         let placement = self.connections.direct_offer_placement(
             &node,
             generation,
