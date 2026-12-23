@@ -148,6 +148,43 @@ impl WorkerTransport {
         }
         let authorization_scope = team_name.as_ref().map(|_| scope.clone());
         let missing_task_coordinators = AtomicUsize::new(0);
+        let unavailable_recipients = std::sync::Mutex::new(HashMap::new());
+        let task_recipient = match (scope.route, scope.targets.as_slice()) {
+            (Route::TaskCreate, [recipient]) => Some(recipient.clone()),
+            _ => None,
+        };
+        let record_unavailable_recipient =
+            |run: &azami_formation::Run, role: &azami_formation::RoleId| {
+                if role != &run.start_facts().definition.coordinator
+                    || !task_recipient
+                        .as_ref()
+                        .is_some_and(|recipient| run.select_seated_member(recipient).is_none())
+                {
+                    return;
+                }
+                use azami_protocol::azami::v1::{MessageRecipient, RecipientSelection};
+                let mut recipients: Vec<_> = run
+                    .effective_roles()
+                    .filter_map(|role| {
+                        let member = run.occupant(&role.id)?;
+                        run.seat_binding(member)?;
+                        Some(MessageRecipient {
+                            member_id: member.0.clone(),
+                            role_id: role.id.0.clone(),
+                            ..Default::default()
+                        })
+                    })
+                    .collect();
+                recipients.sort_unstable_by(|left, right| left.member_id.cmp(&right.member_id));
+                unavailable_recipients.lock().unwrap().insert(
+                    run.id().0.clone(),
+                    RecipientSelection {
+                        team_id: run.id().0.clone(),
+                        recipients,
+                        ..Default::default()
+                    },
+                );
+            };
         let full_task = match (scope.route, scope.targets.as_slice()) {
             (Route::TaskRead, [task]) if azami_formation::ShortReference::parse(task).is_none() => {
                 Some(azami_formation::TaskId(task.clone()))
@@ -172,6 +209,9 @@ impl WorkerTransport {
                     // Keep named Team eligibility unchanged. An existing match
                     // takes precedence over a missing Task in another Team.
                     record_missing_task(run, role);
+                    if task_recipient.is_some() {
+                        record_unavailable_recipient(run, role);
+                    }
                 }
                 permitted
             })
@@ -313,12 +353,35 @@ impl WorkerTransport {
                     scope.route == Route::TaskWrite && query.infer_task,
                 ) {
                     Ok(team) => scope.team = Some(team),
-                    Err(error) => return Ok(Err(error)),
+                    Err(error) => {
+                        let mut unavailable = unavailable_recipients.lock().unwrap();
+                        if placements.is_empty() && unavailable.len() == 1 {
+                            let selection = unavailable.drain().next().unwrap().1;
+                            return Ok(Err(crate::run_commands::recipient_unavailable()
+                                .with_detail(connectrpc::ErrorDetail::from_message(
+                                    "azami.v1.RecipientSelection",
+                                    &selection,
+                                ))));
+                        }
+                        return Ok(Err(error));
+                    }
                 }
             }
             if let Err(error) = resolve_entry_targets(&mut scope, &mut placements) {
                 return Ok(Err(error));
             }
+            // A write with the original Command ID still needs to reach the
+            // writer to reconcile its historical recipient before any refusal.
+            let recipient_selection =
+                task_recipient
+                    .as_ref()
+                    .and(placements.first())
+                    .and_then(|placement| {
+                        unavailable_recipients
+                            .lock()
+                            .unwrap()
+                            .remove(&placement.seat.run.0)
+                    });
             let view = if scope.route == Route::MemberSeating {
                 let [placement] = placements.as_slice() else {
                     return Ok(Err(EntryError::InvalidScope.rpc_error()));
@@ -349,6 +412,7 @@ impl WorkerTransport {
             );
             Ok(response.map(|mut response| {
                 response.body.seating_view = view.into();
+                response.body.task_recipient_selection = recipient_selection.into();
                 response
             }))
         };
@@ -443,9 +507,6 @@ impl WorkerTransport {
                                 has_directory_owner.fetch_or(coordinator, Ordering::Relaxed);
                                 true
                             } else {
-                                if team_name.is_none() {
-                                    record_missing_task(run, &placement.seat.role);
-                                }
                                 let authorized = operation_authorized(
                                     &scope,
                                     run,
@@ -453,6 +514,12 @@ impl WorkerTransport {
                                     &binding,
                                     short_targets,
                                 );
+                                if team_name.is_none() {
+                                    record_missing_task(run, &placement.seat.role);
+                                    if !authorized && task_recipient.is_some() {
+                                        record_unavailable_recipient(run, &placement.seat.role);
+                                    }
+                                }
                                 if authorized && scope.route == Route::MemberSeating {
                                     seating.lock().expect("picker seating")
                                         .entry(run.id().clone())

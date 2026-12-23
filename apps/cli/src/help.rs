@@ -160,6 +160,12 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         command = command.help_template(template);
     }
 
+    if parent == Some("task") && name == "create" {
+        command = command.override_usage(
+            "azami task create [OPTIONS] <MEMBER>
+           azami task create [--team <TEAM>] --command-id <COMMAND_ID>",
+        );
+    }
     let example_key = match (parent, name.as_str()) {
         (None, "azami") => Some("cli-root-short"),
         (Some("task"), "create") => Some("cli-example-task-create"),
@@ -257,6 +263,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("message") && name == "list" && id == "undelivered" => {
                 "message-list-undelivered"
             }
+            _ if parent == Some("team") && name == "create" && id == "name" => "team-create-name",
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
             Some("MEMBER") => "member",
@@ -437,8 +444,9 @@ mod tests {
         for (path, expected) in [
             (
                 "message list",
-                &["最新の配送状況", "自分が送った Message", "配送の成否が不明"][..],
+                &["送信と配送状況", "JSON は messages", "配送の成否が不明"][..],
             ),
+            ("message read", &["--history", "JSON は result.messages"]),
             ("task wait", &["待機全体の期限", "未確認の Progress"]),
             ("task read", &["台帳の記録順"]),
             ("node add", &["承認コード"]),
@@ -475,6 +483,26 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(help.contains(direction), "{help}");
+            assert!(
+                help.contains(match language {
+                    Language::English => "A unique active Team name",
+                    Language::Japanese => "所有者の稼働中の Team と重複しない名前",
+                }),
+                "{help}"
+            );
+            let task = cli
+                .clone()
+                .try_get_matches_from(["azami", "task", "create", "--help"])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                task.contains("azami task create [OPTIONS] <MEMBER>"),
+                "{task}"
+            );
+            assert!(
+                task.contains("azami task create [--team <TEAM>] --command-id <COMMAND_ID>"),
+                "{task}"
+            );
             assert!(help.contains(example), "{help}");
             assert!(
                 !help.contains("azami team create example --operator"),

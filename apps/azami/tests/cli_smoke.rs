@@ -884,15 +884,17 @@ fn executable_localizes_member_commands_without_raw_binding_options() {
                 assert!(text.contains("azami team show team-id"), "{text}");
             }
             if command == "task list" {
-                let status = if lang == "ja" {
-                    "「結果提出済み」は、Result が届いていて Task がまだ閉じていない"
+                let history = if lang == "ja" {
+                    ["終了・取り消しと配送の履歴", "task_id の重複を除いて"]
                 } else {
-                    "Result submitted means a Result has arrived and the Task is still open."
+                    [
+                        "closed and canceled Tasks and Delivery history",
+                        "Count distinct task_id values",
+                    ]
                 };
-                assert!(
-                    text.contains(status) && text.contains("--all") && text.contains("--json"),
-                    "{text}"
-                );
+                for item in history.into_iter().chain(["--all", "--json"]) {
+                    assert!(text.contains(item), "{text}");
+                }
             }
             for raw in ["--pane", "--session", "--binding-revision"] {
                 assert!(!text.contains(raw), "{text}");
@@ -2542,8 +2544,12 @@ fn unseated_reads_offer_only_supported_operator_forms() {
             "azami team show --help",
             Some("--operator and an explicit Team"),
         ),
-        (&["member", "show"][..], "azami help team", None),
-        (&["member", "show", "self"][..], "azami help team", None),
+        (&["member", "show"][..], "azami member show --help", None),
+        (
+            &["member", "show", "self"][..],
+            "azami member show --help",
+            None,
+        ),
         (
             &["member", "show", "coordinator"][..],
             "azami member show --help",
@@ -2554,7 +2560,7 @@ fn unseated_reads_offer_only_supported_operator_forms() {
             "azami member list --help",
             Some("--operator and an explicit Team"),
         ),
-        (&["task", "list"][..], "azami help team", None),
+        (&["task", "list"][..], "azami member show --help", None),
     ] {
         let output = fixture.azami().arg("--json").args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(15), "{args:?}: {output:?}");
@@ -2662,7 +2668,11 @@ fn client_entries_preserve_local_config_failure_diagnostics() {
             diagnostic["diagnostic"]["reason"],
             "member_pane_context_missing"
         );
-        assert_eq!(diagnostic["next_commands"][0], "azami help team");
+        assert_eq!(diagnostic["next_commands"][0], "azami member show --help");
+        assert!(
+            diagnostic.get("actor").is_none(),
+            "no seat has been selected yet"
+        );
         assert_eq!(
             run(&member, &[("HERDR_PANE_ID", "fixture-pane")]),
             (Some(15), missing_pane)
@@ -9145,15 +9155,22 @@ mod worker_connection {
             let denied = invoke("review-pane", &without_seat, None).await.unwrap();
             assert!(!denied.status.success(), "{denied:?}");
             let diagnostic: serde_json::Value = serde_json::from_slice(&denied.stderr).unwrap();
-            assert_ne!(diagnostic["code"], "target_member_not_seated");
+            assert_eq!(diagnostic["code"], "team_actor_required");
+            assert!(!diagnostic["message"].as_str().unwrap().contains(" | "));
             let refused = invoke("lead-pane", &without_seat, None).await.unwrap();
             assert_eq!(refused.status.code(), Some(5), "{refused:?}");
             let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
-            assert_eq!(diagnostic["code"], "target_member_not_seated");
+            assert_eq!(diagnostic["code"], "message_destination_unavailable");
             assert_eq!(diagnostic["retry_safe"], false);
+            assert!(
+                diagnostic["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Available recipients")
+            );
             assert_eq!(
                 diagnostic["next_commands"],
-                serde_json::json!([format!("azami team show '{run}'")])
+                serde_json::json!([format!("azami member list '{run}'")])
             );
             assert_eq!(source_history().await, before);
         }

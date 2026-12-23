@@ -15,6 +15,12 @@ Worker scope. Pending enrollment state and private CA material SHALL use
 protected LocalAppData storage. Updates of protected
 files SHALL preserve a complete recoverable state if interrupted.
 
+#### Scenario: Initialize protected storage from an elevated shell
+
+- **WHEN** a Windows user first writes protected state and the creating token defaults new objects to the Administrators group
+- **THEN** Azami assigns newly created protected directories and files to the token's user before publishing them or writing protected content
+- **AND** Azami continues to reject existing entries whose owner is not that user
+
 #### Scenario: Reopen a saved enrollment
 
 - **WHEN** the user enrolls with an approved code and starts the Worker again after signing out and back in

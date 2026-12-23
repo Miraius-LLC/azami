@@ -1131,6 +1131,11 @@ message ReadSelectionCandidates {
   repeated string ids = 1;
 }
 
+message RecipientSelection {
+  string team_id = 1;
+  repeated MessageRecipient recipients = 2;
+}
+
 message RenameTeamResponse {
   string team_id = 1;
   string team_name = 2;
@@ -1209,6 +1214,8 @@ message SubmitReportRequest {
 message SubmitReportResponse {
   // Stable report identifier, including when the command is retried.
   string report_id = 1;
+  // Notification registration at commit. Absent when only recording is known.
+  optional bool notification_waiting = 2;
 }
 
 // Accepts a recorded result for an Assignment without a code candidate.
@@ -1891,6 +1898,8 @@ message PrepareFormationEntryResponse {
   optional uint32 max_report_visits = 5;
   string message_command_id = 6;
   ReadPickerViewResponse seating_view = 7;
+  // Scoped guidance if a Task recipient is unavailable in the preparation snapshot.
+  RecipientSelection task_recipient_selection = 8;
 }
 
 message ExecuteFormationEntryRequest {

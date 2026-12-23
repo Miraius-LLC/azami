@@ -642,24 +642,14 @@ impl Storage {
         body: &str,
         admission: MemberWriteAdmission<'_>,
     ) -> Result<LedgerCommandResult, LedgerError> {
-        if !matches!(entry.event.transition, RunTransition::RecordReport { .. }) {
-            return Err(LedgerError::InvalidCommand);
-        }
-        let content = ReportContent::new(entry, body)?;
-        append_command_with_admission(
-            self,
-            std::slice::from_ref(entry),
-            CommandWrite::BoundMember {
-                expected: admission.query.binding,
-                content: Some(content),
-                reserve_delivery: None,
-                close_lease: None,
-            },
-            || Ok(()),
+        self.append_member_report_with_notification(
+            entry,
+            admission.query.binding,
+            body,
             Some(admission),
-            None,
         )
         .await
+        .map(|(result, _)| result)
     }
 
     /// Issue a Task and register its fenced offer after admitting the write.

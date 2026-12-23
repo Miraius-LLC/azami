@@ -1226,6 +1226,7 @@ pub(super) async fn create_task_with_authority(
         reservation = Some((reserved, destination.clone()));
         Ok(capability)
     };
+    let prepared = admission.is_some();
     let result = match admission {
         Some(admission) => {
             lifecycle
@@ -1249,6 +1250,9 @@ pub(super) async fn create_task_with_authority(
         ),
         Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
             (*projection, None, true, None)
+        }
+        Err(RunCommandError::TargetNotSeated) if prepared => {
+            return Err(recipient_unavailable());
         }
         Err(error) => return Err(command_error(error)),
     };
@@ -1574,14 +1578,21 @@ pub(super) async fn submit_report_with_authority(
         }
         None => {
             lifecycle
-                .report_with_body(&command, &principal, &task, id.clone(), kind, &request.body)
+                .report_with_notification(
+                    &command,
+                    &principal,
+                    &task,
+                    id.clone(),
+                    kind,
+                    &request.body,
+                )
                 .await
         }
     };
-    let (projection, commit_unknown) = match outcome {
-        Ok(outcome) => (outcome.projection, false),
+    let (projection, commit_unknown, notification_waiting) = match outcome {
+        Ok((result, notification_waiting)) => (result.projection, false, notification_waiting),
         Err(RunCommandError::Ledger(LedgerError::DeliveryCommitUnknown(projection))) => {
-            (*projection, true)
+            (*projection, true, None)
         }
         Err(error) => return Err(command_error(error)),
     };
@@ -1602,6 +1613,7 @@ pub(super) async fn submit_report_with_authority(
     }
     Ok(Response::new(SubmitReportResponse {
         report_id: id.0,
+        notification_waiting,
         ..Default::default()
     }))
 }
@@ -2307,6 +2319,10 @@ fn load_error(error: LoadRunError) -> ConnectError {
         LoadRunError::Ledger(error) => ledger_error(error),
         LoadRunError::InvalidHistory(_) => ConnectError::internal("The Team could not be loaded"),
     }
+}
+
+pub(crate) fn recipient_unavailable() -> ConnectError {
+    ConnectError::failed_precondition("message_destination_unavailable")
 }
 
 fn command_error(error: RunCommandError) -> ConnectError {

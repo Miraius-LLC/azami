@@ -831,6 +831,18 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     .await;
 
     let mut lead = fixture.launch().await;
+    let standalone_lead = if herdr_binary.is_none() {
+        let listing = fixture
+            .step(&mut lead, "LEAD-PANES", &["pane", "list"], None)
+            .await;
+        let [target] = listing["result"]["targets"].as_array().unwrap().as_slice() else {
+            panic!("expected the first standalone window: {listing}");
+        };
+        assert_eq!(target["is_self"], true, "{listing}");
+        Some(target["target_id"].as_str().unwrap().to_owned())
+    } else {
+        None
+    };
     let mut reviewer = if herdr_binary.is_none() {
         Some(fixture.launch().await)
     } else {
@@ -876,20 +888,28 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     let (lead_target, reviewer_target) = match target_listing {
         Some(targets) => targets,
         None => {
-            let first = fixture
-                .step(&mut lead, "LEAD-TARGET", &["pane", "list"], None)
+            let lead_target = standalone_lead.unwrap();
+            let listing = fixture
+                .step(&mut lead, "BOTH-PANES", &["pane", "list"], None)
                 .await;
-            let targets = first["result"]["targets"].as_array().unwrap();
-            let target = |is_self| {
-                let [row] = targets
-                    .iter()
-                    .filter(|row| row["is_self"] == is_self)
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap();
-                row["target_id"].as_str().unwrap().to_owned()
-            };
-            (target(true), target(false))
+            let targets = listing["result"]["targets"].as_array().unwrap();
+            assert_eq!(targets.len(), 2, "{listing}");
+            assert!(
+                targets.iter().any(|target| {
+                    target["target_id"] == lead_target && target["is_self"] == true
+                }),
+                "{listing}"
+            );
+            let [reviewer] = targets
+                .iter()
+                .filter(|target| target["is_self"] == false)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            (
+                lead_target,
+                reviewer["target_id"].as_str().unwrap().to_owned(),
+            )
         }
     };
     assert_ne!(lead_target, reviewer_target);
@@ -948,14 +968,29 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     assert!(target_inventory["result"].get("panes").is_none());
 
     let inbox = fixture.root.join("first-task-inbox.json");
-    fixture.steps.lock().unwrap().insert(
-        TASK_PROMPT.into(),
-        format!(
-            "{} > {}",
-            fixture.tool(&["task", "list", "--team", TEAM], None),
-            shell(inbox.to_str().unwrap())
-        ),
+    let report_args = ["task", "write", TASK, "--team", TEAM, "--kind", "result"];
+    let result_body = "The sum is 4.";
+    let report_output = fixture.root.join("first-task-report.json");
+    let read_inbox = format!(
+        "{} > {}",
+        fixture.tool(&["task", "list", "--team", TEAM], None),
+        shell(inbox.to_str().unwrap())
     );
+    let task_command = if herdr_binary.is_some() {
+        // Run both CLI commands in the reviewer pane during the first Task turn.
+        format!(
+            "{read_inbox} && {} > {}",
+            fixture.tool(&report_args, Some(result_body)),
+            shell(report_output.to_str().unwrap())
+        )
+    } else {
+        read_inbox
+    };
+    fixture
+        .steps
+        .lock()
+        .unwrap()
+        .insert(TASK_PROMPT.into(), task_command);
     let task = fixture
         .step(
             &mut lead,
@@ -1025,30 +1060,35 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
     if let Some(reviewer) = &mut reviewer {
         check_seat(&fixture, reviewer, "reviewer", &reviewer_target).await;
         fixture
-            .step(
-                reviewer,
-                "REPORT",
-                &["task", "write", "--team", TEAM, TASK, "--kind", "result"],
-                Some("The sum is 4."),
-            )
+            .step(reviewer, "REPORT", &report_args, Some(result_body))
             .await;
-        let report = fixture
-            .step(
-                &mut lead,
-                "REPORT-READ",
-                &["task", "read", TASK, "--team", TEAM],
-                None,
-            )
-            .await;
-        assert!(report.to_string().contains("The sum is 4."));
-        fixture
-            .step(
-                &mut lead,
-                "CLOSE",
-                &["task", "close", TASK, "--team", TEAM],
-                None,
-            )
-            .await;
+    } else {
+        let report: Value = until("Herdr reviewer's Result write", async || {
+            serde_json::from_slice(&fs::read(&report_output).ok()?).ok()
+        })
+        .await;
+        assert!(report["result"].is_object(), "{report}");
+        eprintln!("REPORT");
+    }
+    let report = fixture
+        .step(
+            &mut lead,
+            "REPORT-READ",
+            &["task", "read", TASK, "--team", TEAM],
+            None,
+        )
+        .await;
+    assert!(report.to_string().contains(result_body));
+    fixture
+        .step(
+            &mut lead,
+            "CLOSE",
+            &["task", "close", TASK, "--team", TEAM],
+            None,
+        )
+        .await;
+
+    if let Some(reviewer) = &mut reviewer {
         let message = "Native owned Codex checked the result.";
         fixture
             .step(
