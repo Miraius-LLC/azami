@@ -40,11 +40,18 @@ existing explicit target and immutable-ID requirements.
 - **THEN** the CLI refuses it before dispatch
 - **AND** the Server owns expired unknown-input settlement without another CLI command
 
-#### Scenario: Accept the four hidden update aliases
+#### Scenario: Accept the approved installation aliases
 
-- **WHEN** a caller uses `node update`, `skills update`, `hooks update`, or `config plugin update`
+- **WHEN** a caller uses `install` or `update` for hooks, skills, or a configured plugin
 - **THEN** parsing and execution use the corresponding `add` action with the same arguments and checks
-- **AND** help and generated next commands display the canonical `add` spelling
+- **AND** `uninstall` uses the corresponding `delete` action with the same arguments and checks
+- **AND** help prose and generated next commands use the canonical `add` and `delete` spellings
+
+#### Scenario: Accept the hidden Node update alias
+
+- **WHEN** a caller uses `node update`
+- **THEN** parsing and execution use `node add` with the same arguments and checks
+- **AND** Node enrollment help presents `node add` and the parser rejects `node install` and `node uninstall`
 
 #### Scenario: Select a deployment file
 

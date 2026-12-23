@@ -161,21 +161,23 @@ commands together. Keep the existing wire and Ledger identities.
 | `member restart MEMBER --fresh` | `member move MEMBER --fresh` (approved) | Move the seat to a fresh conversation in the same Role. The explicit fresh mode retains the existing confirmation and seats a new Member. Use `member read COMMAND` for the original outcome. |
 | `agent run PROVIDER` | `agent create PROVIDER` | Create a foreground Azami agent launch. Preserve the existing attach and resume inputs for the provider conversation. |
 | `config explain` | `config show` | Inspect effective settings and their sources, with current redaction. |
-| `config plugin enable ID` | `config plugin add ID` (approved); hidden alias `config plugin update` | Add or repair the managed integration registration. |
-| `config plugin remove ID` | `config plugin delete ID` (approved) | Remove the managed integration registration. |
+| `config plugin enable ID` | `config plugin add ID` (approved); aliases `install` and `update` | Add or repair the managed integration registration. |
+| `config plugin remove ID` | `config plugin delete ID` (approved); alias `uninstall` | Remove the managed integration registration. |
 | `config plugin disable ID` | Remove without a replacement (approved) | Plugin management exposes add and delete. The inactive-registration mode has no command. |
-| `hooks install`, `hooks uninstall` | `hooks add`, `hooks delete`; hidden alias `hooks update` for add | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
+| `hooks install`, `hooks uninstall` | `hooks add` (aliases `install` and `update`), `hooks delete` (alias `uninstall`) | Add or remove owned hook entries in agent settings. Respect existing per-agent scope and ownership. |
 | No dedicated hook inspection | `hooks show` (new command proposed) | Inspect installed hook entries and ownership without changing settings. |
-| `skills install`, `skills uninstall` | `skills add`, `skills delete`; hidden alias `skills update` for add | Add or remove owned skill registrations, preserving user edits. |
+| `skills install`, `skills uninstall` | `skills add` (aliases `install` and `update`), `skills delete` (alias `uninstall`) | Add or remove owned skill registrations, preserving user edits. |
 | `skills status` | `skills show` | Inspect installation metadata. |
 | `skills show ROLE` | `skills read ROLE` | Read the bundled role guidance offline. |
 | `pane list` and `target list` | `pane list` | Keep the existing pane inventory and authorized, eligible unseated discovery under one listing. |
 
 #### Approved exceptions
 
-The four approved `update` aliases are input-only. They resolve to
-their corresponding `add` invocation with the same arguments,
-authorization, and behavior. Help uses the canonical `add` spelling.
+For hooks, skills, and configured plugins, `install` and `update` resolve
+to `add`, and `uninstall` resolves to `delete`. These aliases use the
+canonical actions' arguments, authorization, and behavior. Help prose,
+examples, and generated next commands use `add` and `delete`. Node
+enrollment accepts the hidden `update` alias for `node add` only.
 
 - Server and Worker may use `start`, `stop`, and `restart` for process
   lifecycle operations. The existing `start` commands launch foreground
