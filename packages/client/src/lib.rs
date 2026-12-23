@@ -3616,27 +3616,8 @@ struct OriginTransport {
 }
 
 impl OriginTransport {
-    #[allow(
-        deprecated,
-        reason = "Use the workspace's Rustls crypto provider explicitly"
-    )]
     fn new(private_roots: Option<&rustls::RootCertStore>) -> Result<Self, ClientError> {
-        static NATIVE_ROOTS: std::sync::OnceLock<rustls::RootCertStore> =
-            std::sync::OnceLock::new();
-        let roots = private_roots.unwrap_or_else(|| {
-            NATIVE_ROOTS.get_or_init(|| {
-                let mut roots = rustls::RootCertStore::empty();
-                roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-                roots
-            })
-        });
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| ClientError::TlsFailed)?
-        .with_root_certificates(roots.clone())
-        .with_no_client_auth();
+        let tls = tls::client_config(private_roots)?;
         // All requests originate from the validated URI, and redirects never reach the connector.
         let mut tcp = HttpConnector::new();
         tcp.enforce_http(false);
