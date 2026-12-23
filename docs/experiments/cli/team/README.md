@@ -24,7 +24,9 @@
 | `team close` (confirmed receipt) | PostgreSQL 19 | 160.719 / 211.420 🟡 | 1 | 2 |
 
 The no-subscription rows record the measured pre-R27 behavior. The
-subscribed rows include waiting for the notice receipt.
+subscribed rows include waiting for the notice receipt. The
+[Server experiment](../../server/team-close-notice-wait.md#postgresql-19-reconnect-results)
+records the R27 candidate separately, including Worker reconnects.
 
 ## Earlier records
 

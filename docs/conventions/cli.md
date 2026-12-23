@@ -590,6 +590,9 @@ one open Task held by the actor; write requires `--kind progress` or `result`.
 Task wait without IDs watches all readable open Tasks from the current coordinator seat.
 Task close and cancel require explicit Task IDs. Team close requires an explicit
 Team. Member delete requires explicit Member IDs. Targets never choose the actor.
+If Team close returns an unknown outcome, use the suggested Team show command.
+For a manual repeat, keep the original Team, authority and Command ID from
+`retry_same_command`. The same authorized request replays a recorded close.
 The primary target may be positional where the table permits it; matching
 positional/flag inputs agree, conflicting ones fail before mutation.
 
