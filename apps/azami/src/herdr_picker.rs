@@ -377,11 +377,11 @@ struct Settings {
     language_source: Option<String>,
 }
 
-fn public_settings() -> Result<Settings, Failure> {
-    let (local, environment) = super::capture_config_environment(|xdg, home| {
-        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(|_| Failure::InvalidArguments)
-    })?;
-    let settings = resolve(local.inputs(), &environment, &Invocation::default())
+fn public_settings(
+    local: &LocalConfig,
+    environment: &azami_config::Environment,
+) -> Result<Settings, Failure> {
+    let settings = resolve(local.inputs(), environment, &Invocation::default())
         .map_err(|_| Failure::InvalidArguments)?;
     let public = settings.explain();
     let source = |key| {
@@ -409,20 +409,6 @@ fn public_settings() -> Result<Settings, Failure> {
     })
 }
 
-fn open_shortcuts() -> Option<Vec<String>> {
-    let path = env::var_os("HERDR_CONFIG_PATH")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let directory = env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-            Some(directory.join("herdr/config.toml"))
-        })?;
-    read_open_shortcuts(&path)
-}
-
-const HERDR_CONFIG_LIMIT: u64 = 256 * 1024;
-
 fn open_regular_file(path: &Path) -> io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags, open};
 
@@ -439,25 +425,6 @@ fn open_regular_file(path: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
-fn read_open_shortcuts(path: &Path) -> Option<Vec<String>> {
-    let file = match open_regular_file(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    if file.metadata().ok()?.len() > HERDR_CONFIG_LIMIT {
-        return None;
-    }
-    let mut config = String::new();
-    file.take(HERDR_CONFIG_LIMIT + 1)
-        .read_to_string(&mut config)
-        .ok()?;
-    if config.len() as u64 > HERDR_CONFIG_LIMIT {
-        return None;
-    }
-    configured_open_shortcuts(config.trim_prefix('\u{feff}'))
-}
-
 fn operator_setup_message(error: Failure, settings_readable: bool) -> &'static str {
     match error {
         Failure::MissingFormationServerOrigin => "herdr-picker-endpoint-help",
@@ -468,31 +435,6 @@ fn operator_setup_message(error: Failure, settings_readable: bool) -> &'static s
         Failure::OperatorConnection(_) => "herdr-picker-operator-endpoint",
         _ => "herdr-picker-settings-error",
     }
-}
-
-fn configured_open_shortcuts(config: &str) -> Option<Vec<String>> {
-    let config: toml::Table = toml::from_str(config).ok()?;
-    let commands = config
-        .get("keys")
-        .and_then(|keys| keys.get("command"))
-        .and_then(toml::Value::as_array);
-    let mut shortcuts = Vec::new();
-    for command in commands.into_iter().flatten() {
-        if command.get("type").and_then(toml::Value::as_str) == Some("plugin_action")
-            && command.get("command").and_then(toml::Value::as_str) == Some("azami.open")
-            && let Some(keys) = command.get("key")
-        {
-            let keys = keys
-                .as_array()
-                .map_or(std::slice::from_ref(keys), Vec::as_slice);
-            for key in keys.iter().filter_map(toml::Value::as_str) {
-                if !key.trim().is_empty() && !shortcuts.iter().any(|shortcut| shortcut == key) {
-                    shortcuts.push(key.to_owned());
-                }
-            }
-        }
-    }
-    Some(shortcuts)
 }
 
 #[derive(Clone, Copy)]
@@ -1596,10 +1538,16 @@ pub(super) async fn run(language: Language, json: bool) -> Result<(), Failure> {
     if json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(Failure::InvalidArguments);
     }
+    let (local, environment) = super::capture_config_environment(|xdg, home| {
+        LocalConfig::load(xdg.as_deref(), home.as_deref()).map_err(|_| Failure::InvalidArguments)
+    })?;
+    if super::composition::approved_terminal(&local).is_none() {
+        return Err(Failure::PluginUnavailable { id: "herdr".into() });
+    }
     let catalog = product_catalog(language).map_err(|_| Failure::InvalidArguments)?;
-    let settings = public_settings();
+    let settings = public_settings(&local, &environment);
     let mut popup = Popup::start(settings);
-    popup.open_shortcuts = open_shortcuts();
+    popup.open_shortcuts = azami_plugin_herdr::picker::open_shortcuts();
     popup.language = language;
     popup.origin = PickerOrigin::capture();
     popup.directory = popup.origin.directory().map(Path::to_path_buf);

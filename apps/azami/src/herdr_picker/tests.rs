@@ -449,28 +449,7 @@ fn localized_narrow_frames_show_safe_text_and_read_only_settings() {
 fn settings_show_the_configured_launch_keys_and_localized_setup() {
     let mut popup = popup();
     popup.tab = Tab::Settings;
-    popup.open_shortcuts = configured_open_shortcuts(
-        r#"
-[[keys.command]]
-key = "prefix+x"
-type = "plugin_action"
-command = "other.open"
-
-[[keys.command]]
-key = ["prefix+f", "ctrl+alt+f"]
-type = "plugin_action"
-command = "azami.open"
-
-[[keys.command]]
-key = "prefix+f"
-type = "plugin_action"
-command = "azami.open"
-"#,
-    );
-    assert_eq!(
-        popup.open_shortcuts.as_ref().unwrap(),
-        &["prefix+f", "ctrl+alt+f"]
-    );
+    popup.open_shortcuts = Some(vec!["prefix+f".into(), "ctrl+alt+f".into()]);
     for (language, name) in [
         (Language::Japanese, "日本語"),
         (Language::English, "English"),
@@ -495,39 +474,6 @@ command = "azami.open"
         assert!(rendered.contains("azami config show"));
         assert!(!rendered.contains("herdr plugin action invoke"));
     }
-    assert_eq!(configured_open_shortcuts("[keys]"), Some(Vec::new()));
-    assert_eq!(configured_open_shortcuts("[keys"), None);
-}
-
-#[test]
-fn reads_only_small_regular_herdr_configs_and_accepts_a_bom() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    assert_eq!(read_open_shortcuts(&path), Some(Vec::new()));
-    fs::write(
-        &path,
-        "\u{feff}[[keys.command]]\nkey = 'prefix+f'\ntype = 'plugin_action'\ncommand = 'azami.open'",
-    )
-    .unwrap();
-    assert_eq!(read_open_shortcuts(&path).unwrap(), ["prefix+f"]);
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(HERDR_CONFIG_LIMIT + 1)
-        .unwrap();
-    assert_eq!(read_open_shortcuts(&path), None);
-    assert_eq!(read_open_shortcuts(directory.path()), None);
-
-    let fifo = directory.path().join("fifo");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(read_open_shortcuts(&fifo), None);
 }
 
 #[tokio::test]

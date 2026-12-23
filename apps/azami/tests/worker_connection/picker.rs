@@ -105,6 +105,13 @@ impl Popup {
         command_path: std::ffi::OsString,
         pane: &str,
     ) -> Self {
+        azami_config::save_worker_adapter(
+            &fixture.directory.0.join("xdg/azami/config.toml"),
+            "herdr",
+            true,
+            None,
+        )
+        .unwrap();
         let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
         grantpt(&master).unwrap();

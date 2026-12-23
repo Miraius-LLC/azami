@@ -554,6 +554,14 @@ fn setup_stops_if_the_input_terminal_disconnects_on_the_checklist_or_review() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn picker_exits_when_only_its_input_terminal_disconnects() {
     let root = setup_root();
+    #[cfg(feature = "bundled-herdr")]
+    azami_config::save_worker_adapter(
+        &root.path().join("home/.config/azami/config.toml"),
+        "herdr",
+        true,
+        None,
+    )
+    .unwrap();
     let input = pairing_terminal::Terminal::new();
     let mut output = pairing_terminal::Terminal::new();
     rustix::termios::tcsetwinsize(
@@ -595,6 +603,32 @@ fn picker_exits_when_only_its_input_terminal_disconnects() {
     }
     assert!(!root.path().join("config").exists());
     assert!(!root.path().join("data").exists());
+}
+
+#[test]
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "macos", target_os = "linux")
+))]
+fn picker_rejects_an_uninstalled_adapter_before_connecting() {
+    let root = setup_root();
+    let terminal = pairing_terminal::Terminal::new();
+    let socket = root.path().join("terminal.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let output = env(root.path(), &[])
+        .env("HERDR_SOCKET_PATH", socket)
+        .args(["--lang", "en", "herdr-picker-popup"])
+        .stdin(terminal.slave.try_clone().unwrap())
+        .stdout(terminal.slave.try_clone().unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("plugin_unavailable"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
