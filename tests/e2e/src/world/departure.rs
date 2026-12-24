@@ -12,8 +12,8 @@ pub(crate) const PENDING: &str = "Departure fixture: pending before the seat cha
 pub(crate) const BEFORE: &str = "Departure fixture: received before the seat change.";
 const AFTER: &str = "Departure fixture: received after the seat change.";
 
-pub(crate) use super::formation::assert_unseated;
-use super::formation::{SeatedTeam, target_rows};
+use super::formation::SeatedTeam;
+pub(crate) use super::formation::{assert_unseated, target_rows};
 use crate::world::PausedDelivery;
 
 pub struct Neighbor {
