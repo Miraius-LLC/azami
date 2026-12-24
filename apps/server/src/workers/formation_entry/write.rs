@@ -276,8 +276,6 @@ impl WorkerTransport {
                     Some(self),
                 )
                 .await?;
-                self.withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
-                    .await;
                 Ok(WireResult::ClosedTeam(Box::new(response.body)))
             }
             WireCommand::CloseTask(request) => {

@@ -646,7 +646,7 @@ cli-example-team-create =
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
-cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。
+cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
@@ -659,7 +659,7 @@ cli-message-recipient-candidates = 選べる宛先（Member | 役）
 
 cli-command-member-add = 空き Role に配席するか、--new-role で Role と席を作ります。Formation 由来と追加分の空き Role は team show で、窓の名前は pane list で確認してください。
 
-cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。
+cli-command-member-delete = 明示した席をまとめて外し、すべての記録を残します。未完了の Task がある席は外せず、以前の Member ID は再利用できません。成功は離席の確定を示します。古い配送の取り下げはその後も続きます。
 
 cli-command-member-move = MEMBER [窓] で席を移し、MEMBER --role ROLE で役割を移します。複数の Member と同じ数の --role を順番に指定すると、一括で移せます。未完了の Task がある場合は役割を移せません。
 cli-option-member-move-command-id = 窓への席移動や新規起動では、元の Command ID を結果の照会にだけ使います。Role の移動を照合するには同じ ID と入力を指定します。

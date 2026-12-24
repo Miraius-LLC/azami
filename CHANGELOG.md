@@ -34,6 +34,7 @@
 - **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.
 - **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.
 - **Use the seated CLI in a verified Windows conversation.** The CLI uses shared Formation entry for Tasks, Team changes, Member operations, and Messages from a conversation verified by the Windows Worker.
+- **Get closure and seating results without waiting for delivery cleanup.** Team close and membership batches acknowledge the committed change. A previously issued Message can still arrive until the old offer is withdrawn.
 - **See what to do when work cannot close.** Team and Member refusals point to open Tasks, and Task close explains when to cancel or how to repeat the same command after the input settles.
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.
 - **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.

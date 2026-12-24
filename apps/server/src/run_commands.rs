@@ -1778,23 +1778,7 @@ pub(crate) async fn apply_seating_with_authority(
         .await;
     }
     if let Some(transport) = transport {
-        transport.withdraw_moved_direct_offers(&run).await;
-        futures_util::future::join_all(plan.targets.iter().map(|(binding, _)| {
-            transport.push_direct_node(&binding.node_id, Some(&binding.pane_id))
-        }))
-        .await;
-        if new_seating && notified {
-            let projection = &outcome.projection;
-            let role = &projection.start_facts().definition.coordinator;
-            if let Some(seat) = projection
-                .occupant(role)
-                .and_then(|member| projection.seat_binding(member))
-            {
-                transport
-                    .push_direct_node(&seat.node_id, Some(&seat.pane_id))
-                    .await;
-            }
-        }
+        transport.wake_committed_seating(outcome.sequences.first());
     }
     let member_add = role_add.is_some()
         || request
@@ -2142,13 +2126,7 @@ async fn end_run(
 ) -> ServiceResult<EndRunResponse> {
     let principal = require_run_operator(hashes, &context).await?;
     let transport = crate::workers_for_member(context.extensions()).ok();
-    let response = end_run_with_authority(lifecycle, &principal, request, None, transport).await?;
-    if let Some(transport) = transport {
-        transport
-            .withdraw_moved_direct_offers(&RunId(response.body.run_id.clone()))
-            .await;
-    }
-    Ok(response)
+    end_run_with_authority(lifecycle, &principal, request, None, transport).await
 }
 
 pub(crate) async fn end_run_with_authority(
@@ -2166,7 +2144,7 @@ pub(crate) async fn end_run_with_authority(
     };
     let mut unconfirmed_notice_roles = Vec::new();
     let mut closure_notices_reported = None;
-    if let (Some(transport), Some(language)) =
+    let outcome = if let (Some(transport), Some(language)) =
         (transport, request.closure_notice_language.as_deref())
         && let Some(renderer) = transport.formation_notice_renderer
     {
@@ -2191,40 +2169,46 @@ pub(crate) async fn end_run_with_authority(
             occurred_at: now()?,
             ..command
         };
-        if let Err(error) = lifecycle
+        match lifecycle
             .end_with_entry(&closing, principal, admission, recipients.as_deref())
             .await
         {
-            if let Some(recipients) = recipients.filter(|seats| !seats.is_empty())
-                && !matches!(
-                    &error,
-                    RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
-                )
-            {
-                let unconfirmed_correction_roles = transport
-                    .cancel_closure_notices(
-                        &run,
-                        command.command_id,
-                        &recipients,
-                        deadline,
-                        |team| render_end_notice(renderer, team, language, true),
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let Some(recipients) = recipients.filter(|seats| !seats.is_empty())
+                    && !matches!(
+                        &error,
+                        RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
                     )
-                    .await;
-                return Err(command_error(error).with_detail(ErrorDetail::from_message(
-                    "azami.v1.ClosureNoticeRefusal",
-                    &azami_protocol::azami::v1::ClosureNoticeRefusal {
-                        unconfirmed_correction_roles,
-                        ..Default::default()
-                    },
-                )));
+                {
+                    let unconfirmed_correction_roles = transport
+                        .cancel_closure_notices(
+                            &run,
+                            command.command_id,
+                            &recipients,
+                            deadline,
+                            |team| render_end_notice(renderer, team, language, true),
+                        )
+                        .await;
+                    return Err(command_error(error).with_detail(ErrorDetail::from_message(
+                        "azami.v1.ClosureNoticeRefusal",
+                        &azami_protocol::azami::v1::ClosureNoticeRefusal {
+                            unconfirmed_correction_roles,
+                            ..Default::default()
+                        },
+                    )));
+                }
+                return Err(command_error(error));
             }
-            return Err(command_error(error));
         }
     } else {
         lifecycle
             .end_with_entry(&command, principal, admission, None)
             .await
-            .map_err(command_error)?;
+            .map_err(command_error)?
+    };
+    if let Some(transport) = transport {
+        transport.wake_committed_seating(outcome.sequences.first());
     }
     Ok(Response::new(EndRunResponse {
         run_id: run.0,

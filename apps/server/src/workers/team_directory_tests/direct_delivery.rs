@@ -5200,3 +5200,364 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
     })
     .await;
 }
+
+#[tokio::test]
+async fn committed_closure_replies_do_not_wait_for_an_unrelated_gate() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    verify_committed_closure_replies(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_committed_closure_replies_do_not_wait_for_an_unrelated_gate() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    verify_committed_closure_replies(database.url()).await;
+}
+
+async fn verify_committed_closure_replies(url: &str) {
+    use azami_protocol::azami::v1::{
+        ApplySeatingPlanRequest, EndRunRequest, SeatVacate, SeatingChange as WireSeatingChange,
+    };
+    Fixture::with_renderers(url, None, Some(|_, _| Some("Advance".into())))
+        .await
+        .run(async |fixture| {
+            let transport = &fixture.transport;
+            let team = RunId("run:closure-gate".into());
+            let actor = SeatingActor::Operator {
+                operator_id: "operator".into(),
+            };
+            let start = transport.lifecycle.start_with_seating(
+                &SeatingCommand { run: &team, command_id: "gate-seed", occurred_at: 1, actor: &actor },
+                InitialSeating {
+                    start: RunStart {
+                        definition: FormationDefinition::from_toml(
+                            "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+                        ).unwrap(),
+                        definition_digest: "fixture".into(),
+                        azami_version: "test".into(),
+                        policy_version: "1".into(),
+                        enrolled_create: None,
+                    },
+                    operator_id: "operator".into(),
+                    communication_tag: None,
+                    source_run: None,
+                    seats: ["lead", "review"].into_iter().map(|role| SeatingChange::Add {
+                        role: RoleId(role.into()),
+                        member: MemberId(role.into()),
+                        binding: SeatBinding {
+                            node_id: "node".into(),
+                            pane_id: role.into(),
+                            session_id: role.into(),
+                            window_id: None,
+                        },
+                    }).collect(),
+                },
+                |_| true,
+            ).await.unwrap();
+
+            transport.connections.connect(
+                "unrelated-node",
+                "unrelated-generation",
+                WorkerResources::default(),
+                vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+            );
+            let _subscribed = transport.connections.subscribe("unrelated-node", "unrelated-generation").unwrap();
+            let (_, gate) = transport.connections.direct_gate("unrelated-node").unwrap();
+            assert!(start.projection.seat_binding(&MemberId("review".into())).unwrap().node_id != "unrelated-node");
+            let change = SeatingChange::Vacate {
+                role: RoleId("review".into()),
+                member: MemberId("review".into()),
+            };
+            let revision = crate::run_commands::seating_revision_token(
+                &start.projection.seating_revision(&[change]),
+            );
+            let remove = ApplySeatingPlanRequest {
+                run_id: team.0.clone(),
+                command_id: "gate-remove".into(),
+                seating_plan_revision: revision,
+                changes: vec![WireSeatingChange {
+                    action: SeatVacate {
+                        role_id: "review".into(),
+                        member_id: "review".into(),
+                        ..Default::default()
+                    }.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let close = EndRunRequest {
+                run_id: team.0.clone(),
+                command_id: "gate-close".into(),
+                closure_notice_language: Some("en".into()),
+                ..Default::default()
+            };
+            for (method, body, id, ended) in [
+                ("FormationService/ApplySeatingPlan", encode_proto(&remove).unwrap(), "gate-remove", false),
+                ("FormationService/EndRun", encode_proto(&close).unwrap(), "gate-close", true),
+            ] {
+                let held = gate.lock().await;
+                let request = || fixture.rpc(method, "directory-operator")
+                    .timeout(Duration::from_secs(2))
+                    .body(body.clone())
+                    .send();
+                let committed = async {
+                    tokio::time::timeout(Duration::from_secs(1), async {
+                        loop {
+                            let run = transport.lifecycle.load_run(&team).await.unwrap().unwrap();
+                            if run.seat_binding(&MemberId("review".into())).is_none() && run.is_ended() == ended {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    }).await.expect("the Ledger must commit while the unrelated gate is held");
+                };
+                let (response, ()) = tokio::join!(request(), committed);
+                response.unwrap_or_else(|error| panic!("{id}: {error}")).error_for_status().unwrap();
+                let committed_rows = transport.storage.read_run_events(&team).await.unwrap();
+                drop(held);
+                request().await.unwrap().error_for_status().unwrap();
+                assert_eq!(transport.storage.read_run_events(&team).await.unwrap(), committed_rows);
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn committed_seating_cleanup_respects_the_placement_after_restart() {
+    let database = azami_storage::test_fixtures::SqliteFixture::new()
+        .await
+        .unwrap();
+    verify_committed_seating_cleanup(database.url()).await;
+    database.close().expect("remove the closed SQLite fixture");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_committed_seating_cleanup_respects_the_placement_after_restart() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    verify_committed_seating_cleanup(database.url()).await;
+}
+
+async fn verify_committed_seating_cleanup(url: &str) {
+    use azami_formation::message::MessageRoute;
+    use azami_protocol::azami::v1::EndRunRequest;
+    use azami_storage::messages::MessageScope;
+    use sha2::Digest as _;
+
+    let team = RunId("run:cleanup-placement".into());
+    let lead = MemberId("leader".into());
+    let original = MemberId("first-reviewer".into());
+    let replacement = MemberId("second-reviewer".into());
+    let lead_role = RoleId("lead".into());
+    let review = RoleId("review".into());
+    let binding = |pane: &str| SeatBinding {
+        node_id: "node".into(),
+        pane_id: pane.into(),
+        session_id: pane.into(),
+        window_id: None,
+    };
+    let mut pending_at_restart = String::new();
+    Fixture::with_database(url).await.run(async |fixture| {
+        let transport = &fixture.transport;
+        let storage = &transport.storage;
+        let actor = SeatingActor::Operator { operator_id: "operator".into() };
+        let start = transport.lifecycle.start_with_seating(
+            &SeatingCommand { run: &team, command_id: "cleanup-seed", occurred_at: 1, actor: &actor },
+            InitialSeating {
+                start: RunStart {
+                    definition: FormationDefinition::from_toml(
+                        "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n",
+                    ).unwrap(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "test".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                },
+                operator_id: "operator".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: [
+                    SeatingChange::Add { role: lead_role.clone(), member: lead.clone(), binding: binding("lead") },
+                    SeatingChange::Add { role: review.clone(), member: original.clone(), binding: binding("review") },
+                ].to_vec(),
+            },
+            |_| true,
+        ).await.unwrap();
+        let remember_window = async |member: &MemberId| {
+            let seats = storage.direct_seats_for_team(&team).await.unwrap();
+            let placement = seats[&member.0].3.clone();
+            storage.remember_seating_windows(
+                &team,
+                &[(member.clone(), placement.clone(), "same-window".into())],
+            ).await.unwrap();
+            placement
+        };
+        let first_placement = remember_window(&original).await;
+        let sender_binding = binding("lead");
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &team, member: &lead, binding: &sender_binding,
+            credential: (&fixture.origin, &credential), confirm_live: &|_| Ok(()), commit_gate: None,
+        };
+        let send = async |member: &MemberId| {
+            let body = b"A Message for a seating cleanup test";
+            let pending = storage.prepare_message(scope, MessageRoute::OwnMember(member.clone()), Sha256::digest(body).into()).await.unwrap();
+            let recorded = storage.submit_direct_message(scope, &pending.command_id, body, || Ok(()), &|_| false).await.unwrap();
+            format!("delivery:{}", recorded.receipt.id)
+        };
+        let claim = async |id: &str, member: &MemberId| {
+            storage.claim_direct_offer(id, "node", "same-window", "review", (member, "review"), "fixture-ref")
+                .await.unwrap()
+        };
+
+        transport.connections.connect(
+            "node", "cleanup-generation", WorkerResources::default(),
+            vec![WORKER_DIRECT_DELIVERY_CAPABILITY.into()],
+        );
+        let mut stream = transport.connections.subscribe("node", "cleanup-generation").unwrap();
+        let (_, gate) = transport.connections.direct_gate("node").unwrap();
+        let issue = |id: &str, placement: String, member: &MemberId| {
+            transport.connections.send_direct("node", "cleanup-generation", placement, Delivery {
+                delivery_id: id.into(),
+                action: DeliveryAction::DirectHandOff.into(),
+                run_id: team.0.clone(),
+                member_id: member.0.clone(),
+                pane_id: "review".into(),
+                window_id: Some("same-window".into()),
+                expected_session_id: "review".into(),
+                ..Default::default()
+            }, None);
+        };
+        let old = send(&original).await;
+        let unclaimed = send(&original).await;
+        assert!(claim(&old, &original).await.is_some());
+        issue(&old, first_placement, &original);
+        assert_eq!(next(&mut stream).await.delivery_id, old);
+
+        let held = gate.lock().await;
+        let vacate = [SeatingChange::Vacate { role: review.clone(), member: original.clone() }];
+        let deleted = transport.lifecycle.apply_seating_plan(
+            &SeatingCommand { run: &team, command_id: "cleanup-delete", occurred_at: 2, actor: &actor },
+            &start.projection.seating_revision(&vacate), &vacate, |_| true,
+        ).await.unwrap();
+        transport.wake_committed_seating(deleted.sequences.first());
+        assert!(claim(&unclaimed, &original).await.is_none());
+
+        let add = [SeatingChange::Add {
+            role: review.clone(), member: replacement.clone(), binding: binding("review"),
+        }];
+        transport.lifecycle.apply_seating_plan(
+            &SeatingCommand { run: &team, command_id: "cleanup-add", occurred_at: 3, actor: &actor },
+            &deleted.projection.seating_revision(&add), &add, |_| true,
+        ).await.unwrap();
+        let new_placement = remember_window(&replacement).await;
+        let fresh = send(&replacement).await;
+        assert!(claim(&fresh, &replacement).await.is_some());
+        // Model a newer offer already registered on this subscription before
+        // the old cleanup acquires its gate.
+        issue(&fresh, new_placement, &replacement);
+        assert_eq!(next(&mut stream).await.delivery_id, fresh);
+        drop(held);
+        let withdrawal = next(&mut stream).await;
+        assert_eq!(withdrawal.action.as_known(), Some(DeliveryAction::WithdrawDirect));
+        assert_eq!(withdrawal.delivery_id, old);
+        assert!(tokio::time::timeout(Duration::from_millis(50), stream.next()).await.is_err());
+
+        pending_at_restart = send(&replacement).await;
+        let held = gate.lock().await;
+        fixture.rpc("FormationService/EndRun", "directory-operator")
+            .body(encode_proto(&EndRunRequest {
+                run_id: team.0.clone(),
+                command_id: "cleanup-end".into(),
+                ..Default::default()
+            }).unwrap())
+            .send().await.unwrap().error_for_status().unwrap();
+        assert!(claim(&pending_at_restart, &replacement).await.is_none());
+        Fixture::stop_http(&mut fixture.server).await;
+        drop(stream);
+        drop(held);
+    }).await;
+
+    Fixture::start(url, None, None, false)
+        .await
+        .run(async |fixture| {
+            let storage = &fixture.transport.storage;
+            assert!(
+                fixture
+                    .transport
+                    .lifecycle
+                    .load_run(&team)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_ended()
+            );
+            assert!(
+                storage
+                    .waiting_direct_messages("node", Some("review"))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                storage
+                    .claim_direct_offer(
+                        &pending_at_restart,
+                        "node",
+                        "same-window",
+                        "review",
+                        (&replacement, "review"),
+                        "fixture-ref",
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let connections = &fixture.transport.connections;
+            connections.connect(
+                "node",
+                "restarted",
+                WorkerResources::default(),
+                vec![
+                    WORKER_DIRECT_DELIVERY_CAPABILITY.into(),
+                    WORKER_OBSERVATIONS_CAPABILITY.into(),
+                ],
+            );
+            let mut stream = connections.subscribe("node", "restarted").unwrap();
+            connections
+                .report_observations(
+                    "node",
+                    ReportObservationsRequest {
+                        connection_generation: "restarted".into(),
+                        sequence: 1,
+                        report: Some(report_observations_request::Report::Snapshot(Box::new(
+                            ObservationSnapshot {
+                                panes: vec![ObservedPane {
+                                    pane_id: "review".into(),
+                                    window_id: Some("same-window".into()),
+                                    session: ObservedSession {
+                                        session_id: "review".into(),
+                                        ..Default::default()
+                                    }
+                                    .into(),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            },
+                        ))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            fixture.transport.push_direct_node("node", None).await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), stream.next())
+                    .await
+                    .is_err()
+            );
+        })
+        .await;
+}

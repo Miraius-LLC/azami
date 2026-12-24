@@ -441,6 +441,57 @@ impl WorkerConnections {
         }
     }
 
+    pub(in crate::workers) fn tracked_direct_placements(
+        &self,
+        node: &str,
+        generation: &str,
+    ) -> HashSet<String> {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref())
+            .map(|direct| {
+                direct
+                    .offered
+                    .values()
+                    .filter(|offer| {
+                        !offer.withdrawn && offer.outcome != Some(DirectOfferOutcome::HandedOff)
+                    })
+                    .map(|offer| offer.placement.clone())
+                    .chain(
+                        direct
+                            .seating_notices
+                            .values()
+                            .map(|(_, notice)| notice.delivery_id.clone()),
+                    )
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(in crate::workers) fn withdraw_retired_direct_placements(
+        &self,
+        node: &str,
+        generation: &str,
+        placements: &HashSet<String>,
+    ) {
+        if let Ok(connection) = current(&mut self.nodes(), node, generation)
+            && let Some(direct) = &mut connection.direct
+        {
+            for (id, offer) in &mut direct.offered {
+                if placements.contains(&offer.placement) {
+                    offer.withdraw(id, &direct.sender);
+                }
+            }
+            direct.seating_notices.retain(|_, (_, notice)| {
+                if !placements.contains(&notice.delivery_id) {
+                    return true;
+                }
+                let _ = direct.sender.send(seating_withdrawal(notice));
+                false
+            });
+        }
+    }
+
     pub(in crate::workers) fn withdraw_direct_where(
         &self,
         terminal: bool,

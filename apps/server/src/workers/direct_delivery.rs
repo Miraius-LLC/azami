@@ -274,6 +274,23 @@ impl WorkerTransport {
         }
     }
 
+    pub(crate) fn wake_committed_seating(&self, first_sequence: Option<&i64>) {
+        let Some(&first_sequence) = first_sequence else {
+            return;
+        };
+        let dispatcher = self.direct_dispatcher();
+        for (node, generation) in self.connections.live_direct_subscriptions() {
+            if let Some(retry) = self.connections.direct_retry(&node, &generation) {
+                {
+                    let mut state = retry.lock().expect("direct subscription retry");
+                    state.seating_change = state.seating_change.max(Some(first_sequence));
+                    state.requested = true;
+                }
+                dispatcher.retry_node(&node, &generation, None);
+            }
+        }
+    }
+
     pub(crate) async fn withdraw_moved_direct_offers(&self, team: &RunId) {
         // Do not miss an offer that selected the old seat while its write
         // was committing. Dispatch and withdrawal use the same gates.
@@ -617,6 +634,7 @@ impl WorkerTransport {
             connections: Arc::clone(&self.connections),
             report_header: self.report_header,
             notice_renderer: self.formation_notice_renderer,
+            window_notice_renderer: self.window_task_notice_renderer,
             #[cfg(test)]
             fail_next_direct_claim: Arc::clone(&self.fail_next_direct_claim),
             state: Arc::clone(&self.direct_dispatch),
@@ -630,6 +648,7 @@ struct DirectDispatcher {
     connections: Arc<WorkerConnections>,
     report_header: Option<crate::ReportHeaderRenderer>,
     notice_renderer: Option<crate::FormationNoticeRenderer>,
+    window_notice_renderer: Option<crate::WindowTaskNoticeRenderer>,
     #[cfg(test)]
     fail_next_direct_claim: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<DirectDispatchState>,
@@ -657,6 +676,7 @@ const MAX_RETRY: Duration = Duration::from_secs(5);
 pub(super) struct DirectRetry {
     pub(super) running: bool,
     requested: bool,
+    seating_change: Option<i64>,
     admission: Option<crate::AdmittedRequest>,
 }
 
@@ -838,8 +858,42 @@ impl DirectDispatcher {
         admission: Option<&crate::AdmittedRequest>,
     ) -> bool {
         let _dispatch = dispatch.lock().await;
-        if self.connections.direct_retry(node, generation).is_none() {
+        let Some(retry) = self.connections.direct_retry(node, generation) else {
             return true;
+        };
+        let seating_change = retry
+            .lock()
+            .expect("direct subscription retry")
+            .seating_change;
+        let pane = if seating_change.is_some() { None } else { pane };
+        if let Some(before) = seating_change {
+            let tracked = self.connections.tracked_direct_placements(node, generation);
+            match self
+                .storage
+                .retired_direct_placements(&tracked, before)
+                .await
+            {
+                Ok(retired) => self
+                    .connections
+                    .withdraw_retired_direct_placements(node, generation, &retired),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not withdraw retired direct placements");
+                    return false;
+                }
+            }
+            if let Some(render) = self.window_notice_renderer
+                && let Err(error) = self
+                    .storage
+                    .address_pending_window_notices(node, None, render)
+                    .await
+            {
+                tracing::warn!(%error, "Could not address pending window loss notices after seating");
+                return false;
+            }
+            let mut state = retry.lock().expect("direct subscription retry");
+            if state.seating_change == Some(before) {
+                state.seating_change = None;
+            }
         }
         let Some(windows) = self.connections.direct_windows(node) else {
             // The first current observation after reconnect will wake dispatch.
