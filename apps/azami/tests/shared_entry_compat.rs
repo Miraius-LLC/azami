@@ -10068,6 +10068,14 @@ fn withheld_native_reply_fixture() {
     };
     let input = std::io::stdin();
     let mut descriptors = [PollFd::new(&input, PollFlags::IN)];
+    let capture = std::env::var_os("AZAMI_TEST_HELD_REPLY_INPUT").unwrap();
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join("native-input"))
+        .unwrap();
+    use std::io::Write as _;
+    writeln!(log, "{}", capture.to_str().unwrap()).unwrap();
     let tick = Timespec {
         tv_sec: 0,
         tv_nsec: 10_000_000,
@@ -10165,12 +10173,12 @@ case "$*" in
       quote='"'
       printf '%s\n' "${queued%%$quote*}" > "$HOME/reviewer-queue"
     fi
-    printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ "$lose_reply" = yes ]; then
-      # Replace the fixture process so parent EOF also ends the withheld reply.
-      AZAMI_TEST_HELD_REPLY_HOME="$HOME" HOME=/var/empty \
+      # The replacement records the input after it can watch for EOF.
+      AZAMI_TEST_HELD_REPLY_HOME="$HOME" AZAMI_TEST_HELD_REPLY_INPUT="$queue" HOME=/var/empty \
         exec "${0%/*}/hold-reply" --exact withheld_native_reply_fixture >/dev/null
     fi
+    printf '%s\n' "$queue" >> "$HOME/native-input"
     printf '%s\n' '{"id":2,"result":{}}'
     ;;
   *) exit 1 ;;

@@ -1,10 +1,19 @@
 +++
+[[trials]]
 date = "2026-12-21"
 topic = "worker"
 trial_kind = "memory"
 title = "Check the dedicated Codex launcher and live Message route"
 status = "Adopted"
 reason = "The opt-in four-process launch cleaned up after either owner died, and isolated Server and Worker Messages reached real Codex."
+[[trials]]
+date = "2026-12-24"
+topic = "worker"
+trial_kind = "memory"
+title = "Release the idle dedicated Codex launcher runtime"
+status = "Adopted"
+reason = "The median paired owner footprint fell by 6.05 MiB while guardian footprint stayed within 32 KiB."
+anchor = "idle-launcher-runtime"
 +++
 
 # Check the dedicated Codex launcher and live Message route
@@ -130,3 +139,50 @@ matched cold and warm delivery series and measure whether one can reduce
 launcher overhead without losing cleanup after the launcher or guardian
 dies. Keep the original two interruption controls and count surviving
 processes and protected socket files.
+
+<a id="idle-launcher-runtime"></a>
+
+### Idle launcher runtime follow-up
+
+Compare five alternating baseline and candidate pairs on macOS, using
+debug builds and separate disposable homes. Baseline is `b80655942`.
+The candidate replaces the foreground launcher with the same Azami
+executable after it selects the listener directory. Use matched PTYs and
+local stub processes for the App Server and TUI. Once the TUI confirms
+readiness, sample the foreground owner's and its guardian's physical
+footprint and RSS. Report per-pair deltas and the median. Adopt if the
+median owner footprint saves at least 1 MiB, the guardian remains
+comparable, and the PTY continuation still works.
+
+Run the existing managed Codex PTY fixture with its stub provider.
+In each pair, start both binaries with the same command, wait for the
+stub TUI readiness signal, read the owner PID from the shell child and
+the guardian PID from the terminal foreground, and then send the same
+exit key. The first attempt using macOS `script` stopped before launch
+because its stdin was a socket. The PTY fixture provided the controlling
+terminal for all five pairs. No provider credentials or model calls
+were used. Other host load was uncontrolled.
+
+| Pair | Owner footprint before / after (bytes) | Guardian footprint before / after (bytes) | Owner RSS before / after (KiB) |
+| ---: | ---: | ---: | ---: |
+| 1 | 9,683,328 / 3,408,304 | 3,506,608 / 3,506,608 | 19,104 / 7,936 |
+| 2 | 9,699,736 / 3,408,304 | 3,490,224 / 3,522,992 | 19,104 / 7,936 |
+| 3 | 9,748,912 / 3,408,304 | 3,506,608 / 3,522,992 | 19,136 / 7,936 |
+| 4 | 9,716,144 / 3,375,488 | 3,490,224 / 3,522,992 | 19,104 / 7,936 |
+| 5 | 9,781,680 / 3,408,304 | 3,490,200 / 3,473,792 | 19,168 / 7,936 |
+
+The owner saved a median of 6.05 MiB of physical footprint per pair.
+Median owner RSS fell from 19,104 KiB to 7,936 KiB. Guardian footprint
+changed by at most 32 KiB. All ten launches exited successfully.
+The PTY regression also passed for a group stop, a cooperative stop,
+and an isolated TUI stop. Adopt the same-PID replacement. The result
+covers the Azami owner and guardian with stubs and debug builds. It
+does not quantify the footprint of a real Codex conversation.
+
+The baseline and candidate binary SHA-256 values were
+`4a3b4c83428eea64f23b9336024ec36198e6d327ab07ea8f5b39a071c8847c60` and
+`b848bf2163ebee4ba198752db27825e1bc41b09f75e755fa827573bab1bdea4b`.
+The run journal SHA-256 was
+`0061d4fa672e3ce8f240b5c2ccd780f8282a9dffda8673a074aacd488971605c`.
+Repeat with release builds and a real isolated conversation when
+estimating the user's total memory savings.

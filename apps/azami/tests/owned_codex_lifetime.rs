@@ -113,6 +113,10 @@ while IFS= read -r request; do
         *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
         *'"method":"initialized"'*) ;;
         *'"method":"thread/start"'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"fixture-thread"}}}' ;;
+        *'"method":"turn/start"'*)
+            printf '%s\n' '{"id":3,"result":{"turn":{"id":"fixture-turn"}}}'
+            printf '%s\n' '{"method":"turn/completed","params":{"threadId":"fixture-thread","turn":{"id":"fixture-turn"}}}'
+            ;;
         *) exit 1 ;;
     esac
 done
@@ -122,9 +126,10 @@ done
 
     let mut terminal = pairing_terminal::Terminal::new();
     let mut owner = Command::new(env!("CARGO_BIN_EXE_azami"))
-        .args(["agent", "create", "codex"])
+        .args(["--lang", "en", "agent", "create", "codex"])
         .env_clear()
         .env("HOME", root.path())
+        .env("TERM", "xterm")
         .env("PATH", root.path())
         .env("HERDR_PANE_ID", "fixture-pane")
         .env("XDG_RUNTIME_DIR", root.path())
@@ -137,15 +142,26 @@ done
         .spawn()
         .unwrap();
     terminal.wait_output(&mut owner, "Codex conversation ready (local only).");
-    terminal.send(b"/exit\n");
-    assert!(pairing_terminal::finish(owner).status.success());
     assert!(
         !relay.is_finished(),
         "a local launch contacted the owned relay"
     );
     relay.abort();
-    let methods: Vec<_> = fs::read_to_string(request_log)
-        .unwrap()
+    assert!(relay.await.unwrap_err().is_cancelled());
+
+    terminal.send(b"m");
+    terminal.wait_output(&mut owner, "Typing | Enter to send");
+    terminal.send(b"anual after relay shutdown\r");
+    let log = wait_for(|| {
+        let log = fs::read_to_string(&request_log).ok()?;
+        log.contains("manual after relay shutdown").then_some(log)
+    })
+    .expect("manual input still reaches the local conversation");
+    terminal.wait_output(&mut owner, "Waiting | Enter to type");
+    terminal.send(b"\x04");
+    assert!(pairing_terminal::finish(owner).status.success());
+
+    let methods: Vec<_> = log
         .lines()
         .map(|request| {
             serde_json::from_str::<serde_json::Value>(request).unwrap()["method"]
@@ -154,7 +170,10 @@ done
                 .to_owned()
         })
         .collect();
-    assert_eq!(methods, ["initialize", "initialized", "thread/start"]);
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "thread/start", "turn/start"]
+    );
 }
 
 fn wait_for<T>(mut read: impl FnMut() -> Option<T>) -> Option<T> {
