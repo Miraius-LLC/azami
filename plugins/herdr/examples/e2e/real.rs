@@ -213,10 +213,6 @@ impl Session {
     }
 
     pub(super) async fn launch(&self, pane: &str, command: Command) -> Result<()> {
-        self.launch_in_shell(pane, command, false).await
-    }
-
-    async fn launch_in_shell(&self, pane: &str, command: Command, replace: bool) -> Result<()> {
         let command = command.as_std();
         // The host joins pane-run arguments into shell text. Put the command
         // in a fixture file so the shell sees one quoted word per argument.
@@ -248,11 +244,7 @@ impl Session {
         }
         writeln!(launcher)?;
         let (_, script) = launcher.keep()?;
-        let mut launch = if replace {
-            b"exec /bin/sh".to_vec()
-        } else {
-            b"/bin/sh".to_vec()
-        };
+        let mut launch = b"/bin/sh".to_vec();
         write_shell_word(&mut launch, script.as_os_str())?;
         let launch = String::from_utf8(launch)?;
         let output = timeout_at(
@@ -518,7 +510,7 @@ impl Session {
         let directory = world.root().canonicalize()?.join(name);
         fs::create_dir(&directory)?;
         let launch = provider.prepare_host(world, &directory, direct).await?;
-        self.launch_in_shell(pane, launch.command, true).await?;
+        self.launch(pane, launch.command).await?;
         let screen = timeout_at(self.deadline, async {
             loop {
                 let output = self
@@ -576,7 +568,24 @@ impl Session {
     }
 
     pub(super) async fn submit_prompt(&self, pane: &str, text: &str) -> Result<()> {
-        send_prompt(&self.root, &self.executable, pane, text, self.deadline).await
+        self.invoke(&["pane", "send-text", pane, text]).await?;
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        timeout_at(deadline, async {
+            let mut screen_changed = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                let screen = self
+                    .output(&["pane", "read", pane, "--lines", "20"])
+                    .await?;
+                if screen.status.success() && String::from_utf8_lossy(&screen.stdout).contains(text)
+                {
+                    return Ok::<_, io::Error>(());
+                }
+                screen_changed.tick().await;
+            }
+        })
+        .await??;
+        self.invoke(&["pane", "send-keys", pane, "Enter"]).await?;
+        Ok(())
     }
 }
 
@@ -587,19 +596,22 @@ async fn send_prompt(
     text: &str,
     deadline: Instant,
 ) -> Result<()> {
-    let output = timeout_at(
-        deadline,
-        command_at(root, executable)
-            .args(["pane", "run", pane, text])
-            .output(),
-    )
-    .await??;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "Herdr input failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ))
-        .into());
+    for arguments in [
+        ["pane", "send-text", pane, text],
+        ["pane", "send-keys", pane, "Enter"],
+    ] {
+        let output = timeout_at(
+            deadline,
+            command_at(root, executable).args(arguments).output(),
+        )
+        .await??;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "Herdr input failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+            .into());
+        }
     }
     Ok(())
 }
