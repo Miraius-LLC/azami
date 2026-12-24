@@ -63,3 +63,28 @@ The installed binary's completed Node installation, Node deletion, and
 full-machine setup require a separate login domain for a safe measurement.
 The local setup cohort is agent-scoped. The requester phase does not
 wait for human approval and does not install the Worker.
+
+## Installed follow-up
+
+Use the same fixture with the new installed binary. Acquire the shared
+runner for each timed cohort. Keep fixture restore, analysis and warm-up
+outside the timed section. Record one-minute load and active compiler
+and test-runner processes at entry and exit.
+
+- Set `AZAMI_SURVEY_INCLUDE_MEMBER=1` for the live cohort. Use `unseated`
+  in a new shell pane with no Team seat, and repeat without Herdr and
+  provider context variables for the plain-shell control. The optional
+  explicit Team ID goes in `AZAMI_SURVEY_TEAM_ID`, outside the evidence.
+- Run `expect picker.exp CLI OUTPUT 20` with the live Herdr socket and
+  `HERDR_PLUGIN_CONTEXT_JSON` from the actual source pane. The driver
+  opens a private PTY and times the stock popup from process launch to
+  its first frame, then from Tab to the first selected Team row, empty
+  state, or warning. It exercises display and read paths only.
+- The `admin-read` cohort attempts the read-only command with the
+  current configuration. For the SQL behind inventory, revocation and
+  enrolled directory, use the [Server plan harness](../../../server/fixtures/current-recovery-contention/node-directory-plan.ts)
+  with the previous and new storage source directories and an
+  independent restoration. The database is reachable only on loopback.
+- For the 4e47e7368 data run `sh compare-follow-up.sh` from this directory.
+  Its output joins the full follow-up summary to the original
+  same-form/same-exit rows and to the equivalent historical SQL.

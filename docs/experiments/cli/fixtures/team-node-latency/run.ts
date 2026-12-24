@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 
 const [mode, cli, output] = process.argv.slice(2);
-if (!mode || !cli || !output) throw Error("Usage: bun run.ts live|unseated|local|service-component CLI OUTPUT");
+if (!mode || !cli || !output) throw Error("Usage: bun run.ts live|unseated|admin-read|local|service-component CLI OUTPUT");
 const privateRoot = process.env.AZAMI_SURVEY_HOME;
 type Case = [string, string[]];
 const cases: Case[] = [];
@@ -26,6 +26,8 @@ if (mode === "live") {
   if (process.env.AZAMI_SURVEY_TEAM_ID) {
     add("member-list-explicit-id", "--json", "member", "list", process.env.AZAMI_SURVEY_TEAM_ID);
   }
+} else if (mode === "admin-read") {
+  add("server-node-list", "--json", "server", "node", "list");
 } else if (mode === "local") {
   if (!privateRoot) throw Error("AZAMI_SURVEY_HOME is required");
   add("root-empty");

@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "latency"
 title = "Installed Team, Node and local CLI latency"
 status = "On hold"
-reason = "All 57 completed forms and expected refusals were below 100 ms p95. Full local service operations still need an isolated login domain."
+reason = "All 70 follow-up forms were below 100 ms p95. The deployed admin and successful plain-shell directory paths remain unmeasured."
 revisit_when = "Use the same installed command, fixture and thresholds after a candidate change."
 +++
 
@@ -230,3 +230,120 @@ For the Picker, record process launch to the first Picker frame and
 tab selection to the first populated (or explicitly empty) Teams frame.
 Record plain-shell and unseated-pane outcomes separately from Member
 and administrative results.
+
+### Follow-up conditions
+
+The clean installed arm64 release reported
+`4e47e7368a0d6b0cf3d171dfa91731a46ebb9bff`. Its SHA-256 was
+`ad70c7e81d90667efe78ed45c7ed2f024d2cf02af8d8403b303a11d176e3d9e3`.
+The stopped dump had SHA-256
+`5c92d72147e3647c4c61128cacf41e415b8787f2c92a32461d6f974a0a51ec7a`.
+The independent PostgreSQL 19 restorations were analyzed. The SQL
+comparison used six registrations, 13 seats and 3,753 Events. The
+installed binary provided the CLI and the measured Server/Worker.
+The previous harness binary supplied the same Team and Node fixtures.
+
+The follow-up ran from 17:44 to 17:48 JST. One-minute load across the
+recorded boundaries ranged from 1.42 to 1.71. There were zero compiler
+or nextest processes at the boundaries of the earlier live CLI and shell
+cohorts. One separate nextest process was visible during the Picker and
+isolated cohorts, with no cargo build or rustc process observed. The
+scope of that overlap is unknown. These were operational measurements
+under light load without a dedicated quiet interval. The measurement
+cohorts were serialized. Two warm-ups were omitted per form.
+
+A new Herdr shell pane supplied an unseated source. The plain shell
+control removed Herdr and agent session variables and kept the same
+login configuration. The stock installed Picker ran in a 100×29 PTY,
+with launch context naming the genuine seated or unseated source pane.
+The driver timed the first frame and verified the selected Teams row
+after switching tabs. The output also records a rendered refusal with
+status 1. The popup itself exited normally after Q. The first driver
+trial missed the painted frame or warning; it is excluded from the warm
+distributions. The deployed administrative list reached the local
+configuration check. Its measured command exit was 78.
+
+### Follow-up results
+
+[Comparison and exit groups](../fixtures/team-node-latency/evidence/follow-up-4e47/comparison.tsv)
+contains 70 CLI and Picker forms (1,400 warm samples), plus phase and SQL
+components. Maximum command p95 was 74.206 ms. The comparison includes
+the old median and p95 where the entry point and exit group match.
+Picker figures are end-to-end through rendering. Each row below
+contains 20 observations of the indicated result. Values are median /
+p95 in milliseconds.
+
+| Entry point | Scope | Result | Prior | Installed 4e47e7368 |
+| --- | --- | --- | ---: | ---: |
+| `team show` | Deployed seated Member | Exit 0 | 23.385 / 24.708 | 20.494 / 24.280 |
+| `team list` | Deployed seated Member | Exit 6 | 23.107 / 25.301 | 21.397 / 24.884 |
+| `member list` | Deployed seated Member | Exit 0 | — | 21.320 / 24.091 |
+| `team list` | Unseated Herdr pane | Exit 15 | — | 4.715 / 4.829 |
+| `member list` | Unseated Herdr pane | Exit 15 | — | 4.687 / 5.204 |
+| `team list` | Plain shell control | Exit 15 | — | 3.663 / 3.802 |
+| `member list` | Plain shell control | Exit 15 | — | 3.664 / 3.888 |
+| Picker first frame | Deployed seated source | Rendered | — | 11.665 / 12.793 |
+| Picker Teams tab to first row | Deployed seated source | Rendered | — | 14.137 / 23.584 |
+| Picker Teams tab to warning | Unseated shell pane | Source unavailable | — | 3.878 / 4.248 |
+| `server node list` | Deployed client machine | Exit 78 | — | 3.849 / 4.072 |
+| `server node list` | Isolated PG19, local admin | Exit 0 | 14.242 / 14.847 | 8.704 / 9.241 |
+| `server node delete` | Isolated PG19, full revocation | Exit 0 | 9.180 / 9.395 | 8.400 / 9.520 |
+| `server node add` | Isolated PG19, PTY approval | Exit 0 | 74.735 / 77.804 | 73.383 / 74.206 |
+
+A user launching the seated Picker and switching at its first frame saw
+the first Team row in 25.903 / 37.653 ms. The tab-only maximum was
+81.139 ms. The shell denials were `client_member_credential_rejected`
+before the enrolled read. [The CLI requires a bound caller before
+issuing that query](../../../../apps/azami/src/main.rs#L2595).
+The Picker uses [the launching pane as the directory
+source](../../../../apps/azami/src/herdr_picker.rs#L1160). Its successful
+Team tab read went to the deployed Server. The missing local
+administrative config provides no measurement of the deployed admin
+operation. The successful inventory row is from the installed Server's
+local admin socket on the copy.
+
+The revocation SQL below is the read inside **Server** Node revocation.
+The separate [local `node delete` command](../../../../apps/azami/src/worker_registration.rs#L16)
+reads a saved origin and the service definition before removing the
+local Worker. It has no read-only invocation. The read-only `node show`
+and launchctl print proxies measured 17.800 / 19.688 and 2.109 / 2.382 ms.
+Full local deletion and enrollment still require an isolated login
+domain. The Node requester measured through the approval prompt.
+
+| Exact SQL lookup, same PG19 copy | Before p50 / p95 (ms) | 4e47e7368 p50 / p95 (ms) |
+| --- | ---: | ---: |
+| Local admin inventory | 5.633 / 6.986 | 0.671 / 0.852 |
+| Revocation coordinator seats, read only | 5.493 / 5.621 | 0.639 / 0.663 |
+| Registered Node's Team directory | 1,170.091 / 1,177.250 | 0.180 / 0.217 |
+
+The historical 1.8 s was the last SQL lookup in a separate restored
+database run described in [the Server experiment](../../server/current-recovery-contention.md#node-directory-and-local-administration).
+This repeat used the same statements at the earlier and current
+checkout with one PostgreSQL connection and 20 alternating pairs.
+Both arms matched ordered results, with four inventory rows, one
+revocation row and zero enrolled directory rows. The current arm's
+first five and subsequent 15 executions averaged 0.729 / 0.688 ms for
+inventory, 0.633 / 0.645 ms for revocation, and 0.172 / 0.190 ms for the
+enrolled directory. Every current SQL execution remained below 1 ms.
+The SQL component excludes CLI startup, RPC transport, and commit.
+
+The [follow-up evidence directory](../fixtures/team-node-latency/evidence/follow-up-4e47/)
+contains the sanitized samples, interrupted driver trials, and boundary
+load measurements. The comparison SHA-256 is
+`40b039ad9c87a78345ea5bbea11b90c3644d26662a6aab18af438be748b79fb0`.
+
+### Follow-up decision
+
+No timed current form reached the 500 ms mandatory line or the 100 ms
+p95 investigation line. Keep the access refusals visible as a separate
+finding. Successful plain-shell directory use and real administrative
+latency remain unmeasured. A latency figure for the refusal cannot
+stand in for either result.
+
+### Follow-up revisit conditions
+
+Measure successful plain-terminal directory listing if the product
+adds a supported authority for that context. Use a read-only invocation
+on the deployed administrative host to complete the observed inventory
+map when that access is available. Keep local service removal on an
+isolated OS login.
