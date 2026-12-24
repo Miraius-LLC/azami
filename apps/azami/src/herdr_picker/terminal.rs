@@ -571,7 +571,7 @@ mod tests {
                         has_result: false,
                     }],
                     unresolved_input: None,
-                    correction: None,
+                    seats_changed: false,
                 }),
                 command: Some(command.into()),
             };
