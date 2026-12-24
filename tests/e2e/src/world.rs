@@ -1030,9 +1030,11 @@ impl Member {
     }
 
     pub(crate) fn external_label(&self) -> Option<&str> {
-        self.terminal
+        let window = self.substitute().ok()?;
+        window
+            .terminal
             .is_none()
-            .then(|| self.directory.file_name()?.to_str())?
+            .then(|| window.directory.file_name()?.to_str())?
     }
 
     pub(crate) fn provider_pid(&self) -> Result<u32> {
