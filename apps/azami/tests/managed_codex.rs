@@ -18,6 +18,7 @@ use rustix::{
     },
     termios::{LocalModes, OptionalActions, tcgetattr, tcgetpgrp, tcsetattr, tcsetpgrp},
 };
+use tokio::signal::unix::{Signal as ChildChanges, SignalKind, signal};
 
 #[path = "support/pairing_terminal.rs"]
 #[allow(dead_code)]
@@ -25,7 +26,7 @@ mod pairing_terminal;
 
 #[test]
 fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
-    for cooperative in [false, true] {
+    for stop in ["group", "cooperative", "tui"] {
         let directory = tempfile::tempdir().unwrap();
         let fake = directory.path().join("codex");
         executable_fixture::write_executable(
@@ -44,7 +45,7 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
             .env_clear()
             .env("FIXTURE_TEST", &executable)
             .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
-            .env("FIXTURE_COOPERATIVE", if cooperative { "1" } else { "0" })
+            .env("FIXTURE_STOP", stop)
             .env("HOME", directory.path())
             .env("PATH", directory.path())
             .current_dir(directory.path())
@@ -66,11 +67,13 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
     }
 }
 
-#[test]
-fn codex_fixture_supervisor() {
+#[tokio::test]
+async fn codex_fixture_supervisor() {
     if std::env::var_os("FIXTURE_AZAMI").is_none() {
         return;
     }
+    let stop = std::env::var("FIXTURE_STOP").unwrap();
+    println!("Codex PTY fixture stop: {stop}");
     let tty = io::stdin();
     let shell = setsid().unwrap();
     ioctl_tiocsctty(&tty).unwrap();
@@ -84,6 +87,7 @@ fn codex_fixture_supervisor() {
         )
     };
     let original = modes();
+    let mut child_changes = signal(SignalKind::child()).unwrap();
     let child = Command::new("/bin/sh")
         .args([
             "-c",
@@ -93,31 +97,43 @@ fn codex_fixture_supervisor() {
         .spawn()
         .unwrap();
     let mut job = FixtureJob::new(child);
-    job.wait_stopped();
+    job.wait_stopped(&mut child_changes, "initial shell stop")
+        .await;
     set_foreground(shell, job.launcher);
     kill_process(job.launcher, Signal::CONT).unwrap();
-    wait_for(|| Path::new("ready").exists().then_some(()));
+    let tui = wait_for("Codex TUI readiness", || {
+        let pid = fs::read_to_string("ready").ok()?.parse().ok()?;
+        Pid::from_raw(pid)
+    });
     let codex = tcgetpgrp(&tty).unwrap();
     assert_ne!(codex, shell);
     assert_ne!(codex, job.launcher);
     job.codex = Some(codex);
     let raw = modes();
     assert!(!raw.0.contains(LocalModes::ICANON));
-    if std::env::var("FIXTURE_COOPERATIVE").as_deref() == Ok("0") {
-        kill_process_group(codex, Signal::STOP).unwrap();
-    } else {
-        fs::write("stop", b"").unwrap();
+    match stop.as_str() {
+        "group" => kill_process_group(codex, Signal::STOP).unwrap(),
+        "cooperative" => fs::write("stop", b"").unwrap(),
+        "tui" => kill_process(tui, Signal::STOP).unwrap(),
+        _ => unreachable!("unknown fixture stop"),
     }
-    job.wait_stopped();
+    job.wait_stopped(&mut child_changes, "Codex foreground stop")
+        .await;
     assert_eq!(tcgetpgrp(&tty).unwrap(), job.launcher);
     set_foreground(job.launcher, shell);
     assert_eq!(modes(), original);
     kill_process(job.launcher, Signal::CONT).unwrap();
-    job.wait_stopped();
+    job.wait_stopped(
+        &mut child_changes,
+        "launcher stop after background continue",
+    )
+    .await;
     assert_eq!(tcgetpgrp(&tty).unwrap(), shell);
     set_foreground(shell, job.launcher);
     kill_process(job.launcher, Signal::CONT).unwrap();
-    wait_for(|| (tcgetpgrp(&tty) == Ok(codex) && modes() == raw).then_some(()));
+    wait_for("Codex foreground and raw mode after continue", || {
+        (tcgetpgrp(&tty) == Ok(codex) && modes() == raw).then_some(())
+    });
     println!("Fixture launcher resumed");
 
     job.wait_exit();
@@ -141,10 +157,12 @@ fn codex_fixture_process() {
             let mut raw = original.clone();
             raw.make_raw();
             tcsetattr(&tty, OptionalActions::Now, &raw).unwrap();
-            fs::write("ready", b"").unwrap();
+            fs::write("ready", std::process::id().to_string()).unwrap();
 
-            if std::env::var("FIXTURE_COOPERATIVE").as_deref() == Ok("1") {
-                wait_for(|| Path::new("stop").exists().then_some(()));
+            if std::env::var("FIXTURE_STOP").as_deref() == Ok("cooperative") {
+                wait_for("cooperative stop request", || {
+                    Path::new("stop").exists().then_some(())
+                });
                 tcsetattr(&tty, OptionalActions::Now, &original).unwrap();
                 kill_process_group(getpgrp(), Signal::TSTP).unwrap();
                 tcsetattr(&tty, OptionalActions::Now, &raw).unwrap();
@@ -170,13 +188,13 @@ fn set_foreground(previous: Pid, next: Pid) {
     result.unwrap();
 }
 
-fn wait_for<T>(mut check: impl FnMut() -> Option<T>) -> T {
+fn wait_for<T>(phase: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(result) = check() {
             return result;
         }
-        assert!(Instant::now() < deadline, "fixture did not make progress");
+        assert!(Instant::now() < deadline, "timed out waiting for {phase}");
         thread::sleep(Duration::from_millis(10));
     }
 }
@@ -199,20 +217,35 @@ impl FixtureJob {
         }
     }
 
-    fn wait_stopped(&mut self) {
-        let (_, status) = wait_for(|| {
-            waitpid(
-                Some(self.launcher),
-                WaitOptions::NOHANG | WaitOptions::UNTRACED,
-            )
-            .unwrap()
-        });
+    async fn wait_stopped(&mut self, child_changes: &mut ChildChanges, phase: &str) {
+        // Darwin can make the stopped status waitable before suspending the task.
+        // Its stop SIGCHLD follows suspension, when SIGCONT can take effect.
+        let (_, status) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                child_changes
+                    .recv()
+                    .await
+                    .expect("receive child status change");
+                let status = rustix::io::retry_on_intr(|| {
+                    waitpid(
+                        Some(self.launcher),
+                        WaitOptions::NOHANG | WaitOptions::UNTRACED,
+                    )
+                })
+                .unwrap();
+                if let Some(status) = status {
+                    break status;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {phase}"));
         self.exited = !status.stopped();
         assert!(!self.exited, "launcher exited before stopping: {status:?}");
     }
 
     fn wait_exit(&mut self) {
-        let status = wait_for(|| self.child.try_wait().unwrap());
+        let status = wait_for("launcher exit", || self.child.try_wait().unwrap());
         self.exited = true;
         assert!(status.success(), "{status}");
     }

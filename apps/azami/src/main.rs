@@ -1770,7 +1770,7 @@ async fn run_command(
             let terminal = None;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !json && team.is_none() && (!arguments.is_empty() || terminal.is_some()) {
-                return managed_codex::run(arguments, terminal)
+                return managed_codex::run(arguments, language, terminal)
                     .await
                     .map_err(|error| Failure::AgentLaunch {
                         diagnostic: error.to_string(),
