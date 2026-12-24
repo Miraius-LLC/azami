@@ -527,6 +527,7 @@ fn step<T>(stage: &str, result: Result<T>) -> Result<T> {
     result.map_err(|error| io::Error::other(format!("Team liveness / {stage}: {error}")).into())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn one_input(count: usize) -> Result<bool> {
     match count {
         0 => Ok(false),
