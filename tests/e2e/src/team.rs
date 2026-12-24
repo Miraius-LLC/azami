@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::Member;
-use crate::{Result, counts::TEAM_WINDOWS};
+use crate::{Result, counts::TEAM_WINDOWS, trace::Signal};
 
 /// The operations a scene needs from an agent's live conversation.
 pub trait Conversation {
@@ -369,6 +369,7 @@ async fn outcome(
     // receipt. Observe the public status within one deadline for all sends.
     let deadline = Instant::now() + Duration::from_secs(8);
     for (from, to, message) in messages {
+        let receipt = Signal::begin("public Message receipt");
         timeout_at(deadline, async {
             loop {
                 let sent = seats[*from]
@@ -383,15 +384,22 @@ async fn outcome(
                     "the sender could not see the expected Message and its recipient",
                 )?;
                 match field(row, "delivery_stage")? {
-                    "handed_off" | "started" => return Result::Ok(()),
+                    "handed_off" | "started" => {
+                        receipt.seen("sender sees delivery confirmation");
+                        return Result::Ok(());
+                    }
                     "waiting" | "awaiting_confirmation" => tokio::task::yield_now().await,
                     stage => return Err(io::Error::other(format!("sender sees delivery {stage}")).into()),
                 }
             }
         })
         .await
-        .map_err(|_| io::Error::other("sender's Message is still waiting after the recipient read it"))??;
+        .map_err(|_| {
+            receipt.missing();
+            io::Error::other("sender's Message is still waiting after the recipient read it")
+        })??;
     }
+    let receipt = Signal::begin("public Task receipt");
     let history = seats[0]
         .conversation
         .invoke(&["task", "list", "--all", "--team", team], None)
@@ -411,7 +419,9 @@ async fn outcome(
                 )
             }),
         "sender cannot see a confirmed Task delivery",
-    )
+    )?;
+    receipt.seen("sender sees the Task receipt");
+    Ok(())
 }
 
 async fn separation<C: Conversation>(
@@ -519,6 +529,7 @@ fn check(condition: bool, detail: &str) -> Result<()> {
     if condition {
         Ok(())
     } else {
+        Signal::begin("working Team contract").product_failed(detail);
         Err(io::Error::other(detail).into())
     }
 }

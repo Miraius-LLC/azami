@@ -63,11 +63,13 @@ impl<'a> RealConversation<'a> {
     }
 
     async fn cli_response(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
+        let prompt = crate::trace::Signal::begin("fixture control prompt");
         let marker = format!("Run the fixture CLI tool {}", uuid::Uuid::new_v4());
         self.model
             .state
             .command(marker.clone(), self.control.tool().into());
         timeout_at(self.deadline, (self.submit)(marker)).await??;
+        prompt.seen("control prompt submitted to the terminal");
         self.control.invoke(args, stdin, self.deadline).await
     }
 }
@@ -78,12 +80,14 @@ impl Conversation for RealConversation<'_> {
     }
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
+        let signal = crate::trace::Signal::begin("complete conversation input");
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
         timeout_at(deadline, async {
             // The model request and the agent's transcript may be written in either order.
             let mut flush = tokio::time::interval(Duration::from_millis(20));
             loop {
                 if self.input_count(|text| usize::from(text.contains(marker)))? {
+                    signal.seen("matching input recorded");
                     return Ok(());
                 }
                 tokio::select! {
@@ -93,7 +97,10 @@ impl Conversation for RealConversation<'_> {
             }
         })
         .await
-        .map_err(|_| io::Error::other("recorded input did not reach the real conversation"))?
+        .map_err(|_| {
+            signal.missing();
+            io::Error::other("recorded input did not reach the real conversation")
+        })?
     }
 
     fn has_input_line(&self, body: &str) -> Result<bool> {
