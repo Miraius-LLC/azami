@@ -2822,7 +2822,15 @@ async fn create_from_enrolled_pane(
         recorded
     } else {
         if binding.owned_generation.is_empty() {
-            match configured_member_seats_with_binding(verified_binding).await {
+            match discover_configured_member_seats(
+                &configuration,
+                &settings,
+                &client,
+                &binding,
+                member_phase_deadline(&settings)?,
+            )
+            .await
+            {
                 Ok(seats) if !seats.is_empty() => {
                     if let azami_cli::RunSubcommand::Start {
                         name,
@@ -3350,30 +3358,41 @@ async fn configured_member_seats_with_binding(
     let settings = configuration.resolve()?;
     let deadline = member_phase_deadline(&settings)?;
     tokio::time::timeout_at(deadline, async {
-        let (host, binding) =
+        let (_, binding) =
             configured_member_binding(&configuration, &settings, verified_binding).await?;
         let worker = enrolled_worker_client(
             &binding.origin,
             settings.non_replayable_unary_deadline_ms().get(),
         )?;
-        azami_worker::discover_member_seats(
-            &host,
-            &worker,
-            &binding.pane,
-            &binding.session,
-            deadline.saturating_duration_since(tokio::time::Instant::now()),
-        )
-        .await
-        .map_err(|error| match error {
-            azami_worker::MemberCredentialExchangeError::ObservationTimedOut => {
-                Failure::MemberPreparationTimedOut {
-                    deadline: deadline.into_std(),
-                }
-            }
-            azami_worker::MemberCredentialExchangeError::Client(error) => {
-                Failure::MemberConnection(error)
-            }
-        })
+        discover_configured_member_seats(&configuration, &settings, &worker, &binding, deadline)
+            .await
+    })
+    .await
+    .map_err(|_| Failure::MemberPreparationTimedOut {
+        deadline: deadline.into_std(),
+    })?
+}
+
+#[cfg(any(unix, windows))]
+async fn discover_configured_member_seats(
+    configuration: &MemberConfiguration,
+    settings: &ResolvedSettings<'_>,
+    worker: &Client,
+    binding: &MemberConnectionBinding,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<azami_client::DiscoveredMemberSeat>, Failure> {
+    tokio::time::timeout_at(deadline, async {
+        let response = worker
+            .discover_member_seats(azami_client::DiscoverMemberSeatsRequest {
+                pane_id: binding.pane.0.clone(),
+                session_id: binding.session.0.clone(),
+                ..Default::default()
+            })
+            .await
+            .map_err(Failure::MemberConnection)?;
+        let (_, observed) = observe_member_connection(configuration, settings).await?;
+        verify_selected_binding(Some(binding), &observed)?;
+        Ok(response.seats)
     })
     .await
     .map_err(|_| Failure::MemberPreparationTimedOut {

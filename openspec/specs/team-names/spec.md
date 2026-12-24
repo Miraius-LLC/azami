@@ -21,6 +21,13 @@ SHALL atomically reserve the name and record creation and its Command ID.
 - **THEN** each result contains its requested name and immutable Team ID
 - **AND** authorized `team list` and `team show` output contain the current name and ID in terminal and JSON output
 
+#### Scenario: Create a Team from an ordinary terminal
+
+- **WHEN** an unseated caller in an ordinary agent terminal invokes `team create example`
+- **AND** the enrolled Worker's current observation confirms that terminal and conversation
+- **THEN** the caller can create the Team and take its coordinator seat
+- **AND** a caller whose terminal or conversation can no longer be verified is refused
+
 #### Scenario: Refuse missing and invalid names
 
 - **WHEN** the name is omitted, empty or outside the name grammar
