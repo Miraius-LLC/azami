@@ -115,7 +115,7 @@ Run the ordinary-terminal substitute scene with the pre-shutdown Task
 discarded at the recipient boundary.
 
 ```sh
-AZAMI_E2E_DROP_INPUT='Read your assigned Task after planned maintenance.' \
+AZAMI_E2E_DROP_INPUT='reviewer:Read your assigned Task after planned maintenance.' \
   cargo xtask e2e server/restart --agents claude --substitute
 ```
 
