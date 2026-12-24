@@ -825,7 +825,7 @@ async fn attach(
                 #[cfg(unix)]
                 streams,
                 #[cfg(unix)]
-                resume.then_some((restart_node.as_str(), restart_origin.as_str())),
+                (&restart_node, &restart_origin, resume),
                 #[cfg(windows)]
                 stream,
                 #[cfg(windows)]

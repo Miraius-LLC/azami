@@ -146,28 +146,67 @@ test("bad classification and tag revision stop", () => {
   expect(fixture.writes()).toEqual([]);
 });
 
-test("plan and evidence", () => {
+test("release plan classification", () => {
   for (const prerelease of [true, false]) {
     fixture.updateManifest({ announcement_is_prerelease: prerelease });
     expectStatus(fixture.run("check-plan.sh", [shellPath(fixture.manifest), tag]), prerelease);
   }
+});
+
+test("release evidence requires all three successful jobs from one attempt and commit", () => {
   const evidence = join(fixture.directory, "evidence.json");
-  for (const sha of [commit, otherCommit]) {
-    writeJson(evidence, {
-      head_sha: sha,
-      conclusion: "success",
-      status: "completed",
-      event: "workflow_dispatch",
-      path: ".github/workflows/platform-check.yml",
-    });
-    expectStatus(fixture.run("check-evidence.sh", [commit, shellPath(evidence)]), sha === commit);
+  const jobEvidence = join(fixture.directory, "jobs.json");
+  const run = {
+    id: 1234,
+    run_attempt: 2,
+    head_sha: commit,
+    conclusion: "success",
+    status: "completed",
+    event: "workflow_dispatch",
+    path: ".github/workflows/platform-check.yml",
+  };
+  const jobs = ["Linux (PostgreSQL 19)", "macOS", "Windows MSVC"].map((name) => ({
+    name,
+    run_id: run.id,
+    run_attempt: run.run_attempt,
+    head_sha: commit,
+    status: "completed",
+    conclusion: "success",
+  }));
+  const check = (success: boolean, selectedJobs = jobs, selectedRun = run) => {
+    writeJson(evidence, selectedRun);
+    writeJson(jobEvidence, { jobs: selectedJobs });
+    expectStatus(
+      fixture.run("check-evidence.sh", [commit, shellPath(evidence), shellPath(jobEvidence)]),
+      success,
+    );
+  };
+
+  check(true);
+  for (const change of [
+    { head_sha: otherCommit }, { conclusion: "failure" }, { event: "push" },
+    { status: "in_progress" }, { path: ".github/workflows/release.yml" },
+  ]) {
+    check(false, jobs, { ...run, ...change });
   }
+  for (const job of jobs) {
+    check(false, jobs.filter((candidate) => candidate !== job));
+    for (const change of [
+      { conclusion: "failure" }, { conclusion: "skipped" }, { status: "in_progress" },
+      { run_id: 42 }, { run_attempt: 1 }, { head_sha: otherCommit },
+    ]) {
+      check(false, jobs.map((candidate) => candidate === job ? { ...job, ...change } : candidate));
+    }
+  }
+  check(false, [...jobs, jobs[0]]);
+  expectStatus(fixture.run("check-evidence.sh", [commit, shellPath(evidence)]), false);
 });
 
 test("checkout revision mismatch is rejected", () => {
   for (const [head, expected, checkout] of [
     [commit, commit, commit],
     [otherCommit, commit, otherCommit],
+    [commit, "", commit],
     [commit, commit, otherCommit],
   ]) {
     const result = fixture.run("check-revision.sh", [], {

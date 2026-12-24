@@ -91,7 +91,9 @@ Then read the references for the work you are doing.
    final diff for unrelated changes and current public documentation.
 4. Run the workspace check before pushing. For a pull request, follow the
    [check and review instructions](CONTRIBUTING.md#check-your-work-and-open-a-pull-request)
-   and include the relevant specification or decision.
+   and include the relevant specification or decision. The maintainer runs
+   local checks on macOS, Windows, and Linux for integration candidates.
+   GitHub Actions runs the full platform checks before tagging a release.
 
 ## Design principles
 
@@ -147,7 +149,7 @@ for a fresh checkout.
   modest case counts, as in the
   [Formation replay tests](domain/formation/tests/run_lifecycle.rs).
   Mark tests that require PostgreSQL as ignored by default and run them
-  through the [disposable CI service](docs/development.md#continuous-integration).
+  with a [disposable PostgreSQL service](docs/development.md#continuous-integration).
 - For speed claims, compare the same inputs and entry point under
   controlled conditions. Preserve outputs and document variation and
   sample counts in the experiment record before recording a decision.

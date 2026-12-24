@@ -161,12 +161,14 @@ body again.
 
 Use the existing protected owner and tool rendezvous for reattachment. The
 owner and MCP adapter reconnect for the same launch after the new Worker
-negotiates its generation. A planned handoff carries a short-lived,
-single-use record from the verified old Worker with the Node, pane, window,
-launch ID, original process instances and executable identities. Initially
-write these records only for planned restarts. Reuse existing protected
-recovery directory validation. The launch record owns its expiration and
-single consumption. The old Worker closes admission before handing off. The
+negotiates its generation. A verified registration holds the Node, pane,
+window, launch ID, original process instances and executable identities.
+When either local relay ends, the Worker retains that proof in memory,
+including when an input outcome is unknown. The proof remains eligible for
+the same boot and live verified processes, without a time limit on a Server
+outage. A planned Worker replacement writes the proof to the existing
+protected recovery directory. The old Worker closes admission before
+handing off. The
 replacement checks live kernel peers, process start identity, provider and
 tool ancestry, terminal foreground and the original window, and consumes the
 record once in its new generation for those peers. The predecessor does
@@ -179,7 +181,7 @@ replacing the path, and the descriptors disappeared on an exec within the
 same PID. The Worker verifies these descriptors against the old image and
 checks the provider and process ancestry separately. Owner-supplied paths, old
 launch IDs, saved records alone and a repeated provider thread ID do not
-qualify a launch. Expire unused records. Offer reattachment only when the
+qualify a launch. Discard proof when its processes end. Offer reattachment only when the
 local owner, adapter and replacement Worker support it. A launch started
 with an older foreground client cannot gain reattachment retroactively.
 

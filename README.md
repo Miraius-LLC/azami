@@ -8,7 +8,6 @@
 [![Rust](https://img.shields.io/badge/language-Rust-orange?logo=rust)](./rust-toolchain.toml)
 [![Workspace](https://img.shields.io/badge/workspace-Cargo-blue)](./Cargo.toml)
 [![OpenSpec](https://img.shields.io/badge/OpenSpec-specs%20and%20changes-2ea44f)](./openspec/)
-[![Develop CI](https://img.shields.io/badge/CI-develop-blue)](./.github/workflows/ci-develop.yml)
 [![ADR](https://img.shields.io/badge/ADR-decisions-informational)](./docs/adr/)
 [![License](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 
@@ -83,7 +82,7 @@ qualified.
 <img src="./docs/assets/readme/worker-machine-dark.svg#gh-dark-mode-only" alt="A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Agent hooks return turn-start evidence to the Worker." width="840">
 
 The server replays recorded Team Events to recover the Team's history after
-a restart. CI exercises both Ledger backends. See the
+a restart. The pre-release checks exercise both Ledger backends. See the
 [v0.0.2 release record](docs/release/v0-0-2.md#second-machine-acceptance-status)
 for direct TLS acceptance by database and placement.
 
