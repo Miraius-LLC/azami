@@ -355,9 +355,6 @@ service FormationService {
   // Requires Operator authority. Seated Members use shared Formation entry.
   rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
 
-  // Apply a confirmed batch of seating changes to an existing Run.
-  rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
-
   // End a Run once the lifecycle permits closure.
   // Requires Operator authority. Seated Members use shared Formation entry.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);

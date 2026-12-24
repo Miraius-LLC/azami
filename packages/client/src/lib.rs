@@ -297,15 +297,6 @@ fn unresolved_delivery(error: &ConnectError) -> Option<TaskCompletionError> {
     })
 }
 
-fn task_completion_rejection<T>(
-    error: ConnectError,
-) -> Result<Result<T, TaskCompletionError>, ConnectError> {
-    match unresolved_delivery(&error) {
-        Some(rejection) => Ok(Err(rejection)),
-        None => Err(error),
-    }
-}
-
 /// A recognized Run rejection with stable classification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RunRejection {
@@ -2427,80 +2418,6 @@ impl Client {
             async |client, options| {
                 client
                     .rename_team_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// Apply a confirmed seating plan using the authenticated caller's credential.
-    pub async fn apply_seating_plan(
-        &self,
-        request: ApplySeatingPlanRequest,
-    ) -> Result<ApplySeatingPlanResponse, ClientError> {
-        let capability = role_add_capability(request.seating_intent.as_deref());
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            capability,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .apply_seating_plan_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
-    /// Apply a seating change and retain any blocking input admission for recovery.
-    pub async fn apply_seating_plan_with_input_guidance(
-        &self,
-        request: ApplySeatingPlanRequest,
-    ) -> Result<ApplySeatingPlanResponse, TaskCompletionError> {
-        let capability = role_add_capability(request.seating_intent.as_deref());
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            capability,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| match client
-                .apply_seating_plan_with_options(request.clone(), options)
-                .await
-            {
-                Ok(response) => Ok(Ok(response.into_owned())),
-                Err(error) => task_completion_rejection(error),
-            },
-        )
-        .await?
-    }
-
-    /// Apply the CLI's add-only seating command, retaining the resolved seats
-    /// and revision when the response is lost.
-    pub async fn add_members(
-        &self,
-        request: ApplySeatingPlanRequest,
-    ) -> Result<ApplySeatingPlanResponse, ClientError> {
-        use azami_protocol::azami::v1::seating_change::Action;
-
-        if request.command_id.trim().is_empty()
-            || request.seating_intent.is_none()
-            || request.changes.is_empty()
-            || request
-                .changes
-                .iter()
-                .any(|change| !matches!(change.action, Some(Action::Add(_))))
-        {
-            return Err(ClientError::InvalidConfiguration);
-        }
-        self.replay_formation_write(
-            ReplayPolicy::IdempotentCommand {
-                has_command_id: true,
-            },
-            role_add_capability(request.seating_intent.as_deref()),
-            async |client, options| {
-                client
-                    .apply_seating_plan_with_options(request.clone(), options)
                     .await
                     .map(|response| response.into_owned())
             },

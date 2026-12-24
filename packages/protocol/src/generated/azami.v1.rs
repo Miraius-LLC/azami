@@ -103455,14 +103455,6 @@ pub type OwnedRenameTeamRequestView = ::buffa::view::OwnedView<
 pub type OwnedRenameTeamResponseView = ::buffa::view::OwnedView<
     __buffa::view::RenameTeamResponseView<'static>,
 >;
-///Shorthand for `OwnedView<ApplySeatingPlanRequestView<'static>>`.
-pub type OwnedApplySeatingPlanRequestView = ::buffa::view::OwnedView<
-    __buffa::view::ApplySeatingPlanRequestView<'static>,
->;
-///Shorthand for `OwnedView<ApplySeatingPlanResponseView<'static>>`.
-pub type OwnedApplySeatingPlanResponseView = ::buffa::view::OwnedView<
-    __buffa::view::ApplySeatingPlanResponseView<'static>,
->;
 ///Shorthand for `OwnedView<EndRunRequestView<'static>>`.
 pub type OwnedEndRunRequestView = ::buffa::view::OwnedView<
     __buffa::view::EndRunRequestView<'static>,
@@ -104257,38 +104249,6 @@ for __buffa::view::RenameTeamResponseView<'_> {
 }
 impl ::connectrpc::Encodable<RenameTeamResponse>
 for ::buffa::view::OwnedView<__buffa::view::RenameTeamResponseView<'static>> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self.reborrow(), codec)
-    }
-    /// An `OwnedView` still holds the buffer it was decoded from, so
-    /// its large fields can be handed to the response body by
-    /// reference count instead of copied. The bare view impl above
-    /// cannot do this: it has borrows but no buffer to name.
-    fn encode_segments(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::connectrpc::EncodedBody, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body_segments(
-            self.reborrow(),
-            self.bytes(),
-            codec,
-        )
-    }
-}
-impl ::connectrpc::Encodable<ApplySeatingPlanResponse>
-for __buffa::view::ApplySeatingPlanResponseView<'_> {
-    fn encode(
-        &self,
-        codec: ::connectrpc::CodecFormat,
-    ) -> ::std::result::Result<::buffa::bytes::Bytes, ::connectrpc::ConnectError> {
-        ::connectrpc::__codegen::encode_view_body(self, codec)
-    }
-}
-impl ::connectrpc::Encodable<ApplySeatingPlanResponse>
-for ::buffa::view::OwnedView<__buffa::view::ApplySeatingPlanResponseView<'static>> {
     fn encode(
         &self,
         codec: ::connectrpc::CodecFormat,
@@ -108020,12 +107980,6 @@ pub const FORMATION_SERVICE_RENAME_TEAM_SPEC: ::connectrpc::Spec = ::connectrpc:
         ::connectrpc::StreamType::Unary,
     )
     .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
-/// Static [`Spec`](::connectrpc::Spec) for the `ApplySeatingPlan` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
-pub const FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
-        "/azami.v1.FormationService/ApplySeatingPlan",
-        ::connectrpc::StreamType::Unary,
-    )
-    .with_idempotency_level(::connectrpc::IdempotencyLevel::Unknown);
 /// Static [`Spec`](::connectrpc::Spec) for the `EndRun` RPC, as seen by the server; the generated client passes it with [`origin`](::connectrpc::Spec::origin) `Client` (compare across sides with [`Spec::same_method`](::connectrpc::Spec::same_method)).
 pub const FORMATION_SERVICE_END_RUN_SPEC: ::connectrpc::Spec = ::connectrpc::Spec::server(
         "/azami.v1.FormationService/EndRun",
@@ -108150,26 +108104,6 @@ pub trait FormationService: ::std::marker::Send + ::std::marker::Sync + 'static 
         Output = ::connectrpc::ServiceResult<
             impl ::connectrpc::Encodable<
                 RenameTeamResponse,
-            > + ::std::marker::Send + use<'a, Self>,
-        >,
-    > + ::std::marker::Send;
-    /// Apply a confirmed batch of seating changes to an existing Run.
-    ///
-    /// `'a` lets the response body borrow from `&self` (e.g. server-resident state).
-    ///
-    /// `request` is borrowed from the request body and is valid for the
-    /// duration of the call; message fields are read directly on it
-    /// (zero-copy). The response cannot borrow from `request` — use
-    /// `.to_owned_message()` (or copy the specific fields) for anything
-    /// returned, stored, or moved into `tokio::spawn`.
-    fn apply_seating_plan<'a>(
-        &'a self,
-        ctx: ::connectrpc::RequestContext,
-        request: ::connectrpc::ServiceRequest<'_, ApplySeatingPlanRequest>,
-    ) -> impl ::std::future::Future<
-        Output = ::connectrpc::ServiceResult<
-            impl ::connectrpc::Encodable<
-                ApplySeatingPlanResponse,
             > + ::std::marker::Send + use<'a, Self>,
         >,
     > + ::std::marker::Send;
@@ -108377,31 +108311,6 @@ impl<S: FormationService> FormationServiceExt for S {
                 },
             )
             .with_spec(FORMATION_SERVICE_RENAME_TEAM_SPEC)
-            .route_view(
-                FORMATION_SERVICE_SERVICE_NAME,
-                "ApplySeatingPlan",
-                {
-                    let svc = ::std::sync::Arc::clone(&self);
-                    ::connectrpc::view_handler_fn(move |
-                        ctx,
-                        req: ::buffa::view::OwnedView<
-                            __buffa::view::ApplySeatingPlanRequestView<'static>,
-                        >,
-                        format|
-                    {
-                        let svc = ::std::sync::Arc::clone(&svc);
-                        async move {
-                            let sreq = ::connectrpc::ServiceRequest::<
-                                ApplySeatingPlanRequest,
-                            >::from_parts(req.reborrow(), req.bytes());
-                            svc.apply_seating_plan(ctx, sreq)
-                                .await?
-                                .encode::<ApplySeatingPlanResponse>(format)
-                        }
-                    })
-                },
-            )
-            .with_spec(FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC)
             .route_view(
                 FORMATION_SERVICE_SERVICE_NAME,
                 "EndRun",
@@ -108618,12 +108527,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                         .with_spec(FORMATION_SERVICE_RENAME_TEAM_SPEC),
                 )
             }
-            "ApplySeatingPlan" => {
-                ::std::option::Option::Some(
-                    ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
-                        .with_spec(FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC),
-                )
-            }
             "EndRun" => {
                 ::std::option::Option::Some(
                     ::connectrpc::dispatcher::codegen::MethodDescriptor::unary(false)
@@ -108706,24 +108609,6 @@ impl<T: FormationService> ::connectrpc::Dispatcher for FormationServiceServer<T>
                         RenameTeamRequest,
                     >::from_parts(&req, &body);
                     svc.rename_team(ctx, req).await?.encode::<RenameTeamResponse>(format)
-                })
-            }
-            "ApplySeatingPlan" => {
-                let svc = ::std::sync::Arc::clone(&self.inner);
-                ::std::boxed::Box::pin(async move {
-                    let body = ::connectrpc::dispatcher::codegen::request_proto_bytes::<
-                        ApplySeatingPlanRequest,
-                    >(request.encoded()?, format)?;
-                    let req: __buffa::view::ApplySeatingPlanRequestView<'_> = ::connectrpc::dispatcher::codegen::decode_borrowed_request_view(
-                        &body,
-                        ctx.decode_options(),
-                    )?;
-                    let req = ::connectrpc::ServiceRequest::<
-                        ApplySeatingPlanRequest,
-                    >::from_parts(&req, &body);
-                    svc.apply_seating_plan(ctx, req)
-                        .await?
-                        .encode::<ApplySeatingPlanResponse>(format)
                 })
             }
             "EndRun" => {
@@ -109037,47 +108922,6 @@ where
                 &self.transport,
                 &self.config,
                 FORMATION_SERVICE_RENAME_TEAM_SPEC
-                    .with_origin(::connectrpc::SpecOrigin::Client),
-                request,
-                options,
-            )
-            .await
-    }
-    /// Call the ApplySeatingPlan RPC. Sends a request to /azami.v1.FormationService/ApplySeatingPlan.
-    pub async fn apply_seating_plan(
-        &self,
-        request: ApplySeatingPlanRequest,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<
-                __buffa::view::ApplySeatingPlanResponseView<'static>,
-            >,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        self.apply_seating_plan_with_options(
-                request,
-                ::connectrpc::client::CallOptions::default(),
-            )
-            .await
-    }
-    /// Call the ApplySeatingPlan RPC with explicit per-call options. Options override [`ClientConfig`](::connectrpc::client::ClientConfig) defaults.
-    pub async fn apply_seating_plan_with_options(
-        &self,
-        request: ApplySeatingPlanRequest,
-        options: ::connectrpc::client::CallOptions,
-    ) -> ::std::result::Result<
-        ::connectrpc::client::UnaryResponse<
-            ::buffa::view::OwnedView<
-                __buffa::view::ApplySeatingPlanResponseView<'static>,
-            >,
-        >,
-        ::connectrpc::ConnectError,
-    > {
-        ::connectrpc::client::call_unary(
-                &self.transport,
-                &self.config,
-                FORMATION_SERVICE_APPLY_SEATING_PLAN_SPEC
                     .with_origin(::connectrpc::SpecOrigin::Client),
                 request,
                 options,

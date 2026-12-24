@@ -384,7 +384,7 @@ impl Team {
                 command_id: command,
                 changes,
                 seating_plan_revision: self.revision.clone()?,
-                seating_intent: Some(member_add_intent(&self.actor, false, &intent)),
+                seating_intent: Some(member_add_intent(&self.actor, &intent)),
                 formation_notice_language: Some(language.tag().into()),
                 ..Default::default()
             },
@@ -485,7 +485,6 @@ impl Addition {
     pub(super) fn recovery<'a>(&'a self, actor: &'a MemberArgs) -> MemberAddRecovery<'a> {
         MemberAddRecovery {
             actor,
-            operator: false,
             additions: &self.inputs,
             command_id: &self.request.command_id,
         }

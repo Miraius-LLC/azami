@@ -360,6 +360,10 @@ impl WorkerHost for ReconnectingAdapter {
 
 #[tokio::test]
 async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes() {
+    use azami_client::{
+        ObservedPane, ObservedSession, WorkerObservationOutcome, WorkerObservationReport,
+        formation_entry::{Intent, PrepareFormationEntryRequest},
+    };
     use azami_worker::{IndependentLaunchChange, ObservationSources};
 
     const LAUNCH: [u8; 16] = [3; 16];
@@ -496,10 +500,53 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         assert_eq!(seat(&updated, &native_id, "review").target, original);
         assert_eq!(updated.panes.len(), 2);
 
+        // Keep the coordinator on its own Node so the adapter's continuity
+        // loss only tests the destination and does not invalidate the caller.
+        let coordinator =
+            super::super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
+        let coordinator = Client::new(
+            &fixture.origin,
+            2_000,
+            Credential::Worker(coordinator.credential),
+        )
+        .unwrap();
+        let coordinator_connection = coordinator
+            .connect_observing_worker(report())
+            .await
+            .unwrap();
+        assert_eq!(
+            coordinator_connection
+                .report_observations(
+                    1,
+                    WorkerObservationReport::Snapshot(Box::new(
+                        azami_client::ObservationSnapshot {
+                            panes: vec![ObservedPane {
+                                pane_id: "coordinator-pane".into(),
+                                session: ObservedSession {
+                                    session_id: "coordinator-session".into(),
+                                    ..Default::default()
+                                }
+                                .into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }
+                    )),
+                )
+                .await
+                .unwrap(),
+            WorkerObservationOutcome::Accepted
+        );
+        let ready_coordinator = picker_when(&operator, |view| {
+            view.panes
+                .iter()
+                .any(|row| row.pane.pane_id == "coordinator-pane" && row.binding_revision.is_some())
+        })
+        .await;
         let team = operator
             .start_run(start(
                 "adapter-gap",
-                vec![seat(&updated, legacy_id, "lead")],
+                vec![seat(&ready_coordinator, "coordinator-pane", "lead")],
             ))
             .await
             .unwrap();
@@ -526,7 +573,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             ))))
             .unwrap();
         let independent_only = picker_when(&operator, |view| {
-            view.panes.len() == 1 && view.panes[0].pane.pane_id == native_id
+            view.panes.len() == 2 && view.panes.iter().any(|row| row.pane.pane_id == native_id)
         })
         .await;
         assert_eq!(
@@ -546,17 +593,46 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             .read_picker_view(scoped_view.clone())
             .await
             .unwrap();
-        operator
-            .apply_seating_plan(ApplySeatingPlanRequest {
-                command_id: "seat-during-adapter-gap".into(),
-                run_id: team.run_id,
-                seating_plan_revision: seating.seating.seating_plan_revision.clone(),
-                changes: vec![SeatingChange {
-                    action: original_review.into(),
-                    ..Default::default()
-                }],
+        let selection = serde_json::json!([
+            2,
+            [["review", original_review.member_id, native_id]],
+            [],
+            []
+        ])
+        .to_string()
+        .into_bytes();
+        let intent = Intent::MemberSeating(&selection);
+        let command = "seat-during-adapter-gap";
+        let prepared = coordinator
+            .clone()
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: team.run_id.clone(),
+                pane_id: "coordinator-pane".into(),
+                session_id: "coordinator-session".into(),
+                command_id: command.into(),
+                payload_digest: intent.payload_digest().to_vec(),
                 ..Default::default()
             })
+            .await
+            .unwrap()
+            .unwrap();
+        prepared
+            .execute_task_completion(
+                ApplySeatingPlanRequest {
+                    command_id: command.into(),
+                    run_id: team.run_id,
+                    seating_plan_revision: seating.seating.seating_plan_revision.clone(),
+                    changes: vec![SeatingChange {
+                        action: original_review.into(),
+                        ..Default::default()
+                    }],
+                    seating_intent: Some(selection),
+                    ..Default::default()
+                }
+                .into(),
+            )
             .await
             .unwrap();
         let seated_during_gap = operator.read_picker_view(scoped_view).await.unwrap();
@@ -589,9 +665,11 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
         // Until the new snapshot arrives, the Picker keeps the stale adapter
         // row but hides the old owned launch. The row count alone can match it.
         let new_adapter_only = picker_when(&operator, |view| {
-            matches!(view.panes.as_slice(), [row]
-                if row.pane.pane_id == legacy_id
-                    && row.freshness.as_known() == Some(ObservationFreshness::Current))
+            view.panes.len() == 2
+                && view.panes.iter().any(|row| {
+                    row.pane.pane_id == legacy_id
+                        && row.freshness.as_known() == Some(ObservationFreshness::Current)
+                })
         })
         .await;
         let refreshed_adapter = seat(&new_adapter_only, legacy_id, "lead").target;
@@ -604,7 +682,7 @@ async fn independent_launch_keeps_its_revision_when_the_terminal_source_changes(
             .send(launch(LAUNCH, replacement_generation))
             .await
             .unwrap();
-        let both = picker_when(&operator, |view| view.panes.len() == 2).await;
+        let both = picker_when(&operator, |view| view.panes.len() == 3).await;
         let refreshed = seat(&both, &native_id, "review").target;
         assert_eq!(refreshed.session_id, native_session);
         assert_ne!(refreshed.binding_revision, original.binding_revision);

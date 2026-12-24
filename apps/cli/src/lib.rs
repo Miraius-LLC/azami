@@ -638,7 +638,7 @@ fn validate_targets(matches: &clap::ArgMatches) -> Result<(), Failure> {
     let operator_needs_team = operator
         && matches!(
             (object, verb),
-            ("team", "show") | ("member", "show" | "list" | "add" | "delete" | "move")
+            ("team", "show") | ("member", "show" | "list")
         );
     let selectors: &[(&str, &[&str], bool)] = &[
         ("--team", team.as_slice(), operator_needs_team),

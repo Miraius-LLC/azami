@@ -187,7 +187,7 @@ impl WorkerTransport {
                     &principal,
                     *request,
                     Some(self),
-                    Some(admission),
+                    admission,
                     confirm_live,
                 )
                 .await?;
