@@ -104,6 +104,16 @@ pub async fn seed_retained_team(
     database: &str,
     request: azami_client::StartRunRequest,
 ) -> azami_formation::RunId {
+    seed_retained_team_for_operator(database, request, "operator").await
+}
+
+#[cfg(unix)]
+#[allow(dead_code)]
+pub async fn seed_retained_team_for_operator(
+    database: &str,
+    request: azami_client::StartRunRequest,
+    operator_id: &str,
+) -> azami_formation::RunId {
     use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
     use azami_formation::{
         FormationDefinition, MemberId, RoleId, RunId, RunStart, SeatBinding, SeatingActor,
@@ -137,7 +147,7 @@ pub async fn seed_retained_team(
             }
         })
         .collect();
-    let operator_id = "operator".to_owned();
+    let operator_id = operator_id.to_owned();
     RunLifecycle::new(std::sync::Arc::new(storage))
         .start_named_with_seating(
             &SeatingCommand {

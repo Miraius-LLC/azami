@@ -5021,6 +5021,18 @@ mod worker_connection {
             },
         )
         .await;
+        super::fixture_operator::seed_retained_team_for_operator(
+            &fixture.database_url,
+            azami_client::StartRunRequest {
+                command_id: "foreign-enrollment-team".into(),
+                team_name: "foreign-enrollment-team".into(),
+                formation_toml: formation.clone(),
+                initial_seats: vec![seat("remote-pane", "lead")],
+                ..Default::default()
+            },
+            "another-operator",
+        )
+        .await;
         let mut seated_directory = fixture.directory.azami();
         seated_directory
             .env_remove("AZAMI_SERVER_URL")
@@ -5035,8 +5047,15 @@ mod worker_connection {
         assert!(seated.status.success(), "{seated:?}");
         let seated: serde_json::Value = serde_json::from_slice(&seated.stdout).unwrap();
         let listed = seated["result"]["teams"].as_array().unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0]["team_id"], status.run_id);
+        assert_eq!(listed.len(), 2);
+        let listed_ids = listed
+            .iter()
+            .map(|entry| entry["team_id"].as_str().expect("listed Team ID"))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            listed_ids,
+            std::collections::BTreeSet::from([status.run_id.as_str(), retained.0.as_str()])
+        );
         assert!(!history("retained-operator-team").await.is_empty());
         let mut retained_show = fixture.directory.azami();
         retained_show
@@ -7742,11 +7761,36 @@ mod worker_connection {
                     );
                 }
             };
+            let foreign = super::fixture_operator::seed_retained_team_for_operator(
+                &fixture.database_url,
+                azami_client::StartRunRequest {
+                    command_id: "foreign-message-team".into(),
+                    team_name: "foreign-message-team".into(),
+                    formation_toml: definition.clone(),
+                    initial_seats: vec![azami_client::SeatAdd {
+                        role_id: "lead".into(),
+                        member_id: "foreign-lead".into(),
+                        target: azami_client::SeatTarget {
+                            node_id: recipient.node_id.clone(),
+                            pane_id: "foreign-pane".into(),
+                            session_id: MessageFixtureHost::session("foreign").0,
+                            ..Default::default()
+                        }
+                        .into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                "another-operator",
+            )
+            .await;
             start_count("team list");
             let listed = invoke_seated("lead-pane", &["team", "list"]).await.unwrap();
             assert!(listed.status.success(), "{listed:?}");
             print_count();
-            assert!(!String::from_utf8_lossy(&listed.stdout).contains(target));
+            let listed = String::from_utf8_lossy(&listed.stdout);
+            assert!(listed.contains(target), "{listed}");
+            assert!(!listed.contains(&foreign.0), "{listed}");
             // Change only the observation. The recorded destination seat still
             // belongs to the original session when the coordinator sends.
             target_worker
