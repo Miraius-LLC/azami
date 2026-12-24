@@ -157,6 +157,23 @@ has to change, the shared part has a gap: fix that first, separately.
 - When the host is not installed, report its scenes as skipped with the
   reason.
 
+## Test what people use now
+
+The suite proves that Azami works with the agents and hosts in use today.
+It does not exist to keep compatibility.
+
+- Run the installed, current version of each agent and host. Print the
+  versions, and declare no minimum or range.
+- When an agent or host changes its behavior, follow the new behavior and
+  delete the old path, its test and its substitute in the same change.
+- Do not add a scene, a substitute or a product branch for an older agent,
+  host, Azami build, option or stored format. A past defect becomes a scene
+  only when the current versions can still cause its event.
+- Substitutes imitate the current versions. When they differ, the real
+  program is right.
+- Replacing the running build with the next one is a normal event, not
+  compatibility. Test that the Team keeps working through it.
+
 ## State what was real
 
 Substitute agents and SQLite make every run quick. They do not prove that
