@@ -3605,23 +3605,50 @@ async fn check_member_add_window_conflict(fixture: &mut Fixture, scenario: Resea
         }))),
         ..Default::default()
     };
-    let submit = async |cmd: &str, revision: &str, changes, intent: Option<Vec<u8>>| {
-        fixture
-            .rpc("FormationService/ApplySeatingPlan", "directory-operator")
-            .body(
-                encode_proto(&ApplySeatingPlanRequest {
-                    run_id: run.0.clone(),
-                    command_id: cmd.into(),
-                    seating_plan_revision: revision.into(),
-                    changes,
-                    seating_intent: intent,
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
+    let submit = async |cmd: &str,
+                        revision: &str,
+                        changes: Vec<WireChange>,
+                        intent: Option<Vec<u8>>| {
+        let intent = intent.unwrap_or_else(|| {
+            let mut additions = Vec::new();
+            let mut deletions = Vec::new();
+            let mut reseats = Vec::new();
+            for change in &changes {
+                match change.action.as_ref().unwrap() {
+                    Action::Add(add) => additions.push(serde_json::json!([
+                        add.role_id,
+                        add.member_id,
+                        add.target.pane_id
+                    ])),
+                    Action::Vacate(vacate) => deletions.push(serde_json::json!(vacate.member_id)),
+                    Action::Reseat(reseat) => reseats.push(serde_json::json!([
+                        reseat.source_role_id,
+                        reseat.destination_role_id,
+                        reseat.member_id
+                    ])),
+                    _ => unreachable!("fixture only adds, vacates, and reseats Members"),
+                }
+            }
+            serde_json::to_vec(&serde_json::json!([2, additions, deletions, reseats])).unwrap()
+        });
+        write_for_window(
+            fixture,
+            &run,
+            ("lead-pane", "lead-session"),
+            Intent::MemberSeating(&intent),
+            None,
+            cmd,
+            ApplySeatingPlanRequest {
+                run_id: run.0.clone(),
+                command_id: cmd.into(),
+                seating_plan_revision: revision.into(),
+                changes,
+                seating_intent: Some(intent.clone()),
+                ..Default::default()
+            }
+            .into(),
+        )
+        .await
     };
     observe(1, "original-window", "old-conversation").await;
     assert!(
