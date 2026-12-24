@@ -1,0 +1,12 @@
+case	successes	rpc_p50_count	db_p50_exchanges	p50_decoded_rows	p50_rpc_sum_ms	p50_sql_sum_ms
+message-write-member	40	2.00	45.00	0.00	15.69	12.59
+message-write-team	40	2.00	47.00	0.00	16.37	13.28
+local-member-show	40	2.00	16.00	5.00	7.41	4.32
+local-member-list	40	2.00	15.00	0.00	6.69	3.83
+local-message-list	40	2.00	11.00	0.00	5.86	3.79
+local-message-list-undelivered	40	2.00	11.00	0.00	6.70	4.78
+member-add-vacant	40	2.00	32.00	0.00	11.87	9.13
+member-move-role	40	2.00	19.00	0.00	7.60	5.33
+member-move-window	40	4.00	42.00	230.50	19.70	12.88
+member-delete	40	2.00	20.00	1.00	7.88	5.57
+member-add-new-role	40	2.00	35.00	2.00	12.65	9.88

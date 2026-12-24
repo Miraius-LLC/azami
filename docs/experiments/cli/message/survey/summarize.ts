@@ -13,6 +13,7 @@ const archivedLines = async (path: string) => {
   return await file.exists() ? (await file.text()).trimEnd().split("\n") : [];
 };
 const blocks = ["live", "write-a", "delivery-a", "write-b", "delivery-b", "plans"];
+const clockBounds = ["cohort\tstage\tusable_rounds\tlower_ms\tupper_ms"];
 const evidenceConditions = ["block\tstart_utc\tend_utc\tstart_load\tend_load\texit"];
 for (const block of blocks) {
   const fields = await Promise.all(
@@ -24,6 +25,19 @@ for (const block of blocks) {
   evidenceConditions.push([block, ...fields].join("\t"));
 }
 for (const cohort of ["a", "b"]) {
+  const offsets: [number, number][] = [];
+  for (const stage of ["before", "after"]) {
+    const points = (await archivedLines("delivery-" + cohort + "-clock-" + stage + ".tsv"))
+      .slice(1).map(row => row.split("\t").map(Number)).filter(row => row[0] >= 2);
+    const lower = Math.max(...points.map(point => point[2]));
+    const upper = Math.min(...points.map(point => point[3]));
+    if (points.length && lower <= upper) offsets.push([lower, upper]);
+    clockBounds.push([cohort, stage, points.length, points.length ? lower : "-",
+      points.length ? upper : "-"].join("\t"));
+  }
+  const midpoint = offsets.length === 2
+    ? (Math.min(...offsets.map(bound => bound[0])) + Math.max(...offsets.map(bound => bound[1]))) / 2
+    : undefined;
   for (const name of ["member", "message"]) {
     const samples = (await archivedLines(name + "-" + cohort + ".tsv")).slice(1);
     for (const row of samples) {
@@ -36,6 +50,7 @@ for (const cohort of ["a", "b"]) {
     let sampleExit = -1;
     const log = await archivedLines(kind + "-" + cohort + ".log");
     const diagnoses = new Map<string, string>();
+    const triggerDuration = new Map<string, number>();
     for (const line of log) {
       const [field, label, index, , diagnostic] = line.split("\t");
       if (field === "failure" && diagnostic?.startsWith('Some("')) {
@@ -48,10 +63,21 @@ for (const cohort of ["a", "b"]) {
         const [index, exit, ns] = values;
         sampleIndex = Number(index);
         sampleExit = Number(exit);
+        if (label === "delivery-read-start" && sampleExit === 0) {
+          triggerDuration.set(index, Number(ns) / 1e6);
+        }
         rows.push([kind, cohort, label, index, exit, Number(ns) / 1e6, "-", diagnoses.get(label + ":" + index) ?? "-"].join("\t"));
       } else if (field === "phase") {
         const [index, ms] = values;
-        rows.push([kind, cohort, label, index, 0, ms, "-", "-"].join("\t"));
+        rows.push([kind, cohort, label + "-raw", index, 0, ms, "-", "-"].join("\t"));
+        if (midpoint !== undefined) {
+          const acceptedToModel = Number(ms) + midpoint;
+          rows.push([kind, cohort, label, index, 0, acceptedToModel, "-", "-"].join("\t"));
+          const total = triggerDuration.get(index);
+          if (total !== undefined) {
+            rows.push([kind, cohort, "trigger-to-accept", index, 0, total - acceptedToModel, "-", "-"].join("\t"));
+          }
+        }
       } else if (field === "sql" && sampleIndex >= 2 && sampleExit === 0) {
         add(label, values.map(Number));
       }
@@ -109,6 +135,7 @@ for (const mode of ["fresh", "reused"]) {
 for (const [file, data] of Object.entries({
   "samples.tsv": rows, "summary.tsv": summary, "phases.tsv": phases,
   "conditions.tsv": evidenceConditions, "transport-summary.tsv": transportSummary,
+  "clock-bounds.tsv": clockBounds,
 })) {
   await Bun.write(evidence + "/" + file, data.join("\n") + "\n");
 }

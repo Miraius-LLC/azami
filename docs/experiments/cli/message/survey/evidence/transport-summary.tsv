@@ -1,0 +1,11 @@
+condition	attempts	successes	connections	metric	p50_ms	p95_ms
+fresh	20	20	20	dns	1.04	1.33
+fresh	20	20	20	tcp	0.48	0.56
+fresh	20	20	20	tls	6.81	7.30
+fresh	20	20	20	post-handshake-to-first-byte	0.67	0.87
+fresh	20	20	20	total	9.15	9.65
+reused	20	20	0	dns	0.00	0.00
+reused	20	20	0	tcp	0.00	0.00
+reused	20	20	0	tls	0.00	0.00
+reused	20	20	0	post-handshake-to-first-byte	0.42	0.52
+reused	20	20	0	total	0.45	0.56
