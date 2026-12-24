@@ -3651,11 +3651,6 @@ mod worker_connection {
     use std::{net::TcpListener, path::PathBuf, time::Duration};
 
     use azami_client::{Client, ClientError, Credential, WorkerHandshake, WorkerResources};
-    #[cfg(all(
-        feature = "bundled-herdr",
-        any(target_os = "linux", target_os = "macos")
-    ))]
-    use secrecy::SecretString;
     use tokio::{task::JoinHandle, time::timeout};
 
     use super::support::ServerListeners;
@@ -4988,17 +4983,6 @@ mod worker_connection {
                 .await
                 .is_err()
         );
-        assert!(
-            worker_client
-                .rename_team(azami_client::RenameTeamRequest {
-                    team_id: run.clone(),
-                    name: "should-not-change".into(),
-                    command_id: "forbidden-rename".into(),
-                    ..Default::default()
-                })
-                .await
-                .is_err()
-        );
         use azami_client::formation_entry::{Intent, PrepareFormationEntryRequest};
         let intent = Intent::TaskCreate {
             recipient: "leader",
@@ -5576,8 +5560,8 @@ mod worker_connection {
     #[tokio::test]
     async fn seated_coordinator_starts_seats_and_ends_a_run_using_observed_labels() {
         use azami_client::{
-            EndRunRequest, ObservationSnapshot, ObservedPane, ObservedSession, RenameTeamRequest,
-            WorkerObservationOutcome, WorkerObservationReport,
+            ObservationSnapshot, ObservedPane, ObservedSession, WorkerObservationOutcome,
+            WorkerObservationReport,
         };
 
         use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -5598,12 +5582,6 @@ mod worker_connection {
         );
         let _terminal = super::publish_fixture_terminal(&fixture.directory.0.join("xdg"), &socket);
         let server = fixture.start().await;
-        let operator = Client::new(
-            &fixture.origin,
-            4_000,
-            Credential::Client(SecretString::from(OPERATOR)),
-        )
-        .unwrap();
         let enrollment = super::enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
         #[cfg(unix)]
         {
@@ -6059,26 +6037,6 @@ mod worker_connection {
                 .any(|team| { team["team_id"] == run && team["team_name"] == "fixture-team" })
         );
 
-        // Bypass CLI validation to cover both server entry points.
-        let rejected = operator
-            .end_run(EndRunRequest {
-                run_id: "fixture-team".into(),
-                command_id: "end-fixture".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(rejected.code(), "client_authentication_failed");
-        let rejected = operator
-            .rename_team(RenameTeamRequest {
-                team_id: "fixture-team".into(),
-                command_id: "rename-fixture".into(),
-                name: "renamed-team".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(rejected.code(), "client_authentication_failed");
         let named_close = [
             "team",
             "close",

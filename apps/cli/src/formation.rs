@@ -15,7 +15,7 @@ use azami_client::{
     CloseAssignmentRequest, CreateAssignmentRequest, CreateAssignmentResponse, Credential,
     DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryDeferralNotice,
     DeliveryDeferralReason, DeliveryNativeRoute, DeliveryNonSubmissionReason,
-    DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, EndRunRequest, InboxEntryKind,
+    DeliveryPendingNotice, DeliveryReceipt, DeliveryWaitingDetail, InboxEntryKind,
     ListAssignmentReportsRequest, ListAssignmentReportsResponse, ObservationFreshness, PickerSeat,
     ReadInboxRequest, ReadPickerViewRequest, ReadPickerViewResponse, ReadRunStatusRequest,
     ReadRunStatusResponse, ReceiptSource, ReceiptStage, ReportKind, SeatAdd, SeatReseat,
@@ -88,18 +88,6 @@ fn formation_client(
 /// End the selected Run using an already configured shared client.
 ///
 /// The caller chooses the credential and command ID before dispatch.
-pub async fn end_run(client: &Client, run: String, command_id: &str) -> Result<String, Failure> {
-    client
-        .end_run(EndRunRequest {
-            command_id: command_id.to_owned(),
-            run_id: run.clone(),
-            ..Default::default()
-        })
-        .await
-        .map(|reply| reply.run_id)
-        .map_err(|error| team_close_failure(error, &run, command_id))
-}
-
 /// Keep the immutable Team and command ID in Team close recovery guidance.
 pub fn team_close_failure(error: ClientError, run: &str, command_id: &str) -> Failure {
     Failure::RunEnd {

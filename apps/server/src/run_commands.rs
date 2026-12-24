@@ -108,49 +108,10 @@ pub(crate) fn router(
                     }
                 }),
             );
-    #[cfg(test)]
-    let service = {
-        let rename = azami_protocol::azami::v1::FORMATION_SERVICE_RENAME_TEAM_SPEC;
-        let end = azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC;
-        service
-            .route(
-                rename.service(),
-                rename.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        async move { rename_team(&lifecycle, hashes, context, request).await }
-                    }
-                }),
-            )
-            .route(
-                end.service(),
-                end.method(),
-                FnHandler::new({
-                    let lifecycle = Arc::clone(&lifecycle);
-                    move |context, request| {
-                        let lifecycle = Arc::clone(&lifecycle);
-                        async move { end_run(&lifecycle, hashes, context, request).await }
-                    }
-                }),
-            )
-    };
     let service = service.into_axum_service();
-    let router = Router::new()
+    Router::new()
         .route_service(start.procedure, service.clone())
-        .route_service(view.procedure, service.clone());
-    #[cfg(test)]
-    let router = router
-        .route_service(
-            azami_protocol::azami::v1::FORMATION_SERVICE_RENAME_TEAM_SPEC.procedure,
-            service.clone(),
-        )
-        .route_service(
-            azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC.procedure,
-            service,
-        );
-    router
+        .route_service(view.procedure, service)
 }
 
 async fn start_run(
@@ -530,17 +491,6 @@ fn start_response(run: &Run) -> Result<StartRunResponse, ConnectError> {
         policy_version: recorded.policy_version.clone(),
         ..Default::default()
     })
-}
-
-#[cfg(test)]
-async fn rename_team(
-    lifecycle: &RunLifecycle,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: RenameTeamRequest,
-) -> ServiceResult<RenameTeamResponse> {
-    let principal = require_run_operator(hashes, &context).await?;
-    rename_team_with_authority(lifecycle, &principal, request, || Ok(()), None).await
 }
 
 pub(crate) async fn rename_team_with_authority(
@@ -1954,18 +1904,6 @@ fn seating_changes(
     Ok(ConfirmedSeatingChanges { changes, targets })
 }
 
-#[cfg(test)]
-async fn end_run(
-    lifecycle: &RunLifecycle,
-    hashes: TokenHashes,
-    context: RequestContext,
-    request: EndRunRequest,
-) -> ServiceResult<EndRunResponse> {
-    let principal = require_run_operator(hashes, &context).await?;
-    let transport = crate::workers_for_member(context.extensions()).ok();
-    end_run_with_authority(lifecycle, &principal, request, None, transport).await
-}
-
 pub(crate) async fn end_run_with_authority(
     lifecycle: &RunLifecycle,
     principal: &RunPrincipal,
@@ -2034,18 +1972,6 @@ fn render_end_notice(
             team: run.name().map_or("", |name| name.as_str()),
         },
     )
-}
-
-#[cfg(test)]
-async fn require_run_operator(
-    hashes: TokenHashes,
-    context: &RequestContext,
-) -> Result<RunPrincipal, ConnectError> {
-    match crate::bearer_principal(hashes, context.headers()) {
-        Ok(principal @ RunPrincipal::Operator { .. }) => Ok(principal),
-        Ok(_) => Err(ledger_error(LedgerError::RunActorRequired)),
-        Err(_) => Err(crate::workers::MemberAuthFailure::Rejected.rpc_error()),
-    }
 }
 
 async fn authenticate_run_principal(
@@ -2619,15 +2545,13 @@ pub(crate) mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{procedure}");
-            let detail: serde_json::Value =
-                serde_json::from_str(&response.text().await.unwrap()).unwrap();
             assert_eq!(
-                detail["message"], "Caller credential rejected",
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
                 "{procedure}"
             );
+            assert!(response.bytes().await.unwrap().is_empty());
         }
-
         for (token, run) in [
             (assignee_token, run_id.0.as_str()),
             (coordinator_token, "run:another-run"),
@@ -2643,7 +2567,7 @@ pub(crate) mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         }
         assert_eq!(storage.read_run_events(&run_id).await.unwrap(), settled);
     }
@@ -2790,7 +2714,7 @@ id = 'lead'
     }
 
     #[tokio::test]
-    async fn run_rpcs_validate_seating_and_record_one_end_for_the_operator() {
+    async fn run_rpcs_validate_seating_and_record_one_prepared_close() {
         let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
             .await
             .unwrap();
@@ -2984,19 +2908,16 @@ id = 'lead'
         })
         .unwrap();
         let request = |credential: &'static str| {
-            http.post(format!(
-                "{origin}{}",
-                azami_protocol::azami::v1::FORMATION_SERVICE_END_RUN_SPEC.procedure
-            ))
-            .bearer_auth(credential)
-            .header("content-type", "application/proto")
-            .header("connect-protocol-version", "1")
-            .body(body.clone())
+            http.post(format!("{origin}/azami.v1.FormationService/EndRun"))
+                .bearer_auth(credential)
+                .header("content-type", "application/proto")
+                .header("connect-protocol-version", "1")
+                .body(body.clone())
         };
 
         assert_eq!(
             request("fixture-worker").send().await.unwrap().status(),
-            reqwest::StatusCode::FORBIDDEN
+            reqwest::StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
             storage.read_run_events(&run).await.unwrap().len(),
@@ -3017,20 +2938,16 @@ id = 'lead'
                 .header("content-type", "application/proto")
                 .header("connect-protocol-version", "1")
         };
-        let seat_request = async |mut request: ApplySeatingPlanRequest| {
-            let selection = request
-                .seating_intent
-                .get_or_insert_with(|| br#"[2,[],[],[]]"#.to_vec());
-            let intent = Intent::MemberSeating(selection);
+        let execute = async |intent: Intent<'_>, team_id: &str, command_id: &str, command| {
             let prepared = worker_rpc("PrepareFormationEntry")
                 .body(
                     connectrpc::codec::encode_proto(&PrepareFormationEntryRequest {
                         version: 1,
                         route: i32::from(intent.route() as u8).into(),
-                        team_id: request.run_id.clone(),
+                        team_id: team_id.into(),
                         pane_id: "coordinator-pane".into(),
                         session_id: "coordinator-session".into(),
-                        command_id: request.command_id.clone(),
+                        command_id: command_id.into(),
                         payload_digest: intent.payload_digest().to_vec(),
                         ..Default::default()
                     })
@@ -3049,7 +2966,7 @@ id = 'lead'
                 )
                 .body(
                     connectrpc::codec::encode_proto(&ExecuteFormationEntryRequest {
-                        command: Some(request.into()),
+                        command: Some(command),
                         ..Default::default()
                     })
                     .unwrap(),
@@ -3057,6 +2974,19 @@ id = 'lead'
                 .send()
                 .await
                 .unwrap()
+        };
+        let seat_request = async |mut request: ApplySeatingPlanRequest| {
+            let selection = request
+                .seating_intent
+                .get_or_insert_with(|| br#"[2,[],[],[]]"#.to_vec())
+                .clone();
+            execute(
+                Intent::MemberSeating(&selection),
+                &request.run_id.clone(),
+                &request.command_id.clone(),
+                request.into(),
+            )
+            .await
         };
         let target = SeatBinding {
             window_id: None,
@@ -3337,10 +3267,24 @@ id = 'lead'
         let before_close = storage.read_run_events(&run).await.unwrap();
 
         for _ in 0..2 {
-            let response = request("fixture-operator").send().await.unwrap();
+            let response = execute(
+                Intent::TeamClose,
+                &run.0,
+                "end-fixture",
+                EndRunRequest {
+                    run_id: run.0.clone(),
+                    command_id: "end-fixture".into(),
+                    ..Default::default()
+                }
+                .into(),
+            )
+            .await;
             assert!(response.status().is_success(), "{response:?}");
-            let reply: EndRunResponse =
+            let reply: ExecuteFormationEntryResponse =
                 connectrpc::codec::decode_proto(&response.bytes().await.unwrap()).unwrap();
+            let Some(Reply::ClosedTeam(reply)) = reply.result else {
+                panic!("missing Team close result");
+            };
             assert_eq!(reply.run_id, run.0);
         }
         let replay = seat_request(request_to_vacate).await;

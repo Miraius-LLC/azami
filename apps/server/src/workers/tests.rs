@@ -2774,7 +2774,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .send()
         .await
         .unwrap();
-    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
     let apply = async |pane: &str, session: &str| {
         let intent = Intent::MemberSeating(seating_intent);
         let prepared = unary("WorkerService/PrepareFormationEntry", worker)

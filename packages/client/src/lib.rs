@@ -1731,7 +1731,6 @@ impl ConnectedWorker {
 #[derive(Clone, Copy)]
 enum ReplayPolicy {
     ReadOnly,
-    Mutation,
     IdempotentCommand { has_command_id: bool },
 }
 
@@ -1746,7 +1745,6 @@ impl ReplayPolicy {
     fn permits_replay(self, wire_version: u32) -> bool {
         match self {
             Self::ReadOnly => true,
-            Self::Mutation => false,
             Self::IdempotentCommand { has_command_id } => wire_version == 1 && has_command_id,
         }
     }
@@ -2414,28 +2412,6 @@ impl Client {
         }
     }
 
-    /// Rename an explicitly identified Team as its Operator.
-    ///
-    /// # Errors
-    /// Returns a classified authority, intent or transport failure.
-    pub async fn rename_team(
-        &self,
-        request: azami_protocol::azami::v1::RenameTeamRequest,
-    ) -> Result<azami_protocol::azami::v1::RenameTeamResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_run_rpc_error(error),
-            async |client, options| {
-                client
-                    .rename_team_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
-    }
-
     /// Apply a confirmed seating plan using the authenticated caller's credential.
     pub async fn apply_seating_plan(
         &self,
@@ -2509,22 +2485,6 @@ impl Client {
             },
         )
         .await?
-    }
-
-    /// End a Run as its Operator.
-    pub async fn end_run(&self, request: EndRunRequest) -> Result<EndRunResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .end_run_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
     }
 
     /// Record work for an assignee through the authenticated coordinator's session.

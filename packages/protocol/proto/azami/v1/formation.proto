@@ -352,13 +352,6 @@ service FormationService {
   // Validate a TOML Formation and start a Run when it is valid.
   rpc StartRun(StartRunRequest) returns (StartRunResponse);
 
-  // Requires Operator authority. Seated Members use shared Formation entry.
-  rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
-
-  // End a Run once the lifecycle permits closure.
-  // Requires Operator authority. Seated Members use shared Formation entry.
-  rpc EndRun(EndRunRequest) returns (EndRunResponse);
-
   // Read a Run's committed state visible to the authenticated caller.
   rpc ReadRunStatus(ReadRunStatusRequest) returns (ReadRunStatusResponse);
 

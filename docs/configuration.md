@@ -132,7 +132,11 @@ On headless Linux, `protected_file` identifies the user-owned file fallback.
 If a Keychain save fails, read the reported operation and OSStatus. Restore
 access to the Keychain or Secret Service and resume the same enrollment.
 
-`azami operator forget` removes the saved Client for the effective origin.
+Use `azami node delete` to remove this machine's local Worker service and
+saved Node credential. To revoke the registration, an administrator runs
+`azami server node delete NODE` on the Server host.
+
+To clean up a retired Client credential, remove the `azami` keyring entry for `client:ORIGIN` or the old `client-*` file under `$XDG_DATA_HOME/azami/credentials` (default `~/.local/share/azami/credentials`).
 
 Workers have their own saved credentials from
 `azami node add SERVER`. Start the Worker with the same account
