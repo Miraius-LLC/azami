@@ -36,7 +36,7 @@ async fn interrupted_worker(
             world.stop_worker_for_restart().await?;
             world.start_worker().await?;
             println!("Planned Worker restart {round}");
-            team.check_alive(&mut windows, &[], &[], &[]).await?;
+            team.check_alive(&mut windows, &[], &[], &[], &[]).await?;
         }
         return Ok(());
     }
