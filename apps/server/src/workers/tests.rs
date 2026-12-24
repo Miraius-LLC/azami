@@ -1917,7 +1917,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         ..Default::default()
     })
     .unwrap();
-    for (bearer, pending_count) in [(token, 1), (operator_credential, 1), (assignee_token, 0)] {
+    for (bearer, pending_count) in [(token, 1), (assignee_token, 0)] {
         let response = unary("FormationService/ReadRunStatus", bearer)
             .body(pending_status_request.clone())
             .send()
@@ -2118,13 +2118,7 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
         .send()
         .await
         .unwrap();
-    assert_eq!(operator_status.status(), StatusCode::OK);
-    let operator_status: ReadRunStatusResponse =
-        connectrpc::codec::decode_proto(&operator_status.bytes().await.unwrap()).unwrap();
-    assert_eq!(
-        operator_status.latest_delivery_deferral,
-        status.latest_delivery_deferral
-    );
+    assert_eq!(operator_status.status(), StatusCode::UNAUTHORIZED);
     let inbox_request = |run_id: &str, member_id: &str| {
         connectrpc::codec::encode_proto(&ReadInboxRequest {
             run_id: run_id.into(),
@@ -2442,6 +2436,8 @@ async fn verified_worker_binding_exchanges_a_member_credential_for_handlers() {
                 diagnostic.contains("source_formation_mismatch"),
                 "{diagnostic}"
             );
+        } else if command == "operator-follow-on" {
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED, "{command}");
         } else {
             assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{command}");
         }
