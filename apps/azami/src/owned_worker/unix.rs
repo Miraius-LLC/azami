@@ -1205,7 +1205,7 @@ mod tests {
             let pane = TargetId("verified".into());
             let id = [11; 16];
             let session = azami_client::OwnedSessionProvider::Codex.session_id(&hex::encode(id));
-            let launch = |generation: &str| OwnedLaunch {
+            let launch = move |generation: &str| OwnedLaunch {
                 provider: azami_plugin::worker::OwnedLaunchProvider::Codex,
                 id,
                 connection_generation: generation.into(),
