@@ -11,7 +11,7 @@ use crate::{
     providers::{Provider, input_body, task_input_matches},
     team::{Conversation, TaskReceipt, wait_for_message_receipts, wait_for_task_receipt},
     trace::Signal,
-    world::{departure::ready_target, formation::SeatedTeam},
+    world::{AgentMode, departure::ready_target, formation::SeatedTeam},
 };
 
 #[derive(Clone, Copy)]
@@ -65,6 +65,12 @@ pub async fn run(binary: &Path, peer: &Path, providers: &[&Provider]) -> Result<
         return Err(io::Error::other("Runner did not assign the restart seats").into());
     };
     let (sender, recipient) = (*first, *second);
+    let mode = AgentMode::selected()?;
+    if mode == AgentMode::Real {
+        println!(
+            "SKIP input held across shutdown and writes during outage: the real launchers have no submission gate or offline caller control"
+        );
+    }
     let previous = env::var_os(PREVIOUS_BINARY);
     let [server_only, server_first, worker_first] = RESTARTS;
     let ordinary = [
@@ -82,7 +88,7 @@ pub async fn run(binary: &Path, peer: &Path, providers: &[&Provider]) -> Result<
     let mut failed = Vec::new();
     for &(label, start_binary, order) in cases {
         println!("EVENT BEGIN {label}");
-        match run_world(start_binary, peer, sender, recipient, order).await {
+        match run_world(start_binary, peer, sender, recipient, order, mode).await {
             Ok(()) => println!("EVENT PASS {label}"),
             Err(error) => {
                 eprintln!("FAIL {label}: {error}");
@@ -103,11 +109,57 @@ async fn run_world(
     sender: &Provider,
     recipient: &Provider,
     order: Order<'_>,
+    mode: AgentMode,
 ) -> Result<()> {
-    let mut world = World::start(binary, peer).await?;
-    let result = exercise(&mut world, sender, recipient, order).await;
+    let mut world = match mode {
+        AgentMode::Substitute => World::start(binary, peer).await?,
+        AgentMode::Real => World::start_real(binary, peer).await?,
+    };
+    let result = match mode {
+        AgentMode::Substitute => exercise(&mut world, sender, recipient, order).await,
+        AgentMode::Real => keep_real_seats(&mut world, sender, recipient, order).await,
+    };
     let cleanup = world.finish().await;
     result.and(cleanup)
+}
+
+async fn keep_real_seats(
+    world: &mut World,
+    sender: &Provider,
+    recipient: &Provider,
+    order: Order<'_>,
+) -> Result<()> {
+    world.start_worker().await?;
+    let mut windows = [
+        sender.start(world, "coordinator").await?,
+        recipient.start(world, "reviewer").await?,
+        recipient.start(world, "verifier").await?,
+    ];
+    let team = SeatedTeam::create(world, &mut windows, "restart-team").await?;
+    let mut neighbors = [
+        sender.start(world, "neighbor-coordinator").await?,
+        recipient.start(world, "neighbor-reviewer").await?,
+        recipient.start(world, "neighbor-verifier").await?,
+    ];
+    let neighbor = SeatedTeam::create(world, &mut neighbors, "neighbor-team").await?;
+
+    order.stop(world).await?;
+    assert_server_refuses_connections(world).await?;
+    order.resume(world).await?;
+    let [lead, reviewer, verifier] = &mut windows;
+    tokio::try_join!(
+        ready_target(world, lead),
+        ready_target(world, reviewer),
+        ready_target(world, verifier),
+    )?;
+
+    let alive = team
+        .check_alive(&mut windows, &neighbors, &[&neighbor.id], &[], &[])
+        .await;
+    for window in windows.into_iter().chain(neighbors) {
+        window.stop().await?;
+    }
+    alive
 }
 
 const HELD_PREFIX: &str = "Read your assigned Task ";

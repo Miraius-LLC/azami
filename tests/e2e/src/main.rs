@@ -41,8 +41,6 @@ fn main() -> ExitCode {
             }
             if scenario.starts_with("member/")
                 || *scenario == "worker/start"
-                || *scenario == "pane/list"
-                || *scenario == "server/restart"
                 || *scenario == "team/close"
             {
                 print!("\t@substitute");

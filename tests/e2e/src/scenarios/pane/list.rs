@@ -9,7 +9,8 @@ use crate::{
     providers::Provider,
     trace::Signal,
     world::{
-        departure::target_rows, failed_cli_output, formation::SeatedTeam, successful_cli_output,
+        AgentMode, departure::target_rows, failed_cli_output, formation::SeatedTeam,
+        successful_cli_output,
     },
 };
 
@@ -55,7 +56,10 @@ fn explains_pending_window(report: &Value) -> bool {
 }
 
 pub async fn run(binary: &Path, peer: &Path, lead: &Provider, reviewer: &Provider) -> Result<()> {
-    let mut world = World::start(binary, peer).await?;
+    let mut world = match AgentMode::selected()? {
+        AgentMode::Substitute => World::start(binary, peer).await?,
+        AgentMode::Real => World::start_real(binary, peer).await?,
+    };
     let outcome = async {
         world.start_worker().await?;
         let mut caller = lead.start(&world, "first-list-caller").await?;
