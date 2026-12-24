@@ -23,8 +23,8 @@ pub(crate) async fn run(
     a.invoke(&["team", "close", "departing"], None).await?;
     verify_closed_team(&mut a, &team).await?;
     assert_unseated(&mut a).await?;
-    assert_unseated(&mut b).await?;
     paused.resume()?;
+    assert_unseated(&mut b).await?;
 
     let closed = "Team departing has closed.";
     a.conversation_shows_once(closed).await?;

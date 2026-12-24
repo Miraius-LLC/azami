@@ -37,8 +37,9 @@ pub async fn delete_from_fixture(
         .await?;
     let membership = team_status(&mut a, &team).await?;
     assert!(!has_member(&membership, &original), "{membership}");
-    assert_unseated(&mut b).await?;
+    // The same endpoint also identifies the window for member show.
     paused.resume()?;
+    assert_unseated(&mut b).await?;
     let destination = match label {
         Some(label) => {
             a.await_target_labels(&[label]).await?;
