@@ -1277,7 +1277,7 @@ async fn exercise_observed_rebind(url: &str) {
             .error_for_status()
             .unwrap();
     }
-    snapshot(3, next_panes.clone()).await;
+    snapshot(3, next_panes).await;
     for (pane, ..) in native_cases {
         let history = store.read_run_events(&RunId(pane.into())).await.unwrap();
         let rebound = history.iter().filter(|row| matches!(
@@ -1317,25 +1317,6 @@ async fn exercise_observed_rebind(url: &str) {
         assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
         assert_eq!(notices(&waiting_delivery).await.unwrap(), 0);
     }
-    let cleared_late = "claude:tty:42:123:cleared-after-settlement";
-    let replaced_observation = next_panes.iter_mut().find(|pane| pane.pane_id == "unverified").unwrap();
-    *replaced_observation = observation("unverified", cleared_late, "unverified");
-    snapshot(4, next_panes).await;
-    let stalled_team = RunId("unverified".into());
-    let (rebound, _) = store.read_rebind_placement(
-        &stalled_team, &azami_storage::RebindAuthority::Owner("owner"), &native_member,
-    ).await.unwrap();
-    assert_eq!(rebound.seat_binding(&native_member).unwrap().session_id, cleared_late);
-    let seats = store.direct_seats_for_team(&stalled_team).await.unwrap();
-    assert_eq!(seats[&native_member.0].2.as_deref(), Some("unverified"));
-    assert_eq!(
-        store.claim_direct_offer(&stalled_delivery, "node", "unverified", cleared_late, &native_member, "10000015")
-            .await.unwrap(),
-        None,
-        "a settled unknown outcome must prevent another input offer after rebind",
-    );
-    sweep().await;
-    assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
     assert_eq!(azami_storage::test_fixtures::fixture_direct_message_receipt_count(store, &waiting_delivery).await.unwrap(), 1);
     let reference = digest("10000011");
     let credential = digest("directory-worker");
@@ -1545,7 +1526,7 @@ async fn exercise_observed_rebind(url: &str) {
         "neither a repeated readiness result nor a different window gets a second offer"
     );
     drop(offers);
-    snapshot(4, old_panes).await;
+    snapshot(4, old_panes.clone()).await;
     assert!(inbox(&old).await.status().is_client_error());
     let history = store
         .read_run_events(&RunId("kept-window".into()))
@@ -1588,6 +1569,26 @@ async fn exercise_observed_rebind(url: &str) {
         intent, Some(&task.0), &report.command_id, report.clone().into(),
     ).await;
     assert!(current.status().is_success());
+
+    let cleared_late = "claude:tty:42:123:cleared-after-settlement";
+    let replaced_observation = old_panes.iter_mut().find(|pane| pane.pane_id == "unverified").unwrap();
+    *replaced_observation = observation("unverified", cleared_late, "unverified");
+    snapshot(5, old_panes).await;
+    let stalled_team = RunId("unverified".into());
+    let (rebound, _) = store.read_rebind_placement(
+        &stalled_team, &azami_storage::RebindAuthority::Owner("owner"), &native_member,
+    ).await.unwrap();
+    assert_eq!(rebound.seat_binding(&native_member).unwrap().session_id, cleared_late);
+    let seats = store.direct_seats_for_team(&stalled_team).await.unwrap();
+    assert_eq!(seats[&native_member.0].2.as_deref(), Some("unverified"));
+    assert_eq!(
+        store.claim_direct_offer(&stalled_delivery, "node", "unverified", cleared_late, &native_member, "10000015")
+            .await.unwrap(),
+        None,
+        "a settled unknown outcome must prevent another input offer after rebind",
+    );
+    sweep().await;
+    assert_eq!(notices(&stalled_delivery).await.unwrap(), 1);
     }).await;
 }
 
