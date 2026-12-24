@@ -967,7 +967,7 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     let member = &unverified.placement.seat.member;
     assert_eq!(
         storage.closing_notice_status(command, member).await,
-        "pending"
+        "suppressed"
     );
     let unverified_delivery = format!(
         "delivery:{}",
