@@ -23,7 +23,8 @@ SHALL continue to require the reviewed seating revision.
 #### Scenario: Moving a Member to a different Role in the same conversation
 
 - **WHEN** a Role move preserves the Member's binding
-- **THEN** the same writer preserves its recorded window, or records a missing window from a verified observation of the original conversation
+- **THEN** the same writer records the unique window observed for that binding when available
+- **AND** a conflicting observation prevents restoring an older window ID
 
 #### Scenario: The same seating plan vacates a conflicting seat
 

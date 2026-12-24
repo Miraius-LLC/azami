@@ -297,8 +297,7 @@ pub(super) async fn validate_seating(
                 team: run.id().clone(),
             });
         }
-        // A Role move leaves the binding intact. Carry its durable window across
-        // the projection update. A newly verified window can fill a missing one.
+        // A Role move preserves the binding, but the observed window ID can change.
         let previous = if matches!(change, SeatingChange::Reseat { .. }) {
             seats
                 .iter()
@@ -312,12 +311,13 @@ pub(super) async fn validate_seating(
         } else {
             None
         };
+        let window = match observed {
+            Some(window) if window.unique => Some(window.id),
+            Some(window) => previous.filter(|previous| *previous == window.id),
+            None => previous,
+        };
         if !binding.awaiting_session()
-            && let Some(window) = previous.or_else(|| {
-                observed
-                    .filter(|window| window.unique)
-                    .map(|window| window.id)
-            })
+            && let Some(window) = window
         {
             seating_windows.insert(entry.event_id.clone(), window);
         }
