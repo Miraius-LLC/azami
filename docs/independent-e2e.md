@@ -32,6 +32,28 @@ absolute deadline. The delivery assertion reads the receiving conversation
 and checks the input count. Set `AZAMI_E2E_DROP_INPUT=b` to exercise a receiver that drops an input.
 The conversation assertion must fail even when the send is recorded.
 
+## Checking a working Team
+
+After an action that might disrupt a Team, call the same check from the
+coordinator and two seated Members.
+
+```rust,ignore
+let selected = TeamCheck::new(&team);
+assert_team_alive(selected, [
+    Seat::new("lead", &mut coordinator),
+    Seat::new(&first_id, &mut first),
+    Seat::new(&second_id, &mut second),
+]).await?;
+```
+
+Supply the other active Team IDs and windows in the same isolated run, and
+any closed Team IDs and foreign input markers relevant to the scene.
+The check uses fresh inputs to verify membership, Messages in both directions,
+a complete Task, sender-visible delivery outcomes, and separation. Its error
+names the failed property. To verify the checker against one broken property
+at a time, run
+`cargo test -p azami-e2e --lib diagnoses_each_broken_property -- --ignored`.
+
 ## Provider substitutes
 
 The Claude peer registers its session file and exposes the real local
