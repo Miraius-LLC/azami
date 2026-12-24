@@ -7928,7 +7928,7 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 text,
                 format!(
                     "source-team/member-01234567…
-azami message write member id='{sender}' --team='{team}'
+azami message write member id='{sender}'
 {body}
 
 [azami-delivery:v3 {receipt}]"
