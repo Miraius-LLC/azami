@@ -39,7 +39,7 @@
 
 ### Improvements
 
-- **Use the same window in the CLI and Picker.** When the Worker verifies that both terminal observations refer to the same foreground Claude conversation, the adopted target stays the same and uses the terminal adapter’s display name. The Picker reports an unverified source window when its identity cannot be confirmed.
+- **Use the same window in the CLI and Picker.** When the Worker verifies that both terminal observations refer to the same foreground Claude conversation, the adopted target stays the same and uses the terminal adapter’s display name. The Picker reports an unverified source window when its identity cannot be confirmed. After replacing the executable, use `azami worker restart` to restart both managed Worker processes. Claude Code keeps running during the restart. An existing `agent create claude` launcher needs a new launch before it can accept a later `member move --fresh` request.
 
 - **Use shorter targets for Team work.** Close a Team by name, omit the Task ID when the selected Team has exactly one open Task with a current Result, or omit the window when only one eligible window is available for a Member addition.
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.

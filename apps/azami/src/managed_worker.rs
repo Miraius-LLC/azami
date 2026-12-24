@@ -61,8 +61,8 @@ const CHILD_REPLACEMENT: &str = "AZAMI_MANAGED_WORKER_REPLACEMENT";
 const CHILD_PROTOCOL: &str = "AZAMI_MANAGED_WORKER_CHILD_PROTOCOL";
 // The installer and activation record retain their existing format.
 const HOST_VERSION: u32 = 1;
-// Version 9 makes the delivery build part of the required Hello frame.
-const CHILD_VERSION: u32 = 9;
+// Version 10 adds forwarded target lookups to the managed link.
+const CHILD_VERSION: u32 = 10;
 const PROBE: &str = "__azami-managed-worker-protocol";
 
 pub(crate) fn probe_invocation() -> bool {
@@ -942,10 +942,9 @@ fn host_child_link(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&(generation, attempt))
+                && let Some(targets) = targets
             {
-                if let Some(targets) = targets {
-                    tokio::spawn(target_resolution::reply(peer, targets));
-                }
+                tokio::spawn(target_resolution::reply(peer, targets));
             }
             None
         }
