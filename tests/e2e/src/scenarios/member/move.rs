@@ -24,7 +24,7 @@ pub(crate) async fn run(
         ..
     } = Fixture::start(binary, peer, sender, receiver).await?;
     b.close_terminal().await?;
-    wait_for_departure(&world, &mut a, &pane).await?;
+    wait_for_departure(&mut a, world.deadline, &pane).await?;
     let pending_before_move = waiting(&mut a, &team, &original, &pending).await;
 
     let mut next = receiver.start(&world, "next").await?;

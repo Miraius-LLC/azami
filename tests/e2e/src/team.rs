@@ -392,6 +392,53 @@ async fn task(
 
 type Route = (usize, usize, Message);
 
+pub(crate) async fn wait_for_message_receipts(
+    sender: &mut impl Conversation,
+    team: &str,
+    ids: &[&str],
+    deadline: Instant,
+    require_started: bool,
+    verify: impl Fn(&Value) -> Result<()>,
+) -> Result<()> {
+    let receipt = Signal::begin("public Message receipt");
+    timeout_at(deadline, async {
+        loop {
+            let sent = sender
+                .invoke(&["message", "list", "--team", team], None)
+                .await?;
+            let listed = rows(&sent["messages"])?;
+            let mut complete = true;
+            for id in ids {
+                let row = one(listed, "message_id", id)?;
+                verify(row)?;
+                match field(row, "delivery_stage")? {
+                    "started" => {}
+                    "handed_off" if !require_started => {}
+                    "waiting" | "awaiting_confirmation" | "handed_off" => complete = false,
+                    stage => {
+                        return Err(io::Error::other(format!(
+                            "sender sees delivery {stage}: {row}"
+                        ))
+                        .into());
+                    }
+                }
+            }
+            if complete {
+                receipt.seen("sender sees delivery confirmation");
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        receipt.missing();
+        io::Error::other(format!(
+            "Messages {ids:?} did not reach the expected receipt stage"
+        ))
+    })?
+}
+
 async fn outcome(
     team: &str,
     seats: &mut [Seat<'_, impl Conversation>; TEAM_WINDOWS],
@@ -402,35 +449,23 @@ async fn outcome(
     // receipt. Observe the public status within one deadline for all sends.
     let deadline = Instant::now() + Duration::from_secs(8);
     for (from, to, message) in messages {
-        let receipt = Signal::begin("public Message receipt");
-        timeout_at(deadline, async {
-            loop {
-                let sent = seats[*from]
-                    .conversation
-                    .invoke(&["message", "list", "--team", team], None)
-                    .await?;
-                let row = one(rows(&sent["messages"])?, "message_id", &message.id)?;
+        let recipient = seats[*to].id;
+        wait_for_message_receipts(
+            seats[*from].conversation,
+            team,
+            &[&message.id],
+            deadline,
+            false,
+            |row| {
                 check(
                     row["recipient_team_id"] == team
-                        && row["recipient_member_id"] == seats[*to].id
+                        && row["recipient_member_id"] == recipient
                         && row["preview"] == message.body,
                     "the sender could not see the expected Message and its recipient",
-                )?;
-                match field(row, "delivery_stage")? {
-                    "handed_off" | "started" => {
-                        receipt.seen("sender sees delivery confirmation");
-                        return Result::Ok(());
-                    }
-                    "waiting" | "awaiting_confirmation" => tokio::task::yield_now().await,
-                    stage => return Err(io::Error::other(format!("sender sees delivery {stage}")).into()),
-                }
-            }
-        })
-        .await
-        .map_err(|_| {
-            receipt.missing();
-            io::Error::other("sender's Message is still waiting after the recipient read it")
-        })??;
+                )
+            },
+        )
+        .await?;
     }
     let receipt = Signal::begin("public Task receipt");
     let history = seats[0]
@@ -485,17 +520,21 @@ async fn separation<C: Conversation>(
         }
     }
     for previous in team.previous_teams {
-        let old = seats[0]
-            .conversation
-            .invoke(&["team", "show", previous], None)
-            .await?;
-        let old = scoped(&old, previous)?;
-        check(
-            old["team_id"] == *previous && old["ended"] == true,
-            "the closed Team's record could not be read",
-        )?;
+        verify_closed_team(seats[0].conversation, previous).await?;
     }
     Ok(())
+}
+
+pub(crate) async fn verify_closed_team(
+    conversation: &mut impl Conversation,
+    team: &str,
+) -> Result<()> {
+    let history = conversation.invoke(&["team", "show", team], None).await?;
+    let status = scoped(&history, team)?;
+    check(
+        status["team_id"] == team && status["ended"] == true,
+        "the closed Team's record could not be read",
+    )
 }
 
 fn confined<C: Conversation>(

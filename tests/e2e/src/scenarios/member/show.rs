@@ -48,7 +48,7 @@ async fn lose_conversation(
         b.close_terminal().await?;
         None
     };
-    wait_for_departure(&world, &mut a, &pane).await?;
+    wait_for_departure(&mut a, world.deadline, &pane).await?;
 
     let mut next = if let Some(terminal) = terminal {
         receiver.reopen(&world, "next", terminal).await?

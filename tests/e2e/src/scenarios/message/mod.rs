@@ -218,16 +218,6 @@ async fn assign_role(
     required_string(&response, "/result/added/0/member_id")
 }
 
-fn inventory_targets(inventory: &Value) -> Result<&[Value]> {
-    if inventory.pointer("/result/targets").is_some() {
-        return rows(inventory, "/result/targets");
-    }
-    let [context] = rows(inventory, "/result/contexts")? else {
-        return Err(io::Error::other("Expected one scoped terminal inventory").into());
-    };
-    rows(context, "/result/targets")
-}
-
 #[cfg(test)]
 mod tests {
     use super::message_payload;

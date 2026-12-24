@@ -216,13 +216,13 @@ pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
             .find(|provider| provider.id == id && provider.launcher(mode).is_some())
         {
             Some(_) if mode == AgentMode::Real && !cfg!(target_os = "macos") => {
-                println!("SKIP {id}: real agents require macOS isolation");
+                println!("PROVIDER SKIP {id}: real agents require macOS isolation");
             }
             Some(provider) if mode == AgentMode::Real && provider.real_executable().is_err() => {
-                println!("SKIP {id}: the real executable is unavailable");
+                println!("PROVIDER SKIP {id}: the real executable is unavailable");
             }
             Some(provider) => available.push(provider),
-            None => println!("SKIP {id}: no {mode:?} agent launcher is registered"),
+            None => println!("PROVIDER SKIP {id}: no {mode:?} agent launcher is registered"),
         }
     }
     Ok(available)

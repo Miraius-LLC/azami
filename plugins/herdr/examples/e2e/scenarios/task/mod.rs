@@ -21,7 +21,6 @@ pub(super) async fn run(
                 world.start_worker().await?;
                 let mut coordinator = lead.start(&world, "lead").await?;
                 let mut member = reviewer.start(&world, "reviewer").await?;
-                coordinator.await_targets(2).await?;
                 task::run(action, &world, lead, &mut coordinator, &mut member).await
             }
             .await;
