@@ -104,7 +104,7 @@ pub(super) struct ClosingNoticeTarget {
     pub node_id: String,
     pub pane_id: String,
     pub session_id: String,
-    pub window_id: String,
+    pub window_id: Option<String>,
     pub placement_event_id: String,
 }
 
@@ -1156,7 +1156,7 @@ impl Storage {
                 let Some(target) = closing_notice_target(&mut tx.0, delivery).await? else {
                     return Ok(None);
                 };
-                if (target.node_id.as_str(), target.pane_id.as_str(), target.window_id.as_str(), target.session_id.as_str()) != (node, pane, window, session) {
+                if (target.node_id.as_str(), target.pane_id.as_str(), target.window_id.as_deref(), target.session_id.as_str()) != (node, pane, Some(window), session) {
                     return Ok(None);
                 }
                 Some(target.placement_event_id)
@@ -1748,7 +1748,7 @@ impl Storage {
                     .await?
                     .is_some_and(|target| {
                         target.node_id == node
-                            && target.window_id == window
+                            && target.window_id.as_deref() == Some(window)
                             && Some(target.placement_event_id.as_str()) == placement
                     })
             {
@@ -1877,7 +1877,7 @@ impl Storage {
                 .await?
                 .is_some_and(|target| {
                     target.node_id == node
-                        && target.window_id == window
+                        && target.window_id.as_deref() == Some(window)
                         && target.placement_event_id == placement
                 })
         {
@@ -2317,6 +2317,7 @@ fn waiting_statement(postgres: bool) -> String {
                      FROM azami_message_notices n JOIN azami_messages m USING (command_id)
                      WHERE n.node_id = $1 AND n.state = 'pending' AND n.deadline_ms > $3
                        AND n.command_id LIKE '{CLOSING_NOTICE_COMMAND_PREFIX}%'
+                       AND ({target} ->> 'window_id') IS NOT NULL
                  ) s
                  JOIN azami_direct_deliveries d USING (team_id, member_id)
                  LEFT JOIN {original}

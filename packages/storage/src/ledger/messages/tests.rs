@@ -862,12 +862,17 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
     let _reader = storage.register_ledger_reader().await.unwrap();
     let node = "closure-review-node";
     worker(&storage, node, 42).await;
-    let [lead, review, idle] = seed_team_with_roles(
+    let [lead, review, idle, unverified] = seed_team_with_roles(
         &storage,
         "run:closure-review",
         "owner",
         Some(TeamName::parse("closure-review").unwrap()),
-        [("lead", node, 42), ("review", node, 42), ("idle", node, 42)],
+        [
+            ("lead", node, 42),
+            ("review", node, 42),
+            ("idle", node, 42),
+            ("unverified", node, 42),
+        ],
     )
     .await;
     let team = lead.team();
@@ -959,6 +964,29 @@ async fn closure_notice_is_atomic_and_pinned_to_its_original_window(url: &str) {
                 .is_ended()
         );
     }
+    let member = &unverified.placement.seat.member;
+    assert_eq!(
+        storage.closing_notice_status(command, member).await,
+        "pending"
+    );
+    let unverified_delivery = format!(
+        "delivery:{}",
+        message_id(&closing_notice_command(command, member))
+    );
+    assert!(
+        storage
+            .claim_direct_offer(
+                &unverified_delivery,
+                node,
+                "late-window",
+                &unverified.binding.session_id,
+                (member, &unverified.binding.pane_id),
+                "abcdef34",
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
     let waiting = storage.waiting_direct_messages(node, None).await.unwrap();
     assert_eq!(
         waiting

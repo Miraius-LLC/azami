@@ -1928,21 +1928,14 @@ pub(super) async fn try_closing_notices(
     };
     for seat in super::enrolled_seats::current_team_seats(&mut tx.0, run.id()).await? {
         let binding = seat.binding();
-        let Some(window) = seat
-            .window_id
-            .as_deref()
-            .filter(|window| !window.is_empty())
-        else {
-            continue;
-        };
-        if binding.session_id.is_empty() || binding.session_id == window {
-            continue;
-        }
+        let window = seat.window_id.filter(|window| {
+            !window.is_empty() && !binding.session_id.is_empty() && window != &binding.session_id
+        });
         let target = direct::ClosingNoticeTarget {
             node_id: binding.node_id.clone(),
             pane_id: binding.pane_id.clone(),
             session_id: binding.session_id.clone(),
-            window_id: window.into(),
+            window_id: window,
             placement_event_id: seat.placement_event_id,
         };
         let intent = serde_json::to_string(&target).map_err(|_| LedgerError::InvalidEvent)?;
