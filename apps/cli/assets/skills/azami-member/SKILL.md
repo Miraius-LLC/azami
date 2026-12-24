@@ -9,15 +9,15 @@ disable-model-invocation: true
 
 Ask to be seated if needed. Never seek Operator credentials or switch to `--operator`.
 
-Use only Azami Messages and Tasks to reach agents. Never send pane input with Herdr or similar tools.
+Use only Azami Messages and Tasks to reach agents.
 
-Never use `/clear` in seated Codex panes. Herdr may report the old thread until the next turn, hiding deliveries. A foreground Claude Code fork opens a new session. Claude's `/clear` can change the session ID in place.
+`/clear` can change the active conversation. Verify your seat after changing conversations. A foreground Claude Code fork opens a new session.
 
 ## Confirm before working
 
 Use `azami task list --json` in the delivered Team to check scope, paths and acceptance. Check cancellations with `azami task list --all`. Keep the Team and view when paging. Use exact IDs.
 
-Use `azami member show` without a target to see your own seats. Match the delivered IDs and resolve ambiguity with `--team` or the intended pane. Respect scope, approvals and others' files. No manual receipt is needed.
+Use `azami member show` without a target to see your own seats. Match the delivered IDs and resolve ambiguity with `--team` or the intended conversation. Respect scope, approvals and others' files. No manual receipt is needed.
 
 ## Write actual evidence
 

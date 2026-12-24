@@ -93,7 +93,8 @@ fn worker(fixture: &Fixture, binary: &Path, herdr: bool) -> Child {
     command
         .args(["--json", "worker", "start"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(fixture_log(fixture.directory.path(), "worker.log"))
+        .stderr(fixture_log(fixture.directory.path(), "worker.stderr.log"))
         .kill_on_drop(true)
         .spawn()
         .unwrap()
@@ -272,6 +273,43 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
         row.pane.pane_id == REVIEW_PANE
     })
     .await;
+    let storage = Arc::new(
+        azami_storage::Storage::connect(&fixture.database_url)
+            .await
+            .unwrap(),
+    );
+    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
+    let marker = "First Task for the TTY seat after the Herdr address appears";
+    let command = "first-native-route-task";
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "create",
+            "--team",
+            &native_team,
+            "reviewer",
+            "--summary",
+            marker,
+            "--acceptance",
+            "confirm the assigned delivery",
+            "--command-id",
+            command,
+        ],
+        None,
+    )
+    .await;
+    input(&fixture, marker).await;
+    started_from(
+        &lifecycle,
+        &RunId(native_team.clone()),
+        &DeliveryId(format!("delivery:{command}")),
+        &tty,
+    )
+    .await;
+
     let adapter_team = team(
         &operator,
         "herdr-seat",
@@ -308,12 +346,6 @@ async fn native_and_herdr_seats_keep_both_task_routes_after_recovery_and_worker_
         .await;
     }
 
-    let storage = Arc::new(
-        azami_storage::Storage::connect(&fixture.database_url)
-            .await
-            .unwrap(),
-    );
-    let lifecycle = RunLifecycle::new(Arc::clone(&storage));
     let tasks = [
         (
             &native_team,

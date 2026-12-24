@@ -5,6 +5,8 @@
 pub mod formation_entry;
 pub mod team_messages;
 
+pub use azami_protocol::SeatingIntentVersion;
+
 pub use azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
 pub use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
@@ -4192,6 +4194,8 @@ async fn status_requires_the_fields_consumed_by_each_route() {
 
 fn role_add_capability(intent: Option<&[u8]>) -> Option<&'static str> {
     intent
-        .filter(|bytes| bytes.starts_with(b"[3,"))
+        .filter(|bytes| {
+            SeatingIntentVersion::from_bytes(bytes) == Some(SeatingIntentVersion::NewRoles)
+        })
         .map(|_| azami_protocol::ROLE_ADDITION_CAPABILITY)
 }

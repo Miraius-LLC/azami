@@ -7,14 +7,14 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Start when asked from an unseated pane with an enrolled Worker: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[THIS PANE LABEL]'`. Repeat `--seat`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
+Start when asked from an unseated agent with an enrolled Worker. Copy current selectors from Azami: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[CURRENT SELECTOR]'`. Repeat `--seat`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
 Reserve `--operator` for authorized administration. Never seek or share credentials.
 
-Use Messages and Tasks. Never send pane input.
+Send instructions through Azami Messages and Tasks.
 
-Verify your seat with `azami member show` and the Formation. Disambiguate with `--team` or the intended pane.
+Verify your seat with `azami member show` and the Formation. Disambiguate with `--team` or the intended conversation.
 
-Never use `/clear` in seated Codex panes. Herdr may report the old thread until the next turn, hiding deliveries. A foreground Claude Code fork opens a new session. Claude's `/clear` can change the session ID in place.
+`/clear` can change the active conversation. Verify your seat after changing conversations. A foreground Claude Code fork opens a new session.
 
 ## Define bounded work
 
@@ -53,7 +53,7 @@ with `azami pane list` and run
 If your own seat needs recovery, run `azami member move MEMBER
 --team TEAM-ID` from the new registered window.
 
-On macOS or Linux, use `azami member move MEMBER --fresh` only for a pane launched with `azami agent create claude` or Azami's Herdr launcher. The human must exit Claude Code with no open Tasks or unresolved input.
+On macOS or Linux, use `azami member move MEMBER --fresh` only for a managed Claude Code session. The human must exit Claude Code with no open Tasks or unresolved input.
 
 ## Accept evidence
 

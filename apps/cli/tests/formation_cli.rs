@@ -269,9 +269,9 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
     assert_eq!(report.exit_code, 9);
     assert!(!report.retry_safe);
     assert_eq!(report.next_commands, [status]);
-    assert!(report.message.contains("team show"));
+    assert!(report.message.contains("before submitting another write"));
     let japanese = failure.terminal_report(Language::Japanese);
-    assert!(japanese.message.contains("team show"));
+    assert!(japanese.message.contains("新たな書き込みの前に"));
     assert_eq!(japanese.code, report.code);
     assert_eq!(japanese.exit_code, report.exit_code);
     assert_eq!(japanese.retry_safe, report.retry_safe);
