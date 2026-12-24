@@ -48,6 +48,8 @@ pub(crate) enum DirectWindowError {
     Unavailable,
     #[error("The recipient's window changed before input.")]
     Changed,
+    #[error("Claude changed conversation in the same process before input.")]
+    ClaudeConversationAdvanced,
     #[error("A saved start Receipt is awaiting confirmation.")]
     SavedStartReceipt,
     #[error("The saved start Receipt could not be checked before input.")]
@@ -1593,7 +1595,16 @@ pub mod native_input {
         else {
             return Ok(SubmissionOutcome::Unavailable);
         };
+        let continued = |binding: &str| {
+            azami_formation::PlainClaudeSession::parse(expected_session)
+                .zip(azami_formation::PlainClaudeSession::parse(binding))
+                .is_some_and(|(previous, live)| live.continues(previous))
+        };
         if identity.binding.0 != expected_session {
+            if continued(&identity.binding.0) {
+                verify_window.await?;
+                return Err(DirectWindowError::ClaudeConversationAdvanced);
+            }
             return Ok(SubmissionOutcome::DefinitiveNonSubmission(
                 NonSubmissionReason::SessionMismatch,
             ));
@@ -1613,6 +1624,9 @@ pub mod native_input {
             return Ok(SubmissionOutcome::Unavailable);
         };
         if current != socket || observed != identity {
+            if continued(&observed.binding.0) {
+                return Err(DirectWindowError::ClaudeConversationAdvanced);
+            }
             return Ok(SubmissionOutcome::DefinitiveNonSubmission(
                 NonSubmissionReason::SessionMismatch,
             ));
@@ -5896,14 +5910,20 @@ done
                         |_, _| true,
                         (std::future::ready(Ok(())), std::future::ready(Ok(()))),
                     )
-                    .await
-                    .unwrap();
-                    assert_eq!(
-                        outcome,
-                        SubmissionOutcome::DefinitiveNonSubmission(
-                            NonSubmissionReason::SessionMismatch
-                        )
-                    );
+                    .await;
+                    if pane == "tty:terminal" && expected == stale {
+                        assert!(matches!(
+                            outcome,
+                            Err(DirectWindowError::ClaudeConversationAdvanced)
+                        ));
+                    } else {
+                        assert_eq!(
+                            outcome.unwrap(),
+                            SubmissionOutcome::DefinitiveNonSubmission(
+                                NonSubmissionReason::SessionMismatch
+                            )
+                        );
+                    }
                 }
                 assert!(
                     tokio::time::timeout(Duration::from_millis(50), listener.accept())

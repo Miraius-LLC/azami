@@ -111,6 +111,14 @@ recovery rules.
 - **THEN** the Server records the window identity and delivers directly without reseating
 - **AND** until then the previous route remains available and reports its failure to the sender once
 
+#### Scenario: Claude clears its conversation in the same terminal
+
+- **WHEN** the Worker verifies a different Claude conversation in the same terminal and the same process instance
+- **THEN** the Server rebinds the existing seat and offers waiting work to the newly verified conversation
+- **AND** an offer for the old conversation cannot enter the new one
+- **AND** while the verified change is being reported, the Worker leaves the old offer for withdrawal within the existing input deadline
+- **AND** a start Receipt can confirm the original offer only with the conversation ID stored for that offer
+
 ### Requirement: Tell the sender about non-delivery
 
 An item that was not handed off SHALL stay waiting, and the sender SHALL be

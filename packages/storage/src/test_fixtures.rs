@@ -1130,3 +1130,22 @@ pub async fn fixture_direct_message_receipt_count(
     };
     tx.finish(count.map_err(|_| LedgerError::Read)).await
 }
+
+/// Count the undelivered notice rows associated with a fixture Message.
+pub async fn fixture_direct_message_notice_count(
+    storage: &Storage,
+    delivery_id: &str,
+) -> Result<i64, LedgerError> {
+    let mut tx = storage.begin_ledger_read().await?;
+    let sql = "SELECT COUNT(*) FROM azami_direct_deliveries WHERE delivery_id = $1 AND kind = 'non_delivery'";
+    let notice = format!("non-delivery:{delivery_id}");
+    let count = match tx.connection() {
+        LedgerConnection::Sqlite(conn) => {
+            sqlx::query_scalar(sql).bind(notice).fetch_one(conn).await
+        }
+        LedgerConnection::Postgres(conn) => {
+            sqlx::query_scalar(sql).bind(notice).fetch_one(conn).await
+        }
+    };
+    tx.finish(count.map_err(|_| LedgerError::Read)).await
+}

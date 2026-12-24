@@ -3,12 +3,13 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::ErrorKind,
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use azami_formation::PlainClaudeSession;
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationChange, ObservationSnapshot, ObservationSubscription,
     PaneObservation, SessionId, SessionObservation, TargetId,
@@ -67,7 +68,7 @@ impl Route {
                 format!("Claude Code ({})", self.pid)
             }),
             session: Some(SessionObservation {
-                window_rebind_verified: false,
+                window_rebind_verified: self.claude.is_some(),
                 id: self.identity.binding.clone(),
                 agent_label: Some(self.identity.agent_label.clone()),
                 activity: None,
@@ -87,6 +88,24 @@ impl Route {
             .await?
             .map(|_| ())
             .ok_or(NativeRouteRejection::SocketMissing)
+    }
+
+    async fn verify_observation(&self) -> bool {
+        if self.verify_peer().await.is_err() {
+            return false;
+        }
+        if self.claude.is_none() {
+            return true;
+        }
+        let expected = self.clone();
+        tokio::task::spawn_blocking(move || {
+            worker_effective_uid()
+                .and_then(|uid| route(&expected.config, expected.pid, uid))
+                .as_ref()
+                == Some(&expected)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     fn socket(&self) -> NativeSocket {
@@ -123,10 +142,14 @@ fn route(config: &Path, pid: u32, uid: u32) -> Option<Route> {
     Some(Route {
         claude: Some((window, registered.conversation.clone())),
         identity: NativeSessionIdentity {
-            binding: SessionId(format!(
-                "claude:tty:{pid}:{start}:{}",
-                registered.conversation.session_id
-            )),
+            binding: SessionId(
+                PlainClaudeSession {
+                    pid: NonZeroU32::new(pid)?,
+                    start,
+                    conversation: &registered.conversation.session_id,
+                }
+                .to_string(),
+            ),
             agent_label: "claude-code".into(),
             id: registered.conversation.session_id.clone(),
             target,
@@ -326,7 +349,7 @@ impl PlainClaude {
         let mut verified = HashMap::with_capacity(candidates.len());
         for (target, route) in candidates {
             if (route.identity.agent_label != "codex" && previous.get(&target) == Some(&route))
-                || route.verify_peer().await.is_ok()
+                || route.verify_observation().await
             {
                 verified.insert(target, route);
             }

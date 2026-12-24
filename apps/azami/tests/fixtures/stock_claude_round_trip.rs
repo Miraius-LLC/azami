@@ -66,6 +66,13 @@ pub(super) fn send(root: &Path) {
         .write_all(body(marker).as_bytes())
         .unwrap();
     let output = child.wait_with_output().unwrap();
+    if output.status.success() {
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = result["result"]["message_id"].as_str().unwrap();
+        let pending = root.join(format!("{marker}.pending"));
+        fs::write(&pending, format!("delivery:{message}")).unwrap();
+        fs::rename(pending, root.join(format!("{marker}.delivery"))).unwrap();
+    }
     append(
         root.join("sent.log"),
         &[output.stdout, output.stderr].concat(),
@@ -247,6 +254,25 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
                 .await
                 .unwrap();
                 if states.len() == 2 && states.iter().all(|state| state == "handed_off") {
+                    if matches!(mode, "plain" | "restart") {
+                        let mut accepted = 0;
+                        for marker in [&incoming, &reply] {
+                            if let Ok(delivery) = fs::read_to_string(root.join(format!("{marker}.delivery"))) {
+                                let receipts = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                                    &windows.model.database, &delivery,
+                                ).await.unwrap();
+                                let notices = azami_storage::test_fixtures::fixture_direct_message_notice_count(
+                                    &windows.model.database, &delivery,
+                                ).await.unwrap();
+                                assert_eq!(notices, 0, "{marker}: unexpected non-delivery notice");
+                                accepted += receipts;
+                            }
+                        }
+                        if accepted != 2 {
+                            sleep(Duration::from_millis(20)).await;
+                            continue;
+                        }
+                    }
                     break;
                 }
                 sleep(Duration::from_millis(20)).await;
@@ -291,7 +317,7 @@ pub(super) async fn run(windows: &mut Windows, mode: &str) {
                 assert!(matches(windows, "reviewer", &incoming, &original).is_empty());
             }
         }
-        println!("{turn}: full input 1, turn hook 1, full reply 1, ledger handoffs 2");
+        println!("{turn}: full input 1, full reply 1, ledger handoffs 2");
     }
     if mode == "mixed" {
         drop(plugin.take().unwrap());

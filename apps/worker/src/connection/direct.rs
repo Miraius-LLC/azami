@@ -615,7 +615,7 @@ async fn submit_body(
         } else {
             CodexReconciliation::None
         };
-        crate::delivery::native_input::try_direct_input(
+        let result = crate::delivery::native_input::try_direct_input(
             host,
             agents,
             offer,
@@ -646,7 +646,29 @@ async fn submit_body(
                 || check_saved_receipt(tracking.receipt.as_ref(), deadline),
             ),
         )
-        .await
+        .await;
+        if matches!(
+            result,
+            DirectInput::Window(DirectWindowError::ClaudeConversationAdvanced)
+        ) {
+            // A fresh offer can follow the verified seat change. This offer
+            // is still for the old conversation and must never write to the new one.
+            if !offer.retransmission && !tracking.retransmission {
+                let mut cancelled = tracking.cancelled.subscribe();
+                let _ = tokio::time::timeout_at(
+                    tokio::time::Instant::from_std(deadline),
+                    cancelled.wait_for(|value| *value),
+                )
+                .await;
+            }
+            return DirectInput::Native(
+                DirectDeliveryRoute::SessionSocket,
+                SubmissionOutcome::DefinitiveNonSubmission(
+                    azami_plugin::NonSubmissionReason::SessionMismatch,
+                ),
+            );
+        }
+        result
     };
     submit_current(native, async {
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {

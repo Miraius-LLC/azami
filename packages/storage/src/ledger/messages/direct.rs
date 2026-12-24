@@ -973,12 +973,18 @@ impl Storage {
                 || serde_json::from_str::<[String; 3]>(observed)
                     .is_ok_and(|[_, _, value]| value == session)
         };
-        let original_session = matches(&offer_session);
+        let plain_claude = offer_session.starts_with(azami_formation::PlainClaudeSession::PREFIX);
+        let original_session = if plain_claude {
+            azami_formation::PlainClaudeSession::parse(&offer_session)
+                .is_some_and(|binding| binding.conversation == session)
+        } else {
+            matches(&offer_session)
+        };
         let rejection = if offer_node != node {
             Some("node_mismatch")
         } else if original_session {
             None
-        } else if is_closing_notice(&delivery) {
+        } else if plain_claude || is_closing_notice(&delivery) {
             Some("session_mismatch")
         } else {
             match observe_session(&offer_window) {

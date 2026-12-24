@@ -38,6 +38,14 @@ async fn set_rebind_window(
 }
 
 fn same_window_agent(old: &str, new: &str) -> bool {
+    if old.starts_with(azami_formation::PlainClaudeSession::PREFIX)
+        || new.starts_with(azami_formation::PlainClaudeSession::PREFIX)
+    {
+        return azami_formation::PlainClaudeSession::parse(old)
+            .zip(azami_formation::PlainClaudeSession::parse(new))
+            .is_some_and(|(old, new)| new.continues(old));
+    }
+
     let agent = |session: &str| {
         serde_json::from_str::<[String; 3]>(session)
             .ok()
