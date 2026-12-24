@@ -4,7 +4,6 @@
 mod fixture_operator;
 
 use std::{
-    io,
     path::Path,
     process::Stdio,
     sync::{
@@ -98,7 +97,7 @@ async fn verified_windows_caller_writes_and_closes_a_task_and_team() {
                 std::future::pending::<()>().await;
             }
             Ok("command") => execute().await,
-            _ => exercise().await,
+            _ => tokio::task::LocalSet::new().run_until(exercise()).await,
         }
     })
     .await
@@ -302,7 +301,7 @@ async fn exercise() {
         owned_worker::start_windows_dispatch(host.clone(), worker.clone(), connected.clone())
             .unwrap();
     let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
-    jobs.spawn(async move {
+    jobs.spawn_local(async move {
         azami_worker::run_foreground_worker(
             &worker,
             timing,

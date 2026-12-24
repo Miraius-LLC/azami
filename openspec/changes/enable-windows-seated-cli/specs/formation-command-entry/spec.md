@@ -15,3 +15,9 @@ Worker and use the shared Formation entry for supported seated operations.
 
 - **WHEN** an operation requires a runtime that is unavailable on Windows
 - **THEN** the CLI identifies the unavailable operation
+
+#### Scenario: Continue a Task wait on Windows
+
+- **WHEN** a verified Windows caller continues a wait using a returned cursor
+- **THEN** the CLI uses the same verified report reader and the explicit cursor
+- **AND** local automatic checkpoint storage remains Unix-only
