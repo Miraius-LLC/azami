@@ -2009,8 +2009,16 @@ async fn terminal_round_trip(
             }
         }
         if !reconnect {
-            verify_herdr_coordinator(&fixture, herdr, &replacement, &mut lead, &storage, &team_id)
-                .await;
+            verify_herdr_coordinator(
+                &fixture,
+                herdr,
+                &replacement,
+                &mut lead,
+                &storage,
+                &team_id,
+                &reopened_thread[0].0,
+            )
+            .await;
         }
     }
     if check_busy {
@@ -2053,44 +2061,44 @@ async fn terminal_round_trip(
         assert_eq!(user_input_turns(&sessions, BUSY_MESSAGE), original);
     }
 
-    fn user_input_turns(directory: &Path, needle: &str) -> Vec<(PathBuf, Option<String>)> {
-        let mut turns = Vec::new();
-        for entry in fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                turns.extend(user_input_turns(&path, needle));
-                continue;
-            }
-            let mut turn = None;
-            for line in fs::read_to_string(&path).unwrap().lines() {
-                let entry: Value = serde_json::from_str(line).unwrap();
-                let payload = &entry["payload"];
-                if entry["type"] == "event_msg" && payload["type"] == "task_started" {
-                    turn = payload["turn_id"].as_str().map(str::to_owned);
-                }
-                if entry["type"] == "response_item"
-                    && payload["role"] == "user"
-                    && payload["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|part| {
-                            part["text"]
-                                .as_str()
-                                .is_some_and(|text| text.contains(needle))
-                        })
-                {
-                    turns.push((path.clone(), turn.clone()));
-                }
-            }
-        }
-        turns
-    }
-
     assert_eq!(
         user_input_turns(&fixture.profile.join("sessions"), TASK).len(),
         1
     );
+}
+
+fn user_input_turns(directory: &Path, needle: &str) -> Vec<(PathBuf, Option<String>)> {
+    let mut turns = Vec::new();
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            turns.extend(user_input_turns(&path, needle));
+            continue;
+        }
+        let mut turn = None;
+        for line in fs::read_to_string(&path).unwrap().lines() {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            let payload = &entry["payload"];
+            if entry["type"] == "event_msg" && payload["type"] == "task_started" {
+                turn = payload["turn_id"].as_str().map(str::to_owned);
+            }
+            if entry["type"] == "response_item"
+                && payload["role"] == "user"
+                && payload["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|part| {
+                        part["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(needle))
+                    })
+            {
+                turns.push((path.clone(), turn.clone()));
+            }
+        }
+    }
+    turns
 }
 
 #[cfg(feature = "bundled-herdr")]
@@ -2101,6 +2109,7 @@ async fn verify_herdr_coordinator(
     recipient: &mut Launch,
     storage: &Arc<Storage>,
     seated_team: &RunId,
+    owned_history: &Path,
 ) {
     use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
     use azami_formation::{MemberId, RoleId, RunStart, SeatingActor, SeatingChange, TeamName};
@@ -2236,14 +2245,48 @@ async fn verify_herdr_coordinator(
             None,
         )
         .await;
+    let lead_body = "Message addressed to the owned coordinator seat";
     let other_member = fixture
         .step(
             recipient,
             "HERDR-SENT-OTHER-MEMBER",
             &["message", "write", "coordinator", "--team", team_id],
-            Some("Message sent by another Member"),
+            Some(lead_body),
         )
         .await;
+    let member_body = "Message addressed to the owned reviewer seat";
+    let own_team = fixture
+        .step(
+            recipient,
+            "HERDR-SENT-TO-REVIEWER",
+            &[
+                "message",
+                "write",
+                "member",
+                "reviewer",
+                "--team",
+                &seated_team.0,
+            ],
+            Some(member_body),
+        )
+        .await;
+    for (sent, body) in [(&other_member, lead_body), (&own_team, member_body)] {
+        let id = sent["result"]["message_id"].as_str().unwrap();
+        let delivery = format!("delivery:{id}");
+        let sessions = fixture.profile.join("sessions");
+        let inputs = until(body, async || {
+            let count = azami_storage::test_fixtures::fixture_direct_message_receipt_count(
+                storage, &delivery,
+            )
+            .await
+            .unwrap();
+            let inputs = user_input_turns(&sessions, body);
+            (count == 1 && !inputs.is_empty()).then_some(inputs)
+        })
+        .await;
+        assert_eq!(inputs.len(), 1, "{body}");
+        assert_eq!(inputs[0].0, owned_history, "{body}");
+    }
     let other_team = herdr
         .step(
             fixture,
