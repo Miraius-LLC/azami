@@ -698,7 +698,17 @@ async fn receipts(storage: &Storage, team: &RunId) -> Vec<azami_storage::LedgerE
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the macOS sandbox and a native Codex binary in AZAMI_TEST_CODEX"]
 async fn owned_codex_terminal_round_trip() {
-    terminal_round_trip(None, false, None).await;
+    let database = if std::env::var_os("AZAMI_TEST_POSTGRES_ADMIN_URL").is_some() {
+        Some(azami_storage::PostgresDatabase::create().await.unwrap())
+    } else {
+        None
+    };
+    terminal_round_trip(
+        None,
+        false,
+        database.as_ref().map(azami_storage::PostgresDatabase::url),
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1004,9 +1014,41 @@ async fn terminal_round_trip(
         "the CLI shell outside the owned launch created a Team"
     );
     assert_eq!(fixture_ledger_write_counts(&storage).await.unwrap(), before);
-    let team = fixture.step(&mut lead, "TEAM", &create, None).await;
+    let (team, reviewer_member) = if herdr_binary.is_some() {
+        (
+            fixture.step(&mut lead, "TEAM", &create, None).await,
+            "reviewer".to_owned(),
+        )
+    } else {
+        let team = fixture
+            .step(&mut lead, "TEAM", &["team", "create", TEAM], None)
+            .await;
+        assert!(
+            team["next_commands"][0]
+                .as_str()
+                .unwrap()
+                .contains("member add --new-role")
+        );
+        let added = fixture
+            .step(
+                &mut lead,
+                "ADD-REVIEWER",
+                &[
+                    "member",
+                    "add",
+                    "--new-role",
+                    &format!("reviewer@{reviewer_target}"),
+                    "--team",
+                    TEAM,
+                ],
+                None,
+            )
+            .await;
+        let member = added["result"]["added"][0]["member_id"].as_str().unwrap();
+        (team, member.to_owned())
+    };
     let team_id = RunId(team["result"]["team_id"].as_str().unwrap().to_owned());
-    check_seat(&fixture, &mut lead, "lead", &lead_target).await;
+    check_seat(&fixture, &mut lead, "lead", "lead", &lead_target).await;
     let target_inventory = fixture
         .step(&mut lead, "SEATED-TARGETS", &["pane", "list"], None)
         .await;
@@ -1104,7 +1146,14 @@ async fn terminal_round_trip(
     eprintln!("FIRST-TASK-NATIVE");
 
     if let Some(reviewer) = &mut reviewer {
-        check_seat(&fixture, reviewer, "reviewer", &reviewer_target).await;
+        check_seat(
+            &fixture,
+            reviewer,
+            "reviewer",
+            &reviewer_member,
+            &reviewer_target,
+        )
+        .await;
         fixture
             .step(reviewer, "REPORT", &report_args, Some(result_body))
             .await;
@@ -1706,7 +1755,13 @@ async fn terminal_round_trip(
     );
 }
 
-async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: &str) {
+async fn check_seat(
+    fixture: &Fixture,
+    launch: &mut Launch,
+    role: &str,
+    member_id: &str,
+    target: &str,
+) {
     let seat = fixture
         .step(
             launch,
@@ -1718,13 +1773,14 @@ async fn check_seat(fixture: &Fixture, launch: &mut Launch, role: &str, target: 
     let [context] = seat["result"]["contexts"].as_array().unwrap().as_slice() else {
         panic!("Expected one current seat: {seat}")
     };
-    assert_eq!(context["actor"]["member_id"], role);
+    assert_eq!(context["actor"]["member_id"], member_id);
     let member = context["result"]["member_overview"]["members"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["member_id"] == role)
+        .find(|row| row["member_id"] == member_id)
         .unwrap();
+    assert_eq!(member["role_id"], role);
     assert_eq!(member["seat"]["pane_id"], target);
     assert_eq!(
         member["observation"]["availability"], "available",

@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Start when asked from an unseated agent with an enrolled Worker. Copy current selectors from Azami: `azami team create '[TEAM NAME]' --formation '[FILE]' --seat '[ROLE]=[MEMBER]@[CURRENT SELECTOR]'`. Repeat `--seat`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Names are unique per Operator among active Teams.
+Start when asked from a verified, unseated agent on an enrolled Worker: `azami team create TEAM`. This seats your window as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add a Role and seat with `azami member add --new-role 'ROLE@WINDOW' --team TEAM` using a current selector from `azami pane list`. Use `--formation FILE` to start with predefined Roles; only use initial `--seat` with a Formation file.
 Reserve `--operator` for authorized administration. Never seek or share credentials.
 
 Send instructions through Azami Messages and Tasks.

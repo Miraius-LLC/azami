@@ -333,6 +333,7 @@ cli-run-status = Team { $run }（{ $formation }）は { $ended ->
 cli-run-started = Team { $run } を開始しました（コマンド { $command }）。
 cli-run-seated = Team { $run } の配席を更新しました（コマンド { $command }）。
 cli-error-formation-file = Formation の TOML ファイルを読み込めませんでした。
+cli-error-team-create-seats-without-formation = --seat には --formation を指定してください。名前だけで Team を作り、後から member add --new-role で席を追加することもできます。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
 cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。着席済みの窓では azami pane list でラベルを確認できます。席がない場合は、Operator に azami pane list --operator での確認を頼んでください。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
@@ -634,10 +635,9 @@ cli-command-team = Team を管理します。
 
 cli-command-team-create = 名前付きの Team を初期配席とともに作ります。
 cli-example-team-create =
-    Team を作るには、登録済み Worker が確認できる、まだ席のないエージェントの窓で実行します。登録済みの資格情報が使われます。
-    例: azami team create example --formation formation.toml --seat lead=lead@lead
-    Formation のコーディネーター（チームの調整役）を、コマンドを打つ窓の一意なラベルで割り当てます。他の席には --seat を繰り返します。
-    Team 名には 1〜63 文字の小文字 ASCII 英数字を使い、区切りにはハイフン 1 個を使えます。同じ Operator の稼働中の Team と名前が重複しないようにしてください。
+    登録済み Worker の確認済み・未着席の窓で azami team create example を実行すると、この窓が lead の席になります。
+    先に役割を定義するには --formation FILE を指定します。司令塔の --seat を省くと今の窓を使います。--seat には --formation が必要です。
+    着席済みの司令塔から後続の Team を作るには、元の Team の Formation を使います。名前は英小文字・数字を使い、単一のハイフンで区切った 1〜63 文字です。
 
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
@@ -966,6 +966,7 @@ cli-team-name = Team 名: { $name }
 cli-error-operator-create-origin-required = 接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。
 cli-run-renamed = Team { $run } の名前を変更しました（Command ID { $command }）。
 cli-named-team-recorded = Team { $name }（{ $run }）を Command ID { $command } で記録しました。
+cli-team-created-next = 役割と席の追加（WINDOW は azami pane list の対象に置換）: { $command }
 worker-delivery-input-refused = Worker は { $stage }（{ $reason }）で入力前に停止しました。次の操作の前に { $command } で配送記録を確認してください。
 worker-delivery-admission-unconfirmed = 再送せず、{ $command } で確認してください。{ $stage }（{ $reason }）で入力の許可を確認できませんでした。
 worker-delivery-outcome-recorded = 再送せず、{ $command } で確認してください。この配送の結果は記録済みです。
