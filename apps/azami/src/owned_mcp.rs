@@ -974,10 +974,10 @@ async fn retry_reconnect<T>(
     .map_err(|_| ErrorKind::NotConnected.into())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) struct OwnedMemberCaller(pub String);
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl azami_plugin::WorkerHost for OwnedMemberCaller {
     fn observe(
         &self,

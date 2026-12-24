@@ -74,7 +74,8 @@ The Worker can [start automatically at sign-in](docs/getting-started.md#start-th
 A coordinator on Linux or macOS seats the Windows Member. The Member
 lists assigned Tasks and submits Results from the conversation. A seated
 owned Codex conversation on Windows can also receive Messages.
-Ask Codex to use the `task_list` and `task_result` MCP tools in that conversation.
+Use the seated CLI from that conversation, or ask Codex to use the
+`task_list` and `task_result` MCP tools.
 Use matching development builds while the Windows release package is being
 qualified.
 

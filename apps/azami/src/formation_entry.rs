@@ -169,12 +169,13 @@ pub(super) async fn picker_statuses(
 
 #[derive(Default)]
 struct EntryPreparation {
+    #[cfg(unix)]
     pane: Option<TargetId>,
     message: Option<PrepareTeamMessage>,
     seating_lookup: Option<Vec<u8>>,
 }
 
-#[cfg(feature = "bundled-herdr")]
+#[cfg(all(unix, feature = "bundled-herdr"))]
 pub(super) async fn close_from_picker(
     selector: &MemberArgs,
     origin: &MemberConnectionBinding,
@@ -234,6 +235,7 @@ async fn prepare_entry(
     use azami_client::formation_entry::{SelectionCandidates, Targets};
 
     let EntryPreparation {
+        #[cfg(unix)]
         pane,
         message,
         seating_lookup,
@@ -258,10 +260,13 @@ async fn prepare_entry(
         ),
         failure => failure,
     };
+    #[cfg(unix)]
     let configuration = match pane {
         Some(pane) => MemberConfiguration::for_pane(pane)?,
         None => MemberConfiguration::capture().await?,
     };
+    #[cfg(windows)]
+    let configuration = MemberConfiguration::capture().await?;
     let settings = configuration.resolve()?;
     let (_, selected) = tokio::time::timeout_at(
         deadline,
@@ -1954,6 +1959,7 @@ pub(super) async fn wait_reader(
                     progress: args.progress,
                     ..Default::default()
                 };
+                #[cfg(unix)]
                 if args.after.is_none()
                     && checkpoint.is_none()
                     && let [actor] = prepared.scope.actors.as_slice()
@@ -2284,6 +2290,7 @@ pub(super) async fn move_member(
     publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) async fn prepare_managed_restart(
     selector: &MemberArgs,
     member: &str,
