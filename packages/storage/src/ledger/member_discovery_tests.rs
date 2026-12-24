@@ -814,8 +814,8 @@ async fn window_session_candidates(url: &str) {
     }
     writer.finish(Ok(())).await.unwrap();
 
-    // The next observation sees the first placement. A transfer replaces it
-    // before the attachment can acquire the writer.
+    // The next observation sees the first placement. Move it away and seat a
+    // different Member in its former window before the attachment obtains the writer.
     let successor = MemberId("successor".into());
     let mut writer = storage.begin_ledger_write().await.unwrap();
     append_placement_history(
@@ -827,9 +827,27 @@ async fn window_session_candidates(url: &str) {
             RunTransition::ChangeSeat(SeatingChange::Transfer {
                 role: RoleId("lead".into()),
                 outgoing: member,
-                successor: successor.clone(),
-                binding: seat.clone(),
+                successor: MemberId("other-lead".into()),
+                binding: SeatBinding {
+                    pane_id: "other-pane".into(),
+                    window_id: Some("other-window".into()),
+                    ..seat.clone()
+                },
                 tasks: Vec::new(),
+            }),
+        ],
+    )
+    .await;
+    append_placement_history(
+        &mut writer,
+        &first,
+        "replace-window-session",
+        [
+            RunTransition::SeatingPlanApplied { entries: 1 },
+            RunTransition::ChangeSeat(SeatingChange::Add {
+                role: RoleId("worker".into()),
+                member: successor.clone(),
+                binding: seat.clone(),
             }),
         ],
     )
