@@ -548,7 +548,7 @@ mod local {
             #[cfg(unix)]
             loop {
                 let _ = relay_calls(stream, &mut pending).await;
-                let reconnect = super::retry_reconnect(|| async {
+                let reconnect = super::wait_for_reconnect(|| async {
                     timeout(Duration::from_secs(2), async {
                         let mut stream =
                             connect(Path::new(&endpoint), Hello::Tool { key: &key }).await?;
@@ -561,13 +561,7 @@ mod local {
                 stream = tokio::select! {
                     biased;
                     () = reject_calls(&mut pending) => return Ok(()),
-                    result = reconnect => match result {
-                        Ok(stream) => stream,
-                        Err(_) => {
-                            reject_calls(&mut pending).await;
-                            return Ok(());
-                        }
-                    },
+                    stream = reconnect => stream,
                 };
             }
         };
@@ -915,11 +909,11 @@ impl Launch {
         id: &[u8; 16],
         provider_pid: u32,
         task_delivery_supported: bool,
-    ) -> std::io::Result<Stream> {
+    ) -> Stream {
         use std::time::Duration;
         use tokio::{io::AsyncWriteExt as _, time::timeout};
 
-        retry_reconnect(|| async {
+        wait_for_reconnect(|| async {
             let capabilities = supported_epoch(&self.endpoint)
                 .await
                 .filter(|epoch| epoch.reattach && epoch.generation != self.epoch)
@@ -954,24 +948,17 @@ impl Launch {
 }
 
 #[cfg(unix)]
-async fn retry_reconnect<T>(
-    mut connect: impl AsyncFnMut() -> std::io::Result<T>,
-) -> std::io::Result<T> {
-    use std::{io::ErrorKind, time::Duration};
-    use tokio::time::{sleep, timeout};
+async fn wait_for_reconnect<T>(mut connect: impl AsyncFnMut() -> std::io::Result<T>) -> T {
+    use std::time::Duration;
 
-    timeout(Duration::from_secs(55), async {
-        let mut delay = Duration::from_millis(100);
-        loop {
-            if let Ok(result) = connect().await {
-                return result;
-            }
-            sleep(delay).await;
-            delay = (delay * 2).min(Duration::from_secs(1));
+    let mut delay = Duration::from_millis(100);
+    loop {
+        if let Ok(result) = connect().await {
+            return result;
         }
-    })
-    .await
-    .map_err(|_| ErrorKind::NotConnected.into())
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(1));
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -1105,6 +1092,28 @@ pub(crate) fn configure_codex(command: &mut tokio::process::Command) -> std::io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn owned_reconnect_waits_for_a_generation_after_a_long_outage() {
+        use std::{io::ErrorKind, time::Duration};
+        use tokio::time::Instant;
+
+        let started = Instant::now();
+        let outage = Duration::from_secs(65);
+        let generation = tokio::time::timeout(
+            outage + Duration::from_secs(2),
+            wait_for_reconnect(|| async {
+                if started.elapsed() < outage {
+                    return Err(ErrorKind::NotConnected.into());
+                }
+                Ok("fresh-generation")
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(generation, "fresh-generation");
+    }
 
     #[cfg(unix)]
     #[test]
