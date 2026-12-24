@@ -82,7 +82,7 @@ to disambiguate intents. Approval is recorded in the relevant rows.
 | --- | --- | --- |
 | `server start` | `server start` (approved exception) | Runs a foreground process using the selected deployment and applies the required Ledger schema changes during startup. |
 | No Server CLI stop | `server stop` (approved 2026-12-23) | Stop the running Server process. |
-| No Server CLI restart | `server restart` (approved 2026-12-23) | Restart the running Server process. |
+| No Server CLI restart | `server restart` (approved 2026-12-23) | Check that the executable installed at the original launch path can start before acknowledging the request and draining. Use the replacement at that path if installed. If the check fails, keep serving and explain how to recover. |
 | `server check-config` | `server show config` | Inspect and validate the candidate's effective startup configuration without binding, opening the Ledger, or writing. Keep startup overrides, redaction, and the aggregate failing exit status. |
 | `server check-ready` | `server show` (approved) | Inspect live readiness. Keep the loopback probe and current exit contract for health checks. `show config` selects a separate, offline subject. |
 | `server trust-export ORIGIN` (also proposed as `server show trust ORIGIN`) | Remove without replacement (decision 22) | Clients use the operating system trust store for HTTPS. |

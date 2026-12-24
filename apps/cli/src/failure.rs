@@ -292,6 +292,9 @@ pub enum Failure {
         stage: &'static str,
         check_command: String,
     },
+    ServerRestartUnavailable {
+        check_command: String,
+    },
     ReadinessStarting {
         retry_command: String,
     },
