@@ -336,6 +336,12 @@ impl Failure {
                 check_command,
                 ..
             } => (*code, false, check_command.as_str(), 1),
+            Self::ServerRestartUnavailable { check_command } => (
+                "server_restart_unavailable",
+                false,
+                check_command.as_str(),
+                1,
+            ),
             Self::ReadinessStarting { retry_command } => {
                 ("readiness_starting", true, retry_command.as_str(), 16)
             }

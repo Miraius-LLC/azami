@@ -1781,11 +1781,37 @@ enum DeliveryStep {
     },
 }
 
+/// Whether a transient failure permits opening another Worker generation.
+///
+/// This policy controls connection setup, independently of CLI retry guidance.
+#[must_use]
+pub fn transient_worker_connection_failure(failure: ClientError) -> bool {
+    use azami_client::MemberBindingFailure as Binding;
+
+    match failure {
+        ClientError::Unavailable
+        | ClientError::DeadlineExceeded
+        | ClientError::WaitPreparationDeadlineExceeded(_)
+        | ClientError::LedgerReaderUnavailable
+        | ClientError::LedgerReaderDeadlineExceeded
+        | ClientError::WorkerOwnedCodexActivationBlocked
+        | ClientError::MemberBinding(
+            Binding::ObservationUnavailable(_)
+            | Binding::PreparationTimedOut
+            | Binding::ExchangeTimedOut
+            | Binding::VerificationTimedOut,
+        ) => true,
+        ClientError::RunRejected(_) => matches!(
+            failure.code(),
+            "worker_delivery_connection_expired" | "delivery_input_lease_active"
+        ),
+        _ => false,
+    }
+}
+
 fn should_reconnect(failure: ClientError) -> bool {
-    // This starts a new connection. It never retries the original Delivery RPC.
-    failure.retry_safe()
-        || failure == ClientError::OutcomeUnknown
-        || failure.code() == "worker_delivery_connection_expired"
+    // An uncertain Delivery also needs a new connection, with no RPC replay.
+    transient_worker_connection_failure(failure) || failure == ClientError::OutcomeUnknown
 }
 
 pub(super) fn next_retry_delay(delay: Duration, maximum: Duration) -> Duration {

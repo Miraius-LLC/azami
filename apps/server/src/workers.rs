@@ -1014,13 +1014,11 @@ impl WorkerService for WorkerTransport {
         let generation = request.to_owned_message().connection_generation;
         self.connections.renew(&node, &generation)?;
         drop(admission);
-        if self
-            .connections
-            .take_window_seating_retry(&node, &generation)
-        {
-            self.retry_window_sessions(&node, &generation, (origin, &digest))
-                .await;
-        }
+        // A ReportObservations RPC can be dropped after publishing the view
+        // but before its seat writes finish. Check the current view even when
+        // the next observation is identical.
+        self.retry_window_sessions(&node, &generation, (origin, &digest))
+            .await;
         self.maintain_direct_offers(&node, &generation).await;
         Response::ok(WorkerHeartbeatResponse::default())
     }

@@ -143,7 +143,7 @@ fn run_parsed(invocation: azami_cli::ParsedInvocation) -> u8 {
     let managed_logs = if matches!(
         &invocation.command,
         Ok(Some(Command::Worker {
-            action: WorkerCommand::Start,
+            action: WorkerCommand::Start { .. },
             ..
         }))
     ) {
@@ -1545,11 +1545,16 @@ async fn run_command(
             build_identity::log("server");
             let hooks = azami_core::Hooks::default();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let served = azami_server::serve_with_process_control(config, &hooks).await;
+            let served = azami_server::serve_with_process_control(
+                config,
+                &hooks,
+                std::env::current_exe().ok(),
+            )
+            .await;
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let served = azami_server::serve(config, &hooks)
                 .await
-                .map(|_| azami_server::ProcessAction::Stop);
+                .map(|_| azami_server::ProcessExit::Stop);
             let finished = served.map_err(|error| {
                 if let Some(failure) = error
                     .get_ref()
@@ -1565,16 +1570,11 @@ async fn run_command(
             })?;
             match finished {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
-                azami_server::ProcessAction::Restart => {
+                azami_server::ProcessExit::Restart(executable) => {
                     use std::os::unix::process::CommandExt as _;
-                    let error = std::env::current_exe().map_or_else(
-                        |error| error,
-                        |executable| {
-                            std::process::Command::new(executable)
-                                .args(std::env::args_os().skip(1))
-                                .exec()
-                        },
-                    );
+                    let error = std::process::Command::new(executable)
+                        .args(std::env::args_os().skip(1))
+                        .exec();
                     Err(log_server_failure(
                         error,
                         retry_command,
@@ -1758,10 +1758,15 @@ async fn run_command(
         Command::Node { action } => {
             run_node(action, json, language, &mut *output, worker_output).await
         }
-        Command::Worker { config, action } => {
+        Command::Worker { action } => {
+            let (config, action) = match action {
+                WorkerCommand::Start { config } => (config, WorkerAction::Start),
+                WorkerCommand::Stop => (None, WorkerAction::Stop),
+                WorkerCommand::Restart => (None, WorkerAction::Restart),
+            };
             run_worker(
                 config.as_deref(),
-                action.into(),
+                action,
                 json,
                 language,
                 worker_output,
@@ -1815,7 +1820,7 @@ async fn run_command(
             let terminal = None;
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if !json && team.is_none() && (!arguments.is_empty() || terminal.is_some()) {
-                return managed_codex::run(arguments, terminal)
+                return managed_codex::run(arguments, language, terminal)
                     .await
                     .map_err(|error| Failure::AgentLaunch {
                         diagnostic: error.to_string(),

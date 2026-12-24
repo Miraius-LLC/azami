@@ -25,11 +25,13 @@ use tokio::{
 
 use crate::managed_claude::{LaunchError, Terminal};
 
+const OWNER: &str = "--azami-codex-owner";
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
 
 pub(crate) async fn run(
     arguments: Vec<OsString>,
+    language: azami_cli::Language,
     #[cfg_attr(not(feature = "bundled-herdr"), allow(unused_variables))] pane: Option<(
         PathBuf,
         azami_plugin::TargetId,
@@ -58,7 +60,15 @@ pub(crate) async fn run(
     };
     #[cfg(not(feature = "bundled-herdr"))]
     let directory = local_directory(&arguments)?;
-    launch(arguments, &directory)
+    // Replace the foreground launcher before waiting so the CLI runtime
+    // and heap can go away without changing the shell's job PID.
+    Err(std::process::Command::new(std::env::current_exe()?)
+        .arg(OWNER)
+        .arg(directory)
+        .arg(language.tag())
+        .args(arguments)
+        .exec()
+        .into())
 }
 
 fn local_directory(arguments: &[OsString]) -> io::Result<PathBuf> {
@@ -132,11 +142,13 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
 
 pub(crate) fn internal_invocation() -> Option<ExitCode> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new(GUARDIAN)) {
+    let entry = args.next()?;
+    if entry != OWNER && entry != GUARDIAN {
         return None;
     }
-    let directory = args.next().map(PathBuf::from)?;
-    let input = args.next().map(PathBuf::from)?;
+    let Some(directory) = args.next().map(PathBuf::from) else {
+        return Some(ExitCode::FAILURE);
+    };
     let valid = (directory.parent() == Some(Path::new("/tmp"))
         || azami_worker::claude::is_native_codex_launch(&directory))
         && directory
@@ -147,6 +159,29 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
     if !valid {
         return Some(ExitCode::FAILURE);
     }
+    if entry == OWNER {
+        let Some(language) = args
+            .next()
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .and_then(azami_cli::Language::from_locale)
+        else {
+            return Some(ExitCode::FAILURE);
+        };
+        return Some(match launch(args.collect(), &directory) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => ExitCode::from(crate::report_failure(
+                azami_cli::Failure::AgentLaunch {
+                    diagnostic: error.to_string(),
+                },
+                false,
+                language,
+            )),
+        });
+    }
+    let Some(input) = args.next().map(PathBuf::from) else {
+        return Some(ExitCode::FAILURE);
+    };
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -166,7 +201,8 @@ async fn guard(
     arguments: impl Iterator<Item = OsString>,
 ) -> io::Result<()> {
     let mut closed = signal(SignalKind::hangup())?;
-    let mut stopped = signal(SignalKind::terminate())?;
+    let mut terminated = signal(SignalKind::terminate())?;
+    let mut child_changed = signal(SignalKind::child())?;
     let control = UnixStream::from(rustix::io::dup(io::stdin())?);
     control.set_nonblocking(true)?;
     let mut owner = tokio::net::UnixStream::from_std(control)?;
@@ -229,16 +265,34 @@ async fn guard(
         {
             azami_worker::claude::publish_native_codex(directory, server, tui)?;
         }
-        tokio::select! {
-            status = display.wait() => status?.success().then_some(()).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
-            status = child.wait() => Err(io::Error::other(format!("Codex App Server exited with {}", status?))),
+        let display_pid = display
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::other("The Codex terminal process is unavailable"))?;
+        loop {
+            tokio::select! {
+                status = display.wait() => return status?.success().then_some(()).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
+                status = child.wait() => return Err(io::Error::other(format!("Codex App Server exited with {}", status?))),
+                _ = child_changed.recv() => {
+                    let status = rustix::io::retry_on_intr(|| {
+                        waitid(WaitId::Pid(display_pid), WaitIdOptions::STOPPED | WaitIdOptions::NOHANG)
+                    });
+                    if status.is_ok_and(|status| status.is_some_and(|status| status.stopped()))
+                        && terminal.owns_foreground()
+                    {
+                        // A stop of only the TUI should suspend the private job.
+                        kill_process_group(getpgrp(), Signal::STOP)?;
+                    }
+                }
+            }
         }
     };
     let (result, owner_lost) = tokio::select! {
         biased;
         _ = owner.read_u8() => (Ok(()), true),
         _ = closed.recv() => (Ok(()), true),
-        _ = stopped.recv() => (Ok(()), true),
+        _ = terminated.recv() => (Ok(()), true),
         result = run => (result, false),
     };
     for child in [&mut tui, &mut server]
@@ -249,11 +303,13 @@ async fn guard(
         let _ = child.wait().await;
     }
     remove_listener(directory);
-    let _ = terminal.restore();
-    if owner_lost {
-        if tui.is_some() {
+    if terminal.owns_foreground() {
+        let _ = terminal.restore();
+        if owner_lost && tui.is_some() {
             restore_tui_modes();
         }
+    }
+    if owner_lost {
         // Only the private launch group is affected. The outer command may
         // already be gone, so the guardian also handles remaining descendants.
         let _ = kill_process_group(getpgrp(), Signal::KILL);

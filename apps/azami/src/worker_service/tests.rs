@@ -616,8 +616,7 @@ fn register_fixture_adapter(paths: &Paths, plan: &Plan) {
 
 #[cfg(feature = "bundled-herdr")]
 #[tokio::test]
-#[cfg(feature = "bundled-herdr")]
-async fn implicit_install_verifies_current_pane_before_registration() {
+async fn implicit_install_verifies_current_pane_before_saving_the_service() {
     use serde_json::json;
     use tokio::net::UnixListener;
 

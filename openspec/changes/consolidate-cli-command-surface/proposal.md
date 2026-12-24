@@ -22,7 +22,7 @@ discover and can lead people to recovery commands that cannot succeed.
 - Put the protected Server-local Node commands under `server node`.
   Apply Ledger schema changes at Server startup and retire the standalone
   migration command.
-- Ship the parser, generated help and completion, public guides,
+- Ship the parser, generated help, public guides,
   generated next commands, and bundled skills together.
 
 ## Capabilities

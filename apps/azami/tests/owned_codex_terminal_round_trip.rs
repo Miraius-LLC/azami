@@ -953,6 +953,9 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
         .unwrap();
     let before = fixture_ledger_write_counts(&storage).await.unwrap();
     // Exercise local CLI discovery outside the owned launch.
+    let outside = fixture.cli(&["pane", "list"], None).await;
+    assert!(!outside.status.success(), "{outside:?}");
+    assert!(outside.stdout.is_empty(), "{outside:?}");
     assert!(
         !fixture.cli(&create, None).await.status.success(),
         "the CLI shell outside the owned launch created a Team"
@@ -1181,6 +1184,17 @@ async fn terminal_round_trip(herdr_binary: Option<PathBuf>, check_busy: bool) {
             .then_some(())
         })
         .await;
+
+        let current = fixture
+            .step(&mut lead, "CURRENT-TARGETS", &["pane", "list"], None)
+            .await;
+        let targets = current["result"]["targets"].as_array().unwrap();
+        assert!(
+            targets
+                .iter()
+                .all(|pane| pane["target_id"] != reviewer_target),
+            "{current}"
+        );
 
         fixture
             .step(

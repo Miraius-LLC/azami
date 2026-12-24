@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Memory | Release the idle dedicated Codex launcher runtime | Adopted | The median paired owner footprint fell by 6.05 MiB while guardian footprint stayed within 32 KiB. | [Record](../worker/codex-window-launch.md#idle-launcher-runtime) |
 | 2026-12-24 | CPU | Measure Worker CPU while an approved terminal is absent | Adopted | Keep the approved endpoint attached and reuse the existing bounded observation retry. | [Record](../worker/late-terminal-adapter-cpu.md) |
 | 2026-12-21 | Latency | Measure Codex pickup lookups in legacy rollouts | Adopted | The live App Server found a recent input in one RPC and needed eight to exhaust the same rollout. Bound repeated scans and keep incomplete input unknown. | [Record](../worker/codex-legacy-history-pages.md) |
 | 2026-12-21 | Memory | Check the dedicated Codex launcher and live Message route | Adopted | The opt-in four-process launch cleaned up after either owner died, and isolated Server and Worker Messages reached real Codex. | [Record](../worker/codex-window-launch.md) |
@@ -46,6 +47,7 @@ Experiments for the Worker in `apps/worker`.
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | Latency | Check Codex turn ownership and tool hook cost | On hold | A tool hook needs exclusive delivery ownership and a separate start acknowledgment. | [Record](../worker/codex-owned-turn.md) |
 | 2026-12-21 | Latency | Measure Worker delivery, seating, and return paths | On hold | Quiet Herdr reconciliation and the Message notice scan account for the longest observed waits. | [Record](../worker/end-to-end-wait-survey.md) |
+| 2026-12-21 | Memory | Dedicated App Server comparison | On hold | Dedicated listeners isolated failures and preserved same-turn steer, at a cost of 402.836–422.444 MiB in the 28-window fixture. | [Record](../worker/historical-native-window-delivery.md#dedicated-app-server-comparison) |
 | 2026-12-21 | Latency | Embedded hook and shared seat | On hold | PostToolUse local pull changed the body role and left lost replies unsettled. Shared Codex saved memory in the fixture but did not establish seat authority. | [Record](../worker/historical-native-window-delivery.md#embedded-hook-and-shared-seat) |
 | 2026-12-21 | Diagnosis | Dedicated route and job control | On hold | The tested local route used a fresh seat after socket replacement. Displayed-thread ambiguity after a switch remained open. | [Record](../worker/historical-native-window-delivery.md#dedicated-route-and-job-control) |
 | 2026-12-21 | Latency | Displayed title and TUI relay | On hold | A title tracked sampled switches but displayed shortened data. A relay could start an undisplayed temporary thread. Neither established the delivery target. | [Record](../worker/historical-native-window-delivery.md#displayed-title-and-tui-relay) |
@@ -82,6 +84,7 @@ Experiments for the Worker in `apps/worker`.
 
 - **Check Codex turn ownership and tool hook cost** — Compare no-hook and approved-hook samples with the actual Worker exchange and verify one input across interrupted hooks and queue fallback. ([Record](../worker/codex-owned-turn.md))
 - **Measure Worker delivery, seating, and return paths** — Repeat the same SQLite fixture with five or more samples per condition after changing the owning wait. ([Record](../worker/end-to-end-wait-survey.md))
+- **Dedicated App Server comparison** — Repeat the 28-window memory and same-turn delivery controls with protected per-window endpoint discovery and tested abnormal launcher exit. ([Record](../worker/historical-native-window-delivery.md#dedicated-app-server-comparison))
 - **Embedded hook and shared seat** — Require user-role delivery, verified window and conversation, and a known disposition when the reply is lost. ([Record](../worker/historical-native-window-delivery.md#embedded-hook-and-shared-seat))
 - **Dedicated route and job control** — Recheck real normal and dedicated routes on the supported provider release, including stop and resume without moving seat authority. ([Record](../worker/historical-native-window-delivery.md#dedicated-route-and-job-control))
 - **Displayed title and TUI relay** — Look for a provider-supported displayed-thread identity and reproduce the switch and background controls before changing delivery. ([Record](../worker/historical-native-window-delivery.md#displayed-title-and-tui-relay))

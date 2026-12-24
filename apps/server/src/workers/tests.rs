@@ -3553,13 +3553,57 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    transport.lifecycle.start_with_seating(
-            &SeatingCommand { run: &run, command_id: "start", occurred_at: 1, actor: &actor },
+    let automatic_expiry = matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry);
+    let mut definition =
+        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n"
+            .to_owned();
+    let sender = MemberId("original-sender".into());
+    let successor = MemberId("new-coordinator".into());
+    let successor_role = RoleId("replacement".into());
+    let seat = |pane: &str| SeatBinding {
+        pane_id: pane.into(),
+        session_id: format!("{pane}-session"),
+        ..binding.clone()
+    };
+    let sender_seat = seat("sender-pane");
+    let successor_seat = seat("successor-pane");
+    let mut seats = vec![SeatingChange::Add {
+        role: role.clone(),
+        member: member.clone(),
+        binding: binding.clone(),
+    }];
+    if automatic_expiry {
+        definition.push_str("[[roles]]\nid = 'assignee'\n[[roles]]\nid = 'replacement'\n");
+        seats = vec![
+            SeatingChange::Add {
+                role: role.clone(),
+                member: sender.clone(),
+                binding: sender_seat.clone(),
+            },
+            SeatingChange::Add {
+                role: RoleId("assignee".into()),
+                member: member.clone(),
+                binding: binding.clone(),
+            },
+            SeatingChange::Add {
+                role: successor_role.clone(),
+                member: successor.clone(),
+                binding: successor_seat.clone(),
+            },
+        ];
+    }
+    transport
+        .lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: "start",
+                occurred_at: 1,
+                actor: &actor,
+            },
             InitialSeating {
                 start: RunStart {
-                    definition: FormationDefinition::from_toml(
-                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n",
-                    ).unwrap(),
+                    definition: FormationDefinition::from_toml(&definition).unwrap(),
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
@@ -3568,12 +3612,12 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 operator_id: "operator".into(),
                 communication_tag: None,
                 source_run: None,
-                seats: vec![SeatingChange::Add {
-                    role: role.clone(), member: member.clone(), binding: binding.clone(),
-                }],
+                seats,
             },
             |_| true,
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
     let task = TaskId("assignment".into());
     let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry) {
         crate::unix_epoch_milliseconds(std::time::SystemTime::now()).unwrap()
@@ -3583,9 +3627,17 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let coordinator = RunPrincipal::Member {
         placement_event: None,
         run: run.clone(),
-        member: member.clone(),
-        role,
-        binding: binding.clone(),
+        member: if automatic_expiry {
+            sender.clone()
+        } else {
+            member.clone()
+        },
+        role: role.clone(),
+        binding: if automatic_expiry {
+            sender_seat.clone()
+        } else {
+            binding.clone()
+        },
     };
     transport
         .lifecycle
@@ -3700,19 +3752,38 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             admission
         };
         admit(&delivery, &bind_event_id).await;
-        transport
-            .lifecycle
-            .abandon_delivery_input(
-                &RunCommand {
-                    run: &run,
-                    command_id: "historic-abandon",
-                    occurred_at: 0,
+        // Seed a stored v1 record to exercise replay alongside automatic v2 settlement.
+        let actor = SeatingActor::Member {
+            member: sender.clone(),
+            role: role.clone(),
+            session_id: sender_seat.session_id.clone(),
+        };
+        let historic = NewLedgerEvent {
+            event_id: "run-command:historic-abandon".into(),
+            occurred_at: 0,
+            source_at: None,
+            actor: LedgerActor {
+                expected_placement_event: None,
+                member: Some(sender.clone()),
+                role: Some(role.clone()),
+                session_id: Some(sender_seat.session_id.clone()),
+            },
+            node_id: Some(sender_seat.node_id.clone()),
+            command_id: Some("historic-abandon".into()),
+            causation_id: None,
+            event: RunEvent {
+                run: run.clone(),
+                transition: RunTransition::AbandonDeliveryInput {
+                    delivery: delivery.clone(),
+                    reason: "Previous coordinator confirmed expiry".into(),
+                    checked_at_ms: 0,
                 },
-                &coordinator,
-                delivery.clone(),
-                "Previous coordinator confirmed expiry".into(),
-                |_, _, _, _| Ok(()),
-            )
+            },
+        };
+        storage
+            .append_delivery_input_abandonment(&historic, &actor, Some(&sender_seat), |_, _, _| {
+                Ok(())
+            })
             .await
             .unwrap();
 
@@ -3763,6 +3834,41 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap()
             .unwrap();
+        // Leave the assignment with its assignee and swap the coordinator Role
+        // after the original sender issued it and input was admitted.
+        let swap = [
+            SeatingChange::Reseat {
+                source: role.clone(),
+                destination: successor_role.clone(),
+                member: sender.clone(),
+                binding: sender_seat.clone(),
+            },
+            SeatingChange::Reseat {
+                source: successor_role.clone(),
+                destination: role.clone(),
+                member: successor.clone(),
+                binding: successor_seat.clone(),
+            },
+        ];
+        let before = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        let changed = transport
+            .lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: "coordinator-swap",
+                    occurred_at: task_time,
+                },
+                &coordinator,
+                &before.seating_revision(&swap),
+                &swap,
+                None,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed.projection.occupant(&role), Some(&successor));
+
         let reopened = Arc::new(Storage::connect(url).await.unwrap());
         let restarted = WorkerTransport::new(
             Arc::clone(&reopened),
@@ -3800,7 +3906,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .unwrap();
         assert!(messages.malformed.is_empty());
         assert_eq!(messages.ready.len(), 1);
-        assert_eq!(messages.ready[0].recipient.member, member);
+        assert_eq!(messages.ready[0].recipient.member, sender);
         assert!(
             messages.ready[0]
                 .body
@@ -3900,41 +4006,43 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         // The restarted registry is already about 19 hours old when the
         // previous admission is checked for the first time.
         let first_check = Instant::now() + Duration::from_secs(19 * 60 * 60);
-        let abandon = async |elapsed_ms| {
+        let (_, expiries) = restarted
+            .storage
+            .scan_delivery_input_expiries(0)
+            .await
+            .unwrap();
+        let [candidate] = expiries.as_slice() else {
+            panic!("expected the original input admission");
+        };
+        assert_eq!(candidate.delivery(), &delivery);
+        let settle = async |elapsed_ms| {
             let at = first_check + Duration::from_millis(elapsed_ms);
             restarted
-                .lifecycle
-                .abandon_delivery_input(
-                    &RunCommand {
-                        run: &run,
-                        command_id: "abandon",
-                        occurred_at: 0,
-                    },
-                    &coordinator,
-                    delivery.clone(),
-                    "The recipient window closed".into(),
-                    |id, admitted, deadline, now| {
-                        assert_eq!(deadline - admitted, 6_001);
-                        assert!(now - admitted >= TWO_DAYS_MS);
-                        let result = restarted
-                            .connections
-                            .confirm_input_lease(id, admitted, deadline, now, at);
-                        if let Err(LedgerError::DeliveryTransition(
-                            TransitionError::DeliveryInputLeaseActive { abandon_after_ms },
-                        )) = &result
-                        {
-                            assert_eq!(*abandon_after_ms - now, 6_002 - elapsed_ms as i64);
-                        }
-                        result
-                    },
-                )
+                .storage
+                .expire_delivery_input(candidate, |admitted, deadline, now| {
+                    assert_eq!(deadline - admitted, 6_001);
+                    assert!(now - admitted >= TWO_DAYS_MS);
+                    let result = restarted.connections.confirm_input_lease(
+                        candidate.delivery(),
+                        admitted,
+                        deadline,
+                        now,
+                        at,
+                    );
+                    if let Err(LedgerError::DeliveryTransition(
+                        TransitionError::DeliveryInputLeaseActive { abandon_after_ms },
+                    )) = &result
+                    {
+                        assert_eq!(*abandon_after_ms - now, 6_002 - elapsed_ms as i64);
+                    }
+                    result
+                })
                 .await
+                .unwrap()
         };
         assert!(matches!(
-            abandon(0).await,
-            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
-                TransitionError::DeliveryInputLeaseActive { .. }
-            )))
+            settle(0).await,
+            azami_storage::InputExpiryOutcome::Pending
         ));
         if !retry {
             let projection = restarted.lifecycle.load_run(&run).await.unwrap().unwrap();
@@ -3952,12 +4060,13 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .connections
             .connect(&node, "replacement", WorkerResources::default(), vec![]);
         assert!(matches!(
-            abandon(6_000).await,
-            Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
-                TransitionError::DeliveryInputLeaseActive { .. }
-            )))
+            settle(6_000).await,
+            azami_storage::InputExpiryOutcome::Pending
         ));
-        assert_eq!(abandon(6_002).await.unwrap(), delivery,);
+        assert!(matches!(
+            settle(6_002).await,
+            azami_storage::InputExpiryOutcome::Finished(_)
+        ));
         cancel().await.unwrap();
         return;
     }
@@ -4463,27 +4572,12 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
         assert_eq!(recorded.status(), StatusCode::OK, "{recorded:?}");
         log.expect_no_rejection();
         let receipt_history = storage.read_run_events(&run).await.unwrap();
-        let rejection = transport
-            .lifecycle
-            .abandon_delivery_input(
-                &RunCommand {
-                    run: &run,
-                    command_id: "abandon-after-receipt",
-                    occurred_at: 4,
-                },
-                &coordinator,
-                DeliveryId(reference.into()),
-                "The input appeared to be unknown".into(),
-                |_, _, _, _| panic!("a recorded Receipt rules out abandonment"),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            rejection,
-            azami_application::RunCommandError::Ledger(LedgerError::DeliveryTransition(
-                azami_formation::TransitionError::DeliveryInputNotUnresolved
-            ))
-        ));
+        let mut expiry = super::InputExpirySweep::default();
+        let now = Instant::now();
+        expiry.sweep(&transport, now).await;
+        expiry
+            .sweep(&transport, now + Duration::from_secs(60))
+            .await;
         let replay = hook_receipt(credential, &delivery.0, "native-session", token_digest)
             .await
             .unwrap();

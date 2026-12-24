@@ -42,6 +42,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Measure Message input with retained history and pending recovery notices | Declined | With 20,000 Events and 64 pending notices, CLI-to-input p95 rose by 37 ms on SQLite and fell by 40 ms on PostgreSQL 19. Neither reached the preregistered 50 ms regression threshold. | [Record](../server/quick-message-delivery.md#results) |
 | 2026-12-21 | Latency | Eight-offer burst | Declined | The historical proposal moved the shared boundary to the ninth eligible offer. That decision belongs to this trial. The pinned develop uses eight stream slots with later recovery work. | [Record](../server/historical-recovery-and-concurrency.md#eight-offer-burst) |
 | 2026-12-21 | Latency | Message notice overlap | Declined | Immediate notice wake did not qualify under busy-worker overlap in the historical fixture. The Ready wake trial has its own decision. | [Record](../server/historical-recovery-and-concurrency.md#message-notice-overlap) |
 | 2026-12-21 | Diagnosis | Explain the close delay without a delivery subscription | Declined | The existing closure contract gives windows a bounded chance to receive advance notice, and ordinary dispatch loses its recipient seats after Close. | [Record](../server/team-close-notice-wait.md) |
@@ -60,6 +61,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 | 2026-12-21 | Wall | PostgreSQL retained Ledger round trip | On hold | The retained-Ledger rehearsal passed the payload and rollback checks. It is historical evidence and does not establish an approved upgrade path. | [Record](../server/historical-postgres-retained-ledger.md#postgres-retained-ledger-round-trip) |
 | 2026-12-21 | Latency | Heartbeat window rows | On hold | The row prototype changed read work but failed the paired p95 and CPU criteria. The separately adopted omission of unchanged seat reads remains independent. | [Record](../server/historical-recovery-and-concurrency.md#heartbeat-window-rows) |
 | 2026-12-21 | Diagnosis | Shared-entry parallel failures | On hold | The diagnostic runs passed without reproducing either symptom. The initiating I/O error and the missing acknowledgement stage remain undetermined. | [Record](../server/historical-recovery-and-concurrency.md#shared-entry-parallel-failures) |
+| 2026-12-21 | Memory | Writer probe follow-up | On hold | The diagnostic writer candidate reduced anonymous RSS in both orders with matching write totals. Deployment memory attribution is still open. | [Record](../server/historical-server-memory.md#writer-probe-follow-up) |
 | 2026-12-21 | Memory | Deployed RSS and pool | On hold | Process and cgroup observations show anonymous growth. The deployed readings do not identify its owners. | [Record](../server/historical-server-memory.md#deployed-rss-and-pool) |
 | 2026-12-21 | Memory | Load and allocator retention | On hold | A smaller glibc trim threshold reduced retained memory within the observed default read-p95 range. Writer history reuse also reduced retained memory in a separate screen. | [Record](../server/historical-server-memory.md#load-and-allocator-retention) |
 | 2026-12-21 | Memory | History overlap and residency | On hold | Cold overlap increased peak RSS and rereads. The same-size warmed cohort did far less additional allocation. | [Record](../server/historical-server-memory.md#history-overlap-and-residency) |
@@ -109,6 +111,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Measure Message input with retained history and pending recovery notices** — Repeat on the same direct Message path with a measured overlapping cold replay or active due Task or cancellation work. Require a regression and a candidate gain of at least 50 ms at p95 beyond A/A variation. ([Record](../server/quick-message-delivery.md#results))
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
@@ -124,6 +127,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - **Message notice overlap** — Not recorded ([Record](../server/historical-recovery-and-concurrency.md#message-notice-overlap))
 - **Heartbeat window rows** — Repeat with more occupied windows per Node or representative pool contention under the same thresholds. ([Record](../server/historical-recovery-and-concurrency.md#heartbeat-window-rows))
 - **Shared-entry parallel failures** — If either recurs, preserve Server stdout at shutdown and timestamps from Receipt arrival through durable acknowledgement. ([Record](../server/historical-recovery-and-concurrency.md#shared-entry-parallel-failures))
+- **Writer probe follow-up** — Repeat identical mixed work with the same history and write counts on a deployed-equivalent release build. Compare anonymous RSS and read and write latency. ([Record](../server/historical-server-memory.md#writer-probe-follow-up))
 - **Deployed RSS and pool** — Collect matched process ages, private anonymous memory, and isolated owner-release measurements before making a deployment estimate. ([Record](../server/historical-server-memory.md#deployed-rss-and-pool))
 - **Load and allocator retention** — Repeat paired mixed work on the same revision and report warm, peak and idle anonymous RSS together with p50 and p95. ([Record](../server/historical-server-memory.md#load-and-allocator-retention))
 - **History overlap and residency** — Pair cold and warm arms and measure writer and pool acquisition independently from decoding. ([Record](../server/historical-server-memory.md#history-overlap-and-residency))

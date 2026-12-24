@@ -188,7 +188,7 @@ cli-delivery-pending-guidance =
     Before starting work manually, check whether it has already started in the target pane. If work is still needed, the Assignee can read the same Task with azami task list, do the work manually, and submit azami task write.
 cli-delivery-deferred = Delivery { $delivery } for Task { $assignment } was deferred: { cli-delivery-reason }.
 cli-delivery-check-native-route = Use { $command } to check the target pane and the agent conversation open there. Check the Worker log to learn why input could not be sent.
-cli-delivery-check-observation = Check the Worker observation and the target pane with { $command }. If the observation is missing or stale, check the Worker and Herdr connection.
+cli-delivery-check-observation = Check the Worker observation of the intended target with { $command }. If the observation is missing or stale, check the running agent and its Worker connection.
 cli-delivery-payload-size-guidance = The assignee can read the original Task with azami task list. Shorten the body for future handoffs.
 cli-delivery-payload-size-task-list = See { $command } for Task list usage.
 cli-delivery-abandoned = Input for Delivery { $delivery } (Task { $assignment }) was abandoned: { cli-delivery-reason }. Recorded explanation: { $detail }
@@ -273,6 +273,7 @@ cli-service-server-configuration-valid = Server configuration is valid.
 cli-error-server-configuration-invalid = Fix the Server configuration before starting it.
 cli-service-connection-log-evidence = Check the Worker logs for worker_connection_lost and worker_reconnected. Match events to the same process and incident.
 cli-error-readiness-starting = The server is starting. Wait for Server listening in the server log, then retry with the same settings.
+cli-error-server-restart-unavailable = The running Server could not start the executable at its original location and is still serving. Restore an executable at that location or use the service manager or container runtime.
 cli-error-worker-credential-store = The Worker credential store could not be accessed. Check the Worker account's HOME or XDG_DATA_HOME and ensure that the credential file and directory are owner-only.
 cli-error-worker-enrollment-missing = No saved Worker enrollment is available. Use { -node-registration-command } SERVER under this account and ask the Server administrator to approve the Node.
 cli-error-worker-saved-credential-rejected = Check that the Worker is using its enrollment origin. If the saved credential was revoked, use azami node delete and request a new enrollment with { -node-registration-command } SERVER.
@@ -383,8 +384,8 @@ cli-error-service-activation-replacement-unsupported = The server does not suppo
 
 cli-error-service-foreground-worker = A foreground Worker is running. Stop it yourself with Ctrl+C, then install or restart the login service.
 
-cli-error-service-provider-unavailable = The selected Herdr socket is unavailable or did not answer as Herdr. Start Herdr at that path before installing.
-cli-error-service-provider-pane-unverified = Worker installation stopped before registration because the default Herdr socket could not verify the current pane. Find the socket of the Herdr session containing this pane, then run azami node add SERVER with AZAMI_WORKER_PROVIDER_SOCKET set to that path.
+cli-error-service-provider-unavailable = The configured terminal adapter did not respond at its socket. Check its settings and start it before retrying, or disable the optional integration.
+cli-error-service-provider-pane-unverified = The service could not verify this terminal at the selected adapter socket. Check the socket in the approved adapter settings, then run azami node add SERVER again. For an existing service, set the new socket in those settings and run azami worker restart.
 
 
 
@@ -393,7 +394,7 @@ cli-command-worker-restart = Gracefully stop and restart the owned login service
 
 cli-service-plan = Worker login service plan:
 
-cli-service-verified = Herdr verified. This socket will be saved.
+cli-service-verified = The terminal adapter responded. This socket will be saved.
 
 cli-service-selected = Selected build
 
@@ -409,7 +410,7 @@ cli-service-absent = No login service is installed. Enrollment and logs are reta
 
 cli-service-unknown = unknown
 
-cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Check its configuration or disable the optional integration. If the socket moved, run azami node delete, then set AZAMI_WORKER_PROVIDER_SOCKET to the new socket when running azami node add SERVER. Receipts are retained. The Node needs a new approval.
+cli-service-provider-wait = The configured terminal adapter is unavailable at the saved socket. Start the adapter at that socket, or set its new socket in the approved adapter settings and run azami worker restart. You can also disable the optional integration in those settings and restart the Worker.
 
 cli-service-connection-unknown = Server connection is not observed by this command; inspect Worker diagnostics. A running process alone does not prove it is connected.
 
@@ -815,7 +816,7 @@ cli-service-admission-connecting = Delivery is paused while the Worker connects 
 cli-service-admission-server-unavailable = Waiting for the server connection. Delivery stays paused while the Worker reconnects.
 cli-service-admission-server-incompatible = Delivery is paused because the Worker and server do not share the required delivery or pane monitoring features. Check their versions and the Worker logs below.
 cli-service-admission-preparing-observations = Delivery is paused while the Worker checks the available panes.
-cli-service-admission-observation-failed = The Worker could not check the available panes, so delivery remains paused. Check that Herdr is running and inspect the Worker logs below.
+cli-service-admission-observation-failed = The Worker could not refresh its observations, so delivery remains paused. Check the running agents, the terminal adapter if configured, and the Worker logs below.
 cli-service-admission-child-ready = Delivery is still paused while the service verifies Worker readiness.
 cli-service-admission-origin-mismatch = Delivery is paused because the running Worker and the service are configured for different server addresses. Check the saved Worker configuration and the logs below.
 cli-service-admission-retirement-unsupported = Delivery is paused. The server lacks the support needed for safe Worker replacement. Use the commands below to inspect the Worker logs.
@@ -999,6 +1000,7 @@ herdr-picker-place-remote = Other machines
 herdr-picker-seat-team = Team
 herdr-picker-untitled-tab = Untitled tab
 herdr-picker-activity-idle = idle
+herdr-picker-activity-done = Turn complete
 herdr-picker-activity-working = working
 herdr-picker-activity-blocked = waiting for human confirmation
 herdr-picker-activity-unknown = unknown
@@ -1340,6 +1342,7 @@ formation-notice-created = Team "{ $team }" is set up. You are the coordinator (
 herdr-picker-settings-invalid = Could not read the Team language settings. Check azami config show, then review again.
 formation-notice-added = Seats added to Team "{ $team }". You are the coordinator ({ $coordinator }).
 formation-notice-idle = Idle
+formation-notice-done = Turn complete
 formation-notice-working = Working
 formation-notice-blocked = Waiting for human confirmation
 formation-notice-waiting = Waiting for the conversation to start

@@ -91,7 +91,12 @@ pub(crate) async fn control_process(
     let next = crate::readiness_retry_command(config.deployment_file());
     let response = call(&config, Request::Process(action))
         .await
-        .map_err(|error| error.failure(next))?;
+        .map_err(|error| error.failure(next.clone()))?;
+    if matches!(response, Response::RestartUnavailable) {
+        return Err(Failure::ServerRestartUnavailable {
+            check_command: next,
+        });
+    }
     if !matches!(response, Response::Changed) {
         return Err(configuration(ClientError::ProtocolIncompatible));
     }

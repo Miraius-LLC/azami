@@ -1,0 +1,6 @@
+case	warm_n	launchctl_count_range	launchctl_p50_ms	remaining_p50_ms	verbs
+node-add-registered	3	9–9	245.89	48.40	print,print-disabled,bootstrap
+node-add-current	3	3–3	78.20	86.08	print,print-disabled
+worker-restart	3	10–10	269.32	51.69	print,kill,kickstart,print-disabled
+worker-stop	3	5–5	129.63	31.00	print,kill,print-disabled
+node-delete-stopped	3	8–8	216.84	5.75	print,bootout

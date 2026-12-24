@@ -808,6 +808,8 @@ fn service_failures_keep_localized_guidance_and_machine_classification_together(
         assert_eq!(en.next_commands, ["azami node show"]);
         assert_ne!(en.message, ja.message);
         assert!(!en.message.contains("cli-error"));
+        assert!(!en.message.contains("Herdr"));
+        assert!(!ja.message.contains("Herdr"));
     }
 }
 
@@ -1027,7 +1029,7 @@ fn retirement_refusal_reports_the_confirmed_release_and_checks_worker_status() {
 }
 
 #[test]
-fn unverified_install_pane_explains_how_to_select_the_socket() {
+fn unverified_install_pane_and_unavailable_socket_explain_managed_recovery() {
     let failure = Failure::Service(ServiceFailure::ProviderTargetUnverified);
     let en = failure.report();
     let ja = failure.terminal_report(Language::Japanese);
@@ -1036,10 +1038,21 @@ fn unverified_install_pane_explains_how_to_select_the_socket() {
         assert_eq!(report.exit_code, 5);
         assert!(!report.retry_safe);
         assert_eq!(report.next_commands, ["azami node add --help"]);
-        assert!(report.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+        assert!(report.message.contains("azami node add SERVER"));
+        assert!(report.message.contains("azami worker restart"));
+        assert!(!report.message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+        assert!(!report.message.contains("Herdr"));
     }
-    assert!(en.message.contains("before registration"));
-    assert!(ja.message.contains("登録前に停止"));
+    assert!(en.message.contains("approved adapter settings"));
+    assert!(ja.message.contains("承認済みのアダプター設定"));
+    assert!(!en.message.contains("before registration"));
+    assert!(!ja.message.contains("登録前"));
+    for language in [Language::English, Language::Japanese] {
+        let message = crate::service_message(language, "provider-wait");
+        assert!(message.contains("azami worker restart"));
+        assert!(!message.contains("azami node delete"));
+        assert!(!message.contains("AZAMI_WORKER_PROVIDER_SOCKET"));
+    }
 }
 
 #[test]

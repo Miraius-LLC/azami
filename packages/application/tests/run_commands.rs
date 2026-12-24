@@ -10,7 +10,9 @@ use azami_formation::{
     ReportId, ReportKind, RoleId, RunEvent, RunId, RunStart, RunTransition, SeatBinding,
     SeatingActor, SeatingChange, Task, TaskId, TransitionError,
 };
-use azami_storage::{LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage};
+use azami_storage::{
+    InputExpiryOutcome, LedgerActor, LedgerError, MigrationMode, NewLedgerEvent, Storage,
+};
 
 struct Fixture {
     storage: Arc<Storage>,
@@ -1805,19 +1807,19 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
             )
         ));
     }
+    let (_, expiries) = f.storage.scan_delivery_input_expiries(0).await.unwrap();
+    let [candidate] = expiries.as_slice() else {
+        panic!("expected the original input admission");
+    };
+    assert_eq!(candidate.delivery(), &delivery);
     assert!(matches!(
-        f.lifecycle
-            .abandon_delivery_input(
-                &command("abandon"),
-                &RunPrincipal::deployment_operator(),
-                delivery.clone(),
-                "Unknown".into(),
-                |_, _, _, _| Ok(()),
-            )
-            .await,
-        Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryInputLeaseActive { .. }
-        )))
+        f.storage
+            .expire_delivery_input(candidate, |_, _, _| panic!(
+                "the durable lease is still active"
+            ))
+            .await
+            .unwrap(),
+        InputExpiryOutcome::Pending
     ));
     f.lifecycle
         .record_delivery_receipt(
@@ -1844,10 +1846,13 @@ async fn one_admission_blocks_closure_and_end_until_receipt() {
 }
 
 #[tokio::test]
-async fn coordinator_abandons_registered_input_and_replays_with_the_full_id() {
+async fn automatic_expiry_uses_the_original_delivery_and_records_it_once() {
+    use sha2::{Digest as _, Sha256};
+
     let reference = "a1b2c3d4";
     let (f, _, delivery, bind) = reserved_delivery_with_result(Some(reference)).await;
-    f.storage
+    let admission = f
+        .storage
         .append_delivery_input_admission(
             &delivery,
             "node",
@@ -1862,63 +1867,52 @@ async fn coordinator_abandons_registered_input_and_replays_with_the_full_id() {
         .await
         .unwrap()
         .unwrap();
-    let events = f.storage.read_run_events(&f.run).await.unwrap();
-    let abandon_after_ms = events
-        .iter()
-        .find_map(|row| match &row.entry.event.transition {
-            RunTransition::AdmitDeliveryInput {
-                delivery: id,
-                admission,
-            } if id == &delivery => Some(admission.abandon_after_ms),
-            _ => None,
-        })
-        .expect("the original admission records its abandonment deadline");
-    let expires = std::time::UNIX_EPOCH
-        + std::time::Duration::from_millis(u64::try_from(abandon_after_ms).unwrap());
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-    tokio::time::timeout_at(deadline, async {
-        while std::time::SystemTime::now() < expires {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the recorded input lease must expire before abandonment");
-
-    let command = RunCommand {
-        run: &f.run,
-        command_id: "abandon-short-ref",
-        occurred_at: 3,
+    azami_storage::test_fixtures::backdate_fixture_input_admission(&f.storage, &admission, 60_000)
+        .await
+        .unwrap();
+    let storage = Storage::connect(f.sqlite_fixture.as_ref().unwrap().url())
+        .await
+        .unwrap();
+    assert_eq!(
+        storage
+            .delivery_for_reference(&Sha256::digest(reference).into())
+            .await
+            .unwrap(),
+        Some(delivery.clone())
+    );
+    let (_, expiries) = storage.scan_delivery_input_expiries(0).await.unwrap();
+    let [candidate] = expiries.as_slice() else {
+        panic!("expected the original input admission");
     };
-    let record =
-        async |target, check: fn(&DeliveryId, i64, i64, i64) -> Result<(), LedgerError>| {
-            f.lifecycle
-                .abandon_delivery_input(&command, &f.leader, target, "Unknown".into(), check)
-                .await
-                .unwrap()
-        };
+    assert_eq!(candidate.delivery(), &delivery);
+    assert!(matches!(
+        storage
+            .expire_delivery_input(candidate, |_, deadline, now| {
+                assert!(now > deadline);
+                Ok(())
+            })
+            .await
+            .unwrap(),
+        InputExpiryOutcome::Finished(_)
+    ));
+    let events = storage.read_run_events(&f.run).await.unwrap();
     assert_eq!(
-        record(DeliveryId(reference.to_uppercase()), |id, _, _, _| {
-            assert_eq!(id.0, "delivery:issue-input");
-            Ok(())
-        })
-        .await,
-        delivery
-    );
-    assert_eq!(
-        record(delivery.clone(), |_, _, _, _| {
-            panic!("a replay must not recheck the lease");
-        })
-        .await,
-        delivery
-    );
-    let events = f.storage.read_run_events(&f.run).await.unwrap();
-    assert_eq!(
-        events
-            .iter()
-            .filter(|row| row.entry.command_id.as_deref() == Some(command.command_id))
-            .count(),
+        events.iter().filter(|row| matches!(
+            &row.entry.event.transition,
+            RunTransition::AbandonDeliveryInput { delivery: settled, .. } if settled == &delivery
+        ) && row.schema_version == 2).count(),
         1
     );
+    assert!(matches!(
+        storage
+            .expire_delivery_input(candidate, |_, _, _| panic!(
+                "settled input does not recheck the lease"
+            ))
+            .await
+            .unwrap(),
+        InputExpiryOutcome::Finished(None)
+    ));
+    assert_eq!(storage.read_run_events(&f.run).await.unwrap(), events);
 }
 
 #[tokio::test]
@@ -2268,20 +2262,11 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
         occurred_at: 4,
     };
     let operator = RunPrincipal::deployment_operator();
-    assert!(matches!(
-        f.lifecycle
-            .abandon_delivery_input(
-                &command("abandon"),
-                &f.leader,
-                delivery.clone(),
-                "Unknown".into(),
-                |_, _, _, _| Ok(()),
-            )
-            .await,
-        Err(RunCommandError::Ledger(LedgerError::DeliveryTransition(
-            TransitionError::DeliveryInputNotUnresolved
-        )))
-    ));
+    let (_, expiries) = f.storage.scan_delivery_input_expiries(0).await.unwrap();
+    assert!(
+        expiries.is_empty(),
+        "an offer without input admission cannot expire"
+    );
     f.lifecycle
         .close_task(&command("close"), &f.leader, &task, |_, _, _, _| Ok(()))
         .await

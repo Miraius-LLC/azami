@@ -27,6 +27,7 @@ Cross-workspace checks, CI, and build and test costs.
 | 2026-12-24 | Wall | Replace shell startup in the Windows provider shutdown fixture | Adopted | Approval arrived sooner in all three paired Windows trials and the same disconnect and job reaping checks passed. | [Record](../check/windows-provider-fixture.md) |
 | 2026-12-22 | Wall | Compare SQLite Ledger fixture runtime under default parallelism | Adopted | A private-cache WAL fixture preserves the production read and write overlap. Library test timings are descriptive. | [Record](../check/sqlite-runtime-fixtures.md) |
 | 2026-12-21 | Size | Release module splits | Adopted | Each measured split had a release file-size change below 1% with the original behavioral tests preserved. | [Record](../check/historical-build-and-release-cost.md#release-module-splits) |
+| 2026-12-21 | Wall | Keep shared-entry fixture logs on failure | Adopted | The candidate exposed child logs during panic and kept successful tests quiet. Both focused timing changes were within baseline variation. | [Record](../check/shared-entry-failure-logging.md) |
 | 2026-12-20 | Size | Compare line-table debug information in workspace test builds | Adopted | The cold workspace test target used 30.82% fewer allocated bytes and retained a source-located panic backtrace. | [Record](../check/development-line-tables-size.md) |
 | 2026-12-19 | Size | Share type-independent Formation RPC work | Adopted | The queued Linux confirmation exceeded the registered .text threshold with a 0.159% reduction in both pairs. The ELF shrank and the client tests passed. | [Record](../check/azami-release-monomorphization.md#follow-up-rpc) |
 | 2026-12-15 | Wall | Reuse the nextest CLI for rendered help | Adopted | The workspace check uses its existing nextest run for rendered help and drops the separate Cargo build. The warm standalone comparison did not show a speedup. | [Record](../check/rendered-help-nextest.md) |
@@ -48,6 +49,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Diagnosis | Count loopback connections in the Message read fixture | On hold | Both serial runs used 39 client and 39 proxy upstream connections. Only three client connections read the Picker view after a Worker notification. | [Record](../check/message-read-fixture-connections.md) |
 | 2026-12-21 | Wall | Run the CLI tests without the bundled terminal plugin | On hold | The follow-up added 35.22 s over the faster check. Its 12.11 s baseline spread also exceeded the registered limit. | [Record](../check/herdr-off-test-execution.md) |
 | 2026-12-21 | CI time | SQLx facade and migration macros | On hold | The derive-only variant could not expand embedded migrations. The direct macro variant compiled both backends without clearing the timing threshold. | [Record](../check/historical-build-and-release-cost.md#sqlx-facade-and-migration-macros) |
 | 2026-12-20 | Diagnosis | Diagnose PostgreSQL commit timeouts in coordinator tests | On hold | The baseline also stalls across databases on ext4. Both revisions waited on WAL under ext4, and none of the ten matched cohorts reproduced the deadline failure. | [Record](../check/postgres-coordinator-commit-timeouts.md) |
@@ -74,6 +76,7 @@ Cross-workspace checks, CI, and build and test costs.
 
 ## Revisit conditions
 
+- **Count loopback connections in the Message read fixture** — If a fixture or product change proposes eliminating connections, repeat the exact serial case with route counts and verify the original authority and replacement assertions. ([Record](../check/message-read-fixture-connections.md))
 - **Run the CLI tests without the bundled terminal plugin** — Not recorded ([Record](../check/herdr-off-test-execution.md))
 - **SQLx facade and migration macros** — Recheck if the upstream feature gates change. For a generic code trial, isolate one emitted family and compare matched builds. ([Record](../check/historical-build-and-release-cost.md#sqlx-facade-and-migration-macros))
 - **Diagnose PostgreSQL commit timeouts in coordinator tests** — Compare matched full PostgreSQL cohorts with transaction and device telemetry during the affected writes. ([Record](../check/postgres-coordinator-commit-timeouts.md))

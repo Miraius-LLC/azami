@@ -2635,11 +2635,18 @@ pub fn member_add_intent(
     operator: bool,
     additions: &[MemberAddition],
 ) -> Vec<u8> {
+    use azami_client::SeatingIntentVersion;
+
     let intent = if additions.first().is_some_and(|item| item.creates_role) {
-        serde_json::json!([3, "member-add", actor.run, additions])
+        serde_json::json!([
+            SeatingIntentVersion::NewRoles as u8,
+            "member-add",
+            actor.run,
+            additions
+        ])
     } else {
         serde_json::json!([
-            2,
+            SeatingIntentVersion::ExistingRoles as u8,
             "member-add",
             actor.run,
             if operator { "operator" } else { "member" },

@@ -11,7 +11,9 @@ use crate::{
 };
 #[cfg(target_os = "macos")]
 use azami_plugin::unix_process::macos_process_generation;
-use azami_plugin::unix_process::{process_stamp, worker_effective_uid};
+use azami_plugin::unix_process::{
+    process_info, process_is_zombie, process_stamp, worker_effective_uid,
+};
 use azami_plugin::{
     HostFuture, HostUnavailable, ObservationSubscription, SessionId, Submission, SubmissionOutcome,
     TargetId, WorkerHost,
@@ -927,18 +929,20 @@ pub(crate) enum LaunchState {
 }
 
 pub(crate) fn launch_state((pid, start): (u32, std::num::NonZeroU64), uid: u32) -> LaunchState {
-    if let Some((current, _)) = process_stamp(pid, uid) {
-        return if current == start {
+    if let Some(process) = process_info(pid).filter(|process| process.uid == uid) {
+        return if process.generation == start && !process.exited {
             LaunchState::Alive
         } else {
             LaunchState::Ended
         };
     }
-    let Some(pid) = rustix::process::Pid::from_raw(i32::try_from(pid).ok().unwrap_or(0)) else {
+    let Some(signal_pid) = rustix::process::Pid::from_raw(i32::try_from(pid).ok().unwrap_or(0))
+    else {
         return LaunchState::Unknown;
     };
-    match rustix::process::test_kill_process(pid) {
+    match rustix::process::test_kill_process(signal_pid) {
         Err(rustix::io::Errno::SRCH) => LaunchState::Ended,
+        Ok(()) if process_is_zombie(pid, uid) => LaunchState::Ended,
         _ => LaunchState::Unknown,
     }
 }
@@ -1524,6 +1528,35 @@ mod tests {
         let reused = NonZeroU64::new(birth.get().checked_add(1).unwrap()).unwrap();
         assert_eq!(launch_state((pid, reused), uid), LaunchState::Ended);
         assert_eq!(launch_state((pid, birth), uid ^ 1), LaunchState::Unknown);
+    }
+
+    #[test]
+    fn reconnect_treats_an_unreaped_child_as_ended() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, test_kill_process, waitid};
+
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let uid = worker_effective_uid().unwrap();
+        let (birth, _) = process_stamp(pid, uid).unwrap();
+        let raw = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+        child.kill().unwrap();
+        let exited = waitid(
+            WaitId::Pid(raw),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .unwrap()
+        .is_some();
+        let pid_exists = test_kill_process(raw).is_ok();
+        let state = launch_state((pid, birth), uid);
+        let other_owner = launch_state((pid, birth), uid ^ 1);
+        child.wait().unwrap();
+        assert!(exited);
+        assert!(pid_exists);
+        assert_eq!(state, LaunchState::Ended);
+        assert_eq!(other_owner, LaunchState::Unknown);
     }
 
     #[test]

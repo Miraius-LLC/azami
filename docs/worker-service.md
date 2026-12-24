@@ -16,41 +16,45 @@ Finish unresolved writes with the original CLI before replacing it.
 ## Install and inspect
 
 Before stopping your foreground Worker, record the exact socket from the
-command or environment used to start it. If you supplied
-`AZAMI_WORKER_PROVIDER_SOCKET` only for that invocation, it is not necessarily
-set in another terminal. Keep the same HOME and XDG runtime context too.
-After finishing current work, stop that Worker yourself with Ctrl+C. Then
-install with the same socket (replace this example with your recorded value):
+command or environment used to start it. Finish current work and stop the
+foreground Worker with Ctrl+C. Keep the same HOME and XDG runtime context.
+If Herdr integration is enabled, put the recorded absolute path in the
+[trusted user configuration](configuration.md#user-settings):
+
+```toml
+[plugins.herdr.worker]
+enabled = true
+socket = "/absolute/saved/herdr.sock"
+```
 
 ```sh
-AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami node add SERVER
+azami node add SERVER
 azami node show
 ```
 
-The installer detects an existing receipt lock and never stops a foreground
-Worker. If you used only the documented default selection, plain
-`azami node add SERVER` preserves that selection.
-
-Install shows the executable, configuration, working directory, and selected
-Herdr socket before saving the service. Selection uses, in order,
-`AZAMI_WORKER_PROVIDER_SOCKET`, `[worker].provider_socket` in a deployment
-file, `HERDR_SOCKET_PATH`, and the
-[existing default](configuration.md#share-the-local-herdr-endpoint). The first
-selected endpoint must answer a read-only Herdr request. An unavailable
-explicit endpoint never falls back to another session. No socket flag is
-needed. A deployment file uses the existing placement:
+The installer detects an existing receipt lock and leaves the foreground
+Worker running. With the adapter enabled, a new service selects the socket
+in the approved adapter settings first, then `[worker].provider_socket` in
+the deployment file, then the
+[default socket](configuration.md#share-the-local-herdr-endpoint) if discoverable.
+It verifies the selected endpoint with a read-only request and prints the
+executable, configuration, working directory, and selected socket. Shell
+socket overrides apply to foreground invocations. To supply a deployment file:
 
 ```sh
 azami node add SERVER --config /absolute/path/worker.toml
 ```
 
-Relative sockets in that file remain relative to its directory. Relative
-socket environment values are resolved from the installation directory.
-The absolute socket is saved, so later logins do not require exports. The
-Worker keeps retrying its saved, approved socket if Herdr is unavailable
-at login. Seats and delivery recover when Herdr starts at that socket,
-without restarting the Worker. A different socket requires uninstall and
-install with the intended selection; enrollment and receipts remain.
+Relative sockets in the deployment file resolve from its directory. The
+service saves the selected absolute socket. If Herdr is unavailable at login,
+the Worker waits for it at that socket and recovers seats and delivery when
+it starts.
+
+To change the saved socket, update `[plugins.herdr.worker].socket` in the
+trusted user configuration, start Herdr at the new socket, and run
+`azami worker restart`. Verify the socket with `azami node show`.
+`azami node delete` removes the service and forgets the local registration.
+Receipt files remain. A later `azami node add SERVER` requires a new approval.
 
 Install preserves the invoked executable entry, including a Homebrew
 symlink. To choose a different executable explicitly:
@@ -200,6 +204,7 @@ AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
 
 Keep that terminal open and use Ctrl+C to stop it. If the service used a
 nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
+Managed stop and restart use the saved service definition.
 Stop the foreground Worker before logging out or restarting the managed
 Worker. The login definition and enrollment remain available.
 
@@ -225,7 +230,7 @@ Worker login service plan:
   Herdr: /absolute/herdr.sock (HERDR_SOCKET_PATH)
   working directory: /absolute/home
   config: (default)
-Herdr verified. This socket will be saved. (HERDR_SOCKET_PATH)
+The terminal adapter responded. This socket will be saved. (HERDR_SOCKET_PATH)
 Worker status: running (pid: 4100)
 Installed: true; Enabled at login: true
 Selected build: azami 0.0.3-dev (commit abc123; source clean)
@@ -272,9 +277,9 @@ verification requires a real macOS login session.
 
 1. Record the foreground Worker's socket before Ctrl+C. Finish current work,
    keep Herdr running, and stop the foreground Worker yourself. Run
-   `azami --version`, then install with the recorded
-   `AZAMI_WORKER_PROVIDER_SOCKET` as shown above. Check the
-   displayed executable and socket match your installation.
+   `azami --version`, set the recorded socket in the approved adapter
+   settings, then run `azami node add SERVER`. Check the displayed executable
+   and socket match your installation.
 2. Run `azami node show`. Record the selected and running versions,
    PID, saved socket and log command. Run install again and confirm the PID
    is unchanged. Check the normal Formation workflow still works.

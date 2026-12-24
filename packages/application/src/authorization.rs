@@ -34,7 +34,6 @@ pub enum RunIntent<'a> {
     ReadReports { task: &'a TaskId },
     Seat,
     End,
-    AbandonInput,
 }
 
 /// The requested operation could not be authorized against the Run.
@@ -143,7 +142,7 @@ impl RunPrincipal {
                 })
             }
             RunIntent::CloseTask => coordinator,
-            RunIntent::Seat | RunIntent::End | RunIntent::CancelTask | RunIntent::AbandonInput => {
+            RunIntent::Seat | RunIntent::End | RunIntent::CancelTask => {
                 coordinator || matches!(&actor, SeatingActor::Operator { .. })
             }
         };

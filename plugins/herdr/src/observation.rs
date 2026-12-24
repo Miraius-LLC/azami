@@ -1859,11 +1859,14 @@ fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
                 && sgr_text(prefix).is_some_and(|text| text == "› ")
         })
     {
-        if let Some((ansi_status, status)) = rows.next() {
+        // The shortcut hint can be visible before the model status row.
+        let mut shortcuts = rows.next();
+        if let Some((ansi_status, status)) = shortcuts
+            && shortcut_hint_suffix(status).is_none()
+        {
             let (model, cwd) = status.trim().split_once(" · ").ok_or(UnrecognizedScreen)?;
             let (ansi_model, ansi_cwd) = ansi_status.split_once(" · ").ok_or(UnrecognizedScreen)?;
-            if cwd != directory
-                || !ansi_model.contains("\x1b[38;")
+            if !ansi_model.contains("\x1b[38;")
                 || !ansi_cwd.contains("\x1b[38;")
                 || model.is_empty()
                 || !model
@@ -1872,30 +1875,35 @@ fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
             {
                 return Err(UnrecognizedScreen);
             }
-            if let Some((_, shortcuts)) = rows.next() {
-                let shortcuts = shortcuts.trim();
-                let shortcuts = shortcuts
-                    .strip_prefix("← for agents · ")
-                    .unwrap_or(shortcuts);
-                let rest = shortcuts
-                    .strip_prefix("? for shortcuts")
-                    .ok_or(UnrecognizedScreen)?
-                    .trim();
-                if !rest.is_empty() {
-                    let (count, label) = rest
-                        .strip_prefix("⚠ ")
-                        .and_then(|warning| warning.split_once(' '))
-                        .ok_or(UnrecognizedScreen)?;
-                    if count.parse::<u32>().is_err()
-                        || !matches!(label, "warning · f2 to view" | "warnings · f2 to view")
-                    {
-                        return Err(UnrecognizedScreen);
-                    }
+            if !status_directory_matches(directory, cwd) {
+                // A narrow pane can wrap the path into a second row in the same style.
+                let mismatch = UnrecognizedScreen;
+                let (continuation, _) = rows.next().ok_or(mismatch)?;
+                let continuation = status_directory_continuation(ansi_cwd, continuation)
+                    .ok_or(UnrecognizedScreen)?;
+                if !status_directory_matches(directory, &format!("{cwd}{continuation}")) {
+                    return Err(UnrecognizedScreen);
                 }
             }
-            if rows.next().is_some() {
-                return Err(UnrecognizedScreen);
+            shortcuts = rows.next();
+        }
+        if let Some((_, shortcuts)) = shortcuts {
+            let invalid = UnrecognizedScreen;
+            let rest = shortcut_hint_suffix(shortcuts).ok_or(invalid)?;
+            if !rest.is_empty() {
+                let (count, label) = rest
+                    .strip_prefix("⚠ ")
+                    .and_then(|warning| warning.split_once(' '))
+                    .ok_or(UnrecognizedScreen)?;
+                if count.parse::<u32>().is_err()
+                    || !matches!(label, "warning · f2 to view" | "warnings · f2 to view")
+                {
+                    return Err(UnrecognizedScreen);
+                }
             }
+        }
+        if rows.next().is_some() {
+            return Err(UnrecognizedScreen);
         }
         return Ok(());
     }
@@ -1904,6 +1912,48 @@ fn check_fresh_codex_screen(screen: &str) -> Result<(), SeatingNoticeWait> {
     } else {
         Err(DraftVisible)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn shortcut_hint_suffix(text: &str) -> Option<&str> {
+    let text = text.trim();
+    text.strip_prefix("← for agents · ")
+        .unwrap_or(text)
+        .strip_prefix("? for shortcuts")
+        .map(str::trim)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn status_directory_matches(header: &str, status: &str) -> bool {
+    if header == status {
+        return true;
+    }
+    // Codex elides whole components in the short header, with the full path
+    // still present below the input frame.
+    header.split_once("/…/").is_some_and(|(prefix, suffix)| {
+        status
+            .strip_prefix(prefix)
+            .and_then(|path| path.strip_prefix('/'))
+            .and_then(|path| path.strip_suffix(suffix))
+            .and_then(|path| path.strip_suffix('/'))
+            .is_some_and(|omitted| omitted.split('/').all(|component| !component.is_empty()))
+    })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn status_directory_continuation<'a>(styled_path: &str, row: &'a str) -> Option<&'a str> {
+    let start = "\x1b[0m\x1b[38;";
+    let (color, _) = styled_path
+        .trim_start()
+        .strip_prefix(start)?
+        .split_once('m')?;
+    let continuation = row
+        .trim_start()
+        .strip_prefix(start)?
+        .strip_prefix(color)?
+        .strip_prefix('m')?
+        .strip_suffix("\x1b[0m")?;
+    (!continuation.is_empty() && !continuation.contains('\x1b')).then_some(continuation)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2093,6 +2143,57 @@ mod tests {
             empty.replace("\x1b[38;2;246;226;183m", ""),
         ] {
             assert!(check_fresh_codex_screen(&unknown).is_err(), "{unknown:?}");
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn seating_screen_accepts_the_stock_codex_shortcut_footer() {
+        // Codex 0.179.0 in Herdr 0.9.5, from pane.read (visible, ansi).
+        // The working directory is the only redaction.
+        let empty: String = serde_json::from_str(include_str!(
+            "../tests/fixtures/codex-fresh-shortcut-footer.json"
+        ))
+        .unwrap();
+        assert_eq!(check_fresh_codex_screen(&empty), Ok(()));
+
+        let draft = empty.replace(
+            "\x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m",
+            "Draft text only",
+        );
+        assert_ne!(draft, empty);
+        assert_eq!(
+            check_fresh_codex_screen(&draft),
+            Err(SeatingNoticeWait::DraftVisible)
+        );
+        let transcript = format!("{empty}\nUnexpected transcript");
+        assert_eq!(
+            check_fresh_codex_screen(&transcript),
+            Err(SeatingNoticeWait::UnrecognizedScreen)
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn seating_screen_accepts_the_wrapped_codex_status_directory() {
+        // Stock Codex 0.179.0 in a 42-column pane, with the directory redacted.
+        let narrow: String = serde_json::from_str(include_str!(
+            "../tests/fixtures/codex-fresh-wrapped-status.json"
+        ))
+        .unwrap();
+        assert_eq!(check_fresh_codex_screen(&narrow), Ok(()));
+        for mismatch in [
+            narrow.replace("screen.sample/project", "screen.sample/other"),
+            narrow.replace(
+                "\x1b[38;2;171;223;167mscreen.sample",
+                "\x1b[38;2;255;255;255mscreen.sample",
+            ),
+        ] {
+            assert_ne!(mismatch, narrow);
+            assert_eq!(
+                check_fresh_codex_screen(&mismatch),
+                Err(SeatingNoticeWait::UnrecognizedScreen)
+            );
         }
     }
 

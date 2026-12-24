@@ -188,7 +188,7 @@ cli-delivery-pending-guidance =
     手動で作業を始める前に、対象のペインですでに作業が始まっていないか確認してください。作業がまだ必要なら、Assignee は azami task list で同じ Task を読み、手動で進めて azami task write で報告できます。
 cli-delivery-deferred = Task { $assignment } の Delivery { $delivery } は延期されました。{ cli-delivery-reason }。
 cli-delivery-check-native-route = { $command } で届け先のペインと、そこで開いているエージェントの会話を確認してください。入力を送れなかった理由は Worker のログで確認できます。
-cli-delivery-check-observation = { $command } で Worker の観測状況と対象ペインを確認してください。観測がないか古い場合は、Worker と Herdr の接続を確認してください。
+cli-delivery-check-observation = { $command } で対象の Worker 観測を確認してください。観測がないか古い場合は、稼働中のエージェントと Worker の接続を確認してください。
 cli-delivery-payload-size-guidance = 担当 Member は azami task list で元の Task を読めます。次回の配送では本文を短くしてください。
 cli-delivery-payload-size-task-list = Task の一覧の使い方は { $command } で確認できます。
 cli-delivery-abandoned = Task { $assignment } の Delivery { $delivery } の入力は放棄されました。{ cli-delivery-reason }。記録理由は「{ $detail }」です。
@@ -273,6 +273,7 @@ cli-service-server-configuration-valid = サーバー設定は有効です。
 cli-error-server-configuration-invalid = サーバーを起動する前に設定を修正してください。
 cli-service-connection-log-evidence = Worker のログで worker_connection_lost と worker_reconnected を確認し、同じプロセスと障害の時刻に対応付けてください。
 cli-error-readiness-starting = サーバーは起動中です。ログに Server listening が表示されてから、同じ設定で再試行してください。
+cli-error-server-restart-unavailable = 元の場所の実行ファイルを起動できなかったため、稼働中のサーバーを維持しました。元の場所に実行ファイルを戻すか、サービスマネージャーまたはコンテナの管理ツールを使ってください。
 cli-error-worker-credential-store = Worker の資格情報の保存先にアクセスできませんでした。Worker の実行ユーザーの HOME または XDG_DATA_HOME を確認し、資格ファイルと保存先を所有者だけがアクセスできる状態にしてください。
 cli-error-worker-enrollment-missing = 保存済みの Worker 登録がありません。このアカウントで { -node-registration-command } SERVER を実行し、サーバー管理者に承認を依頼してください。
 cli-error-worker-saved-credential-rejected = 登録した接続先を Worker が使っているか確認してください。資格が失効している場合は azami node delete の後、{ -node-registration-command } SERVER で登録をやり直してください。
@@ -383,8 +384,8 @@ cli-error-service-activation-replacement-unsupported = サーバーが Worker �
 
 cli-error-service-foreground-worker = 手動で起動した Worker が動いています。その端末で Ctrl+C を押して停止してから、登録または再起動してください。
 
-cli-error-service-provider-unavailable = 選んだ Herdr socket が利用できないか、Herdr として応答しませんでした。その場所で Herdr を起動してから登録してください。
-cli-error-service-provider-pane-unverified = 既定の Herdr socket で現在の窓を確認できなかったため、Worker の登録前に停止しました。この窓がある Herdr セッションの socket を確認し、そのパスを AZAMI_WORKER_PROVIDER_SOCKET に指定して azami node add SERVER を実行してください。
+cli-error-service-provider-unavailable = 設定した端末アダプターが socket で応答しません。設定を確認し、アダプターを起動して再試行するか、任意の連携を無効にしてください。
+cli-error-service-provider-pane-unverified = 選ばれたアダプターの socket で、この端末を確認できませんでした。承認済みのアダプター設定で socket を確認し、azami node add SERVER をやり直してください。導入済みのサービスで接続先を変えるには、その設定に新しい socket を指定して azami worker restart を実行してください。
 
 
 
@@ -393,7 +394,7 @@ cli-command-worker-restart = 登録したサービスを正常に停止して起
 
 cli-service-plan = ログイン時に起動する Worker の設定:
 
-cli-service-verified = Herdr の応答を確認しました。この socket を保存します。
+cli-service-verified = 端末アダプターの応答を確認しました。この socket を保存します。
 
 cli-service-selected = 選択中の版
 
@@ -409,7 +410,7 @@ cli-service-absent = ログイン用サービスは未登録です。登録情�
 
 cli-service-unknown = 不明
 
-cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。アダプターの設定を確認するか、任意の連携を無効にしてください。socket が移動した場合は、azami node delete を実行してから、AZAMI_WORKER_PROVIDER_SOCKET に新しい socket を指定して azami node add SERVER を実行してください。受領記録は残ります。Node の登録には再承認が必要です。
+cli-service-provider-wait = 設定した端末アダプターが保存済みの socket で応答しません。その socket で端末アダプターを起動してください。接続先を変えるには、承認済みのアダプター設定に新しい socket を指定し、azami worker restart を実行してください。連携が不要なら、その設定で無効にして Worker を再起動できます。
 
 cli-service-connection-unknown = このコマンドでは server への接続状態は確認できません。Worker のログを確認してください。プロセスの稼働だけでは接続済みとは判断できません。
 
@@ -815,7 +816,7 @@ cli-service-admission-connecting = Worker がサーバーに接続するまで�
 cli-service-admission-server-unavailable = サーバーとの接続を待っています。Worker が再接続するまで配送受付を一時停止しています。
 cli-service-admission-server-incompatible = Worker とサーバーが配送やペイン確認に必要な機能に対応していないため、配送できません。双方のバージョンと下の Worker ログを確認してください。
 cli-service-admission-preparing-observations = Worker が利用できるペインを確認するまで配送を待っています。
-cli-service-admission-observation-failed = Worker がペインを確認できず、配送を一時停止しています。Herdr が動いていることを確認し、下の Worker ログを調べてください。
+cli-service-admission-observation-failed = Worker が観測を更新できず、配送を一時停止しています。稼働中のエージェント、設定済みの端末アダプター、および下の Worker ログを確認してください。
 cli-service-admission-child-ready = Worker の起動を確認しているため、配送はまだ始まっていません。
 cli-service-admission-origin-mismatch = 実行中の Worker とサービスでサーバーのアドレスが異なるため、配送できません。保存済みの Worker 設定と下のログを確認してください。
 cli-service-admission-retirement-unsupported = 配送受付を一時停止しています。サーバーは Worker の安全な入れ替えに必要な機能に対応していません。下に表示されたコマンドで Worker ログを確認してください。
@@ -999,6 +1000,7 @@ herdr-picker-place-remote = ほかの機械
 herdr-picker-seat-team = チーム
 herdr-picker-untitled-tab = 名前のないタブ
 herdr-picker-activity-idle = 空き
+herdr-picker-activity-done = 応答完了
 herdr-picker-activity-working = 作業中
 herdr-picker-activity-blocked = 人の確認待ち
 herdr-picker-activity-unknown = 不明
@@ -1340,6 +1342,7 @@ formation-notice-created = チーム「{ $team }」を編成しました。あ�
 herdr-picker-settings-invalid = チームの言語設定を読み取れませんでした。azami config show を確認し、もう一度配席を確認してください。
 formation-notice-added = チーム「{ $team }」に席を追加しました。あなたの役割は司令塔（{ $coordinator }）です。
 formation-notice-idle = 待機中
+formation-notice-done = 応答完了
 formation-notice-working = 作業中
 formation-notice-blocked = 人の確認待ち
 formation-notice-waiting = 会話の開始待ち
