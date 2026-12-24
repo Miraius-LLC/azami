@@ -9,6 +9,9 @@ pub mod claude;
 pub mod codex;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
+pub type MemberLauncher =
+    dyn for<'a> Fn(&'a World, &'a Provider, &'a str, &'a [(&'a str, &'a str)]) -> LaunchResult<'a>;
+
 type Launch = for<'a> fn(
     &'a World,
     &'a str,
@@ -97,6 +100,9 @@ impl Provider {
         name: &str,
         environment: &[(&str, &str)],
     ) -> Result<Member> {
+        if let Some(launcher) = &world.member_launcher {
+            return launcher(world, self, name, environment).await;
+        }
         let launch = self
             .launcher(world.agents())
             .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
@@ -109,7 +115,7 @@ impl Provider {
         name: &'a str,
         launcher: &'a TerminalLauncher<'a>,
     ) -> Result<Member> {
-        self.start_in_with_session(world, name, launcher, None)
+        self.start_in_with_session(world, name, launcher, &[], None)
             .await
     }
 
@@ -120,7 +126,18 @@ impl Provider {
         launcher: &'a TerminalLauncher<'a>,
         session: &'a str,
     ) -> Result<Member> {
-        self.start_in_with_session(world, name, launcher, Some(session))
+        self.start_in_with_session(world, name, launcher, &[], Some(session))
+            .await
+    }
+
+    pub async fn start_in_with<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        environment: &'a [(&'a str, &'a str)],
+    ) -> Result<Member> {
+        self.start_in_with_session(world, name, launcher, environment, None)
             .await
     }
 
@@ -129,6 +146,7 @@ impl Provider {
         world: &'a World,
         name: &'a str,
         launcher: &'a TerminalLauncher<'a>,
+        environment: &'a [(&'a str, &'a str)],
         session: Option<&'a str>,
     ) -> Result<Member> {
         let launch = self
@@ -137,7 +155,7 @@ impl Provider {
         launch(
             world,
             name,
-            &[],
+            environment,
             Some(LaunchTerminal::External(launcher)),
             session,
         )

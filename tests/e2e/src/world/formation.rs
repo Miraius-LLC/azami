@@ -8,7 +8,7 @@ use crate::{
     team::{Seat, TeamCheck, assert_team_alive},
 };
 
-use super::departure::{assert_unseated, ready_target};
+use super::departure::{assert_unseated, ready_seating_target};
 
 pub struct SeatedTeam {
     pub id: String,
@@ -31,9 +31,9 @@ impl SeatedTeam {
         [lead, reviewer, verifier]: [&mut Member; crate::counts::TEAM_WINDOWS],
         name: &str,
     ) -> Result<Self> {
-        ready_target(world, lead).await?;
-        let reviewer_target = ready_target(world, reviewer).await?;
-        let verifier_target = ready_target(world, verifier).await?;
+        ready_seating_target(world, lead).await?;
+        let reviewer_target = ready_seating_target(world, reviewer).await?;
+        let verifier_target = ready_seating_target(world, verifier).await?;
         let id = starts_team(lead, name).await?;
         Self::add_members(lead, id, &reviewer_target, &verifier_target).await
     }
