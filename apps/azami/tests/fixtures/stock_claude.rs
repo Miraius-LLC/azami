@@ -614,7 +614,7 @@ fn visible(root: &Path, mode: &str, role: &str) -> bool {
     match mode {
         "reports" => role != reports::LEAD || !root.join("hide-coordinator").exists(),
         "herdr" => true,
-        "mixed" => role == "reviewer",
+        "mixed" => role == "reviewer" || root.join("show-native-leader").exists(),
         "alias-restart" => {
             root.join("alias-provider-restored").exists()
                 || role
@@ -720,7 +720,12 @@ async fn serve_plugin_peer(
                             if !visible(&root, &mode, role) { return None; }
                             let registration = read_registration(&root, &mode, role, pid);
                             let session = registration["sessionId"].as_str()?;
-                            Some(json!({"pane_id":role,"label":format!("Claude Code ({pid})"),"terminal_id":role,
+                            let label = if mode == "mixed" && role == "leader" {
+                                format!("Fixture leader ({pid})")
+                            } else {
+                                format!("Claude Code ({pid})")
+                            };
+                            Some(json!({"pane_id":role,"label":label,"terminal_id":role,
                                 "agent_session":{"source":"herdr:claude","agent":"claude","kind":"id","value":session}}))
                         }).collect();
                         json!({"type":"session_snapshot","snapshot":{"panes":panes}})

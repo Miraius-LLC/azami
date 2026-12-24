@@ -3273,14 +3273,14 @@ async fn member_status_does_not_contact_an_unapproved_terminal() {
 fn publish_fixture_terminal(
     config: &std::path::Path,
     socket: &std::path::Path,
-) -> azami_worker::hook_receipts::Listener {
+) -> receipt_socket::FixtureTargets {
     azami_config::save_worker_adapter(&config.join("azami/config.toml"), "herdr", true, None)
         .unwrap();
     herdr_registration::register(config);
     let receipt = azami_worker::hook_receipts::socket_path_for_runtime(socket.parent()).unwrap();
     let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
     worker.publish_provider_socket(socket).unwrap();
-    worker
+    receipt_socket::serve_fixture_targets(worker, socket)
 }
 
 #[cfg(unix)]
@@ -12977,7 +12977,7 @@ mod worker_connection {
         .unwrap();
 
         let absent = socket_directory.join("absent.sock");
-        let assert_member_socket =
+        let assert_unverified_member =
             async |expected: &UnixListener,
                    override_socket: Option<&std::path::Path>,
                    herdr_socket: Option<&std::path::Path>| {
@@ -12997,26 +12997,15 @@ mod worker_connection {
                     member.env("HERDR_SOCKET_PATH", path);
                 }
                 let mut output = tokio::task::spawn_blocking(move || member.output().unwrap());
-                let subscription = tokio::select! {
-                    result = &mut output => {
-                        panic!("Member exited before observing the expected socket: {:?}", result.unwrap());
-                    }
-                    result = timeout(Duration::from_secs(5), subscribe(expected)) => {
-                        result.expect("Member must contact the expected socket")
-                    }
+                let output = tokio::select! {
+                    result = &mut output => result.unwrap(),
+                    connection = expected.accept() => panic!("Member bypassed the Worker's target resolution: {connection:?}"),
                 };
-                // The fixture exposes a pane without a settled agent session. Member
-                // authorization must reject it after observing the selected socket.
-                let output = timeout(Duration::from_secs(5), output)
-                    .await
-                    .unwrap()
-                    .unwrap();
                 assert!(
                     String::from_utf8_lossy(&output.stderr)
                         .contains("client_member_credential_rejected"),
                     "{output:?}"
                 );
-                drop(subscription);
             };
 
         for (explicit, deployment_only) in [(true, false), (false, false), (false, true)] {
@@ -13059,8 +13048,8 @@ mod worker_connection {
                 },
             };
             if deployment_only {
-                assert_member_socket(listener, None, Some(&absent)).await;
-                assert_member_socket(listener, Some(&socket), Some(&absent)).await;
+                assert_unverified_member(listener, None, Some(&absent)).await;
+                assert_unverified_member(listener, Some(&socket), Some(&absent)).await;
             }
             // Closing the socket first could let this Worker reconnect into the next case.
             drop(worker);
@@ -13111,7 +13100,7 @@ mod worker_connection {
         })
         .await
         .expect("Worker must publish the endpoint it now observes");
-        assert_member_socket(&main_listener, Some(&socket), Some(&socket)).await;
+        assert_unverified_member(&main_listener, Some(&socket), Some(&socket)).await;
         worker.kill().await.unwrap();
         drop(main_subscription);
         drop(main_listener);

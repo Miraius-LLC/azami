@@ -16,6 +16,8 @@ use azami_plugin::{
 };
 use tokio::sync::mpsc;
 
+use crate::target_resolution::{Request, Target};
+
 use super::{
     plain::PlainClaude,
     window_pins::{Alias, Leader, Process, WindowPins},
@@ -159,6 +161,7 @@ struct Choices {
     hidden: HashSet<TargetId>,
     ttys_published_during_ambiguity: HashSet<TargetId>,
     native_pins: HashMap<Process, TargetId>,
+    resolved_adapters: HashMap<TargetId, Target>,
 }
 
 impl Windows {
@@ -168,6 +171,23 @@ impl Windows {
             publishes_observations,
             ..Self::default()
         }
+    }
+
+    pub(super) fn resolve(&self, request: &Request) -> Vec<Target> {
+        let choices = self.choices.lock().expect("window choices");
+        if request.sources.is_empty() {
+            return choices.resolved_adapters.values().cloned().collect();
+        }
+        request
+            .sources
+            .iter()
+            .filter_map(|source| {
+                choices
+                    .resolved_adapters
+                    .get(&TargetId(source.clone()))
+                    .cloned()
+            })
+            .collect()
     }
 
     pub(super) fn hidden(&self, target: &TargetId) -> bool {
@@ -232,6 +252,8 @@ impl Windows {
                 || plugin.values().any(|pane| pane.process == Some(*process))
         });
         choices.fallback.clear();
+        let mut resolved = HashMap::new();
+        let mut unverified = HashSet::new();
         choices.hidden.clear();
         choices.ttys_published_during_ambiguity.clear();
         let mut current: Panes = plugin
@@ -323,6 +345,9 @@ impl Windows {
             let evidence = evidence(target)
                 .filter(|(_, owner)| local.process == Some((owner.pid, owner.generation)));
             if self.pins.is_some() && evidence.is_none() {
+                if let Some(other) = counterpart {
+                    unverified.insert(other.observation.target.clone());
+                }
                 continue;
             }
             let fresh_alias = counterpart
@@ -448,7 +473,7 @@ impl Windows {
                 && other.observation.target == choice.observation.target
                 && other.observation.window_id == choice.observation.window_id
             {
-                if let Some(alias) = fresh_alias {
+                if let Some(alias) = fresh_alias.clone() {
                     if choice.alias.as_ref() != Some(&alias)
                         && let Some((pins, (leader, owner))) = pins.zip(evidence.as_ref())
                         && self.publishes_observations
@@ -494,11 +519,19 @@ impl Windows {
                         .retain(|known, terminal| terminal != target || *known == process);
                     choices.native_pins.insert(process, target.clone());
                 }
+                let mut local = local.clone();
                 if let Some(other) = counterpart {
                     current.remove(&other.observation.target);
                     choices.hidden.insert(other.observation.target.clone());
+                    if fresh_alias.is_some() {
+                        local.observation.label.clone_from(&other.observation.label);
+                        resolved.insert(
+                            other.observation.target.clone(),
+                            resolution(&other.observation, &local.observation),
+                        );
+                    }
                 }
-                current.insert(target.clone(), local.clone());
+                current.insert(target.clone(), local);
             } else if counterpart.is_none_or(|other| {
                 other.observation.target != canonical.target
                     || other.observation.window_id != canonical.window_id
@@ -532,6 +565,20 @@ impl Windows {
                 current.insert(canonical.target, local);
             }
         }
+        for (source, pane) in plugin {
+            if let Some(published) = current.get(source)
+                && !choices.hidden.contains(source)
+                && !unverified.contains(source)
+                && published.observation.session == pane.observation.session
+                && published.observation.window_id == pane.observation.window_id
+            {
+                resolved.insert(
+                    source.clone(),
+                    resolution(&pane.observation, &published.observation),
+                );
+            }
+        }
+        choices.resolved_adapters = resolved;
         current
     }
 
@@ -594,6 +641,19 @@ impl Windows {
                 window_layout_changed: false,
             }),
         })
+    }
+}
+
+fn resolution(source: &PaneObservation, adopted: &PaneObservation) -> Target {
+    let session =
+        |observation: &PaneObservation| observation.session.as_ref().map(|s| s.id.0.clone());
+    Target {
+        source: source.target.0.clone(),
+        source_session: session(source),
+        source_window: source.window_id.clone(),
+        target: adopted.target.0.clone(),
+        session: session(adopted),
+        window: adopted.window_id.clone(),
     }
 }
 
@@ -845,6 +905,106 @@ mod tests {
         );
         assert!(view[&TargetId("pane".into())].observation.session.is_none());
         assert!(replacement.alias(&TargetId("pane".into())).is_none());
+    }
+
+    #[test]
+    fn compares_a_new_terminal_with_reopening_claude_in_a_pinned_terminal() {
+        use azami_plugin::claude_process::{process_stamp, worker_effective_uid};
+
+        let root = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let leader = Leader(
+            pid,
+            process_stamp(pid, worker_effective_uid().unwrap())
+                .unwrap()
+                .0,
+        );
+        let evidence = |pid| {
+            move |_: &TargetId| {
+                Some((
+                    leader,
+                    ProcessConversation {
+                        pid,
+                        generation: NonZeroU64::MIN,
+                        session_id: "conversation".into(),
+                    },
+                ))
+            }
+        };
+        let native = |pid| Panes::from([pane("tty:plain", "tty:plain", pid)]);
+        let (adapter_id, mut adapter_pane) = pane("pane", "plugin-id", OTHER_SYNTHETIC_PID);
+        adapter_pane.observation.label = Some("Adapter label".into());
+        let adapter = Panes::from([(adapter_id.clone(), adapter_pane)]);
+
+        let old = Windows::persistent(root.path().join("old"), true);
+        old.pins.as_ref().unwrap().prepare().unwrap();
+        old.merge(
+            &native(SYNTHETIC_PID),
+            &Panes::new(),
+            old.pins.as_deref(),
+            evidence(SYNTHETIC_PID),
+        );
+        let reopened = old.merge(
+            &native(OTHER_SYNTHETIC_PID),
+            &adapter,
+            old.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert!(reopened.contains_key(&TargetId("tty:plain".into())));
+        assert!(!reopened.contains_key(&adapter_id));
+        assert_eq!(
+            reopened[&TargetId("tty:plain".into())]
+                .observation
+                .label
+                .as_deref(),
+            Some("Adapter label")
+        );
+        let request = Request {
+            sources: vec!["pane".into()],
+        };
+        assert_eq!(old.resolve(&request)[0].target, "tty:plain");
+        assert_eq!(
+            old.resolve(&request)[0].window.as_deref(),
+            Some("tty:plain")
+        );
+        let restarted = Windows::persistent(root.path().join("old"), true);
+        restarted.pins.as_ref().unwrap().prepare().unwrap();
+        restarted.merge(
+            &native(OTHER_SYNTHETIC_PID),
+            &adapter,
+            restarted.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert_eq!(restarted.resolve(&request), old.resolve(&request));
+
+        let mut stale = adapter.clone();
+        stale.get_mut(&adapter_id).unwrap().conversation = Some("old".into());
+        old.merge(
+            &native(OTHER_SYNTHETIC_PID),
+            &stale,
+            old.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert!(old.resolve(&request).is_empty());
+
+        let fresh = Windows::persistent(root.path().join("fresh"), true);
+        fresh.pins.as_ref().unwrap().prepare().unwrap();
+        fresh.merge(
+            &Panes::new(),
+            &adapter,
+            fresh.pins.as_deref(),
+            evidence(OTHER_SYNTHETIC_PID),
+        );
+        assert_eq!(
+            fresh.merge(
+                &native(OTHER_SYNTHETIC_PID),
+                &adapter,
+                fresh.pins.as_deref(),
+                evidence(OTHER_SYNTHETIC_PID)
+            ),
+            adapter,
+        );
+        assert_eq!(fresh.resolve(&request)[0].target, "pane");
     }
 
     #[test]

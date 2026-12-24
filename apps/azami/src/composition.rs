@@ -140,27 +140,6 @@ pub(super) async fn terminal_pane() -> Option<(std::path::PathBuf, azami_plugin:
     feature = "bundled-herdr",
     any(target_os = "linux", target_os = "macos")
 ))]
-pub(super) fn member_host()
--> Result<std::sync::Arc<dyn azami_plugin::WorkerHost>, azami_cli::Failure> {
-    use azami_client::{ClientError, MemberBindingFailure};
-    use std::sync::Arc;
-
-    let socket = active_terminal_endpoint().ok_or(azami_cli::Failure::MemberConnection(
-        ClientError::MemberBinding(MemberBindingFailure::ObservationMissing),
-    ))?;
-    let terminal = azami_plugin_herdr::HerdrWorkerProvider::new(socket)
-        .host(None)
-        .map(super::configure_herdr_host)
-        .map_err(super::formation_configuration_failure)?;
-    Ok(Arc::new(azami_worker::claude::ClaudeHost::with_terminal(
-        Arc::new(terminal),
-    )))
-}
-
-#[cfg(all(
-    feature = "bundled-herdr",
-    any(target_os = "linux", target_os = "macos")
-))]
 pub(super) fn run_terminal_popup() -> Option<std::process::ExitCode> {
     let name = std::ffi::OsStr::new(azami_plugin_herdr::picker::POPUP_ENTRY);
     let (language, json, options) = azami_cli::private_invocation(name)?;
@@ -177,4 +156,124 @@ pub(super) fn run_terminal_popup() -> Option<std::process::ExitCode> {
             .map_or_else(|error| super::report_failure(error, json, language), |()| 0)
             .into(),
     )
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) fn missing_target() -> azami_cli::Failure {
+    azami_cli::Failure::MemberConnection(azami_client::ClientError::MemberBinding(
+        azami_client::MemberBindingFailure::ObservationMissing,
+    ))
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) async fn adapter_targets(
+    sources: Vec<String>,
+) -> Result<Vec<azami_worker::target_resolution::Target>, azami_cli::Failure> {
+    use azami_cli::Failure;
+    use azami_client::{ClientError, MemberBindingFailure, MemberObservationStage};
+    use azami_worker::target_resolution::{self, Request};
+
+    let socket = super::validated_receipt_socket_path(missing_target())?;
+    let deadline = std::time::Instant::now() + target_resolution::BUDGET;
+    target_resolution::call(&socket, &Request { sources })
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::TimedOut => Failure::MemberPreparationTimedOut { deadline },
+            _ => Failure::MemberConnection(ClientError::MemberBinding(
+                MemberBindingFailure::ObservationUnavailable(Some(
+                    MemberObservationStage::LocalObservation,
+                )),
+            )),
+        })
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) struct ResolvedAdapterMember {
+    resolution: azami_worker::target_resolution::Target,
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+impl ResolvedAdapterMember {
+    pub(super) fn new(resolution: azami_worker::target_resolution::Target) -> Self {
+        Self { resolution }
+    }
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+impl azami_plugin::WorkerHost for ResolvedAdapterMember {
+    fn submit<'a>(
+        &'a self,
+        _: azami_plugin::Submission<'a>,
+    ) -> azami_plugin::HostFuture<'a, azami_plugin::SubmissionOutcome> {
+        Box::pin(std::future::ready(
+            azami_plugin::SubmissionOutcome::Unavailable,
+        ))
+    }
+
+    fn observe(
+        &self,
+    ) -> azami_plugin::HostFuture<
+        '_,
+        Result<azami_plugin::ObservationSubscription, azami_plugin::HostUnavailable>,
+    > {
+        Box::pin(std::future::ready(Err(azami_plugin::HostUnavailable)))
+    }
+
+    fn member_binding_at<'a>(
+        &'a self,
+        target: &'a azami_plugin::TargetId,
+        expected: Option<&'a azami_plugin::SessionId>,
+    ) -> azami_plugin::HostFuture<
+        'a,
+        Result<Option<azami_plugin::SessionId>, azami_plugin::HostUnavailable>,
+    > {
+        Box::pin(async move {
+            let Some(session) = self.resolution.session.as_ref() else {
+                return Ok(None);
+            };
+            if target.0 != self.resolution.target
+                || expected.is_some_and(|expected| &expected.0 != session)
+            {
+                return Ok(None);
+            }
+            match verify_adapter_target(&self.resolution).await {
+                Ok(_) => Ok(Some(azami_plugin::SessionId(session.clone()))),
+                Err(azami_cli::Failure::MemberConnection(
+                    azami_client::ClientError::MemberBinding(
+                        azami_client::MemberBindingFailure::ObservationMissing,
+                    ),
+                )) => Ok(None),
+                Err(_) => Err(azami_plugin::HostUnavailable),
+            }
+        })
+    }
+}
+
+#[cfg(all(
+    feature = "bundled-herdr",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(super) async fn verify_adapter_target(
+    target: &azami_worker::target_resolution::Target,
+) -> Result<azami_worker::target_resolution::Target, azami_cli::Failure> {
+    adapter_targets(vec![target.source.clone()])
+        .await?
+        .into_iter()
+        .find(|observed| observed == target)
+        .ok_or_else(missing_target)
 }

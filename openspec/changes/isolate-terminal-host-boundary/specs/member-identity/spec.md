@@ -19,3 +19,30 @@ proof of a different terminal session.
 - **WHEN** an adapter can explain how to verify its selected endpoint
 - **THEN** its hint supplements the core diagnostic
 - **AND** verification still requires current proof of the actor and placement
+
+## ADDED Requirements
+
+### Requirement: Resolve one current target for a local conversation
+
+The Worker SHALL resolve the current target from verified local
+foreground evidence. The CLI and terminal picker SHALL use that
+resolution for the same conversation. A terminal adapter supplies a
+target and a display label as observations.
+
+#### Scenario: An adapter discovers an existing native terminal
+
+- **WHEN** native and adapter observations identify the same foreground process generation and conversation
+- **THEN** the Worker preserves the target and window ID it first adopted and publishes the adapter label
+- **AND** the CLI, picker, and observed-target list refer to the same target regardless of which source the Worker observed first
+
+#### Scenario: Observations disagree about the foreground conversation
+
+- **WHEN** the native and adapter evidence identify different conversations
+- **THEN** the Worker returns no correspondence for that adapter target
+- **AND** the picker admits no binding from that correspondence
+
+#### Scenario: A picker cannot verify its source window
+
+- **WHEN** current observations cannot verify the picker source
+- **THEN** the picker identifies the unavailable window observation
+- **AND** a deadline on a concurrent read does not replace that reason

@@ -39,6 +39,8 @@
 
 ### Improvements
 
+- **Use the same window in the CLI and Picker.** When the Worker verifies that both terminal observations refer to the same foreground Claude conversation, the adopted target stays the same and uses the terminal adapter’s display name. The Picker reports an unverified source window when its identity cannot be confirmed.
+
 - **Use shorter targets for Team work.** Close a Team by name, omit the Task ID when the selected Team has exactly one open Task with a current Result, or omit the window when only one eligible window is available for a Member addition.
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.

@@ -9621,6 +9621,9 @@ pub mod hook_receipts {
         Reconnect {
             reconnect: crate::reconnect::Request,
         },
+        ResolveTargets {
+            resolve_targets: crate::target_resolution::Request,
+        },
         Owned {
             owned_receipt: ReceiptPayload,
         },
@@ -9630,6 +9633,7 @@ pub mod hook_receipts {
         Receipt(Box<RecordDeliveryReceiptRequest>),
         Use(HookUseReport),
         Reconnect(crate::reconnect::Request),
+        ResolveTargets(crate::target_resolution::Request),
         OwnedReceipt(Box<RecordDeliveryReceiptRequest>),
     }
 
@@ -10751,6 +10755,9 @@ pub mod hook_receipts {
             }
             HookWireReport::Reconnect { reconnect } if reconnect.valid() => {
                 Ok(LocalHookReport::Reconnect(reconnect))
+            }
+            HookWireReport::ResolveTargets { resolve_targets } if resolve_targets.valid() => {
+                Ok(LocalHookReport::ResolveTargets(resolve_targets))
             }
             _ => Err(ReportReadError::Malformed),
         }
