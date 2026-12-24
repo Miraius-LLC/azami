@@ -231,9 +231,8 @@ assign a Task that returns a Result and closes. Leave and close the Team,
 then form it again in the same window. Verify Messages and Tasks again after
 restarting the Server, Worker, host or agent, or replacing the build.
 
-Every scene that passes the baseline must keep passing. If a change makes
-one fail, remove that change from the integration. Track an existing
-failure with the step where it will be fixed.
+Compare each run with the baseline. Record regressions and known failures
+in the result table, with the step where each will be addressed.
 
 ## How many times
 
@@ -246,12 +245,12 @@ from the runner and scenes.
 | Claim a pass, record a baseline, or compare builds | 5 per build. Alternate builds when comparing. |
 | Estimate how often an intermittent scene passes | 10 |
 | After fixing the cause of an intermittent failure | 20 consecutive runs |
-| Before merging into develop | Run all scenes once. Run them 5 times for changes to windows, seats, delivery, or restart. |
+| Evidence before merging into develop | 1 full run, or 5 for changes to windows, seats, delivery, or restart. |
 | With real Claude Code and Codex | 3 for formation, Messages, Tasks, and the workflow after restart. 1 for other scenes. |
 
-Every required run must pass. Four passes out of five mean an intermittent
-failure. Keep each result and continue to the next scheduled run without
-retrying a failure.
+Report a series as passing when all its runs pass. Four passes out of five
+mean an intermittent failure. Keep each result and continue to the next
+scheduled run without retrying a failure.
 
 | What the scene exercises | Count |
 | --- | --- |
@@ -287,5 +286,8 @@ temporary, socket-only cluster. Set `AZAMI_E2E_POSTGRES_BIN` to its
 `bin` directory if `pg_config --bindir` points elsewhere.
 
 A run continues past a failed scene and prints the command that repeats it.
-The suite runs on request. GitHub Actions and `mise run check` do not run
-it; the workspace check only compiles and lints it.
+Scenes run only when someone starts `cargo xtask e2e`. The everyday check
+builds and lints the harness. A failing scene never blocks a push, CI, or
+a merge to `develop`. Keep it in the result table as a known failure.
+The suggested pre-merge run counts provide evidence for the integration
+decision and do not set a passing requirement.

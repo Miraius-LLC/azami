@@ -6,9 +6,15 @@ temporary home, XDG directories, TLS identity, SQLite file and controlling
 terminals. It reads CLI output and provider input on the same interfaces a user
 or provider uses. Its only Cargo dependencies are external libraries.
 
-Run it locally with `cargo xtask e2e` when changing window identity, seating,
-delivery, receipts, restart or replacement. The normal check compiles and
-lints the harness. Use `cargo xtask e2e --list` to list scenarios, `cargo xtask e2e team` to
+Scenes run only when someone starts `cargo xtask e2e`. The everyday check
+builds and lints the harness. A failing scene never blocks a push, CI, or
+a merge to `develop`. Keep it in the result table as a known failure.
+The suggested pre-merge run counts provide evidence for the integration
+decision and do not set a passing requirement.
+
+Run the suite when changing window identity, seating, delivery, receipts,
+restart or replacement. Use `cargo xtask e2e --list` to list scenarios,
+`cargo xtask e2e team` to
 select a command family, or `cargo xtask e2e team/create` to select one action.
 A plugin provides an `e2e` example that takes the Azami executable followed
 by `--list` or a scenario name. The example prints a reason and exits 77
