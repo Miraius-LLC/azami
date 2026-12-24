@@ -4,7 +4,7 @@ use std::{cell::OnceCell, io, path::Path};
 
 use azami_cli::{Failure, Language, ServerNodeCommand, SuccessReport, write_json};
 use azami_server::{
-    Config,
+    Config, ProcessAction,
     enrollment_admin::{self, Request, Response, SelectedEndpoint},
 };
 use azami_storage::code_enrollment::Refusal;
@@ -76,6 +76,38 @@ pub(crate) async fn run(
         )
     } else {
         writeln!(output, "{origin} confirmed")
+    }
+    .map_err(Failure::OutputFailed)
+}
+
+pub(crate) async fn control_process(
+    path: Option<&Path>,
+    action: ProcessAction,
+    json: bool,
+    language: Language,
+    mut output: impl io::Write,
+) -> std::result::Result<(), Failure> {
+    let config = Config::load(path, None, None).map_err(configuration)?;
+    let next = crate::readiness_retry_command(config.deployment_file());
+    let response = call(&config, Request::Process(action))
+        .await
+        .map_err(|error| error.failure(next))?;
+    if !matches!(response, Response::Changed) {
+        return Err(configuration(ClientError::ProtocolIncompatible));
+    }
+    let (action, message) = match action {
+        ProcessAction::Stop => ("stop", "server-stop-requested"),
+        ProcessAction::Restart => ("restart", "server-restart-requested"),
+    };
+    if json {
+        write_json(
+            output,
+            &SuccessReport {
+                result: serde_json::json!({ "action": action, "status": "accepted" }),
+            },
+        )
+    } else {
+        writeln!(output, "{}", azami_cli::service_message(language, message))
     }
     .map_err(Failure::OutputFailed)
 }

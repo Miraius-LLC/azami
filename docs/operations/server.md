@@ -23,6 +23,29 @@ Azami requires PostgreSQL 19 for its PostgreSQL backend and will consider
 Supabase support once Supabase offers PostgreSQL 19. Keep database credentials
 in protected configuration.
 
+### Stop or restart a local Server
+
+On Linux and macOS, run these commands on the Server host as its service
+user. Use the same deployment file and Ledger environment as the running
+Server. The commands use its configured private enrollment socket.
+
+```sh
+azami server stop --config server.toml
+azami server restart --config server.toml
+```
+
+For a foreground Server, stop drains requests and exits. Restart drains
+requests and starts the executable again with the same arguments,
+environment and working directory. The response acknowledges the request.
+Check the process or logs for shutdown and use `azami server show` for readiness.
+
+Under a service manager, its restart policy still applies when the Server
+exits. Use the service manager to leave the service stopped or change its
+settings. For containers, use the container runtime to stop, restart, or
+replace the container. A command issued inside a container with access to
+the private socket controls only that Server process. Its restart uses the
+same container and image.
+
 ### Replace the server
 
 For the public v0.0.3 [upgrade](upgrade-v0-0-3.md), use a fresh Ledger and
@@ -72,8 +95,8 @@ For the historical in-place upgrade and restore policy, use the
 ### Startup migrations
 
 The v0.0.3 Server initializes baseline 0001 on a separate empty
-SQLite or PostgreSQL destination. Startup and explicit migration
-verify the current baseline before opening it. An earlier, unrelated or
+SQLite or PostgreSQL destination. Startup verifies the current baseline
+before opening it. An earlier, unrelated or
 incomplete database is refused without altering its schema or records.
 See the [Ledger cutover decision](../adr/0013-fresh-ledger-release-cutover.md)
 before replacing an existing deployment.
@@ -83,8 +106,6 @@ checks, and baseline SQL. PostgreSQL checks that its baseline estimate
 fits the remaining time and applies the remaining time to lock and
 statement timeouts. SQLite inspects the destination after
 `BEGIN IMMEDIATE` and uses the remaining time for inspection and SQL.
-Explicit migration performs the same locked checks without the startup
-deadline.
 
 If the deadline expires before commit begins, startup awaits rollback,
 reports `ledger_migration_timeout`, and stays unready. Once commit or

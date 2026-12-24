@@ -63,7 +63,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
         (None, "azami") => "cli-about".to_owned(),
         (Some("hooks"), "install") => "cli-command-install-hooks".to_owned(),
         (Some("hooks"), "uninstall") => "cli-command-uninstall-hooks".to_owned(),
-        (Some("server"), "start") => "cli-command-server-start".to_owned(),
+        (Some("server"), "start" | "stop" | "restart") => format!("cli-command-server-{name}"),
         (Some("server"), "node") => "cli-command-server-node".to_owned(),
         (Some("server node"), _) => format!("cli-command-server-node-{name}"),
         (Some("node"), _) => format!("cli-command-node-{name}"),

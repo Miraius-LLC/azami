@@ -776,7 +776,24 @@ async fn startup_configuration(
 
 /// Serve the API and loopback health probes until SIGTERM or Ctrl-C.
 pub async fn serve(config: Config, hooks: &Hooks) -> io::Result<()> {
-    serve_inner(config, hooks, None).await
+    serve_inner(config, hooks, None, false).await.map(|_| ())
+}
+
+/// The action selected after the running Server drains.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessAction {
+    Stop,
+    Restart,
+}
+
+/// Serve the foreground CLI, which can apply a local restart after draining.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub async fn serve_with_process_control(
+    config: Config,
+    hooks: &Hooks,
+) -> io::Result<ProcessAction> {
+    serve_inner(config, hooks, None, true).await
 }
 
 /// Serve using already bound API and health listeners.
@@ -788,14 +805,19 @@ pub async fn serve_with_listeners(
     api_listener: TcpListener,
     health_listener: TcpListener,
 ) -> io::Result<()> {
-    serve_inner(config, hooks, Some((api_listener, health_listener))).await
+    serve_inner(config, hooks, Some((api_listener, health_listener)), false)
+        .await
+        .map(|_| ())
 }
 
 async fn serve_inner(
     mut config: Config,
     hooks: &Hooks,
     listeners: Option<(TcpListener, TcpListener)>,
-) -> io::Result<()> {
+    allow_process_control: bool,
+) -> io::Result<ProcessAction> {
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let _ = allow_process_control;
     let (addresses, tls) = startup_configuration(&mut config).await?;
     let health_address = config.health_address();
     let remote = addresses.iter().any(|address| !address.ip().is_loopback());
@@ -843,8 +865,8 @@ async fn serve_inner(
     tracing::info!(%health_address, "Waiting for ledger migrations");
     tokio::pin!(probe_server, signal);
     let storage = tokio::select! {
-        result = &mut probe_server => return result,
-        result = &mut signal => return result,
+        result = &mut probe_server => return result.map(|_| ProcessAction::Stop),
+        result = &mut signal => return result.map(|_| ProcessAction::Stop),
         result = migrate_at_startup(database_url) => result?,
     };
     storage.configure_enrollment_registry(
@@ -938,10 +960,17 @@ async fn serve_inner(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some((endpoint, config)) = admin.as_ref().zip(config.enrollment_admin.as_ref()) {
             return endpoint
-                .serve(config, enrollment_code_key, &storage, &workers, &admission)
+                .serve(
+                    config,
+                    enrollment_code_key,
+                    &storage,
+                    &workers,
+                    &admission,
+                    allow_process_control,
+                )
                 .await;
         }
-        std::future::pending::<io::Result<()>>().await
+        std::future::pending::<io::Result<ProcessAction>>().await
     };
     tokio::pin!(admin_server);
     phase.send_replace(ServerPhase::Ready);
@@ -950,19 +979,19 @@ async fn serve_inner(
         listen: listen.to_string(),
     });
 
-    let (signal_result, drained, drain_started) = {
+    let (signal_result, drained, drain_started, process_action) = {
         let renew_reader = renew_ledger_reader(&reader);
         tokio::pin!(api_server, renew_reader);
-        let (signal_result, renewal_stopped) = {
+        let (signal_result, renewal_stopped, process_action) = {
             let purge_reports = purge_expired_reports(&storage, &workers);
             let sweep_messages = sweep_expired_messages(&storage, &workers);
             tokio::pin!(purge_reports, sweep_messages);
             tokio::select! {
-                result = &mut api_server => return result,
-                result = &mut admin_server => return result,
-                result = &mut probe_server => return result,
-                result = &mut signal => (result, false),
-                result = &mut renew_reader => (result, true),
+                result = &mut api_server => return result.map(|_| ProcessAction::Stop),
+                result = &mut admin_server => (Ok(()), false, Some(result?)),
+                result = &mut probe_server => return result.map(|_| ProcessAction::Stop),
+                result = &mut signal => (result, false, None),
+                result = &mut renew_reader => (result, true, None),
                 never = &mut purge_reports => match never {},
                 never = &mut sweep_messages => match never {},
             }
@@ -1009,10 +1038,10 @@ async fn serve_inner(
         });
         let drained = tokio::select! {
             result = drain => result,
-            result = &mut admin_server => return result,
-            result = &mut renew_reader, if !renewal_stopped => return result,
+            result = &mut admin_server, if process_action.is_none() => return result,
+            result = &mut renew_reader, if !renewal_stopped => return result.map(|_| ProcessAction::Stop),
         };
-        (signal_result, drained, drain_started)
+        (signal_result, drained, drain_started, process_action)
     }; // Drop any in-flight renewal before retiring the reader.
     let cleanup = async {
         match drained {
@@ -1035,7 +1064,7 @@ async fn serve_inner(
         Ok(())
     }
     .await;
-    shutdown_result(signal_result, cleanup)
+    shutdown_result(signal_result, cleanup).map(|_| process_action.unwrap_or(ProcessAction::Stop))
 }
 
 fn shutdown_result(initiating: io::Result<()>, cleanup: io::Result<()>) -> io::Result<()> {

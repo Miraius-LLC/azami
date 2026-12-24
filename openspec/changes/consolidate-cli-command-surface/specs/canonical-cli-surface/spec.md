@@ -126,6 +126,20 @@ existing explicit target and immutable-ID requirements.
 - **AND** the pane inventory's `--node` selector uses the existing immutable identifier and authorized scope
 - **AND** Worker process and service operations use Worker terminology and preserve the Node's identity
 
+### Requirement: Control a local configured Server process
+
+On Linux and macOS, the CLI SHALL send Server stop and restart requests
+over the selected deployment's private local administration socket.
+The Server SHALL acknowledge an accepted request and use its normal
+graceful shutdown path before stopping or restarting.
+
+#### Scenario: Stop or restart the running local instance
+
+- **WHEN** the service user requests a stop or restart for the running deployment
+- **THEN** the private endpoint verifies the deployment and running instance
+- **AND** stop exits after shutdown and restart relaunches with the original invocation
+- **AND** the request acknowledgment is distinct from shutdown completion or replacement readiness
+
 ### Requirement: Administer Nodes from the protected Server-local CLI
 
 The protected Server-local entry point SHALL expose Node operations
