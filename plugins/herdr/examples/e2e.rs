@@ -174,7 +174,12 @@ fn list_scenarios() {
     println!("{WORKER_START}\t@substitute");
     for scenario in TASK_ACTIONS {
         if scenario == TASK_CREATE {
-            println!("{scenario}\t@members");
+            print!("{scenario}\t@members\t@real-events");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            for event in task_create::REAL_EVENTS.into_iter().flatten() {
+                print!("\t{event}");
+            }
+            println!();
         } else {
             println!("{scenario}\t@substitute\t@members");
         }
@@ -183,6 +188,10 @@ fn list_scenarios() {
         print!("{scenario}");
         if matches!(scenario, "message/list" | "message/write") {
             print!("\t@controlled-events");
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if scenario == "message/write" {
+            print!("\t{}", message::write::NATIVE_EVENT);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         for event in match scenario {

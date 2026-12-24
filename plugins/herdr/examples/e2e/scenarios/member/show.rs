@@ -100,7 +100,7 @@ async fn resume(
                 if previous.member.has_input_line(&body)? {
                     return Err(io::Error::other("offline Message entered the closed input").into());
                 }
-                main.check_roles(&team, &neighbor, Some(&other), &[], &[], roles)
+                main.check_roles(&team, Some(&neighbor), Some(&other), &[], &[], roles)
                     .await?;
             }
             neighbor.check(&other, &main, Some(&team), &[], &[]).await?;

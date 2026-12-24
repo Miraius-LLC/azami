@@ -6,6 +6,11 @@ use azami_e2e::{Result, World, providers::Provider};
 
 use crate::{formation::TeamPanes, real::Session};
 
+pub(super) const REAL_EVENTS: [[&str; 2]; 2] = [
+    ["direct-cold", "direct-warm"],
+    ["agent-create-cold", "agent-create-warm"],
+];
+
 pub(super) async fn first_task(
     binary: &Path,
     peer: &Path,
@@ -75,19 +80,20 @@ pub(super) async fn first_real_task(
         return Err(io::Error::other("the real comparison needs two agents").into());
     };
     let mut failures = Vec::new();
-    for direct in [true, false] {
+    for (direct, events) in [true, false].into_iter().zip(REAL_EVENTS) {
         let launch = if direct {
             "direct (private, no daemon)"
         } else {
             "agent create"
         };
         println!("RUN first Task via {launch}");
+        println!("EVENT BEGIN {}", events[0]);
         let signal = Signal::begin(format!("first Task preparation via {launch}"));
         let mut world = World::start_real(binary, peer).await?;
         let host = Session::start(herdr, world.root(), world.deadline).await?;
         host.enable_worker(&world)?;
         world.start_worker().await?;
-        let result = real_trial(&world, &host, first, second, direct, &signal).await;
+        let result = real_trial(&world, &host, first, second, direct, events, &signal).await;
         let finish = host.stop().await;
         let worker = world.finish().await;
         if let Err(error) = result.and(finish.map_err(Into::into)).and(worker) {
@@ -108,6 +114,7 @@ async fn real_trial(
     first: &Provider,
     second: &Provider,
     direct: bool,
+    [cold_event, warm_event]: [&str; 2],
     preparation: &azami_e2e::trace::Signal,
 ) -> Result<()> {
     use azami_e2e::trace::Signal;
@@ -142,47 +149,38 @@ async fn real_trial(
 
     let mut team = None;
     let mut first_task = None;
-    let mut cold_error = None;
-    if cold_ready {
-        readiness.seen("recipient was published as selectable before human input");
-        match main.form("first-task").await {
-            Ok(formed) => {
-                let summary = "First Task for the new pane.";
-                let id = issue(&mut main, &formed, summary).await?;
-                let evidence = Signal::begin("first Task in the unprompted conversation");
-                match main.members[0].member.await_task_input(&id, summary).await {
-                    Ok(()) => {
-                        evidence.seen("the Task appeared in the unprompted conversation");
-                        read_task(&mut main, &formed, &id, summary).await?;
-                        println!("Cold first Task {id} was read in the original window");
-                    }
-                    Err(error) => {
-                        evidence.missing();
-                        println!("Cold first Task {id}: {error}");
-                        task_status(&mut main, &formed, &id).await;
-                        first_task = Some((id, summary));
-                        cold_error = Some(error.to_string());
-                    }
-                }
-                team = Some(formed);
-            }
-            Err(error) => {
-                readiness.missing();
-                return Err(io::Error::other(format!(
-                    "listed cold pane but could not seat it: {error}"
-                ))
-                .into());
-            }
+    let cold: Result<()> = async {
+        if !cold_ready {
+            let reason = if has_guidance {
+                "unprompted recipient was not ready; the inventory provided guidance"
+            } else {
+                "unprompted recipient was not ready and the inventory omitted guidance"
+            };
+            readiness.product_failed(reason);
+            return Err(io::Error::other(reason).into());
         }
-    } else {
-        if has_guidance {
-            readiness.seen("published as not ready with guidance and a next command");
-        } else {
-            readiness.product_failed("not ready, with no guidance or no next command");
-            cold_error = Some("the cold pane did not explain how to become ready".to_owned());
+        let formed = team.insert(main.form("first-task").await?);
+        readiness.seen("recipient could be seated before human input");
+        let summary = "First Task for the new pane.";
+        let id = issue(&mut main, formed, summary).await?;
+        let evidence = Signal::begin("first Task in the unprompted conversation");
+        if let Err(error) = main.members[0].member.await_task_input(&id, summary).await {
+            evidence.missing();
+            task_status(&mut main, formed, &id).await;
+            first_task = Some((id, summary));
+            return Err(error);
         }
+        evidence.seen("the Task appeared in the unprompted conversation");
+        read_task(&mut main, formed, &id, summary).await?;
+        main.check_alone(formed).await
+    }
+    .await;
+    match &cold {
+        Ok(()) => println!("EVENT PASS {cold_event}"),
+        Err(error) => eprintln!("Cold first Task: {error}"),
     }
 
+    println!("EVENT BEGIN {warm_event}");
     const HUMAN: &str = "Fixture human control turn.";
     host.submit_prompt(&pane, HUMAN).await?;
     let warm = Signal::begin("control input in the same conversation");
@@ -196,10 +194,7 @@ async fn real_trial(
         if let Ok(screen) = host.output(&["pane", "read", &pane, "--lines", "20"]).await {
             println!("Warm screen: {}", String::from_utf8_lossy(&screen.stdout));
         }
-        return Err(io::Error::other(format!(
-            "warm control did not finish: {error}; cold outcome: {cold_error:?}"
-        ))
-        .into());
+        return Err(io::Error::other(format!("warm control did not finish: {error}")).into());
     }
     warm.seen("the control turn finished in the original pane");
     main.lead.member.await_target_labels(&[&recipient]).await?;
@@ -226,17 +221,14 @@ async fn real_trial(
         Ok(()) => println!("Warm control read Task {id} in the original window"),
         Err(error) => {
             task_status(&mut main, &team, &id).await;
-            return Err(io::Error::other(format!(
-                "warm control did not read Task {id}: {error}; cold outcome: {cold_error:?}"
-            ))
-            .into());
+            return Err(
+                io::Error::other(format!("warm control did not read Task {id}: {error}")).into(),
+            );
         }
     }
-    if let Some(error) = cold_error {
-        readiness.product_failed(&error);
-        return Err(io::Error::other(error).into());
-    }
-    Ok(())
+    main.check_alone(&team).await?;
+    println!("EVENT PASS {warm_event}");
+    cold
 }
 
 async fn issue(
