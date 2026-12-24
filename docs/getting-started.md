@@ -17,7 +17,7 @@
 ## Register with a live approval code
 
 Ask the HTTPS Server administrator for its verified origin, including any
-nondefault port. Arrange for the Server administrator to approve the Node. If you are replacing
+nondefault port. The Server administrator approves the Node. If you are replacing
 an older deployment, follow the [cutover guide](operations/upgrade-v0-0-3.md).
 
 If the Server uses a private CA, obtain the public CA certificate from the
@@ -41,7 +41,9 @@ too. Then run `azami node add SERVER` with the verified HTTPS origin.
 Run the same registration command to resume an interrupted request or
 to verify a saved Node. If the Server rejects that Node's saved credential,
 type `yes` at the interactive prompt to request a new registration and
-have the Server administrator approve it. Plain setup displays the
+have the Server administrator approve it. To switch Servers, use
+`azami node delete`, update or clear any conflicting Server URL setting,
+and run `azami node add SERVER` for the new origin. Setup shows the
 registration command when needed.
 
 ## Start the Worker at sign-in on Windows
@@ -194,8 +196,10 @@ In the working directory, run:
 azami agent create codex
 ```
 
-This registers the conversation for the enrolled Worker to observe.
-A plain `codex` launch alone does not register a seating candidate.
+This registers the Codex window for the enrolled Worker to observe.
+A plain `codex` launch alone does not register a seating candidate. On
+Windows, a seated conversation receives Messages and can list Tasks and
+submit Results. Pick up Tasks manually there.
 
 ## Create a Team and finish a Task
 

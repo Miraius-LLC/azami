@@ -45,9 +45,10 @@ both Workers reconnected after the server was replaced, and the
 coordinator read both Reports. Workers also reconnected in a
 [separate VM reboot trial](docs/release/v0-0-2.md#live-vm-acceptance).
 
-Use `azami message list` to check whether a Message is waiting, was
-handed off, or has evidence of a turn starting. Codex can accept a Message
-into its queue before the conversation starts reading it.
+Use `azami message list` to check whether a Message is waiting for the
+recipient to connect, was handed off, or has evidence of a turn starting.
+Codex can accept a Message into its queue before the conversation starts
+reading it.
 
 Bring agents on your organization's machines at different sites into
 one Formation. You can also seat agents on machines that host development
@@ -61,9 +62,9 @@ in the Role that assigns work and receives reports.
 On each machine, the Worker verifies eligible local agent sessions.
 It sends Messages directly to eligible Codex and Claude Code sessions and
 records the reason when it detects a condition that prevents Delivery. In
-stock Claude Code, a switch can leave the earlier seat visible, and that
-display alone cannot confirm the current conversation. Follow the
-[checks before switching conversations](docs/seated-run-commands.md#switching-claude-code-conversations).
+an ordinary terminal, Azami follows a verified `/clear` in the same Claude
+Code process and window. See the
+[conversation recovery guide](docs/seated-run-commands.md#switching-claude-code-conversations).
 See the [v0.0.2 acceptance results](docs/release/v0-0-2.md#single-host-acceptance-results)
 for live Receipt and recovery evidence.
 
@@ -71,8 +72,9 @@ On Windows 11 x64, an enrolled Worker supports
 [manual Tasks in an owned Codex conversation](docs/architecture/agent-and-shell-integration.md#manual-tasks-in-an-owned-codex-conversation).
 The Worker can [start automatically at sign-in](docs/getting-started.md#start-the-worker-at-sign-in-on-windows).
 See the [Windows seating requirements](docs/getting-started.md#open-codex-for-seating).
-The Member lists Tasks and submits Results from the conversation. A seated
-owned Codex conversation on Windows can also receive Messages.
+The Member can receive Messages, list Tasks, and submit Results from the
+conversation. Starting work automatically in an ordinary Windows terminal
+is still a release goal.
 Use the seated CLI from that conversation, or ask Codex to use the
 `task_list` and `task_result` MCP tools.
 Use matching development builds while the Windows release package is being

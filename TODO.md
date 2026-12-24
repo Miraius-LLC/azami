@@ -9,12 +9,13 @@ This comes before every release item.
 
 - [ ] Deliver Messages, Tasks, and Reports with their whole body and notify the sender when handoff fails. Close when the [delivery cases](openspec/changes/deliver-directly/tasks.md) pass on installed builds, including receipt verification after a lost acknowledgement and withdrawal of undelivered failure notices. A full working day across repositories and machines must need no resends, polls, or manual checks.
 - [ ] Keep a seat usable through supported agent restarts and conversation changes. Close when the [continuation cases](openspec/changes/own-member-sessions/tasks.md) pass without having to bind a seat again.
-- [ ] Start a Team and put newly seated Members to work from one review. Close when a verified coordinator can create the Team without a separate Operator token, receives the roster, and each Member receives its role and first Task when ready, including on a fresh Codex prompt. [Picker](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker) · [Native first turn](docs/research/codex-fresh-seat.md)
+- [ ] Verify the one-review start from Team creation through the first Task. The [native Codex round trip](apps/azami/tests/owned_codex_terminal_round_trip.rs) covers a named Team and first-Task pickup. Close when an installed-build run also verifies the coordinator's roster and each newly seated Member's role and first Task from the same [Picker review](docs/architecture/agent-and-shell-integration.md#create-a-team-from-picker).
+- [ ] Seat Codex from an ordinary Windows terminal and start its first Task automatically. Close when a verified Windows Member can receive its first Task and return a Result without Herdr or manual Task pickup. [Windows acceptance](openspec/changes/support-native-windows-worker/tasks.md)
 - [ ] Tell the coordinator when a Member stops without a Report. Close when the coordinator receives the notice without polling.
 
 ## Respond at once
 
-- [ ] Keep everyday commands responsive. Close when the median of each [baseline command](docs/experiments/server/everyday-writer-history-reuse.md#read-commands) is about 0.1 seconds in everyday use or the record accounts for the remaining floor.
+- [ ] Keep everyday commands responsive. Close when the median of each [baseline command](docs/experiments/cli/startup/command-latency-baseline.md) is about 0.1 seconds in everyday use or the record accounts for the remaining floor.
 
 - [ ] Bound the Ledger reads for conversation recovery on Worker heartbeats. Close when the returned rows scale with placements needing recovery. Today each eligible heartbeat reads every distinct pane, window and session placement on that Node that has a window ID.
 

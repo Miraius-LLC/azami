@@ -81,18 +81,21 @@ transaction or a way to recover a conversation while preserving unfinished work.
 
 ## Switching Claude Code conversations
 
-Before using `/clear` or `/resume` in a seated Claude Code pane, let
-in-flight Member commands finish. Pending Task input can miss the selected
-conversation. If you return to the original conversation, the pending input
-can arrive and start work unexpectedly.
+In an ordinary terminal, Azami moves the seat after `/clear` when the
+Worker verifies a new conversation in the same foreground Claude Code
+process and window. Waiting work follows the updated seat. If Azami can
+confirm that an old Message offer sent no input, it can offer the Message
+to the new conversation. A late start Receipt still belongs to the original
+conversation. Let in-flight Member commands finish before changing
+conversations.
 
 - **From the intended Member pane**, run `azami member show` to see the seat
   Azami observes and `azami --json task list --team TEAM --all` to inspect
-  your Tasks. After a switch, the seat shown can still reflect
-  the previous conversation. `member show` cannot independently verify which
-  conversation Claude Code has selected.
+  your Tasks. When the Worker cannot verify the switch, the saved seat
+  can still show the previous conversation. Check the intended window
+  before returning to pending work.
 - **For current Team delivery issues**, run `azami team show TEAM`.
-  The coordinator or owning Operator can add `--json` for Team-wide
+  The coordinator can add `--json` for Team-wide
   Receipt history. The history commands in the terminal view select the
   same Team when a window has several seats. Input may have arrived even if
   there is no Receipt. Check the original Task's state with the coordinator.
@@ -103,8 +106,8 @@ to the intended seat and run `azami task read TASK --history` to
 check the recorded Reports. Keep the original Command ID and input for
 reconciliation. If the seat needs recovery, the coordinator can
 [restore the Member seat](#restore-a-members-seat) with `azami member move`.
-The owning Operator can
-[restore the coordinator's seat](#restore-the-coordinators-seat).
+A coordinator can
+[restore their seat from the new window](#restore-the-coordinators-seat).
 
 ## Restore delivery after a machine restarts
 
@@ -206,6 +209,10 @@ with `--command-id` and the original ID from the same window.
 ```sh
 azami team close example
 ```
+
+Team close and rename accept a name, full Team ID, or unique eight-character
+reference. Closure records the notices for the seats at the time of closure
+and returns without waiting for them to arrive.
 
 Supply the Team name, eight-digit reference, or immutable `run:…` ID even with one seat.
 A coordinator can run `azami task close` for the only open Task in the selected

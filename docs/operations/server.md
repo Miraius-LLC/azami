@@ -154,10 +154,8 @@ SQLite migration 0016 rebuilds the Message notice table. PostgreSQL
 migration 0012 replaces its Message foreign key with a command-result
 foreign key. For an existing Ledger, stop its writers, verify a
 [pre-switch backup](upgrade-v0-0-3.md#back-up-the-ledger-for-every-cutover-or-replacement),
-and apply these migrations with `azami server migrate --config server.toml`
-before restarting the Server. Workers that have not advertised coordinator
-guide support still receive ordinary Deliveries. The Picker shows the
-manual skill command when the guide is unavailable.
+and follow the original build's procedure in the migration record below.
+Use current startup for migrations supported by the current Server.
 
 The [migration verification record](https://github.com/Miraius-LLC/azami/blob/81a3aa72b8736e1f9409259e75e1fa386f02f11e/docs/operations/server.md#rehearse-coordinator-guide-migrations)
 covers one run on each backend. Both preserved existing Events, command
