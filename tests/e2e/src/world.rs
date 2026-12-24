@@ -193,7 +193,7 @@ impl World {
     }
 
     /// Enroll a separate Node against this World's Server.
-    pub(crate) async fn join_node(&self) -> Result<Self> {
+    pub(crate) async fn join_node(&self) -> Result<Option<Self>> {
         let root = node_root()?;
         let path = root.path();
         fs::copy(self.root().join("ca.pem"), path.join("ca.pem"))?;
@@ -221,7 +221,12 @@ impl World {
         }
         node.enroll(self).await?;
         node.start_worker().await?;
-        Ok(node)
+        Ok(Some(node))
+    }
+
+    pub(crate) fn reopen_unavailable_reason(&self) -> Option<&'static str> {
+        (self.agents == AgentMode::Real)
+            .then_some("the real launcher cannot reuse the original terminal")
     }
 
     pub fn with_member_launcher(mut self, launcher: Box<crate::providers::MemberLauncher>) -> Self {

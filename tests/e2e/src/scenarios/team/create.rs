@@ -51,12 +51,16 @@ async fn reject_second_create(
 pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider) -> Result<()> {
     println!("RUN J1 compose, close, and rebuild with a neighboring Team");
     let neighbor_node = world.join_node().await?;
+    if neighbor_node.is_none() {
+        println!("SKIP cross-Node Team discovery: this fixture enrolls only one Worker");
+    }
+    let neighbor_world = neighbor_node.as_ref().unwrap_or(world);
     let mut neighboring = [
-        member.start(&neighbor_node, "neighbor-a").await?,
-        coordinator.start(&neighbor_node, "neighbor-b").await?,
-        member.start(&neighbor_node, "neighbor-c").await?,
+        member.start(neighbor_world, "neighbor-a").await?,
+        coordinator.start(neighbor_world, "neighbor-b").await?,
+        member.start(neighbor_world, "neighbor-c").await?,
     ];
-    let neighbor = SeatedTeam::create(&neighbor_node, &mut neighboring, "neighboring").await?;
+    let neighbor = SeatedTeam::create(neighbor_world, &mut neighboring, "neighboring").await?;
     let neighboring_teams: [&str; NEIGHBOR_TEAMS] = [&neighbor.id];
     let mut windows = [
         coordinator.start(world, "team-a").await?,
@@ -122,7 +126,7 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
             &[],
         )
         .await?;
-        if round == REBUILD_ROUNDS {
+        if round == REBUILD_ROUNDS && world.reopen_unavailable_reason().is_none() {
             let [lead, reviewer, ..] = &mut windows;
             reviewer.sends_to("lead", PRE_REOPEN_INPUT).await?;
             lead.conversation_shows_once(PRE_REOPEN_INPUT).await?;
@@ -135,10 +139,13 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
     }
     println!("PASS J1 rebuilt the Team {REBUILD_ROUNDS} times in the same conversations");
 
-    if world.agents() == crate::world::AgentMode::Real {
-        println!("SKIP J3: the real ordinary-terminal launcher cannot reuse the original terminal");
+    if let Some(reason) = world.reopen_unavailable_reason() {
+        println!("SKIP J3: {reason}");
         for window in windows.into_iter().chain(neighboring) {
             window.stop().await?;
+        }
+        if let Some(node) = neighbor_node {
+            node.finish().await?;
         }
         return Ok(());
     }
@@ -175,5 +182,8 @@ pub async fn exercises(world: &World, coordinator: &Provider, member: &Provider)
     for window in windows.into_iter().chain(neighboring) {
         window.stop().await?;
     }
-    neighbor_node.finish().await
+    if let Some(node) = neighbor_node {
+        node.finish().await?;
+    }
+    Ok(())
 }

@@ -17,6 +17,8 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+pub mod world;
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WINDOWS_POWERSHELL: &str = "System32/WindowsPowerShell/v1.0";
 
@@ -74,7 +76,38 @@ pub async fn run_relay() -> crate::Result<()> {
         return Err(io::Error::other("The Windows relay requires an absolute executable").into());
     }
 
-    let mut command = background_command(&program);
+    let output = child_output(&program, arguments, body, deadline).await?;
+
+    let evidence = PathBuf::from(evidence);
+    fs::create_dir(&evidence)?;
+    fs::write(evidence.join("stdout"), output.stdout)?;
+    fs::write(evidence.join("stderr"), output.stderr)?;
+    let code = output
+        .status
+        .code()
+        .ok_or_else(|| io::Error::other("The Windows relay did not record a CLI exit code"))?;
+    fs::write(evidence.join("exit"), code.to_string())?;
+    Ok(())
+}
+
+pub(crate) async fn cli_output(
+    program: &Path,
+    arguments: Vec<String>,
+    body: Option<String>,
+) -> io::Result<std::process::Output> {
+    let args = ["--lang".to_owned(), "en".to_owned(), "--json".to_owned()]
+        .into_iter()
+        .chain(arguments);
+    child_output(program, args, body, Instant::now() + Duration::from_secs(8)).await
+}
+
+async fn child_output(
+    program: &Path,
+    arguments: impl IntoIterator<Item = String>,
+    body: Option<String>,
+    deadline: Instant,
+) -> io::Result<std::process::Output> {
+    let mut command = background_command(program);
     command
         .args(arguments)
         .stdout(Stdio::piped())
@@ -84,7 +117,7 @@ pub async fn run_relay() -> crate::Result<()> {
         } else {
             Stdio::null()
         });
-    let output = timeout_at(deadline, async {
+    timeout_at(deadline, async {
         let mut child = command.spawn()?;
         let input = child.stdin.take();
         let write = async {
@@ -97,18 +130,7 @@ pub async fn run_relay() -> crate::Result<()> {
         Ok::<_, io::Error>(output)
     })
     .await
-    .map_err(|_| io::Error::other("The Windows relay deadline elapsed"))??;
-
-    let evidence = PathBuf::from(evidence);
-    fs::create_dir(&evidence)?;
-    fs::write(evidence.join("stdout"), output.stdout)?;
-    fs::write(evidence.join("stderr"), output.stderr)?;
-    let code = output
-        .status
-        .code()
-        .ok_or_else(|| io::Error::other("The Windows relay did not record a CLI exit code"))?;
-    fs::write(evidence.join("exit"), code.to_string())?;
-    Ok(())
+    .map_err(|_| io::Error::other("The Windows relay deadline elapsed"))?
 }
 
 /// A temporary root with an inheritable ACL for the calling user only.

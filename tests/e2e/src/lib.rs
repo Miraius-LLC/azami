@@ -27,3 +27,19 @@ mod peer;
 pub use peer::run as run_peer;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod real;
+
+#[cfg(windows)]
+pub use platform::windows::world;
+#[cfg(windows)]
+pub use world::{Member, World};
+#[cfg(windows)]
+#[path = "providers/codex/windows_substitute.rs"]
+pub mod providers;
+#[cfg(windows)]
+#[path = "scenarios/team/create.rs"]
+pub mod windows_team_create;
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn codex_task_prompt(task: &str) -> String {
+    format!("Read your assigned Task {task} with task_list and submit its Result with task_result.")
+}

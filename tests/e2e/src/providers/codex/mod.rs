@@ -45,11 +45,7 @@ pub(super) const PROVIDER: Provider = Provider {
     reset_substitute: None,
     reset_real: None,
     peer,
-    task_prompt: Some(|task| {
-        format!(
-            "Read your assigned Task {task} with task_list and submit its Result with task_result."
-        )
-    }),
+    task_prompt: Some(crate::codex_task_prompt),
     held_launch: Some(|world, name, prefix, reply, launcher| {
         Box::pin(async move {
             let turn = InputGate::new(world, name, reply)?;
