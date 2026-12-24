@@ -397,18 +397,21 @@ impl Popup {
             .filter_map(|member| {
                 let seat = member.seat.as_option()?;
                 Some(panes::UnobservedSeat {
-                    node: seat.node_id.clone(),
-                    id: seat.pane_id.clone(),
-                    label: azami_message::formation::member_label(&member.member_id),
-                    activity: Activity::observed(
-                        member
-                            .observation
-                            .as_option()
-                            .filter(|observation| {
-                                observation.available && observation.continuity != "stale"
-                            })
-                            .and_then(|observation| observation.activity.as_deref()),
-                    ),
+                    node: &seat.node_id,
+                    id: &seat.pane_id,
+                    details: || {
+                        let label = azami_message::formation::member_label(&member.member_id);
+                        let activity = Activity::observed(
+                            member
+                                .observation
+                                .as_option()
+                                .filter(|observation| {
+                                    observation.available && observation.continuity != "stale"
+                                })
+                                .and_then(|observation| observation.activity.as_deref()),
+                        );
+                        (label, activity)
+                    },
                 })
             });
         self.panes = self
