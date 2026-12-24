@@ -35,7 +35,8 @@ pub(super) fn message_destination(
             Ok(MessageRoute::TeamCoordinator(RunId(team)).into())
         }
         Some(Destination::CoordinatorTeamName(team)) => {
-            let name = azami_formation::TeamName::try_from(team).map_err(|_| invalid_input())?;
+            let name =
+                azami_formation::TeamName::parse_selector(&team).map_err(|_| invalid_input())?;
             Ok(MessageDestination::TeamName(name))
         }
         Some(Destination::OwnMemberId(member)) if identifier(&member) => {

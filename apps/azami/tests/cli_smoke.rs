@@ -10731,7 +10731,7 @@ mod worker_connection {
         assert!(recovered.status.success(), "{recovered:?}");
         assert!(String::from_utf8_lossy(&recovered.stdout).contains("report:report-fixture"));
         miss_recovery.store(true, Ordering::Release);
-        let explicit_lookup = [
+        let missing_task = [
             "task",
             "write",
             "--team",
@@ -10741,17 +10741,23 @@ mod worker_connection {
             "--command-id",
             "report-fixture",
         ];
-        let unresolved = tokio::select! {
+        let refused = tokio::select! {
             biased;
             result = &mut proxy => panic!("Report proxy exited: {result:?}"),
-            output = invoke("review-pane", &explicit_lookup, Some("Review complete")) => output.unwrap(),
+            output = invoke("review-pane", &missing_task, Some("Review complete")) => output.unwrap(),
         };
-        assert!(!miss_recovery.load(Ordering::Acquire));
-        assert_eq!(unresolved.status.code(), Some(9), "{unresolved:?}");
-        let diagnostic = String::from_utf8(unresolved.stderr).unwrap();
-        assert!(diagnostic.contains("report-fixture"), "{diagnostic}");
-        assert!(diagnostic.contains(r#""retry_safe":false"#), "{diagnostic}");
-        assert!(!diagnostic.contains("azami task write"), "{diagnostic}");
+        assert!(
+            miss_recovery.load(Ordering::Acquire),
+            "a missing Task must not send a Report RPC"
+        );
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        let diagnostic: serde_json::Value = serde_json::from_slice(&refused.stderr).unwrap();
+        assert_eq!(diagnostic["code"], "missing_target");
+        assert_eq!(diagnostic["retry_safe"], false);
+        assert_eq!(
+            diagnostic["next_commands"],
+            serde_json::json!(["azami task write --help"])
+        );
         proxy.abort();
         assert!(proxy.await.unwrap_err().is_cancelled());
         assert_eq!(
@@ -11927,6 +11933,9 @@ mod worker_connection {
             let report = [
                 "task",
                 "write",
+                "task:follow-on-create",
+                "--team",
+                follow_run,
                 "--kind",
                 "result",
                 "--command-id",
@@ -11952,19 +11961,18 @@ mod worker_connection {
                     "{output:?}"
                 );
                 let diagnostic: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-                assert_eq!(diagnostic["code"], "client_outcome_unknown", "{diagnostic}");
                 assert_eq!(diagnostic["retry_safe"], false, "{diagnostic}");
             }
+
+            let lookup: serde_json::Value =
+                serde_json::from_slice(&missing_commands.0.stderr).unwrap();
+            assert_eq!(lookup["code"], "client_outcome_unknown", "{lookup}");
 
             let mut create_scoped = create.to_vec();
             create_scoped.extend(["--team", follow_run]);
             let created = invoke("lead-pane", &create_scoped, None).await.unwrap();
             assert!(created.status.success(), "{created:?}");
-            let mut report_scoped = report.to_vec();
-            report_scoped.extend(["--team", follow_run, "task:follow-on-create"]);
-            let reported = invoke("lead-pane", &report_scoped, Some(body))
-                .await
-                .unwrap();
+            let reported = invoke("lead-pane", &report, Some(body)).await.unwrap();
             assert!(reported.status.success(), "{reported:?}");
             let healthy_commands = reconcile().await;
 

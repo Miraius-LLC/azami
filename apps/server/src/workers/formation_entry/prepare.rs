@@ -98,7 +98,7 @@ impl WorkerTransport {
         let team_name = request
             .team_name
             .as_deref()
-            .map(azami_formation::TeamName::parse)
+            .map(azami_formation::TeamName::parse_selector)
             .transpose()
             .map_err(|_| EntryError::InvalidScope.rpc_error())?;
         let (origin, digest) = request_credential(ctx)?;

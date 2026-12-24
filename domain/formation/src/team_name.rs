@@ -19,6 +19,17 @@ impl TeamName {
         value.to_owned().try_into()
     }
 
+    /// Parse a Team address, normalizing hexadecimal references without relaxing name creation.
+    ///
+    /// # Errors
+    /// Returns an error for input outside the Team name or reference grammar.
+    pub fn parse_selector(value: &str) -> Result<Self, TeamNameError> {
+        match crate::ShortReference::parse(value) {
+            Some(reference) => Ok(Self(reference.to_string())),
+            None => Self::parse(value),
+        }
+    }
+
     /// Match a literal name or the short reference of a generated Team ID.
     #[must_use]
     pub fn matches_selector(&self, id: &crate::RunId, name: Option<&Self>) -> bool {

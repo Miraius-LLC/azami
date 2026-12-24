@@ -44,6 +44,6 @@ With one open Task in your verified seat, omit its ID for `azami task write -k r
 
 When canceled, stop planning the Task and reports; refresh task list. A notice cannot stop running tools or roll back effects. Preserve authorized replacement work. On task_already_closed, stop reporting this Task and inspect its history with `azami task list --all`.
 
-Follow the error and `next_commands`. Check recorded state before retrying. Preserve the Report's Command ID, body and Team. For uncertain Messages use the original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
+Follow the error and `next_commands`. Check recorded state before retrying. Preserve the Report's Command ID, body and Team. For uncertain Messages use the original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. In PowerShell, replace the redirection with an empty pipeline (@() | azami ...).
 
 Use the requested language. Specify `--team` when several seats match. For missing work, check task list and your seat, then ask the coordinator. Never create replacement work or change services without authorization.

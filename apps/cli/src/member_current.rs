@@ -246,9 +246,9 @@ pub fn select_overview(
                 .retain(|row| selected.as_deref() == Some(row.member_id.as_str()));
         }
         if overview.members.len() != 1 {
-            return Err(Failure::MemberConnection(
-                ClientError::MemberCredentialRejected,
-            ));
+            return Err(Failure::MemberDisplayTargetNotFound {
+                inspect: format!("azami member list {}", quote_shell_word(&status.run_id)),
+            });
         }
     }
     Ok(overview)

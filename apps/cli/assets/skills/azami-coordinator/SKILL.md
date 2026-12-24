@@ -35,7 +35,7 @@ Use `azami task read TASK` to reread or check uncertain delivery.
 Use `azami message list --json` (`messages`, `delivery_stage`) for sent Messages
 and `azami team show` for Task Delivery. Inspect before sending again.
 
-Inspect uncertain Message writes with original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination.
+Inspect uncertain Message writes with original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. In PowerShell, use an empty pipeline (@() | azami ...). Omit the destination.
 
 - `azami message read --json` returns `result.messages` with `body`, `message_id` and sender IDs. Follow `next_commands` if a short ID fails.
 - Same-Team reply: `azami message write member id='[FULL SENDER ID]'`.

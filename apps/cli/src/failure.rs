@@ -220,6 +220,10 @@ pub enum Failure {
     },
     FormationFile(#[source] std::io::Error),
     InvalidFormation(#[source] azami_formation::FormationParseError),
+    ReportTaskRequired,
+    MemberDisplayTargetNotFound {
+        inspect: String,
+    },
     ReportInput,
     ReportInputUnreadable,
     ReportInputEncoding,
@@ -970,6 +974,10 @@ impl Failure {
             }
             Self::OperatorTokenInputFailed { .. } => "cli-operator-token-input-failed".to_owned(),
             Self::InvalidTaskCommandId => "cli-error-invalid-task-command-id".to_owned(),
+            Self::ReportTaskRequired => "cli-error-report-task-required".to_owned(),
+            Self::MemberDisplayTargetNotFound { .. } => {
+                "cli-error-member-display-target-not-found".to_owned()
+            }
             Self::FormationFile(_) => "cli-error-formation-file".to_owned(),
             Self::LedgerUnavailable { cause, .. } => {
                 format!("cli-error-ledger-connect-{}", cause.replace('_', "-"))
