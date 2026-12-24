@@ -592,7 +592,14 @@ impl HerdrFixture {
         );
     }
 
-    async fn step(&self, fixture: &Fixture, pane: &str, name: &str, args: &[&str]) -> Value {
+    async fn step(
+        &self,
+        fixture: &Fixture,
+        pane: &str,
+        name: &str,
+        args: &[&str],
+        input: Option<&str>,
+    ) -> Value {
         let output = fixture.root.join(format!("{name}.json"));
         let error = fixture.root.join(format!("{name}.err"));
         let done = fixture.root.join(format!("{name}.done"));
@@ -600,7 +607,7 @@ impl HerdrFixture {
             name.into(),
             format!(
                 "{} > {} 2> {}; printf '%s' $? > {}",
-                fixture.tool(args, None),
+                fixture.tool(args, input),
                 shell(output.to_str().unwrap()),
                 shell(error.to_str().unwrap()),
                 shell(done.to_str().unwrap())
@@ -1828,6 +1835,7 @@ async fn verify_herdr_coordinator(
             pane,
             "HERDR-COORDINATOR-CREATE",
             &create("herdr-coordinator-close"),
+            None,
         )
         .await;
     fixture
@@ -1852,6 +1860,7 @@ async fn verify_herdr_coordinator(
             pane,
             "HERDR-COORDINATOR-CLOSE",
             &["task", "close", closed_task, "--team", team_id],
+            None,
         )
         .await;
     herdr
@@ -1860,6 +1869,7 @@ async fn verify_herdr_coordinator(
             pane,
             "HERDR-COORDINATOR-CREATE-CANCEL",
             &create("herdr-coordinator-cancel"),
+            None,
         )
         .await;
     herdr
@@ -1876,6 +1886,7 @@ async fn verify_herdr_coordinator(
                 "--reason",
                 "Fixture cancellation",
             ],
+            None,
         )
         .await;
     herdr
@@ -1884,22 +1895,60 @@ async fn verify_herdr_coordinator(
             pane,
             "HERDR-COORDINATOR-RENAME",
             &["team", "rename", team_id, "--name", "renamed-herdr-fixture"],
+            None,
         )
         .await;
-    herdr
+    let other_member = fixture
+        .step(
+            recipient,
+            "HERDR-SENT-OTHER-MEMBER",
+            &["message", "write", "coordinator", "--team", team_id],
+            Some("Message sent by another Member"),
+        )
+        .await;
+    let other_team = herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-SENT-OTHER-TEAM",
+            &["message", "write", "coordinator", "--team", &seated_team.0],
+            Some("Message sent from a different Team"),
+        )
+        .await;
+    let own = herdr
+        .step(
+            fixture,
+            pane,
+            "HERDR-SENT-OWN",
+            &["message", "write", "member", "reviewer", "--team", team_id],
+            Some("Message sent by this coordinator"),
+        )
+        .await;
+    let listed = herdr
         .step(
             fixture,
             pane,
             "HERDR-COORDINATOR-SENT",
             &["message", "list", "--team", team_id],
+            None,
         )
         .await;
+    let [sent] = listed["messages"].as_array().unwrap().as_slice() else {
+        panic!("expected only the coordinator's Message in this Team: {listed}");
+    };
+    assert_eq!(sent["message_id"], own["result"]["message_id"]);
+    assert_eq!(sent["preview"], "Message sent by this coordinator");
+    for excluded in [other_member, other_team] {
+        assert!(excluded["result"]["message_id"].is_string());
+        assert_ne!(sent["message_id"], excluded["result"]["message_id"]);
+    }
     herdr
         .step(
             fixture,
             pane,
             "HERDR-COORDINATOR-END",
             &["team", "close", team_id],
+            None,
         )
         .await;
     let final_run = lifecycle.load_run(&team).await.unwrap().unwrap();
