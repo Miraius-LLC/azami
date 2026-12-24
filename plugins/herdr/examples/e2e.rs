@@ -3,10 +3,15 @@
 mod real;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/member/add.rs"]
+mod member_add;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/team/create.rs"]
 mod team_create;
 
 const TEAM_CREATE: &str = "team/create";
+const MEMBER_ADD: &str = "member/add";
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::main(flavor = "current_thread")]
@@ -23,20 +28,20 @@ async fn main() -> azami_e2e::Result<()> {
         args.next(),
     ) {
         (Some("--list"), None) => {
-            println!("{TEAM_CREATE}");
+            list_scenarios();
             Ok(())
         }
-        (Some(TEAM_CREATE), None) => {
+        (Some(scenario @ (TEAM_CREATE | MEMBER_ADD)), None) => {
             let Some(herdr) = real::executable() else {
                 eprintln!(
-                    "SKIP team/create: Herdr is not installed or AZAMI_TEST_HERDR does not identify an executable"
+                    "SKIP {scenario}: Herdr is not installed or AZAMI_TEST_HERDR does not identify an executable"
                 );
                 std::process::exit(77);
             };
             let mode = AgentMode::selected()?;
             let providers = available(mode)?;
             if providers.len() < 2 {
-                eprintln!("SKIP team/create: need two registered {mode:?} agent launchers");
+                eprintln!("SKIP {scenario}: need two registered {mode:?} agent launchers");
                 std::process::exit(77);
             }
             let executable = std::env::current_exe()?;
@@ -44,13 +49,13 @@ async fn main() -> azami_e2e::Result<()> {
                 .parent()
                 .and_then(Path::parent)
                 .ok_or_else(|| io::Error::other("cannot locate the E2E peer beside the example"))?;
-            team_create::run(
-                Path::new(&binary),
-                &base.join("azami-e2e-peer"),
-                &herdr,
-                &providers,
-            )
-            .await
+            let binary = Path::new(&binary);
+            let peer = base.join("azami-e2e-peer");
+            if scenario == MEMBER_ADD {
+                member_add::run(binary, &peer, &herdr, &providers).await
+            } else {
+                team_create::run(binary, &peer, &herdr, &providers).await
+            }
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown Herdr E2E scenario").into()),
     }
@@ -62,9 +67,14 @@ fn main() {
         .nth(2)
         .is_some_and(|arg| arg == "--list")
     {
-        println!("{TEAM_CREATE}");
+        list_scenarios();
         return;
     }
     eprintln!("SKIP Herdr scenarios: the harness requires Unix controlling terminals.");
     std::process::exit(77);
+}
+
+fn list_scenarios() {
+    println!("{MEMBER_ADD}");
+    println!("{TEAM_CREATE}");
 }
