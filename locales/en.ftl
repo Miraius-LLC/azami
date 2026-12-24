@@ -671,7 +671,7 @@ cli-option-member-move-role = Destination Role. Repeat once per Member, in the s
 cli-option-member-move-operator = Use explicit Operator authority for a Role move.
 cli-option-fresh = Open and seat a fresh Claude Code conversation in an Azami-managed pane. Add the original Command ID to inspect a previous launch.
 
-cli-command-task-create = Give a Member a bounded Task. State the recipient explicitly. Put request details in --summary and leave standard input empty.
+cli-command-task-create = Give a Member a bounded Task. Omit the recipient when exactly one is eligible. Put request details in --summary and leave standard input empty.
 
 cli-command-task-write = Write --kind progress|result from standard input. With one open Task assigned to you, use task write -k result without a Task ID.
 
@@ -778,11 +778,11 @@ cli-root-shape = azami <object> <verb>
 cli-details-team = Targets and authority: reads use your verified seat or the current Node’s scope. Rename and close require the immutable Team ID. Team list can filter by Node ID.
 cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add, delete and move require explicit entries.
 cli-details-task =
-    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create requires a recipient. Close and cancel require explicit Task IDs.
+    Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create can omit a unique recipient. Close can omit a Task ID when one Result is ready. Cancel takes a Task ID.
 
     To read a Report that has already arrived, find its Task ID in the list, then use it as TASK:
-      azami task list --team TEAM
-      azami task read TASK --team TEAM
+      azami task list
+      azami task read TASK
 cli-details-message = Targets and authority: --team selects your verified sending or reading seat. Cross-Team writes address the other Team’s coordinator. Read is limited to Messages you sent or received.
 cli-details-pane = Targets and authority: list shows panes visible to your verified seats or your registered Node. --node filters by immutable Node ID.
 cli-details-skills = Targets and authority: read accepts a role and works offline. Installation, status and removal apply to local skill files; see azami help setup.

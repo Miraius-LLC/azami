@@ -1162,7 +1162,7 @@ pub(super) async fn dispatch_team_mutation(
     let Command::Run { action } = command else {
         return Ok(false);
     };
-    let Some(selector) = action.member_actor() else {
+    let Some(mut selector) = action.member_actor() else {
         return Ok(false);
     };
     if action.unconfirmed_target().is_some() {
@@ -1170,7 +1170,15 @@ pub(super) async fn dispatch_team_mutation(
     }
     if let Some(mut seating) = action.member_seating(&selector)? {
         let deadline = deadline().await?;
-        let mut prepared = prepare_entry(
+        if seating.needs_role() {
+            if seating.lookup {
+                return Err(Failure::MemberAddMissingTarget);
+            }
+            let (actor, status) = unique_team_status(&selector, binding).await?;
+            seating.infer_addition(&actor, &status.vacant_role_ids)?;
+            selector = actor;
+        }
+        let prepared = prepare_entry(
             &selector,
             Intent::MemberSeating(&seating.intent),
             Some(&seating.command_id),
@@ -1189,42 +1197,6 @@ pub(super) async fn dispatch_team_mutation(
             return Err(Failure::MemberSelection(
                 azami_cli::member_selection::SelectionError::NoMatch,
             ));
-        }
-        if seating.infer_addition(
-            &selected,
-            prepared
-                .scope
-                .seating_view
-                .as_option()
-                .ok_or_else(incompatible)?,
-        )? {
-            let refreshed = prepare(
-                &selected,
-                Intent::MemberSeating(&seating.intent),
-                Some(&seating.command_id),
-                false,
-                binding,
-                deadline,
-            )
-            .await?
-            .ok_or_else(incompatible)?;
-            if !same_seats(&prepared.scope.actors, &refreshed.scope.actors)
-                || prepared
-                    .scope
-                    .seating_view
-                    .as_option()
-                    .and_then(|view| view.seating.as_option())
-                    .map(|seating| &seating.seating_plan_revision)
-                    != refreshed
-                        .scope
-                        .seating_view
-                        .as_option()
-                        .and_then(|view| view.seating.as_option())
-                        .map(|seating| &seating.seating_plan_revision)
-            {
-                return Err(incompatible());
-            }
-            prepared = refreshed;
         }
         let mut output = Vec::new();
         let original = prepared.scope.actors.clone();
@@ -1388,10 +1360,10 @@ pub(super) async fn dispatch_team_mutation(
     Ok(true)
 }
 
-async fn infer_task_recipient(
+async fn unique_team_status(
     selector: &MemberArgs,
     binding: &mut Option<MemberConnectionBinding>,
-) -> Result<(MemberArgs, String), Failure> {
+) -> Result<(MemberArgs, azami_client::ReadRunStatusResponse), Failure> {
     let team = (!selector.run.is_empty()).then_some(selector.run.as_str());
     let prepared = contexts(team, Intent::TeamShow, binding)
         .await?
@@ -1399,9 +1371,19 @@ async fn infer_task_recipient(
     let ([actor], ContextViews::Status(rows)) = (prepared.actors.as_slice(), prepared.views) else {
         return Err(incompatible());
     };
-    let rows = rows
-        .first()
-        .and_then(|row| row.member_overview.as_option())
+    let [status] =
+        <[azami_client::ReadRunStatusResponse; 1]>::try_from(rows).map_err(|_| incompatible())?;
+    Ok((actor.clone(), status))
+}
+
+async fn infer_task_recipient(
+    selector: &MemberArgs,
+    binding: &mut Option<MemberConnectionBinding>,
+) -> Result<(MemberArgs, String), Failure> {
+    let (actor, status) = unique_team_status(selector, binding).await?;
+    let rows = status
+        .member_overview
+        .as_option()
         .filter(|overview| overview.scope == "run")
         .ok_or_else(|| super::team_messages::task_recipient_failure(&actor.run, Vec::new()))?;
     let candidates: Vec<_> = rows
@@ -1419,7 +1401,7 @@ async fn infer_task_recipient(
             &actor.run, candidates,
         ));
     };
-    Ok((actor.clone(), recipient.member_id.clone()))
+    Ok((actor, recipient.member_id.clone()))
 }
 
 pub(super) async fn dispatch_single_task(

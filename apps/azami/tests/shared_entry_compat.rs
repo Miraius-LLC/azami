@@ -1414,6 +1414,7 @@ fn start_fake_herdr_with_reviewer_and_process(
     let destination_session = socket.with_file_name("fixture-review-session");
     let successor_identity = socket.with_file_name("fixture-successor-session");
     let reviewer_hidden = socket.with_file_name("fixture-review-hidden");
+    let leader_hidden = socket.with_file_name("fixture-leader-hidden");
     let observe_reviewer = socket.with_file_name("fixture-observe-review-process");
     let leader_session = socket.with_file_name("fixture-leader-session");
     let terminal_ids = socket.with_file_name("native-delivery-windows").exists();
@@ -1424,6 +1425,7 @@ fn start_fake_herdr_with_reviewer_and_process(
             let destination_session = destination_session.clone();
             let successor_identity = successor_identity.clone();
             let reviewer_hidden = reviewer_hidden.clone();
+            let leader_hidden = leader_hidden.clone();
             let observe_reviewer = observe_reviewer.clone();
             let leader_session = leader_session.clone();
             let codex_process = codex_process.clone();
@@ -1488,6 +1490,9 @@ fn start_fake_herdr_with_reviewer_and_process(
                                 "workspace_id":"reused-workspace",
                                 "agent_session":{"source":session_source,"agent":agent,"kind":"id","value":"reused-workspace-session"}
                             }));
+                        }
+                        if leader_hidden.exists() {
+                            panes.retain(|pane| pane["pane_id"] != PANE);
                         }
                         if reviewer_hidden.exists() {
                             panes.retain(|pane| pane["pane_id"] != REVIEW_PANE);
@@ -2105,6 +2110,36 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     )
     .await;
     assert_eq!(renamed["result"]["team_id"], team);
+    std::fs::remove_file(fixture.socket.with_file_name("fixture-review-hidden")).unwrap();
+    std::fs::write(fixture.socket.with_file_name("fixture-leader-hidden"), "").unwrap();
+    let review_session = serde_json::json!(["fixture", "codex", REVIEW_SESSION]).to_string();
+    let target_launch =
+        azami_cli::enrolled_create_source((REVIEW_PANE, &review_session), &()).unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(view) = fixture_enrolled_view(&client, &target_launch).await
+                && view
+                    .panes
+                    .iter()
+                    .all(|pane| pane.pane.pane_id != PANE || pane.binding_revision.is_none())
+            {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let restored = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["member", "move", "leader"],
+        None,
+    )
+    .await;
+    assert_eq!(restored["result"]["restored"]["member"], "leader");
+    assert_eq!(restored["result"]["restored"]["pane"], REVIEW_PANE);
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

@@ -671,7 +671,7 @@ cli-option-member-move-role = 移動先の Role です。Member ごとに同じ�
 cli-option-member-move-operator = Role の移動に明示的な Operator 権限を使います。
 cli-option-fresh = Azami が管理する窓で Claude Code の新しい会話を開き、着席します。元のコマンド ID を添えると以前の起動結果を確認できます。
 
-cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先は必ず指定します。依頼の詳細は --summary に書き、標準入力は空にします。
+cli-command-task-create = Member に範囲を決めた Task を割り当てます。宛先が一つなら省略できます。依頼の詳細は --summary に書き、標準入力は空にします。
 
 cli-command-task-write = 標準入力から --kind progress|result を記録します。自分の未完了 Task が1つなら、ID を付けずに task write -k result を使えます。
 
@@ -781,8 +781,8 @@ cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
 
     すでに届いた報告を読み返すには、一覧に出た Task ID を TASK に指定します。
-      azami task list --team TEAM
-      azami task read TASK --team TEAM
+      azami task list
+      azami task read TASK
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
 cli-details-pane = 対象と権限は、確認済みの席か登録済みの Node から見える窓を表示します。--node は不変の Node ID で絞ります。
 cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。

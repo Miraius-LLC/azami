@@ -3741,38 +3741,23 @@ impl RunSubcommand {
 }
 
 impl MemberSeating {
-    /// Resolve an empty add plan against the verified seating preview.
-    pub fn infer_addition(
-        &mut self,
-        actor: &MemberArgs,
-        view: &ReadPickerViewResponse,
-    ) -> Result<bool, Failure> {
-        if !(self.add.is_empty()
+    /// Whether the caller left the Role to verified Team context.
+    pub fn needs_role(&self) -> bool {
+        self.add.is_empty()
             && self.seats.is_empty()
             && self.vacate.is_empty()
-            && self.reseat.is_empty())
-        {
-            return Ok(false);
-        }
-        if self.lookup {
-            return Err(Failure::MemberAddMissingTarget);
-        }
-        let seating = view
-            .seating
-            .as_option()
-            .ok_or(Failure::MemberConnection(ClientError::ProtocolIncompatible))?;
-        let vacant: Vec<_> = seating
-            .role_ids
-            .iter()
-            .filter(|role| !seating.seats.iter().any(|seat| &seat.role_id == *role))
-            .collect();
-        let [role] = vacant.as_slice() else {
+            && self.reseat.is_empty()
+    }
+
+    /// Pin the only vacant Role before preparing the write.
+    pub fn infer_addition(&mut self, actor: &MemberArgs, vacant: &[String]) -> Result<(), Failure> {
+        let [role] = vacant else {
             return Err(if vacant.is_empty() {
                 Failure::MemberAddMissingTarget
             } else {
                 Failure::MemberAddAmbiguousRole {
                     candidates: vacant
-                        .into_iter()
+                        .iter()
                         .map(|role| role.escape_debug().to_string())
                         .collect::<Vec<_>>()
                         .join(", "),
@@ -3780,13 +3765,13 @@ impl MemberSeating {
             });
         };
         self.add.push(MemberAddition {
-            role: (*role).clone(),
+            role: role.clone(),
             label: String::new(),
             target: None,
             creates_role: false,
         });
         self.intent = member_add_intent(actor, &self.add);
-        Ok(true)
+        Ok(())
     }
 
     /// Additions can look up a committed result after the response is lost.
