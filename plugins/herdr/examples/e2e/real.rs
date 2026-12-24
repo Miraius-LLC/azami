@@ -1,6 +1,9 @@
 //! Start the real host in a private local session through its public CLI.
 
-use azami_e2e::{Member, Result, World, providers::Provider};
+use azami_e2e::{
+    Member, Result, World,
+    providers::{HostProfileSetup, Provider},
+};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -231,7 +234,7 @@ impl Session {
             write_shell_word(&mut launcher, directory.as_os_str())?;
             writeln!(launcher, " || exit")?;
         }
-        write!(launcher, "exec /usr/bin/env -i")?;
+        write!(launcher, "exec /usr/bin/env -i HERDR_ENV=1")?;
         write_shell_word(&mut launcher, OsStr::new(&format!("HERDR_PANE_ID={pane}")))?;
         write_shell_word(
             &mut launcher,
@@ -506,6 +509,26 @@ mod tests {
 }
 
 impl Session {
+    async fn install_agent_integration(&self, agent: &str, profile: PathBuf) -> Result<()> {
+        let output = timeout_at(
+            self.deadline,
+            command_at(&self.root, &self.executable)
+                .env("CLAUDE_CONFIG_DIR", &profile)
+                .env("CODEX_HOME", &profile)
+                .args(["integration", "install", agent])
+                .output(),
+        )
+        .await??;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "Herdr integration install {agent}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
     pub(super) async fn start_real_member(
         &self,
         world: &World,
@@ -516,7 +539,11 @@ impl Session {
     ) -> Result<Member> {
         let directory = world.root().canonicalize()?.join(name);
         fs::create_dir(&directory)?;
-        let launch = provider.prepare_host(world, &directory, direct).await?;
+        let setup: &HostProfileSetup<'_> =
+            &|profile| Box::pin(self.install_agent_integration(provider.terminal_agent(), profile));
+        let launch = provider
+            .prepare_host(world, &directory, direct, setup)
+            .await?;
         self.launch(pane, launch.command).await?;
         let screen = timeout_at(self.deadline, async {
             loop {

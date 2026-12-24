@@ -44,7 +44,9 @@ pub(super) const PROVIDER: Provider = Provider {
     real_executable_override: "AZAMI_TEST_CODEX",
     install: "Install Codex from https://developers.openai.com/codex/cli and put its CLI on PATH.",
     stage_real: Some(ordinary::stage_codex),
-    host: |world, directory, direct| Box::pin(ordinary::prepare_host(world, directory, direct)),
+    host: |world, directory, direct, setup| {
+        Box::pin(ordinary::prepare_host(world, directory, direct, setup))
+    },
     real_unprompted: ordinary::launch,
     reset_substitute: None,
     reset_real: None,

@@ -194,22 +194,26 @@ pub async fn trust_fixture_hook(
                 )));
             }
             if *id == 2 {
-                let Some([hook]) = reply["result"]["data"][0]["hooks"]
+                let source = serde_json::to_value(profile.join("hooks.json").canonicalize()?)?;
+                let hooks = reply["result"]["data"][0]["hooks"]
                     .as_array()
-                    .map(Vec::as_slice)
-                else {
+                    .filter(|hooks| !hooks.is_empty())
+                    .ok_or_else(|| io::Error::other("missing hooks in the disposable profile"))?;
+                if hooks.iter().any(|hook| hook["sourcePath"] != source) {
                     return Err(io::Error::other(
-                        "expected one hook in the disposable profile",
+                        "unexpected hook outside the disposable profile",
                     ));
-                };
+                }
                 let mut config = fs::OpenOptions::new()
                     .append(true)
                     .open(profile.join("config.toml"))?;
-                writeln!(
-                    config,
-                    "\n[hooks.state.{}]\ntrusted_hash = {}",
-                    hook["key"], hook["currentHash"]
-                )?;
+                for hook in hooks {
+                    writeln!(
+                        config,
+                        "\n[hooks.state.{}]\ntrusted_hash = {}",
+                        hook["key"], hook["currentHash"]
+                    )?;
+                }
             }
         }
         Ok(())

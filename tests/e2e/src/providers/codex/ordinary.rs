@@ -60,7 +60,7 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
         fs::OpenOptions::new().append(true).open(profile.join("config.toml"))?,
         "\n[tui]\ndisable_paste_burst = true",
     )?;
-    install_hooks(world, &directory, &profile, &policy, &command).await?;
+    install_hooks(world, &directory, &profile, &policy, &command, None).await?;
     command.args(["--lang", "en", "agent", "create", "codex"]);
     let mut window = TerminalConversation::start(Launch {
         command,
@@ -122,6 +122,7 @@ async fn install_hooks(
     profile: &Path,
     policy: &Path,
     command: &tokio::process::Command,
+    setup: Option<&crate::providers::HostProfileSetup<'_>>,
 ) -> Result<()> {
     let hooks = world
         .cli()?
@@ -135,6 +136,9 @@ async fn install_hooks(
             String::from_utf8_lossy(&hooks.stderr)
         ))
         .into());
+    }
+    if let Some(setup) = setup {
+        setup(profile.to_path_buf()).await?;
     }
     let mut trust = tokio::process::Command::new("/usr/bin/sandbox-exec");
     trust
@@ -158,6 +162,7 @@ pub(super) async fn prepare_host(
     world: &World,
     directory: &Path,
     direct: bool,
+    setup: &crate::providers::HostProfileSetup<'_>,
 ) -> Result<crate::real::HostConversation> {
     let profile = directory.join("profile");
     let model = LocalModel::start(codex::router).await?;
@@ -212,7 +217,7 @@ pub(super) async fn prepare_host(
             .open(profile.join("config.toml"))?,
         "\n[tui]\ndisable_paste_burst = true"
     )?;
-    install_hooks(world, directory, &profile, &policy, &command).await?;
+    install_hooks(world, directory, &profile, &policy, &command, Some(setup)).await?;
     Ok(crate::real::HostConversation {
         command,
         profile,

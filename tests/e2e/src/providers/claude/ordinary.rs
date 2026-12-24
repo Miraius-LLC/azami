@@ -148,6 +148,7 @@ pub(super) async fn prepare_host(
     world: &World,
     directory: &Path,
     _: bool,
+    setup: &crate::providers::HostProfileSetup<'_>,
 ) -> Result<crate::real::HostConversation> {
     let executable = super::PROVIDER.real_executable()?.canonicalize()?;
     let profile = directory.join("profile");
@@ -174,6 +175,7 @@ pub(super) async fn prepare_host(
         control.tool(),
         &format!("'{}' claude-stop", world.peer.display()),
     )?;
+    setup(profile.clone()).await?;
     command.arg("Prepare the disposable conversation.");
     Ok(crate::real::HostConversation {
         command,

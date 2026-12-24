@@ -34,6 +34,7 @@ type Launch = for<'a> fn(
     Option<&'a str>,
 ) -> LaunchResult<'a>;
 type HostLaunch<'a> = Pin<Box<dyn Future<Output = Result<crate::real::HostConversation>> + 'a>>;
+pub type HostProfileSetup<'a> = dyn Fn(PathBuf) -> ActionResult<'a> + 'a;
 type ActionResult<'a, T = ()> = Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
 type ResetConversation =
     for<'a> fn(&'a mut Member) -> Pin<Box<dyn Future<Output = Result<String>> + 'a>>;
@@ -74,7 +75,7 @@ pub struct Provider {
     real_executable_override: &'static str,
     install: &'static str,
     stage_real: Option<fn(&World, &Path) -> Result<()>>,
-    host: for<'a> fn(&'a World, &'a Path, bool) -> HostLaunch<'a>,
+    host: for<'a> fn(&'a World, &'a Path, bool, &'a HostProfileSetup<'a>) -> HostLaunch<'a>,
     real_unprompted: Launch,
     reset_substitute: Option<ResetConversation>,
     reset_real: Option<ResetConversation>,
@@ -557,13 +558,14 @@ fn holds_input(body: &str) -> bool {
 }
 
 impl Provider {
-    pub async fn prepare_host(
+    pub async fn prepare_host<'a>(
         &self,
-        world: &World,
-        directory: &Path,
+        world: &'a World,
+        directory: &'a Path,
         direct: bool,
+        setup: &'a HostProfileSetup<'a>,
     ) -> Result<crate::real::HostConversation> {
-        (self.host)(world, directory, direct).await
+        (self.host)(world, directory, direct, setup).await
     }
 
     pub fn external_conversation(
