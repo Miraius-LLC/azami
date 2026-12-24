@@ -40,6 +40,6 @@ prevention SHALL continue to apply.
 #### Scenario: The Codex endpoint stays unavailable on a connected Worker
 
 - **WHEN** the Codex endpoint stays unavailable throughout the delivery time budget for a read-only check
-- **THEN** the Worker ends the check on its existing heartbeat schedule and reports the unconfirmed outcome once
+- **THEN** the Worker makes one last bounded read-only check on its existing heartbeat schedule before reporting an unconfirmed outcome once
 - **AND** the Server preserves any recorded Codex queue acceptance
 - **AND** confirmation from a returning endpoint or a Receipt follows the existing outcome path
