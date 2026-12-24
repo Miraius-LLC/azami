@@ -2196,12 +2196,23 @@ impl WorkerConnections {
         let Some(node) = nodes.get(&binding.node_id) else {
             return false;
         };
+        let PaneView::Current(pane) = node.projection.pane(&binding.pane_id) else {
+            return false;
+        };
+        let observation = &pane.observation;
         node.connection.as_ref().is_some_and(|connection| {
             connection.generation == generation && connection.is_live(Instant::now())
-        }) && matches!(node.projection.pane(&binding.pane_id), PaneView::Current(pane)
-                if pane.observation.window_id == binding.window_id
-                    && pane.observation.can_seat_or_deliver(self.stock_codex_retired()) || pane.observation.owned_codex().is_some()
-                    && pane.observation.session.as_ref().is_some_and(|current| current.session_id == session))
+        }) && observation.window_id == binding.window_id
+            && observation.owned_codex().map_or_else(
+                || {
+                    observation.can_seat_or_deliver(self.stock_codex_retired())
+                        && observation
+                            .session
+                            .as_ref()
+                            .is_some_and(|current| current.session_id == session)
+                },
+                |launch| launch.session() == session,
+            )
             && node
                 .projection
                 .panes()
