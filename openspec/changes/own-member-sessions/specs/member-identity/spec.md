@@ -49,6 +49,13 @@ bar subsequent admission for that attachment.
 - **AND** Member operations SHALL require fresh preparation and current observation before resuming
 - **AND** the foreground client SHALL keep the provider process, thread, terminal input and ongoing turn across the interruption
 
+#### Scenario: The same Worker reconnects while the owner stays alive
+
+- **WHEN** a POSIX Worker loses its Server connection and the same process reconnects
+- **THEN** it SHALL reuse the existing attachment verification for the same live owner, provider, tool adapter, window and stdio conversation
+- **AND** it SHALL register the same launch in the new generation without reusing the old generation's authority or issuing input for an uncertain prior admission
+- **AND** it SHALL resume eligible waiting Deliveries without a Worker or provider restart
+
 #### Scenario: The owner exits and a new launch starts
 
 - **WHEN** a verified new owned Codex launch replaces a confirmed ended launch of the same provider in the same unique, recorded window on the same Node and pane
