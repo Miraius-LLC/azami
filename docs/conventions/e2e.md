@@ -196,6 +196,11 @@ real agents or PostgreSQL work.
 - Cover new and reopened conversations. The same scenes run on macOS, Linux
   and Windows; only the harness differs.
 
+Scenes and their helpers never open a visible window. On Windows, start
+every process through the shared launcher, which uses a pseudoterminal
+or a no-window flag. Report any scene that needs a visible window as
+skipped, with the reason, unless the person at the machine requested it.
+
 ## Stay away from everyday state
 
 Use a temporary home, Ledger, credentials and loopback ports. Never connect

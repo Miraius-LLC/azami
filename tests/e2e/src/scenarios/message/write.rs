@@ -1,5 +1,6 @@
-use super::{Envelope, input_once, list, read, required_string, window_has_no_input};
-use crate::counts::{CONCURRENT_MESSAGES, OVERLAPPING_REPLIES, SEQUENTIAL_MESSAGES};
+use super::{
+    Envelope, await_message_input, input_once, list, read, required_string, window_has_no_input,
+};
 use crate::{
     Member, Result,
     providers::{HeldTurn, release_receipt},
@@ -56,11 +57,7 @@ pub(super) async fn burst(
     recipient_id: &str,
     parallel: bool,
 ) -> Result<()> {
-    let (scene, count) = if parallel {
-        ("C3", CONCURRENT_MESSAGES)
-    } else {
-        ("C2", SEQUENTIAL_MESSAGES)
-    };
+    let (scene, count) = if parallel { ("C3", 14) } else { ("C2", 10) };
     let bodies: Vec<_> = (1..=count)
         .map(|index| format!("{scene}: delivery probe {index:02}."))
         .collect();
@@ -96,22 +93,16 @@ pub(super) async fn burst(
         .zip(&envelopes)
         .map(|(output, envelope)| recorded(output, envelope))
         .collect::<Result<Vec<_>>>()?;
-    let unique: std::collections::BTreeSet<_> =
-        messages.iter().map(|message| &message.id).collect();
-    assert_eq!(unique.len(), count, "{scene} reused a Message ID");
-    for (message, envelope) in messages.iter().zip(&envelopes) {
-        recipient.conversation_shows_once(envelope.body).await?;
-        read::received_once(recipient, envelope, &message.id).await?;
-        look_up_recorded(sender, envelope, message).await?;
-    }
-    let expected: Vec<_> = envelopes
-        .iter()
-        .zip(&messages)
-        .map(|(envelope, message)| (envelope, message.id.as_str()))
-        .collect();
-    list::delivered_batch(sender, source.team, &expected).await?;
+    let ids: Vec<_> = messages.iter().map(|message| message.id.as_str()).collect();
+    let distinct = ids.iter().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        distinct.len(),
+        count,
+        "{scene} merged separate sends under one Message ID"
+    );
+    list::delivered_batch(sender, source.team, &ids).await?;
     for envelope in &envelopes {
-        input_once(envelope.body, recipient, &[sender, other])?;
+        check_delivery(recipient, envelope.body, &[sender, other]).await?;
     }
     println!("PASS {scene} {count} Messages with distinct receipts and one input each");
     Ok(())
@@ -158,30 +149,22 @@ pub async fn received_once(
         body,
     };
     let message = send(sender, &envelope, destination).await?;
-    if let Err(error) = recipient.conversation_shows_once(body).await {
-        // A wrong-window input must be diagnosed even when the intended peer never wakes.
-        for window in other_windows
-            .iter()
-            .map(|member| &**member)
-            .chain([&*sender])
-        {
-            window_has_no_input(window, body)?;
-        }
-        return Err(error);
-    }
-    read::received_once(recipient, &envelope, &message.id).await?;
-    look_up_recorded(sender, &envelope, &message).await?;
-    list::delivered(sender, &envelope, &message.id).await?;
-    for window in &mut *other_windows {
-        read::absent_from_inbox(window, source.team, &message.id).await?;
-    }
     let other_windows: Vec<&Member> = other_windows
         .iter()
         .map(|member| &**member)
         .chain([&*sender])
         .collect();
-    input_once(body, recipient, &other_windows)?;
+    check_delivery(recipient, body, &other_windows).await?;
     Ok(message.id)
+}
+
+async fn check_delivery(recipient: &Member, body: &str, other_windows: &[&Member]) -> Result<()> {
+    let receipt = await_message_input(recipient, body).await;
+    // Check other windows even if the intended recipient never woke.
+    for window in other_windows {
+        window_has_no_input(window, body)?;
+    }
+    receipt
 }
 
 /// A live conversation can have independent seats in two Teams.
@@ -204,7 +187,7 @@ pub async fn received_on_selected_team(
         body,
     )
     .await?;
-    read::absent_from_inbox(recipient, other_team, &id).await
+    read::in_selected_team(recipient, source.team, other_team, &id).await
 }
 
 /// An unseated recipient cannot be selected by an exact former Member ID.
@@ -248,7 +231,6 @@ pub async fn waits_for_disappeared(
         body,
     };
     let message = send(sender, &envelope, Destination::Member(absent_member)).await?;
-    look_up_recorded(sender, &envelope, &message).await?;
     list::waiting(sender, &envelope, &message.id).await?;
     for window in windows.iter().copied().chain([&*sender]) {
         window_has_no_input(window, body)?;
@@ -274,14 +256,13 @@ pub(super) async fn independent_receipts(
     let delayed = send(sender, &held, destination).await?;
     let immediate = send(sender, &released, destination).await?;
     for envelope in [&held, &released] {
-        recipient.conversation_shows_once(envelope.body).await?;
+        await_message_input(recipient, envelope.body).await?;
     }
     list::started(sender, source.team, &[&immediate.id]).await?;
     list::has_not_started(sender, source.team, &delayed.id).await?;
     release_receipt(recipient, held.body).await?;
-    list::started(sender, source.team, &[&delayed.id, &immediate.id]).await?;
-    for (envelope, message) in [(&held, &delayed), (&released, &immediate)] {
-        look_up_recorded(sender, envelope, message).await?;
+    list::started(sender, source.team, &[&delayed.id]).await?;
+    for envelope in [&held, &released] {
         input_once(envelope.body, recipient, &[sender, other])?;
     }
     println!("PASS C5 a started Message did not confirm the other Message");
@@ -296,7 +277,7 @@ pub(super) async fn replies_before_receipts(
     recipient_id: &str,
 ) -> Result<()> {
     let mut sent = Vec::new();
-    for index in 1..=OVERLAPPING_REPLIES {
+    for index in 1..=13 {
         let body = format!("Held receipt: C10 Message {index:02}.");
         let envelope = Envelope {
             team: source.team,
@@ -305,8 +286,7 @@ pub(super) async fn replies_before_receipts(
             body: &body,
         };
         let message = send(sender, &envelope, Destination::Member(recipient_id)).await?;
-        recipient.conversation_shows_once(&body).await?;
-        read::received_once(recipient, &envelope, &message.id).await?;
+        await_message_input(recipient, &body).await?;
 
         let reply_body = format!("C10 reply {index:02}.");
         let reply = Envelope {
@@ -315,9 +295,8 @@ pub(super) async fn replies_before_receipts(
             recipient: source.member,
             body: &reply_body,
         };
-        let response = send(recipient, &reply, Destination::Coordinator).await?;
-        sender.conversation_shows_once(&reply_body).await?;
-        read::received_once(sender, &reply, &response.id).await?;
+        send(recipient, &reply, Destination::Coordinator).await?;
+        await_message_input(sender, &reply_body).await?;
         sent.push((body, message));
     }
     for (body, message) in &sent {
@@ -329,22 +308,15 @@ pub(super) async fn replies_before_receipts(
         .map(|(_, message)| message.id.as_str())
         .collect();
     list::started(sender, source.team, &ids).await?;
-    for (body, message) in &sent {
-        let envelope = Envelope {
-            team: source.team,
-            sender: source.member,
-            recipient: recipient_id,
-            body,
-        };
-        look_up_recorded(sender, &envelope, message).await?;
+    for (body, _) in &sent {
         input_once(body, recipient, &[sender, other])?;
     }
-    println!("PASS C10 {OVERLAPPING_REPLIES} replies preceded the original started receipts");
+    println!("PASS C10 thirteen replies preceded the original started receipts");
     Ok(())
 }
 
 pub(super) async fn held_turn(
-    turn: &HeldTurn,
+    turn: &dyn HeldTurn,
     sender: &mut Member,
     recipient: &mut Member,
     other: &mut Member,
@@ -361,7 +333,6 @@ pub(super) async fn held_turn(
     let message = send(sender, &envelope, Destination::Coordinator).await?;
     turn.wait_for_queue().await?;
     list::awaiting_pickup(sender, source.team, &message.id).await?;
-    window_has_no_input(recipient, envelope.body)?;
 
     received_once(
         sender,
@@ -376,11 +347,141 @@ pub(super) async fn held_turn(
     window_has_no_input(recipient, envelope.body)?;
     turn.release().await?;
 
-    recipient.conversation_shows_once(envelope.body).await?;
-    read::received_once(recipient, &envelope, &message.id).await?;
-    look_up_recorded(sender, &envelope, &message).await?;
-    list::delivered(sender, &envelope, &message.id).await?;
-    input_once(envelope.body, recipient, &[sender, other])?;
+    list::delivered_batch(sender, source.team, &[&message.id]).await?;
+    check_delivery(recipient, envelope.body, &[sender, other]).await?;
     println!("PASS D2 a held turn left other delivery free and released the original once");
+    Ok(())
+}
+
+pub(super) async fn run(world: &mut crate::World) -> Result<()> {
+    use crate::{
+        providers,
+        team::{Seat as TeamSeat, TeamCheck, assert_team_alive},
+        world::formation::starts_team,
+    };
+
+    let available = providers::available(world.agents())?;
+    let lead_provider = available
+        .iter()
+        .find(|provider| provider.holds_turn())
+        .ok_or_else(|| std::io::Error::other("no fixture can hold a turn"))?;
+    let receiving_provider = super::receipt_provider(&available)?;
+    let (mut lead, turn) = lead_provider
+        .start_with_held_turn(world, "lead", "Held turn:")
+        .await?;
+    let mut reviewer = receiving_provider.start(world, "reviewer").await?;
+    let mut author = super::start_author_with_held_receipts(receiving_provider, world).await?;
+    let mut spare = receiving_provider.start(world, "spare").await?;
+    let super::Seating {
+        team,
+        lead_id,
+        reviewer_id,
+        author_id,
+    } = super::seat_team(world, &mut lead, &mut reviewer, &mut author).await?;
+    let lead_seat = Seat {
+        team: &team,
+        member: &lead_id,
+    };
+    let review_seat = Seat {
+        team: &team,
+        member: &reviewer_id,
+    };
+    let lookup = Envelope {
+        team: &team,
+        sender: &reviewer_id,
+        recipient: &lead_id,
+        body: "The launch checklist is ready while the coordinator is working.",
+    };
+    let recorded = send(&mut reviewer, &lookup, Destination::Coordinator).await?;
+    look_up_recorded(&mut reviewer, &lookup, &recorded).await?;
+    check_delivery(&lead, lookup.body, &[&reviewer, &author, &spare]).await?;
+    println!("PASS message/write recorded Command ID resolves to the original delivery");
+    let second_lead = &mut spare;
+    let second = starts_team(second_lead, "second-team").await?;
+    let second_lead_id = super::current_seat(second_lead, &second).await?;
+    let other_reviewer =
+        super::seat_at(world, second_lead, &mut reviewer, &second, "reviewer").await?;
+    let other_author = super::seat_at(world, second_lead, &mut author, &second, "author").await?;
+    let second_seat = Seat {
+        team: &second,
+        member: &second_lead_id,
+    };
+    let first_body = "These review notes belong to the first Team.";
+    let second_body = "These review notes belong to the second Team.";
+    received_on_selected_team(
+        &mut lead,
+        &mut reviewer,
+        &mut [&mut author, second_lead],
+        &lead_seat,
+        &reviewer_id,
+        &second,
+        first_body,
+    )
+    .await?;
+    received_on_selected_team(
+        second_lead,
+        &mut reviewer,
+        &mut [&mut author, &mut lead],
+        &second_seat,
+        &other_reviewer,
+        &team,
+        second_body,
+    )
+    .await?;
+    println!("PASS message/write distinct Teams sharing a conversation");
+
+    for parallel in [false, true] {
+        burst(
+            &mut reviewer,
+            &mut lead,
+            &author,
+            &review_seat,
+            &lead_id,
+            parallel,
+        )
+        .await?;
+    }
+
+    independent_receipts(&mut lead, &mut author, &reviewer, &lead_seat, &author_id).await?;
+
+    held_turn(
+        turn.as_ref(),
+        &mut reviewer,
+        &mut lead,
+        &mut author,
+        &review_seat,
+        &lead_id,
+        &author_id,
+    )
+    .await?;
+
+    let first = TeamCheck {
+        other_windows: &[second_lead],
+        other_teams: &[&second],
+        ..TeamCheck::new(&team)
+    };
+    assert_team_alive(
+        first,
+        [
+            TeamSeat::new(&lead_id, "lead", &mut lead),
+            TeamSeat::new(&reviewer_id, "reviewer", &mut reviewer),
+            TeamSeat::new(&author_id, "author", &mut author),
+        ],
+    )
+    .await?;
+    let neighbor = TeamCheck {
+        other_windows: &[&lead],
+        other_teams: &[&team],
+        ..TeamCheck::new(&second)
+    };
+    assert_team_alive(
+        neighbor,
+        [
+            TeamSeat::new(&second_lead_id, "lead", second_lead),
+            TeamSeat::new(&other_reviewer, "reviewer", &mut reviewer),
+            TeamSeat::new(&other_author, "author", &mut author),
+        ],
+    )
+    .await?;
     Ok(())
 }

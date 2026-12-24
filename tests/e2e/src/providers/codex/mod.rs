@@ -29,8 +29,17 @@ pub(super) const PROVIDER: Provider = Provider {
     real: None,
     peer,
     task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
-    holds_turn: true,
-    defers_receipts: false,
+    held_launch: Some(|world, name, prefix| {
+        Box::pin(async move {
+            let turn = HeldTurn::new(world, name)?;
+            let member = PROVIDER
+                .start_with(world, name, &turn.environment(prefix)?)
+                .await?;
+            Ok((member, Box::new(turn) as Box<dyn super::HeldTurn>))
+        })
+    }),
+    receipt_gate: None,
+    input_body: |input| input,
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
@@ -235,7 +244,7 @@ pub(super) async fn start(
         .map(|member| member.with_identity("codex", session))
 }
 
-pub(crate) struct HeldTurn {
+struct HeldTurn {
     queued: UnixListener,
     queued_path: PathBuf,
     release_path: PathBuf,
@@ -243,7 +252,7 @@ pub(crate) struct HeldTurn {
 }
 
 impl HeldTurn {
-    pub(crate) fn new(world: &World, member: &str) -> Result<Self> {
+    fn new(world: &World, member: &str) -> Result<Self> {
         let queued_path = world.root().join("held-queue.sock");
         Ok(Self {
             queued: UnixListener::bind(&queued_path)?,
@@ -253,7 +262,7 @@ impl HeldTurn {
         })
     }
 
-    pub(crate) fn environment<'a>(&'a self, prefix: &'a str) -> Result<[(&'a str, &'a str); 3]> {
+    fn environment<'a>(&'a self, prefix: &'a str) -> Result<[(&'a str, &'a str); 3]> {
         let queued_path = self.queued_path.to_str().ok_or_else(invalid)?;
         Ok([
             ("AZAMI_E2E_ACTIVE_TURN", "1"),
@@ -262,7 +271,7 @@ impl HeldTurn {
         ])
     }
 
-    pub(crate) async fn wait_for_queue(&self) -> Result<()> {
+    async fn wait_for_queue_signal(&self) -> Result<()> {
         timeout_at(
             self.deadline.min(Instant::now() + Duration::from_secs(8)),
             async {
@@ -275,13 +284,23 @@ impl HeldTurn {
         Ok(())
     }
 
-    pub(crate) async fn release(&self) -> Result<()> {
+    async fn release_turn(&self) -> Result<()> {
         timeout_at(self.deadline, async {
             let socket = UnixStream::connect(&self.release_path).await?;
             read_turn_signal(socket, "released\n").await
         })
         .await??;
         Ok(())
+    }
+}
+
+impl super::HeldTurn for HeldTurn {
+    fn wait_for_queue(&self) -> super::ActionResult<'_> {
+        Box::pin(self.wait_for_queue_signal())
+    }
+
+    fn release(&self) -> super::ActionResult<'_> {
+        Box::pin(self.release_turn())
     }
 }
 
