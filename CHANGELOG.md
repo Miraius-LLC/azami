@@ -39,6 +39,12 @@
 
 ### Improvements
 
+- **Find Teams on other Nodes from a coordinator seat.** `azami team list` shows active Teams for the same owner across registered Nodes.
+
+- **Select a seat by its exact window ID.** Use the ID shown by `azami pane list` when several windows share a label.
+
+- **Remove unused Client credential status and revocation code.** Node enrollment and recovery continue to use live approval codes.
+
 - **Start a Team by name from an ordinary terminal.** `azami team create NAME` now uses the window that the running Worker has verified instead of refusing with `member_observation_unavailable`.
 
 - **Deliver Messages to a coordinator running in an owned Codex window.** Messages sent to a coordinator opened with `azami agent create codex` now reach the conversation instead of staying in the waiting state.
