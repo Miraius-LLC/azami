@@ -2,6 +2,9 @@
 
 pub mod claude;
 pub mod codex;
+mod conversation;
+
+pub use conversation::RealConversation;
 
 use std::{
     collections::BTreeMap,
