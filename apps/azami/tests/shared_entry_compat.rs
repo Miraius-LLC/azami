@@ -9227,7 +9227,7 @@ async fn worker_started_before_herdr_can_seat_and_deliver() {
         Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     register_worker(&fixture, &operator).await;
 
-    let start_herdr = async {
+    let worker_ready = async {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let receipt = root.join("runtime/azami-hooks/receipt.sock");
         receipt_socket::wait_for_listener(&receipt, deadline)
@@ -9242,10 +9242,15 @@ async fn worker_started_before_herdr_can_seat_and_deliver() {
                 .panes
                 .is_empty()
         );
-        start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates))
     };
-    let ((mut worker, seats), herdr) =
-        tokio::join!(start_worker(&fixture, binary, &operator), start_herdr,);
+    let start = start_worker(&fixture, binary, &operator);
+    tokio::pin!(start);
+    tokio::select! {
+        _ = &mut start => panic!("Worker observed Herdr seats before the socket opened"),
+        () = worker_ready => {}
+    }
+    let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
+    let (mut worker, seats) = start.await;
     start_fixture_team(&operator, seats).await;
     successful_member(
         &fixture,
