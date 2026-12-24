@@ -1,0 +1,5 @@
+cohort	stage	usable_rounds	lower_ms	upper_ms
+a	before	20	-13	-11
+a	after	20	-13	-11
+b	before	20	-13	-11
+b	after	20	-13	-11
