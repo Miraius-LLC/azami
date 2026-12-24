@@ -29,8 +29,8 @@ pub(crate) async fn run(
     assert!(!has_member(&membership, &original), "{membership}");
     assert_unseated(&mut b).await?;
     paused.resume()?;
-    ready_target(&world, &mut b).await?;
-    let replacement = replace_member(&mut a, &team).await?;
+    let destination = ready_target(&world, &mut b).await?;
+    let replacement = replace_member(&mut a, &team, &destination).await?;
     assert_ne!(replacement, original);
     assert_eq!(own_pane(&mut b, &team, &replacement).await?, pane);
     deliver_new(&mut a, &b, &team, &replacement).await?;

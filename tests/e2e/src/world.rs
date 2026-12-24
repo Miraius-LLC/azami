@@ -841,21 +841,50 @@ impl Member {
     }
 
     pub async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
-        let output = self.cli_response(args, stdin).await?;
-        if output["status"] != 0 {
-            return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
+        let output = invoke_peer(&mut self.cli, self.deadline, args, stdin).await?;
+        successful_cli_output(args, &output)
+    }
+
+    pub async fn invoke_parallel(
+        &mut self,
+        args: &[&str],
+        bodies: &[String],
+    ) -> Result<Vec<Value>> {
+        let request = Value::Array(
+            bodies
+                .iter()
+                .map(|body| json!({"args": args, "stdin": body}))
+                .collect(),
+        );
+        let output = exchange_with_peer(&mut self.cli, self.deadline, request, args).await?;
+        let rows = output
+            .as_array()
+            .ok_or_else(|| io::Error::other("Expected parallel CLI results"))?;
+        if rows.len() != bodies.len() {
+            return Err(io::Error::other("Unexpected number of parallel CLI results").into());
         }
-        Ok(serde_json::from_str(
-            output["stdout"].as_str().unwrap_or(""),
-        )?)
+        rows.iter()
+            .map(|row| successful_cli_output(args, row))
+            .collect()
+    }
+
+    pub async fn invoke_failure(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
+        let output = invoke_peer(&mut self.cli, self.deadline, args, stdin).await?;
+        if output["status"] == 0 {
+            return Err(io::Error::other(format!(
+                "{args:?} unexpectedly succeeded: {}",
+                output["stdout"]
+            ))
+            .into());
+        }
+        let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
+        assert_eq!(output["status"], report["exit_code"], "{output}");
+        Ok(report)
     }
 
     pub(crate) async fn expect_failure(&mut self, args: &[&str], code: &str) -> Result<Value> {
-        let output = self.cli_response(args, None).await?;
-        let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
-        assert_eq!(report["code"], code, "{output}");
-        assert_eq!(output["status"], report["exit_code"], "{output}");
-        assert_ne!(output["status"], 0, "{output}");
+        let report = self.invoke_failure(args, None).await?;
+        assert_eq!(report["code"], code, "{report}");
         Ok(report)
     }
 
@@ -953,9 +982,14 @@ impl Member {
     }
 
     pub async fn end_agent(mut self) -> Result<Terminal> {
-        let mut terminal = self
+        self.end_conversation().await?;
+        Ok(self.terminal.take().expect("stopped the ordinary agent"))
+    }
+
+    pub async fn end_conversation(&mut self) -> Result<()> {
+        let terminal = self
             .terminal
-            .take()
+            .as_mut()
             .ok_or_else(|| io::Error::other("the external launcher owns this terminal"))?;
         timeout_at(self.deadline, async {
             self.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
@@ -969,7 +1003,7 @@ impl Member {
             Ok(())
         })
         .await??;
-        Ok(terminal)
+        Ok(())
     }
 
     pub async fn sends_to(&mut self, recipient: &str, body: &str) -> Result<String> {
@@ -1019,26 +1053,51 @@ impl Member {
         })
     }
 
+    pub(crate) fn input_containing_line(&self, marker: &str) -> Result<String> {
+        let mut matches = conversation_inputs(&self.transcript)?
+            .into_iter()
+            .filter(|input| input.lines().any(|line| line == marker));
+        let input = matches
+            .next()
+            .ok_or_else(|| io::Error::other("Missing input line"))?;
+        if matches.next().is_some() {
+            return Err(io::Error::other("More than one input contains the line").into());
+        }
+        Ok(input)
+    }
+
+    pub(crate) async fn invoke_no_output(&mut self, args: &[&str], stdin: &str) -> Result<()> {
+        let output = invoke_peer(&mut self.cli, self.deadline, args, Some(stdin)).await?;
+        if output["status"] != 0 {
+            return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
+        }
+        Ok(())
+    }
+
     pub async fn stop(self) -> Result<()> {
         self.close_terminal().await
     }
 }
 
-fn check_transcript(path: &Path, matches: impl Fn(&str) -> bool) -> Result<bool> {
+fn conversation_inputs(path: &Path) -> Result<Vec<String>> {
     let transcript = match fs::read_to_string(path) {
         Ok(transcript) => transcript,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
     let Some((complete, _)) = transcript.rsplit_once('\n') else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
-    let count = complete
+    complete
         .lines()
-        .map(serde_json::from_str::<String>)
-        .collect::<serde_json::Result<Vec<_>>>()?
+        .map(|line| serde_json::from_str(line).map_err(Into::into))
+        .collect()
+}
+
+fn check_transcript(path: &Path, matches: impl Fn(&str) -> bool) -> Result<bool> {
+    let count = conversation_inputs(path)?
         .iter()
-        .filter(|text| matches(text))
+        .filter(|input| matches(input))
         .count();
     match count {
         0 => Ok(false),
@@ -1053,7 +1112,25 @@ pub async fn invoke_peer(
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<Value> {
-    let mut line = json!({"args":args,"stdin":stdin}).to_string();
+    exchange_with_peer(stream, deadline, json!({"args":args,"stdin":stdin}), args).await
+}
+
+fn successful_cli_output(args: &[&str], output: &Value) -> Result<Value> {
+    if output["status"] != 0 {
+        return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
+    }
+    Ok(serde_json::from_str(
+        output["stdout"].as_str().unwrap_or(""),
+    )?)
+}
+
+async fn exchange_with_peer(
+    stream: &mut BufReader<UnixStream>,
+    deadline: Instant,
+    request: Value,
+    args: &[&str],
+) -> Result<Value> {
+    let mut line = request.to_string();
     line.push('\n');
     let mut response = String::new();
     timeout_at(deadline, async {

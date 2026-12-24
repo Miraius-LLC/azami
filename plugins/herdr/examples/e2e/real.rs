@@ -1,0 +1,343 @@
+//! Start the real host in a private local session through its public CLI.
+
+use azami_e2e::{Member, Result, World, providers::Provider};
+use serde_json::{Value, json};
+use std::{
+    env, fs, io,
+    os::unix::fs::{FileTypeExt, PermissionsExt as _},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    process::{Child, Command},
+    time::{Instant, sleep, timeout_at},
+};
+
+pub(super) fn executable() -> Option<PathBuf> {
+    let runnable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|entry| entry.is_file() && entry.permissions().mode() & 0o111 != 0)
+    };
+    if let Some(path) = env::var_os("AZAMI_TEST_HERDR").map(PathBuf::from) {
+        return runnable(&path).then_some(path);
+    }
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|directory| directory.join("herdr"))
+        .find(|path| runnable(path))
+}
+
+pub(super) struct Session {
+    root: PathBuf,
+    executable: PathBuf,
+    server: Child,
+    socket: PathBuf,
+    deadline: Instant,
+}
+
+impl Session {
+    pub(super) async fn start(
+        executable: &Path,
+        directory: &Path,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        let executable = executable.canonicalize()?;
+        let root = directory.canonicalize()?.join("host");
+        fs::create_dir(&root)?;
+        for name in ["config", "data", "state", "cache", "runtime"] {
+            fs::create_dir(root.join(name))?;
+        }
+        Self::start_server(executable, root, deadline).await
+    }
+
+    async fn start_server(
+        executable: PathBuf,
+        root: PathBuf,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        let log = fs::File::options()
+            .create(true)
+            .append(true)
+            .open(root.join("server.log"))?;
+        let server = command_at(&root, &executable)
+            .arg("server")
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?;
+        let mut session = Self {
+            root,
+            executable,
+            server,
+            socket: PathBuf::new(),
+            deadline,
+        };
+        session.socket = session.wait_ready().await?;
+        Ok(session)
+    }
+
+    pub(super) fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub(super) async fn invoke(&self, args: &[&str]) -> io::Result<Value> {
+        let output = self.output(args).await?;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "Herdr {args:?} exited {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+        if output.stdout.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&output.stdout).map_err(|error| {
+            io::Error::other(format!("Herdr {args:?} returned invalid JSON: {error}"))
+        })
+    }
+
+    pub(super) async fn workspace_pane(&self, directory: &Path) -> io::Result<String> {
+        let directory = directory
+            .to_str()
+            .ok_or_else(|| io::Error::other("fixture path is not UTF-8"))?;
+        let workspace = self
+            .invoke(&["workspace", "create", "--cwd", directory, "--no-focus"])
+            .await?;
+        workspace["result"]["root_pane"]["pane_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other("workspace creation omitted its pane ID"))
+    }
+
+    pub(super) async fn start_member(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+    ) -> Result<Member> {
+        let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+            Box::pin(self.launch(pane, command))
+        };
+        provider.start_in(world, name, &launch).await
+    }
+
+    pub(super) async fn launch(&self, pane: &str, command: Command) -> Result<()> {
+        let command = command.as_std();
+        let mut arguments = vec![
+            "pane".into(),
+            "run".into(),
+            pane.into(),
+            "/usr/bin/env".into(),
+            "-i".into(),
+            format!("HERDR_PANE_ID={pane}").into(),
+            format!("HERDR_SOCKET_PATH={}", self.socket().display()).into(),
+        ];
+        arguments.extend(command.get_envs().filter_map(|(name, value)| {
+            value.map(|value| {
+                let mut pair = name.to_owned();
+                pair.push("=");
+                pair.push(value);
+                pair
+            })
+        }));
+        arguments.push(command.get_program().to_owned());
+        arguments.extend(command.get_args().map(ToOwned::to_owned));
+        let output = timeout_at(
+            self.deadline,
+            command_at(&self.root, &self.executable)
+                .args(arguments)
+                .output(),
+        )
+        .await??;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "Herdr pane run: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn enable_worker(&self, world: &World) -> io::Result<()> {
+        let config = world.root().join("config");
+        fs::create_dir_all(config.join("azami"))?;
+        fs::create_dir_all(config.join("herdr"))?;
+        fs::write(
+            config.join("azami/config.toml"),
+            format!(
+                "version = 1\n[plugins.herdr.worker]\nenabled = true\nsocket = {}\n",
+                json!(self.socket())
+            ),
+        )?;
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("popup/herdr-plugin.toml")
+            .canonicalize()?;
+        fs::write(
+            config.join("herdr/plugins.json"),
+            json!([{"plugin_id": "azami", "manifest_path": manifest, "enabled": true}]).to_string(),
+        )
+    }
+
+    pub(super) async fn stop(mut self) -> io::Result<()> {
+        let output = self.output(&["server", "stop"]).await?;
+        if !output.status.success() {
+            return Err(io::Error::other("isolated Herdr rejected server stop"));
+        }
+        let exit = timeout_at(self.deadline, self.server.wait()).await??;
+        if !exit.success() || self.socket.exists() {
+            return Err(io::Error::other("isolated Herdr did not close its socket"));
+        }
+        Ok(())
+    }
+
+    async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
+        timeout_at(
+            self.deadline,
+            command_at(&self.root, &self.executable).args(args).output(),
+        )
+        .await?
+    }
+
+    async fn wait_ready(&mut self) -> io::Result<PathBuf> {
+        loop {
+            if let Some(status) = self.server.try_wait()? {
+                return Err(io::Error::other(format!("isolated Herdr exited {status}")));
+            }
+            let output = self.output(&["status", "server", "--json"]).await?;
+            if output.status.success() {
+                let status: Value =
+                    serde_json::from_slice(&output.stdout).map_err(io::Error::other)?;
+                if status["running"] == true {
+                    let socket = status["socket"].as_str().ok_or_else(|| {
+                        io::Error::other("Herdr readiness omitted its socket path")
+                    })?;
+                    let socket = Path::new(socket).canonicalize()?;
+                    if !socket.starts_with(&self.root)
+                        || !socket.metadata()?.file_type().is_socket()
+                    {
+                        return Err(io::Error::other(
+                            "Herdr selected a socket outside its fixture",
+                        ));
+                    }
+                    return Ok(socket);
+                }
+            }
+            timeout_at(self.deadline, sleep(Duration::from_millis(20))).await?;
+        }
+    }
+}
+
+fn command_at(root: &Path, executable: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .kill_on_drop(true)
+        .env_clear()
+        .current_dir(root)
+        .env("HOME", root)
+        .env("PATH", "/usr/bin:/bin")
+        .env("SHELL", "/bin/sh")
+        .env("TERM", "xterm-256color")
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .args(["--session", "azami-e2e"]);
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn private_real_session_can_move_and_close_the_same_pane() {
+        let Some(executable) = executable() else {
+            eprintln!("SKIP: the isolated fixture test requires Herdr");
+            return;
+        };
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let session = Session::start(&executable, root.path(), deadline)
+            .await
+            .unwrap();
+        assert!(
+            session
+                .socket()
+                .starts_with(root.path().canonicalize().unwrap())
+        );
+        let directory = root.path().to_str().unwrap();
+        let created = session
+            .invoke(&["workspace", "create", "--cwd", directory, "--no-focus"])
+            .await
+            .unwrap();
+        let pane = created["result"]["root_pane"]["pane_id"].as_str().unwrap();
+        let first = session.invoke(&["pane", "get", pane]).await.unwrap();
+        session
+            .invoke(&["pane", "move", pane, "--new-workspace", "--no-focus"])
+            .await
+            .unwrap();
+        let moved = session.invoke(&["pane", "get", pane]).await.unwrap();
+        let moved_pane = &moved["result"]["pane"];
+        let moved_id = moved_pane["pane_id"].as_str().unwrap();
+        assert_ne!(moved_id, pane, "the public pane ID follows its workspace");
+        let terminal = first["result"]["pane"]["terminal_id"]
+            .as_str()
+            .expect("original terminal ID");
+        assert_eq!(
+            moved_pane["terminal_id"], terminal,
+            "the same terminal moved"
+        );
+        assert_ne!(
+            moved["result"]["pane"]["workspace_id"],
+            first["result"]["pane"]["workspace_id"]
+        );
+        session.invoke(&["pane", "close", moved_id]).await.unwrap();
+        assert!(session.invoke(&["pane", "get", moved_id]).await.is_err());
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn private_real_server_restores_the_workspace_after_restart() {
+        let Some(executable) = executable() else {
+            eprintln!("SKIP: the isolated fixture test requires Herdr");
+            return;
+        };
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let session = Session::start(&executable, directory.path(), deadline)
+            .await
+            .unwrap();
+        let pane = session.workspace_pane(directory.path()).await.unwrap();
+        session
+            .invoke(&["pane", "rename", &pane, "before-restart"])
+            .await
+            .unwrap();
+        let old_process = session
+            .invoke(&["pane", "process-info", "--pane", &pane])
+            .await
+            .unwrap();
+        let old_pane = session.invoke(&["pane", "get", &pane]).await.unwrap();
+        let root = session.root.clone();
+        session.stop().await.unwrap();
+        let session = Session::start_server(executable.canonicalize().unwrap(), root, deadline)
+            .await
+            .unwrap();
+        let after = session.invoke(&["pane", "get", &pane]).await.unwrap();
+        assert_eq!(after["result"]["pane"]["label"], "before-restart");
+        let new_process = session
+            .invoke(&["pane", "process-info", "--pane", &pane])
+            .await
+            .unwrap();
+        println!(
+            "Herdr restart kept terminal ID: {}; kept shell process: {}",
+            after["result"]["pane"]["terminal_id"] == old_pane["result"]["pane"]["terminal_id"],
+            new_process["result"]["process_info"]["shell_pid"]
+                == old_process["result"]["process_info"]["shell_pid"],
+        );
+        session.stop().await.unwrap();
+    }
+}

@@ -12,6 +12,9 @@ const SCENARIOS: &[&str] = &[
     "member/delete",
     "member/move",
     "member/show",
+    "message/list",
+    "message/read",
+    "message/write",
     "team/close",
 ];
 
@@ -40,7 +43,7 @@ fn main() -> ExitCode {
 fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
     use azami_e2e::{
         providers,
-        scenarios::{departures, task, team::create::exercises},
+        scenarios::{departures, message, task, team::create::exercises},
         world::{AgentMode, World},
     };
     let result = tokio::runtime::Builder::new_current_thread()
@@ -57,6 +60,17 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 if available.len() < 2 {
                     println!("SKIP {selection}: requires two registered {mode:?} agents.");
                     return Ok(ExitCode::from(77));
+                }
+                if selection.starts_with("message/") {
+                    if mode != AgentMode::Substitute {
+                        println!("SKIP {selection}: the scenario requires controlled turn and Receipt signals.");
+                        return Ok(ExitCode::from(77));
+                    }
+                    let peer = runner.with_file_name("azami-e2e-peer");
+                    let mut world = World::start(binary, &peer).await?;
+                    message::run(selection, &mut world).await?;
+                    world.finish().await?;
+                    return Ok(ExitCode::SUCCESS);
                 }
                 for (index, provider_a) in available.iter().enumerate() {
                     for provider_b in &available[index + 1..] {

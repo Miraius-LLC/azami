@@ -60,7 +60,7 @@ async fn lose_conversation(
     a.invoke(&["member", "delete", &original, "--team", &team], None)
         .await?;
     let destination = ready_target(&world, &mut next).await?;
-    let replacement = replace_member(&mut a, &team).await?;
+    let replacement = replace_member(&mut a, &team, &destination).await?;
     assert_ne!(replacement, original);
     assert_eq!(own_pane(&mut next, &team, &replacement).await?, destination);
     deliver_new(&mut a, &next, &team, &replacement).await?;

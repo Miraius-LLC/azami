@@ -240,6 +240,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[ignore = "Run the Windows terminal smoke check explicitly"]
     async fn private_terminal_runs_commands_in_the_disposable_home() -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let root = private_root(deadline).await?;

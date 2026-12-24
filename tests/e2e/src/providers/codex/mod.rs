@@ -2,18 +2,20 @@ pub mod ordinary;
 
 pub mod real;
 
-use std::{env, ffi::OsString, io, sync::Arc};
+use std::{env, ffi::OsString, io, path::PathBuf, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
     sync::Mutex,
     task::JoinSet,
+    time::{Instant, timeout_at},
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-use crate::peer::{discards_input, invalid, record_input, record_provider_socket};
+use crate::peer::{discards_input, invalid, record_input, record_provider_socket, variable};
 
 use super::{PeerResult, Provider};
 
@@ -27,6 +29,8 @@ pub(super) const PROVIDER: Provider = Provider {
     real: None,
     peer,
     task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
+    holds_turn: true,
+    defers_receipts: false,
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
@@ -47,18 +51,41 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
     }
 }
 
+const ACTIVE_TURN: &str = "fixture-active-turn";
+
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
+    let busy = env::var_os("AZAMI_E2E_ACTIVE_TURN").is_some();
     let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
     let listener = UnixListener::bind(path)?;
     record_provider_socket(std::path::Path::new(path))?;
     let turns = Arc::new(Mutex::new(Vec::new()));
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let release =
+        UnixListener::bind(variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("turn.sock"))?;
+    if busy {
+        turns.lock().await.push(json!({
+            "id": ACTIVE_TURN, "status": "inProgress", "items": [],
+        }));
+    }
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             result = listener.accept() => {
                 let (stream, _) = result?;
-                clients.spawn(respond(stream, session.clone(), turns.clone()));
+                clients.spawn(respond(stream, session.clone(), turns.clone(), held.clone()));
+            },
+            gate = release.accept() => {
+                let (mut reply, _) = gate?;
+                let queue = std::mem::take(&mut *held.lock().await);
+                if queue.is_empty() {
+                    return Err(io::Error::other("No accepted Message held behind this turn"));
+                }
+                turns.lock().await[0]["status"] = json!("completed");
+                for params in &queue {
+                    add_turn(&turns, params).await?;
+                }
+                reply.write_all(b"released\n").await?;
             },
             Some(result) = clients.join_next() => {
                 result.map_err(io::Error::other)??;
@@ -71,6 +98,7 @@ async fn respond(
     stream: UnixStream,
     session: String,
     turns: Arc<Mutex<Vec<Value>>>,
+    held: Arc<Mutex<Vec<Value>>>,
 ) -> io::Result<()> {
     let Ok(mut socket) = accept_async(stream).await else {
         return Ok(());
@@ -84,30 +112,66 @@ async fn respond(
             }).to_string().into())).await.map_err(io::Error::other)?;
             continue;
         }
+        let busy = turns
+            .lock()
+            .await
+            .iter()
+            .any(|turn| turn["status"] == "inProgress");
         let result = match request["method"].as_str().ok_or_else(invalid)? {
             "initialized" => continue,
             "initialize" => json!({}),
             "thread/loaded/list" => json!({"data":[session]}),
             "thread/read" => {
                 let turns = turns.lock().await;
-                json!({"thread":{"id":session,"status":{"type":"idle"},"turns": &*turns}})
+                let status = if busy { "active" } else { "idle" };
+                json!({"thread":{"id":session,"status":{"type":status},"turns": &*turns}})
             }
             "thread/turns/list" => {
                 let turns = turns.lock().await;
                 json!({"data": turns.iter().rev().collect::<Vec<_>>()})
             }
-            "thread/queue/list" => json!({"data":[]}),
+            "thread/queue/list" => json!({"data": &*held.lock().await}),
+            // A queued item has not entered the conversation while this turn is held.
+            "thread/queue/add" if held_turn_input(params) => {
+                held.lock().await.push(params.clone());
+                UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?)
+                    .await?
+                    .write_all(b"queued\n")
+                    .await?;
+                json!({})
+            }
+            "thread/queue/add" if busy => json!({}),
             "thread/queue/add" => {
                 if !discards_input() {
-                    let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
-                    let mut turns = turns.lock().await;
-                    let id = turns.len().to_string();
-                    turns.push(json!({"id":id,"status":"completed","items":[{
-                        "type":"userMessage","clientId":params["clientUserMessageId"],"content":params["input"]
-                    }]}));
-                    record_input(body).await?;
+                    add_turn(&turns, params).await?;
                 }
                 json!({})
+            }
+            "turn/steer" if held_turn_input(params) => {
+                socket.send(Message::Text(json!({
+                    "id": request["id"],
+                    "error": {
+                        "code": -32600,
+                        "message": "active turn cannot be steered",
+                        "data": {"codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": "compact"}}}
+                    }
+                }).to_string().into())).await.map_err(io::Error::other)?;
+                continue;
+            }
+            "turn/steer" if busy && params["expectedTurnId"] == ACTIVE_TURN => {
+                if !discards_input() {
+                    let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                    turns.lock().await[0]["items"]
+                        .as_array_mut()
+                        .ok_or_else(invalid)?
+                        .push(json!({
+                            "type": "userMessage",
+                            "clientId": params["clientUserMessageId"],
+                            "content": params["input"],
+                        }));
+                    record_input(body).await?;
+                }
+                json!({"turnId": ACTIVE_TURN})
             }
             method => {
                 return Err(io::Error::other(format!(
@@ -125,6 +189,27 @@ async fn respond(
             .map_err(io::Error::other)?;
     }
     Ok(())
+}
+
+fn held_turn_input(params: &Value) -> bool {
+    let Ok(prefix) = env::var("AZAMI_E2E_HOLD_TURN_INPUT") else {
+        return false;
+    };
+    params["input"][0]["text"]
+        .as_str()
+        .is_some_and(|body| body.lines().any(|line| line.starts_with(&prefix)))
+}
+
+async fn add_turn(turns: &Mutex<Vec<Value>>, params: &Value) -> io::Result<()> {
+    let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+    {
+        let mut turns = turns.lock().await;
+        let id = turns.len().to_string();
+        turns.push(json!({"id":id,"status":"completed","items":[{
+            "type":"userMessage","clientId":params["clientUserMessageId"],"content":params["input"]
+        }]}));
+    }
+    record_input(body).await
 }
 
 use crate::{Member, Result, World, world::LaunchTerminal};
@@ -148,4 +233,65 @@ pub(super) async fn start(
         )
         .await
         .map(|member| member.with_identity("codex", session))
+}
+
+pub(crate) struct HeldTurn {
+    queued: UnixListener,
+    queued_path: PathBuf,
+    release_path: PathBuf,
+    deadline: Instant,
+}
+
+impl HeldTurn {
+    pub(crate) fn new(world: &World, member: &str) -> Result<Self> {
+        let queued_path = world.root().join("held-queue.sock");
+        Ok(Self {
+            queued: UnixListener::bind(&queued_path)?,
+            queued_path,
+            release_path: world.root().join(member).join("turn.sock"),
+            deadline: world.deadline,
+        })
+    }
+
+    pub(crate) fn environment<'a>(&'a self, prefix: &'a str) -> Result<[(&'a str, &'a str); 3]> {
+        let queued_path = self.queued_path.to_str().ok_or_else(invalid)?;
+        Ok([
+            ("AZAMI_E2E_ACTIVE_TURN", "1"),
+            ("AZAMI_E2E_HOLD_TURN_INPUT", prefix),
+            ("AZAMI_E2E_QUEUED_SIGNAL", queued_path),
+        ])
+    }
+
+    pub(crate) async fn wait_for_queue(&self) -> Result<()> {
+        timeout_at(
+            self.deadline.min(Instant::now() + Duration::from_secs(8)),
+            async {
+                let (socket, _) = self.queued.accept().await?;
+                read_turn_signal(socket, "queued\n").await
+            },
+        )
+        .await
+        .map_err(|_| io::Error::other("Codex did not acknowledge the held Message"))??;
+        Ok(())
+    }
+
+    pub(crate) async fn release(&self) -> Result<()> {
+        timeout_at(self.deadline, async {
+            let socket = UnixStream::connect(&self.release_path).await?;
+            read_turn_signal(socket, "released\n").await
+        })
+        .await??;
+        Ok(())
+    }
+}
+
+async fn read_turn_signal(socket: UnixStream, expected: &str) -> io::Result<()> {
+    let mut received = String::new();
+    BufReader::new(socket).read_line(&mut received).await?;
+    if received != expected {
+        return Err(io::Error::other(format!(
+            "Expected Codex turn signal {expected:?}"
+        )));
+    }
+    Ok(())
 }

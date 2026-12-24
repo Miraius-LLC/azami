@@ -27,6 +27,8 @@ pub(super) const PROVIDER: Provider = Provider {
     real: None,
     peer,
     task_prompt: None,
+    holds_turn: false,
+    defers_receipts: true,
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
@@ -64,6 +66,11 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
         }
         let body = input["message"]["content"].as_str().ok_or_else(invalid)?;
         record_input(body).await?;
+        if let Ok(prefix) = env::var("AZAMI_E2E_DEFER_RECEIPTS")
+            && body.lines().any(|line| line.starts_with(&prefix))
+        {
+            continue;
+        }
         let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
             .arg("hook-receipt")
             .stdin(Stdio::piped())
@@ -111,4 +118,22 @@ pub(super) async fn start(
         )
         .await
         .map(|member| member.with_identity("claude-code", session))
+}
+
+pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result<()> {
+    let session = member
+        .session_id()
+        .ok_or_else(|| io::Error::other("No Claude session"))?;
+    let body = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": session,
+        "prompt": member.input_containing_line(marker)?
+    });
+    member
+        .invoke_no_output(&["hook-receipt"], &body.to_string())
+        .await
+}
+
+pub(crate) fn defer_receipts(prefix: &str) -> (&str, &str) {
+    ("AZAMI_E2E_DEFER_RECEIPTS", prefix)
 }

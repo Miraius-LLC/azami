@@ -3,6 +3,7 @@ use std::{io, path::Path};
 use crate::{Result, providers::Provider};
 
 mod member;
+pub mod message;
 pub mod task;
 pub mod team;
 

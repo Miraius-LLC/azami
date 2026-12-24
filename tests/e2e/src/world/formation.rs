@@ -30,11 +30,7 @@ impl SeatedTeam {
         ready_target(world, lead).await?;
         let reviewer_target = ready_target(world, reviewer).await?;
         let verifier_target = ready_target(world, verifier).await?;
-        let created = lead.invoke(&["team", "create", name], None).await?;
-        let id = created["result"]["team_id"]
-            .as_str()
-            .ok_or_else(|| io::Error::other(format!("missing Team ID: {created}")))?
-            .to_owned();
+        let id = starts_team(lead, name).await?;
         let reviewer_entry = format!("reviewer@{reviewer_target}");
         let verifier_entry = format!("verifier@{verifier_target}");
         let response = lead
@@ -112,4 +108,12 @@ fn addition(response: &Value, role: &str) -> Result<String> {
         .and_then(|row| row["member_id"].as_str())
         .map(str::to_owned)
         .ok_or_else(|| io::Error::other(format!("missing added Role {role}: {response}")).into())
+}
+
+pub async fn starts_team(lead: &mut Member, name: &str) -> Result<String> {
+    let created = lead.invoke(&["team", "create", name], None).await?;
+    created["result"]["team_id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other(format!("missing Team ID: {created}")).into())
 }

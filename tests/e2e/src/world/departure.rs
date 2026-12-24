@@ -115,9 +115,14 @@ impl Fixture {
     }
 }
 
-pub(crate) async fn replace_member(member: &mut Member, team: &str) -> Result<String> {
+pub(crate) async fn replace_member(
+    member: &mut Member,
+    team: &str,
+    target: &str,
+) -> Result<String> {
+    let entry = format!("reviewer@{target}");
     let result = member
-        .invoke(&["member", "add", "--team", team, "reviewer"], None)
+        .invoke(&["member", "add", "--team", team, &entry], None)
         .await?;
     field(&result["result"]["added"][0], "member_id")
 }

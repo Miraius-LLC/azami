@@ -8,6 +8,9 @@ use crate::{
 pub mod claude;
 pub mod codex;
 
+pub(crate) use claude::{defer_receipts, release_receipt};
+pub(crate) use codex::HeldTurn;
+
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 type Launch = for<'a> fn(
     &'a World,
@@ -25,9 +28,19 @@ pub struct Provider {
     real: Option<Launch>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
+    holds_turn: bool,
+    defers_receipts: bool,
 }
 
 impl Provider {
+    pub(crate) fn holds_turn(&self) -> bool {
+        self.holds_turn
+    }
+
+    pub(crate) fn defers_receipts(&self) -> bool {
+        self.defers_receipts
+    }
+
     pub async fn start(&self, world: &World, name: &str) -> Result<Member> {
         self.start_with(world, name, &[]).await
     }

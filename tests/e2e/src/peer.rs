@@ -69,15 +69,30 @@ pub(super) fn discards_input() -> bool {
 
 pub(super) async fn record_input(text: &str) -> io::Result<()> {
     use std::io::Write as _;
+    let (transcript, event) = match env::var_os("AZAMI_E2E_MISROUTE_INPUT") {
+        Some(directory) => {
+            let directory = PathBuf::from(directory);
+            (
+                directory.join("conversation.jsonl"),
+                directory.join("input.sock"),
+            )
+        }
+        None => (
+            variable("AZAMI_E2E_TRANSCRIPT")?,
+            variable("AZAMI_E2E_INPUT_EVENT")?,
+        ),
+    };
     let mut transcript = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(variable("AZAMI_E2E_TRANSCRIPT")?)?;
-    writeln!(transcript, "{}", json!(text))?;
-    UnixStream::connect(variable("AZAMI_E2E_INPUT_EVENT")?)
-        .await?
-        .write_all(b"input\n")
-        .await
+        .open(transcript)?;
+    let frame = format!("{}\n", json!(text));
+    transcript.write_all(frame.as_bytes())?;
+    if env::var_os("AZAMI_E2E_DUPLICATE_INPUT").is_some() {
+        transcript.write_all(frame.as_bytes())?;
+    }
+    UnixStream::connect(event).await?;
+    Ok(())
 }
 
 pub(super) async fn cli_control() -> io::Result<()> {
@@ -88,36 +103,47 @@ pub(super) async fn cli_control() -> io::Result<()> {
         if request["exit"] == true {
             return Ok(());
         }
-        let args = request["args"].as_array().ok_or_else(invalid)?;
-        let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
-        command.args(["--lang", "en", "--json"]);
-        for arg in args {
-            command.arg(arg.as_str().ok_or_else(invalid)?);
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        if let Some(stdin) = request["stdin"].as_str() {
-            child
-                .stdin
-                .take()
-                .ok_or_else(invalid)?
-                .write_all(stdin.as_bytes())
-                .await?;
-        }
-        let output = child.wait_with_output().await?;
-        let mut response = json!({
-            "status": output.status.code(),
-            "stdout": String::from_utf8_lossy(&output.stdout),
-            "stderr": String::from_utf8_lossy(&output.stderr),
-        })
-        .to_string();
+        let output = if let Some(requests) = request.as_array() {
+            let results =
+                futures_util::future::try_join_all(requests.iter().map(invoke_cli)).await?;
+            Value::Array(results)
+        } else {
+            invoke_cli(&request).await?
+        };
+        let mut response = output.to_string();
         response.push('\n');
         stream.get_mut().write_all(response.as_bytes()).await?;
         line.clear();
     }
     Ok(())
+}
+
+async fn invoke_cli(request: &Value) -> io::Result<Value> {
+    let args = request["args"].as_array().ok_or_else(invalid)?;
+    let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
+    command.args(["--lang", "en", "--json"]);
+    for arg in args {
+        command.arg(arg.as_str().ok_or_else(invalid)?);
+    }
+    let stdin = request["stdin"].as_str();
+    let mut child = command
+        .stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    if let Some(stdin) = stdin {
+        child
+            .stdin
+            .take()
+            .ok_or_else(invalid)?
+            .write_all(stdin.as_bytes())
+            .await?;
+    }
+    let output = child.wait_with_output().await?;
+    Ok(json!({
+        "status": output.status.code(),
+        "stdout": String::from_utf8_lossy(&output.stdout),
+        "stderr": String::from_utf8_lossy(&output.stderr),
+    }))
 }
