@@ -37,9 +37,10 @@
   - [Nodes and checks](architecture/nodes-and-checks.md)
   - [Agent and shell integration](architecture/agent-and-shell-integration.md)
   - [Team directory API design and verification](architecture/team-directory.md)
-- [conventions/](conventions/) describes shared CLI and naming conventions.
+- [conventions/](conventions/) describes shared CLI, naming, and end-to-end test conventions.
   - [CLI conventions](conventions/cli.md)
   - [Naming conventions](conventions/naming.md)
+  - [End-to-end test conventions](conventions/e2e.md)
 - [operations/](operations/) contains the [server deployment guide](operations/server.md).
 - [roadmap/](roadmap/) records current and past release plans. See the
   [v0.0.2 roadmap](roadmap/v0-0-2.md) for that release's historical scope.
