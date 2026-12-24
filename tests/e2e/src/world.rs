@@ -988,23 +988,37 @@ impl Member {
 
     /// Wait for readiness reported by the public window inventory.
     pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
-        self.await_inventory(|targets| targets.len() >= expected)
-            .await
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| (targets.len() >= expected).then_some(()),
+        )
+        .await
     }
 
     /// Wait for specific fixture windows, even if unrelated windows are already listed.
     pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
-        self.await_inventory(|targets| {
-            labels
-                .iter()
-                .all(|label| targets.iter().any(|target| target["label"] == *label))
-        })
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| {
+                labels
+                    .iter()
+                    .all(|label| targets.iter().any(|target| target["label"] == *label))
+                    .then_some(())
+            },
+        )
         .await
     }
 
-    async fn await_inventory(&mut self, ready: impl Fn(&[Value]) -> bool) -> Result<()> {
+    async fn await_inventory<T>(
+        &mut self,
+        deadline: Instant,
+        pending: impl Fn(&Value) -> bool,
+        ready: impl Fn(&[Value]) -> Option<T>,
+    ) -> Result<T> {
         let signal = Signal::begin("window publication");
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
         loop {
             let output = timeout_at(deadline, self.cli_response(&["pane", "list"], None)).await??;
             let field = if output["status"] == 0 {
@@ -1015,22 +1029,19 @@ impl Member {
             let report: Value = serde_json::from_str(output[field].as_str().unwrap_or(""))?;
             if output["status"] == 0 {
                 let result = &report["result"];
-                if result["targets"]
+                let direct = result["targets"].as_array().into_iter();
+                let scoped = result["contexts"]
                     .as_array()
-                    .is_some_and(|targets| ready(targets))
-                    || result["contexts"].as_array().is_some_and(|contexts| {
-                        contexts.iter().any(|context| {
-                            context["result"]["targets"]
-                                .as_array()
-                                .is_some_and(|targets| ready(targets))
-                        })
-                    })
-                {
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|context| context["result"]["targets"].as_array());
+                if let Some(target) = direct.chain(scoped).find_map(|targets| ready(targets)) {
                     signal.seen("requested targets are visible");
-                    return Ok(());
+                    return Ok(target);
                 }
             } else if report["code"] != "client_unavailable"
                 && report["diagnostic"]["reason"] != "member_observation_unavailable"
+                && !pending(&report)
             {
                 signal.missing();
                 return Err(io::Error::other(format!("window inventory failed: {report}")).into());
@@ -1052,9 +1063,11 @@ impl Member {
     }
 
     pub(crate) fn external_label(&self) -> Option<&str> {
-        self.terminal
+        let window = self.substitute().ok()?;
+        window
+            .terminal
             .is_none()
-            .then(|| self.directory.file_name()?.to_str())?
+            .then(|| window.directory.file_name()?.to_str())?
     }
 
     pub(crate) fn provider_pid(&self) -> Result<u32> {
@@ -1179,14 +1192,12 @@ impl Member {
         matches: impl Fn() -> Result<bool>,
         body: &str,
     ) -> Result<()> {
-        let signal = Signal::begin("complete conversation input");
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
-        let received = timeout_at(deadline, async {
-            let mut flush = tokio::time::interval(Duration::from_millis(20));
-            loop {
-                if matches()? {
-                    return Ok(());
-                }
+        let mut flush = tokio::time::interval(Duration::from_millis(20));
+        crate::team::wait_for_conversation_input(
+            deadline,
+            matches,
+            async || {
                 match &self.window {
                     MemberWindow::Substitute(window) => {
                         window.input.accept().await?;
@@ -1195,15 +1206,11 @@ impl Member {
                         flush.tick().await;
                     }
                 }
-            }
-        })
+                Ok(())
+            },
+            || io::Error::other(format!("input {body:?} did not reach the conversation")),
+        )
         .await
-        .map_err(|_| io::Error::other(format!("input {body:?} did not reach the conversation")));
-        match &received {
-            Ok(Ok(())) => signal.seen("matching input recorded"),
-            Ok(Err(_)) | Err(_) => signal.missing(),
-        }
-        received?
     }
 
     pub(crate) fn has_matching_input(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
