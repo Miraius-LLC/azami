@@ -11085,14 +11085,10 @@ mod worker_connection {
         for (output, wait, retry) in [
             (
                 close_en,
-                "Check the Receipt with the command below",
-                "run the same command again once it is recorded",
+                "check the Receipt",
+                "with the original Command ID",
             ),
-            (
-                close_ja,
-                "下のコマンドで Receipt を確かめ",
-                "記録されていたら同じコマンドをもう一度",
-            ),
+            (close_ja, "Receipt を確認", "元の Command ID のまま"),
         ] {
             let output = output.unwrap();
             assert_eq!(output.status.code(), Some(5), "{output:?}");
@@ -11100,10 +11096,10 @@ mod worker_connection {
             for expected in [delivery, wait, retry, "azami team show"] {
                 assert!(diagnostic.contains(expected), "{diagnostic}");
             }
-            assert!(
-                !diagnostic.contains("azami task close --help"),
-                "{diagnostic}"
+            let close_command = format!(
+                "azami task close 'task:assign-input-fixture' --team='{run}' --command-id="
             );
+            assert!(diagnostic.contains(&close_command), "{diagnostic}");
         }
 
         let cancel_args = [
