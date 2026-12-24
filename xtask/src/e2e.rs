@@ -1068,18 +1068,18 @@ fn failure_evidence(stdout: &str) -> String {
     let mut pending = BTreeMap::new();
     let mut last_seen = None;
     let mut blocked = None;
-    let mut seat_failure = None;
+    let mut specific_failure = None;
     let mut first_failed_event = None;
     for line in stdout.lines() {
         let beginning = line.starts_with("EVENT BEGIN ");
         if beginning || line.starts_with("EVENT PASS ") {
             if beginning && first_failed_event.is_none() {
-                first_failed_event = seat_failure.take().or_else(|| blocked.take());
+                first_failed_event = specific_failure.take().or_else(|| blocked.take());
             }
             pending.clear();
             last_seen = None;
             blocked = None;
-            seat_failure = None;
+            specific_failure = None;
         }
         let Some(record) = line
             .strip_prefix("TRACE ")
@@ -1099,8 +1099,9 @@ fn failure_evidence(stdout: &str) -> String {
                 pending.remove(&record.id);
                 if (record.signal == "seat temporarily unavailable" && record.state == "product")
                     || (record.signal == "seated conversation" && record.state == "tool")
+                    || record.signal == "undelivered Message after Member deletion"
                 {
-                    seat_failure.get_or_insert_with(|| (record.clone(), last_seen.clone()));
+                    specific_failure.get_or_insert_with(|| (record.clone(), last_seen.clone()));
                 }
                 if blocked
                     .as_ref()
@@ -1116,7 +1117,7 @@ fn failure_evidence(stdout: &str) -> String {
     }
     let (unresolved, observed) = match first_failed_event
         .as_ref()
-        .or(seat_failure.as_ref())
+        .or(specific_failure.as_ref())
         .or(blocked.as_ref())
     {
         Some((failure, observed)) => (Some(failure), observed.as_ref()),
@@ -1321,6 +1322,20 @@ mod tests {
         assert_eq!(
             failure_evidence(product),
             "product | last observed: CLI member/show result (+20 ms, exit 0) | missing or failed: working Team contract (+30 ms, wrong Member)"
+        );
+    }
+
+    #[test]
+    fn departure_failure_keeps_its_evidence_after_later_team_checks() {
+        let trace = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":40,\"signal\":\"CLI message/list result\",\"state\":\"seen\",\"detail\":\"exit 0\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":41,\"signal\":\"undelivered Message after Member deletion\",\"state\":\"product\",\"detail\":\"no input and sender list is unknown\"}\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":42,\"signal\":\"Task Receipt\",\"state\":\"seen\",\"detail\":\"observed\"}\n",
+            "TRACE {\"id\":4,\"elapsed_ms\":43,\"signal\":\"seat temporarily unavailable\",\"state\":\"product\",\"detail\":\"another seat was refused\"}\n",
+        );
+        assert_eq!(
+            failure_evidence(trace),
+            "product | last observed: CLI message/list result (+40 ms, exit 0) | missing or failed: undelivered Message after Member deletion (+41 ms, no input and sender list is unknown)"
         );
     }
 

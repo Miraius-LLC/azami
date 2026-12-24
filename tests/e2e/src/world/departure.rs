@@ -6,7 +6,9 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
-use crate::{Member, Result, World, providers::Provider, team::wait_for_message_receipts};
+use crate::{
+    Member, Result, World, providers::Provider, team::wait_for_message_receipts, trace::Signal,
+};
 
 pub(crate) const PENDING: &str = "Departure fixture: pending before the seat change.";
 pub(crate) const BEFORE: &str = "Departure fixture: received before the seat change.";
@@ -175,14 +177,17 @@ pub(crate) fn member_rows(response: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(crate) async fn assert_unseated(member: &mut Member) -> Result<()> {
+    let unseated = Signal::begin("former window is unseated");
     let output = member.cli_response(&["member", "show"], None).await?;
     if output["status"] == 6 || output["status"] == 15 {
         let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
         if report["diagnostic"]["reason"] == "member_pane_context_missing"
             || report["code"] == "team_actor_required"
         {
+            unseated.seen("member show reported no seat");
             return Ok(());
         }
+        unseated.missing();
         return Err(io::Error::other(format!(
             "could not verify that the terminal is unseated: {report}"
         ))
@@ -196,6 +201,7 @@ pub(crate) async fn assert_unseated(member: &mut Member) -> Result<()> {
         .or_else(|| result["contexts"].as_array())
         .ok_or_else(|| io::Error::other(format!("missing member show result: {view}")))?;
     assert!(rows.is_empty(), "{view}");
+    unseated.seen("member show returned no seats");
     Ok(())
 }
 
@@ -311,6 +317,10 @@ pub(crate) async fn waiting(
     id: &str,
 ) -> Result<()> {
     let row = message_receipt(member, team, recipient, id).await?;
+    assert_waiting(&row)
+}
+
+pub(crate) fn assert_waiting(row: &Value) -> Result<()> {
     if row["delivery_stage"] == "waiting" {
         Ok(())
     } else {
@@ -327,8 +337,10 @@ pub(crate) async fn not_delivered(
     recipient: &str,
     id: &str,
 ) -> Result<()> {
-    let row = message_receipt(member, team, recipient, id).await?;
     let outcome = crate::trace::Signal::begin("deleted seat's original Message outcome");
+    let row = message_receipt(member, team, recipient, id)
+        .await
+        .inspect_err(|_| outcome.missing())?;
     if row["delivery_stage"] == "not_delivered" {
         outcome.seen("not delivered");
         return Ok(());

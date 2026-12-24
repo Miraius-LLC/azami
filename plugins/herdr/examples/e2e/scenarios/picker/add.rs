@@ -301,6 +301,7 @@ async fn capture_candidate(
 }
 
 async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> Result<()> {
+    let signal = Signal::begin(format!("Herdr Picker visibility: {expected}"));
     if let Err(error) = host
         .invoke(&[
             "pane",
@@ -315,6 +316,7 @@ async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> R
         ])
         .await
     {
+        signal.missing();
         let screen = host
             .output(&["pane", "read", pane, "--source", "visible"])
             .await?;
@@ -324,6 +326,7 @@ async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> R
         ))
         .into());
     }
+    signal.seen("matched visible output");
     Ok(())
 }
 

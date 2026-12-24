@@ -4,7 +4,7 @@ use std::{io, path::Path};
 
 use azami_e2e::{
     Result, World, providers::Provider, scenarios::task::create::check_seating_notice,
-    team::await_task_delivery,
+    team::await_task_delivery, trace::Signal,
 };
 
 use crate::{formation::TeamPanes, real::Session};
@@ -53,6 +53,8 @@ pub(super) async fn first_task(
             let task = received["result"]["task_id"].as_str().ok_or_else(|| {
                 io::Error::other(format!("task create omitted the ID: {received}"))
             })?;
+            let first_input =
+                Signal::begin("first Task input and receipt in the new Herdr conversation");
             if let Err(error) = await_task_delivery(
                 &mut main.lead.member,
                 &main.members[0].member,
@@ -62,10 +64,12 @@ pub(super) async fn first_task(
             )
             .await
             {
+                first_input.missing();
                 eprintln!("First Task {task} has no input: {error}");
                 main.capture(&world, &host, &team).await;
                 return Err(error);
             }
+            first_input.seen("the new Member's conversation contains the first Task");
 
             let mut neighbor = TeamPanes::start(&world, &host, "neighbor", second, first).await?;
             neighbor.await_windows().await?;
@@ -86,8 +90,6 @@ pub(super) async fn first_real_task(
     herdr: &Path,
     providers: &[&Provider],
 ) -> Result<()> {
-    use azami_e2e::trace::Signal;
-
     let [first, second] = providers else {
         return Err(io::Error::other("the real comparison needs two agents").into());
     };
@@ -127,9 +129,8 @@ async fn real_trial(
     second: &Provider,
     direct: bool,
     [cold_event, warm_event]: [&str; 2],
-    preparation: &azami_e2e::trace::Signal,
+    preparation: &Signal,
 ) -> Result<()> {
-    use azami_e2e::trace::Signal;
     let panes = TeamPanes::start_with_first_input(world, host, "new", first, second, direct).await;
     let mut main = panes.inspect_err(|error| preparation.tool_failed(&error.to_string()))?;
     let recipient = main.members[0].label.clone();
