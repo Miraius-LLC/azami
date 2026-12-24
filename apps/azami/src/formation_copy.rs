@@ -67,6 +67,7 @@ pub fn for_server(tag: &str, copy: FormationNoticeCopy<'_>) -> Option<String> {
                         Some("idle") => Activity::Idle,
                         Some("working") => Activity::Working,
                         Some("blocked") => Activity::Blocked,
+                        Some("done") => Activity::Done,
                         Some("waiting_for_conversation") => Activity::WaitingForConversation,
                         _ => Activity::Unknown,
                     },

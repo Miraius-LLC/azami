@@ -3254,6 +3254,19 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     assert_ne!(previous, selected);
     stage("images fingerprinted");
 
+    #[cfg(feature = "bundled-herdr")]
+    let adapter = {
+        let path = root.join("adapter.sock");
+        azami_config::save_worker_adapter(
+            &config_home.join("azami/config.toml"),
+            "herdr",
+            true,
+            Some(&path),
+        )
+        .unwrap();
+        herdr_registration::register(&config_home);
+        path
+    };
     let environment = BTreeMap::from([
         ("HOME".into(), home.display().to_string()),
         ("PATH".into(), "/usr/bin:/bin".into()),
@@ -3261,6 +3274,15 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         ("XDG_DATA_HOME".into(), data.display().to_string()),
         ("XDG_RUNTIME_DIR".into(), runtime.display().to_string()),
     ]);
+    #[cfg(feature = "bundled-herdr")]
+    let environment = {
+        let mut environment = environment;
+        environment.insert(
+            "AZAMI_WORKER_PROVIDER_SOCKET".into(),
+            adapter.display().to_string(),
+        );
+        environment
+    };
     let state = root.join("service-state");
     fs::create_dir(&state).unwrap();
     let plan = managed_worker::HostPlan {
@@ -3272,6 +3294,7 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     };
     let receipt = runtime.join("azami-hooks/receipt.sock");
     let install = receipt.with_file_name("install.sock");
+    let owned = receipt.with_file_name("owned.sock");
     let listener = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
     let store = azami_worker::hook_receipts::ReceiptStore::open(&data, &origin).unwrap();
     let (stop_host, stop) = oneshot::channel::<()>();
@@ -3307,6 +3330,25 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
         serde_json::from_slice(&data).unwrap()
     }
 
+    async fn owned_generation(socket: &Path) -> std::io::Result<Vec<u8>> {
+        let mut stream = UnixStream::connect(socket).await?;
+        let request = br#"{"kind":"probe"}"#;
+        stream.write_u16(request.len().try_into().unwrap()).await?;
+        stream.write_all(request).await?;
+        if stream.read_u8().await? != 1 {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
+        let length = stream.read_u16().await?;
+        assert!((1..=256).contains(&length));
+        let mut generation = vec![0; usize::from(length)];
+        stream.read_exact(&mut generation).await?;
+        assert!(!std::str::from_utf8(&generation).unwrap().is_empty());
+        let mut capabilities = [0; 3];
+        stream.read_exact(&mut capabilities).await?;
+        assert_eq!(capabilities[1], 1, "native Message capability");
+        Ok(generation)
+    }
+
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut first_response = true;
         loop {
@@ -3332,6 +3374,25 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     stage("original child ready");
     let inode = fs::symlink_metadata(&receipt).unwrap().ino();
     fs::rename(&candidate, &executable).unwrap();
+    #[cfg(feature = "bundled-herdr")]
+    {
+        let report = managed_worker::status(&receipt, pid).await.unwrap();
+        assert_eq!(
+            report.adapter.and_then(|adapter| adapter.endpoint),
+            Some(adapter)
+        );
+        fs::remove_file(config_home.join("herdr/plugins.json")).unwrap();
+    }
+    let previous_generation = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(generation) = owned_generation(&owned).await {
+                break generation;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("native relay before activation");
     armed.store(true, std::sync::atomic::Ordering::Release);
     let mut installer = send_install(&install, &request(&selected)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(45), async {
@@ -3397,6 +3458,23 @@ async fn managed_worker_replaces_child_after_installer_disconnect_and_preserves_
     use rustix::process::{Pid, Signal, kill_process};
     let running = managed_worker::status(&receipt, pid).await.unwrap();
     assert!(running.delivery_ready);
+    assert!(
+        running
+            .adapter
+            .and_then(|adapter| adapter.endpoint)
+            .is_none()
+    );
+    let current_generation = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(generation) = owned_generation(&owned).await {
+                break generation;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("native relay after activation without the adapter");
+    assert_ne!(previous_generation, current_generation);
     let running_pid = running.delivery_pid.unwrap();
     let delivery_pid = Pid::from_raw(running_pid.try_into().unwrap()).unwrap();
     // Suspend only this test's delivery child so shutdown must outlive the
