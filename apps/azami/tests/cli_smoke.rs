@@ -5563,7 +5563,7 @@ mod worker_connection {
             .filter(|team| team.team_name.as_deref() == Some("unlabeled"))
             .map(|team| team.team_id)
             .collect::<Vec<_>>();
-        assert_eq!(matching_teams, [id.0.clone()]);
+        assert_eq!(matching_teams.as_slice(), std::slice::from_ref(&id.0));
         assert_eq!(storage.read_run_events(&id).await.unwrap(), history);
         let team = azami_formation::Run::replay(
             &history
