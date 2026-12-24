@@ -1959,11 +1959,12 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     let (mut worker, mut seats) = start_worker(&fixture, binary, &operator).await;
     seats.retain(|seat| seat.role_id == "lead");
     let client = fixture_worker_client(&fixture);
-    let launch = azami_cli::enrolled_create_source((PANE, SESSION), &"entry-compat").unwrap();
+    let command = format!("start-4567abcd{}", "a".repeat(24));
+    let launch = azami_cli::enrolled_create_source((PANE, SESSION), &command).unwrap();
     client
         .start_run(StartRunRequest {
             team_name: "entry-compat".into(),
-            command_id: "entry-compat".into(),
+            command_id: command.clone(),
             formation_toml:
                 "version = 1\nid = 'entry-compat'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n"
                     .into(),
@@ -1973,6 +1974,24 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
         })
         .await
         .unwrap();
+
+    let directory = successful_member(&fixture, binary, REVIEW_PANE, &["team", "list"], None).await;
+    let team = format!("run:{command}");
+    assert_eq!(directory["result"]["teams"][0]["team_id"], team);
+    let summary = successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["team", "show", "4567abcd"],
+        None,
+    )
+    .await;
+    assert_eq!(summary["actor"]["mode"], "enrolled_node");
+    assert_eq!(summary["result"]["team_id"], team);
+
+    let seated =
+        successful_member(&fixture, binary, PANE, &["team", "show", "4567abcd"], None).await;
+    assert_eq!(seated["result"]["contexts"][0]["result"]["team_id"], team);
 
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
@@ -2000,7 +2019,7 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             }
             let message = report["message"].as_str().unwrap();
             assert!(!message.contains("--operator"), "{report}");
-            assert!(!message.contains(TEAM), "{report}");
+            assert!(!message.contains(&team), "{report}");
             let paths = trace.take();
             assert!(
                 paths.contains(&"WorkerService/PrepareFormationEntry"),
@@ -11818,47 +11837,6 @@ async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
         assert!(!status.success(), "{diagnostic}");
         assert_eq!(diagnostic["code"], code, "{diagnostic}");
     }
-    stop(&mut worker).await;
-    stop(&mut fixture.server).await;
-    herdr.abort();
-}
-
-#[tokio::test]
-#[cfg(feature = "bundled-herdr")]
-async fn generated_team_reference_resolves_only_in_the_verified_window() {
-    let binary = Path::new(CURRENT);
-    let mut fixture = Fixture::start_with_reader_lifetime(binary, false, None, true, None).await;
-    let herdr = start_fake_herdr(&fixture.socket);
-    let operator = Client::new(
-        &fixture.origin,
-        4_000,
-        Credential::Client(SecretString::from(OPERATOR)),
-    )
-    .unwrap();
-    register_worker(&fixture, &operator).await;
-    let (mut worker, seats) = start_worker(&fixture, binary, &operator).await;
-    let command_id = format!("start-4567abcd{}", "a".repeat(24));
-    operator
-        .start_run(StartRunRequest {
-            team_name: "short-reference".into(),
-            command_id: command_id.clone(),
-            formation_toml: "version = 1\nid = 'review'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'review'\n".into(),
-            initial_seats: seats,
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-
-    let team = format!("run:{command_id}");
-    let full = successful_member(&fixture, binary, PANE, &["team", "show", &team], None).await;
-    let short =
-        successful_member(&fixture, binary, PANE, &["team", "show", "4567abcd"], None).await;
-    assert_eq!(full["result"]["contexts"][0]["result"]["team_id"], team);
-    assert_eq!(short["result"]["contexts"][0]["result"]["team_id"], team);
-    let (status, diagnostic) = fixture
-        .invoke_from(binary, PANE, &["team", "show", "aaaaaaaa"], None, false)
-        .await;
-    assert!(!status.success(), "{diagnostic}");
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

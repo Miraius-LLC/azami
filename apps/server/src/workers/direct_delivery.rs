@@ -1047,6 +1047,11 @@ impl DirectDispatcher {
                         continue;
                     }
                 };
+                let unscoped_report = message.pane_id == *pane
+                    && message
+                        .report
+                        .as_ref()
+                        .is_some_and(|report| report.unscoped_session.as_deref() == Some(session));
                 message.pane_id.clone_from(pane);
                 let action = if retransmission && task_body.is_some() {
                     // Older Workers already treat a Reconcile offer as read-only.
@@ -1058,25 +1063,9 @@ impl DirectDispatcher {
                     message.body = body;
                 } else if let Some(report) = &message.report {
                     let language = report.language.as_deref().unwrap_or("en");
-                    let destination = azami_formation::SeatBinding {
-                        node_id: node.into(),
-                        pane_id: pane.clone(),
-                        session_id: session.into(),
-                        window_id: Some(window.into()),
-                    };
-                    let short = self
-                        .storage
-                        .task_delivery_reference(
-                            &message.recipient.team,
-                            &azami_formation::TaskId(report.task.clone()),
-                            &message.recipient.member,
-                            &destination,
-                        )
-                        .await
-                        .ok()
-                        .flatten()
+                    let short = ShortReference::from_task_id(&report.task)
                         .map(|reference| reference.to_string());
-                    let team = if short.is_some() {
+                    let team = if unscoped_report {
                         ""
                     } else {
                         &message.recipient.team.0

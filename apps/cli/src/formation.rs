@@ -316,7 +316,7 @@ fn write_created_team_result(
 ) -> Result<(), Failure> {
     let next = format!(
         "azami member add --new-role 'reviewer@WINDOW' --team {}",
-        quote_shell_word(team_id)
+        quote_shell_word(if json { team_id } else { team_name })
     );
     if json {
         return write_json(
@@ -328,7 +328,13 @@ fn write_created_team_result(
         )
         .map_err(Failure::OutputFailed);
     }
-    write_named_team_result(&mut output, team_id, team_name, command, false, language)?;
+    let recorded = render_run_message(
+        language,
+        "cli-team-created",
+        &[("name", MessageValue::Text(team_name))],
+    )
+    .unwrap_or_else(|| team_name.to_owned());
+    writeln!(output, "{recorded}").map_err(Failure::OutputFailed)?;
     let values = [("command", MessageValue::Text(&next))];
     let message = render_run_message(language, "cli-team-created-next", &values).unwrap_or(next);
     writeln!(output, "{message}").map_err(Failure::OutputFailed)

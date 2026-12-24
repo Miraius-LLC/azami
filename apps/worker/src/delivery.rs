@@ -2522,7 +2522,11 @@ pub mod native_input {
                 .map_err(|_| ClientError::InvalidConfiguration)?;
             return Ok(append_frame(&header));
         }
-        let task = short.map_or_else(|| display_id(&offer.assignment_id), Cow::Borrowed);
+        let task_reference = azami_formation::ShortReference::from_task_id(&offer.assignment_id)
+            .map(|reference| reference.to_string());
+        let task = short
+            .or(task_reference.as_deref())
+            .map_or_else(|| display_id(&offer.assignment_id), Cow::Borrowed);
         let scope = short.map_or_else(
             || {
                 format!(
@@ -2548,7 +2552,7 @@ pub mod native_input {
             (
                 format!(
                     "azami task write {actor} {} --kind result",
-                    shell_argument(&offer.assignment_id),
+                    shell_argument(task_reference.as_deref().unwrap_or(&offer.assignment_id)),
                 ),
                 format!("azami task list {actor}"),
             )
@@ -7537,6 +7541,14 @@ printf '%s\n' '{"id":2,"result":{}}'"#,
                 DeliveryFrame::parse(&short).unwrap().delivery_id(),
                 offer.delivery_id
             );
+            offer.short_reference.clear();
+            let explicit = render_delivery_text(&offer, &token, &catalog).unwrap();
+            let team = shell_argument(&offer.run_id);
+            assert!(explicit.starts_with("Task 1a2b3c4d"));
+            assert!(explicit.contains(&format!(
+                "azami task write --team={team} '1a2b3c4d' --kind result"
+            )));
+            assert!(explicit.contains(&format!("azami task list --team={team} --json")));
         }
 
         #[tokio::test]

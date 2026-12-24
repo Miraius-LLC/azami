@@ -202,6 +202,10 @@ async fn compare_waiting_rows(storage: Storage, postgres: bool) {
         assert_eq!(rows.len(), expected_rows);
         assert_eq!(rows, old_rows);
         assert_eq!(rows[rows.len() - 2].kind, "report");
+        assert_eq!(
+            rows[rows.len() - 2].unscoped_report_session.as_deref(),
+            Some("s1")
+        );
         assert_eq!(rows[rows.len() - 1].delivery_id, TASK_NOTICE);
         let (messages, event_deliveries) = rows.split_at(rows.len() - 2);
         assert!(messages.iter().all(|row| row.expires_ms == Some(100)));
@@ -222,6 +226,14 @@ async fn compare_waiting_rows(storage: Storage, postgres: bool) {
                 .all(|row| row.team_start.as_deref() == Some("{}"))
         );
     }
+    execute!(&mut tx, |conn| sqlx::query(
+        "INSERT INTO azami_delivery_seats
+         (team_id, member_id, node_id, pane_id, session_id, placement_event_id, window_id)
+         VALUES ('run:other-team', 'third', 'waiting-fixture-node', 'pane-1', 's1', 'placement-3', 'window-1')"
+    ).execute(conn)).unwrap();
+    let rows = waiting_rows(&mut tx, &sql, Some("pane-1")).await;
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[rows.len() - 2].unscoped_report_session, None);
     tx.0.complete(false).await.unwrap();
 }
 

@@ -475,10 +475,10 @@ impl WorkerTransport {
                         };
                         if short_team
                             && team_name.as_ref().is_some_and(|name| {
-                                placement.seat.team_name.as_ref() != Some(name)
-                                    && azami_formation::ShortReference::from_team_id(
-                                        &placement.seat.run.0,
-                                    ) != azami_formation::ShortReference::parse(name.as_str())
+                                !name.matches_selector(
+                                    &placement.seat.run,
+                                    placement.seat.team_name.as_ref(),
+                                )
                             })
                         {
                             return Ok(Err(unknown_command_outcome()));

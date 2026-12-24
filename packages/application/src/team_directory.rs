@@ -54,10 +54,12 @@ impl RunLifecycle {
             .storage
             .read_enrolled_team_directory(&binding.node_id, credential, confirm)
             .await?;
-        Ok(teams.into_iter().find(|run| match team {
+        let mut matches = teams.into_iter().filter(|run| match team {
             Ok(id) => run.id() == id,
-            Err(name) => run.name() == Some(name),
-        }))
+            Err(selector) => selector.matches_selector(run.id(), run.name()),
+        });
+        let selected = matches.next();
+        Ok(selected.filter(|_| matches.next().is_none()))
     }
 
     /// Read the enrolled Node's own Teams using the original creation record.

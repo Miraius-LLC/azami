@@ -353,17 +353,14 @@ async fn read_placements(
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
     let all_active = directory.is_some();
-    let short_team = query.team_name.and_then(|name| {
-        azami_formation::ShortReference::parse(name.as_str()).map(|reference| (name, reference))
-    });
+    let short_team = query
+        .team_name
+        .filter(|name| azami_formation::ShortReference::parse(name.as_str()).is_some());
     if short_team.is_some() {
         query.team_name = None;
     }
     let mut project = |run: Cow<'_, Run>, history: PlacementHistory<'_>| {
-        if short_team.is_some_and(|(name, short)| {
-            run.name() != Some(name)
-                && azami_formation::ShortReference::from_team_id(&run.id().0) != Some(short)
-        }) {
+        if short_team.is_some_and(|selector| !selector.matches_selector(run.id(), run.name())) {
             return Ok(());
         }
         let preferred_start = placements.len();

@@ -980,6 +980,7 @@ cli-error-team-rename-unknown = Command ID { $command } の結果は未確認で
 cli-error-operator-create-origin-required = 接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。
 cli-run-renamed = Team { $run } の名前を変更しました（Command ID { $command }）。
 cli-named-team-recorded = Team { $name }（{ $run }）を Command ID { $command } で記録しました。
+cli-team-created = Team { $name } を作成しました。
 cli-team-created-next = 役割と席の追加（WINDOW は azami pane list の対象に置換）: { $command }
 worker-delivery-input-refused = Worker は { $stage }（{ $reason }）で入力前に停止しました。次の操作の前に { $command } で配送記録を確認してください。
 worker-delivery-admission-unconfirmed = 再送せず、{ $command } で確認してください。{ $stage }（{ $reason }）で入力の許可を確認できませんでした。

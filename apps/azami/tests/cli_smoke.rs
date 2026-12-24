@@ -4941,12 +4941,12 @@ mod worker_connection {
         for (language, expected, guidance) in [
             (
                 "en",
-                "Team enrolled-team (run:enrolled-start) recorded with Command ID enrolled-start.",
+                "Created Team enrolled-team.",
                 "To add a Role and seat, replace WINDOW with a target from azami pane list:",
             ),
             (
                 "ja",
-                "Team enrolled-team（run:enrolled-start）を Command ID enrolled-start で記録しました。",
+                "Team enrolled-team を作成しました。",
                 "役割と席の追加（WINDOW は azami pane list の対象に置換）:",
             ),
         ] {
@@ -4966,7 +4966,7 @@ mod worker_connection {
                 [
                     expected,
                     &format!(
-                        "{guidance} azami member add --new-role 'reviewer@WINDOW' --team 'run:enrolled-start'"
+                        "{guidance} azami member add --new-role 'reviewer@WINDOW' --team 'enrolled-team'"
                     )
                 ]
             );

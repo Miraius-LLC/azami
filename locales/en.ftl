@@ -980,6 +980,7 @@ cli-error-team-rename-unknown = The outcome of Command ID { $command } is unconf
 cli-error-operator-create-origin-required = No server address is set. To use the address saved for this machine's Worker, run the command below.
 cli-run-renamed = Team { $run } renamed (command { $command }).
 cli-named-team-recorded = Team { $name } ({ $run }) recorded with Command ID { $command }.
+cli-team-created = Created Team { $name }.
 cli-team-created-next = To add a Role and seat, replace WINDOW with a target from azami pane list: { $command }
 worker-delivery-input-refused = The Worker stopped before submitting input at { $stage } ({ $reason }). Check Delivery evidence with { $command } before taking further action.
 worker-delivery-admission-unconfirmed = Do not resend. Check { $command }. Input permission was not confirmed at { $stage } ({ $reason }).

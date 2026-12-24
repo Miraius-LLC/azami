@@ -29,6 +29,7 @@ struct WaitingRow {
     notice_body: Option<String>,
     report_body: Option<String>,
     report_event: Option<String>,
+    unscoped_report_session: Option<String>,
     team_start: Option<String>,
     original_team: Option<String>,
     original_member: Option<String>,
@@ -133,6 +134,8 @@ async fn closing_notice_target(
 pub struct DirectReport {
     pub task: String,
     pub kind: azami_formation::ReportKind,
+    /// The original pane had only this seat in the waiting-delivery snapshot.
+    pub unscoped_session: Option<String>,
     pub language: Option<String>,
 }
 
@@ -314,6 +317,7 @@ impl WaitingRow {
                     Some(DirectReport {
                         task: task.0,
                         kind: report.kind,
+                        unscoped_session: self.unscoped_report_session.take(),
                         language,
                     }),
                 ))
@@ -2329,6 +2333,12 @@ fn waiting_statement(postgres: bool) -> String {
                         COALESCE(m.source_member, e.actor_member_id, '') AS source_member,
                         COALESCE(m.announcement, 0) AS announcement, b.body, d.notice_body,
                         r.body AS report_body, e.transition AS report_event,
+                        CASE WHEN d.kind = 'report' AND s.pinned_delivery IS NULL
+                            AND NOT EXISTS (SELECT 1 FROM azami_delivery_seats other
+                                WHERE other.node_id = s.node_id AND other.pane_id = s.pane_id
+                                  AND other.session_id = s.session_id
+                                  AND (other.team_id <> s.team_id OR other.member_id <> s.member_id))
+                            THEN s.session_id END AS unscoped_report_session,
                         CASE WHEN d.kind = 'non_delivery' OR e.run_id IS NOT NULL THEN
                          (SELECT first.transition FROM azami_ledger_events first
                          WHERE first.run_id = CASE WHEN d.kind = 'non_delivery'

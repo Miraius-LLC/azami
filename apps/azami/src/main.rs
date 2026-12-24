@@ -2735,20 +2735,21 @@ fn write_enrolled_team_summary(
         )
         .map_err(|error| Failure::OutputFailed(io::Error::other(error)));
     }
-    writeln!(
-        output,
-        "Team: {} ({})",
-        summary.team_name.escape_debug(),
-        summary.team_id.escape_debug()
-    )
-    .map_err(Failure::OutputFailed)?;
+    writeln!(output, "Team: {}", summary.team_name.escape_debug())
+        .map_err(Failure::OutputFailed)?;
     writeln!(output, "role_id\tmember_id\tcoordinator").map_err(Failure::OutputFailed)?;
     for role in summary.roles {
         writeln!(
             output,
             "{}\t{}\t{}",
             role.role_id.escape_debug(),
-            role.member_id.as_deref().unwrap_or_default().escape_debug(),
+            role.member_id
+                .as_deref()
+                .map_or_else(String::new, |id| {
+                    azami_formation::ShortReference::from_member_id(id)
+                        .map_or_else(|| id.to_owned(), |reference| reference.to_string())
+                })
+                .escape_debug(),
             role.coordinator
         )
         .map_err(Failure::OutputFailed)?;

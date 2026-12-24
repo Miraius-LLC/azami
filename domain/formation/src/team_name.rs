@@ -19,6 +19,14 @@ impl TeamName {
         value.to_owned().try_into()
     }
 
+    /// Match a literal name or the short reference of a generated Team ID.
+    #[must_use]
+    pub fn matches_selector(&self, id: &crate::RunId, name: Option<&Self>) -> bool {
+        name == Some(self)
+            || crate::ShortReference::parse(self.as_str())
+                .is_some_and(|short| crate::ShortReference::from_team_id(&id.0) == Some(short))
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

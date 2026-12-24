@@ -17,16 +17,9 @@ impl Storage {
             return Ok(None);
         };
         let mut tx = self.begin_ledger_read().await?;
-        let result = async {
-            let matches = member_entry::task_reference_candidates(&mut tx.0, reference).await?;
-            if !matches!(matches.as_slice(), [(id, run)] if id == &task.0 && run == &team.0) {
-                return Ok(None);
-            }
-            recipient_has_unique_team(&mut tx.0, destination, team, member)
-                .await
-                .map(|unique| unique.then_some(reference))
-        }
-        .await;
+        let result = recipient_has_unique_team(&mut tx.0, destination, team, member)
+            .await
+            .map(|unique| unique.then_some(reference));
         tx.finish(result).await
     }
 }
