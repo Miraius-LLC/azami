@@ -45,6 +45,13 @@ async fn sqlite_window_seating_retries_an_unchanged_session_on_heartbeat() {
 }
 
 #[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_window_seating_retries_an_unchanged_session_on_heartbeat() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise(database.url(), Arrival::HeartbeatRetry).await;
+}
+
+#[tokio::test]
 async fn sqlite_window_seating_uses_the_current_session_after_new() {
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
@@ -2342,7 +2349,7 @@ enum Arrival {
 }
 
 async fn exercise(url: &str, arrival: Arrival) {
-    const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n";
+    const FORMATION: &str = "version = 1\nid = 'team'\ncoordinator = 'lead'\n[[roles]]\nid = 'lead'\n[[roles]]\nid = 'reader'\n[[roles]]\nid = 'reviewer'\n[[roles]]\nid = 'tester'\n[[roles]]\nid = 'late'\n";
     Fixture::with_database(url)
         .await
         .run(async |fixture| {
@@ -2399,6 +2406,22 @@ async fn exercise(url: &str, arrival: Arrival) {
                             connection_generation: "fresh".into(),
                             sequence,
                             report: Some(report),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    )
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            };
+            let heartbeat = async || {
+                fixture
+                    .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
+                    .body(
+                        encode_proto(&WorkerHeartbeatRequest {
+                            connection_generation: "fresh".into(),
                             ..Default::default()
                         })
                         .unwrap(),
@@ -2894,20 +2917,7 @@ async fn exercise(url: &str, arrival: Arrival) {
                     .unwrap();
             }
             if arrival != Arrival::Immediate {
-                fixture
-                    .rpc("WorkerService/WorkerHeartbeat", "directory-worker")
-                    .body(
-                        encode_proto(&WorkerHeartbeatRequest {
-                            connection_generation: "fresh".into(),
-                            ..Default::default()
-                        })
-                        .unwrap(),
-                    )
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap();
+                heartbeat().await;
             } else {
                 observe(8, observing(current)).await;
             }
@@ -2998,6 +3008,58 @@ async fn exercise(url: &str, arrival: Arrival) {
                 RunTransition::AdmitDeliveryInput { .. }
                     | RunTransition::RecordDeliveryReceipt { .. }
             )));
+            if arrival == Arrival::HeartbeatRetry {
+                let mut panes = fresh();
+                panes[1] = pane("reader", "w-reader", Some(current));
+                panes.push(pane("late", "w-late", Some("late-session")));
+                observe(10, snapshot(panes)).await;
+                let member = MemberId("late-member".into());
+                let projection = read().await;
+                assert!(projection.seat_binding(&member).is_none());
+
+                // Commit a pending seat after the observation has returned.
+                let changes = [SeatingChange::Add {
+                    role: RoleId("late".into()),
+                    member: member.clone(),
+                    binding: SeatBinding {
+                        node_id: "node".into(),
+                        pane_id: "late".into(),
+                        window_id: Some("w-late".into()),
+                        session_id: String::new(),
+                    },
+                }];
+                fixture
+                    .transport
+                    .lifecycle
+                    .apply_seating_plan(
+                        &SeatingCommand {
+                            run: &run,
+                            command_id: "seat-after-observation",
+                            occurred_at: 11,
+                            actor: &SeatingActor::Operator {
+                                operator_id: "directory-operator".into(),
+                            },
+                        },
+                        &projection.seating_revision(&changes),
+                        &changes,
+                        |_| true,
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    read()
+                        .await
+                        .seat_binding(&member)
+                        .unwrap()
+                        .awaiting_session()
+                );
+
+                heartbeat().await;
+                assert_eq!(
+                    read().await.seat_binding(&member).unwrap().session_id,
+                    "late-session"
+                );
+            }
         })
         .await;
 }

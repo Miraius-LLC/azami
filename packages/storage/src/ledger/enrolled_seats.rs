@@ -753,7 +753,7 @@ impl crate::Storage {
         }
 
         let mut read = self.begin_ledger_read().await?;
-        let pending = window_seats(read.0.connection(), binding, window, session).await;
+        let pending = window_seats(read.connection(), binding, window, session).await;
         if read.finish(pending).await?.is_empty() {
             return Ok(Vec::new());
         }
