@@ -4264,13 +4264,7 @@ async fn check_shorter_write_targets(database: Option<&str>) {
 
     trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
     let (status, lost) = fixture
-        .invoke_from(
-            binary,
-            PANE,
-            &["team", "close", "entry-compat"],
-            None,
-            false,
-        )
+        .invoke_from(binary, PANE, &["team", "close", TEAM], None, false)
         .await;
     assert!(!status.success(), "{lost}");
     assert_eq!(lost["code"], "client_outcome_unknown");
@@ -13291,11 +13285,12 @@ async fn check_seating_window_guidance(database: Option<&str>) {
         "new-successor",
     )
     .unwrap();
-    let operator =
-        Client::new(&fixture.origin, 4_000, Credential::Client(OPERATOR.into())).unwrap();
     timeout(Duration::from_secs(10), async {
         loop {
-            let view = operator.read_picker_view(Default::default()).await.unwrap();
+            let Some(view) = fixture_seating_view(&fixture).await else {
+                sleep(Duration::from_millis(20)).await;
+                continue;
+            };
             if view.panes.iter().any(|row| {
                 row.pane.pane_id == SUCCESSOR_PANE
                     && row.binding_revision.is_some()
