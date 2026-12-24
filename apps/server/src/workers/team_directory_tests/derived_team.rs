@@ -142,7 +142,18 @@ async fn derived_team_requires_current_node(fixture: &mut Fixture) {
                 && team.member_id == "leader")
     );
     let after = storage.node_inventory(&fixture.origin, "").await.unwrap();
-    assert!(after.entries.iter().all(|entry| entry.id != "node"));
+    let revoked = after
+        .entries
+        .iter()
+        .find(|entry| entry.id == "node")
+        .unwrap();
+    assert_eq!(revoked.state, "revoked_recovery_pending");
+    assert!(
+        revoked
+            .coordinator_teams
+            .iter()
+            .any(|team| team.run_id == run.0)
+    );
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         axum::http::header::AUTHORIZATION,

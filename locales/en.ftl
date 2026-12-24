@@ -808,7 +808,8 @@ cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-node-deleted = Removed the local Node credential and Worker login service.
 cli-service-server-node-revoked = Revoked the Node credential.
 cli-service-server-node-coordinator = Coordinator
-cli-service-server-node-recover-coordinators = Run each command from a new window on an enrolled Node to recover its coordinator seat.
+cli-service-server-node-recovery-pending = Revoked, recovery pending
+cli-service-server-node-recover-coordinators = To recover a coordinator seat, run its command from a new window on a Node registered with this same Server. Skip Teams that have already closed.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
 

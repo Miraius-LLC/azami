@@ -180,12 +180,15 @@ macro_rules! coordinator_teams_sql {
 macro_rules! inventory_sql {
     ($payload:literal, $start:literal) => {
         coordinator_teams_sql!(
-            "inventory AS (
+            "inventory_candidates AS (
                 SELECT kind, id, state, expires_at_ms, display_name FROM (
-                    SELECT 'node' AS kind, node_id AS id, 'active' AS state,
+                    SELECT 'node' AS kind, node_id AS id,
+                           CASE WHEN revoked THEN 'revoked_recovery_pending' ELSE 'active' END AS state,
                            CAST(NULL AS BIGINT) AS expires_at_ms, display_name
                     FROM azami_worker_registrations
-                    WHERE origin = $1 AND worker_digest IS NOT NULL AND NOT revoked
+                    WHERE origin = $1 AND (
+                        (worker_digest IS NOT NULL AND NOT revoked) OR (worker_digest IS NULL AND revoked)
+                    )
                     UNION ALL
                     SELECT 'request' AS kind, id,
                            CASE state WHEN 1 THEN 'pending' ELSE 'approved' END,
@@ -193,12 +196,18 @@ macro_rules! inventory_sql {
                     FROM azami_enrollment_attempts
                     WHERE origin = $1 AND state IN (1, 2) AND expires_at_ms > $3
                 ) candidates
-                WHERE (kind || id) > $2 ORDER BY (kind || id) LIMIT $4
+                WHERE (kind || id) > $2
             ),",
-            "SELECT id FROM inventory WHERE kind = 'node'",
+            "SELECT id FROM inventory_candidates WHERE kind = 'node'",
             $payload,
             $start,
-            "SELECT inventory.*, teams.team_name, teams.run_id, teams.member_id
+            ", inventory AS (
+                SELECT * FROM inventory_candidates entry
+                WHERE entry.state <> 'revoked_recovery_pending'
+                   OR EXISTS (SELECT 1 FROM coordinator_teams teams WHERE teams.node_id = entry.id)
+                ORDER BY (kind || id) LIMIT $4
+            )
+            SELECT inventory.*, teams.team_name, teams.run_id, teams.member_id
              FROM inventory LEFT JOIN coordinator_teams teams
                ON inventory.kind = 'node' AND inventory.id = teams.node_id
              ORDER BY (inventory.kind || inventory.id), teams.team_name, teams.run_id"
@@ -237,7 +246,7 @@ macro_rules! query_worker_registry {
 }
 
 impl Storage {
-    /// List active Nodes, their coordinator seats, and open approval requests.
+    /// List active Nodes, revoked Nodes with coordinator seats, and open approvals.
     pub async fn node_inventory(
         &self,
         origin: &str,

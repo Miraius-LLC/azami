@@ -808,7 +808,8 @@ cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しまし�
 cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。
 cli-service-server-node-revoked = Node の資格を失効させました。
 cli-service-server-node-coordinator = 司令塔
-cli-service-server-node-recover-coordinators = 司令塔の席を取り戻すには、登録済みの Node の新しい窓で、下のコマンドを実行してください。
+cli-service-server-node-recovery-pending = 失効済み・復旧待ち
+cli-service-server-node-recover-coordinators = 司令塔の席を取り戻すには、同じ Server に登録した Node の新しい窓で、下のコマンドを実行してください。終了済みの Team には不要です。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
 

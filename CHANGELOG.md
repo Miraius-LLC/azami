@@ -30,7 +30,7 @@
 
 ### Improvements
 
-- **Find coordinator seats after losing a Node.** Local `server node list` shows saved Node display names and active coordinator seats. After revocation, `server node delete` prints a recovery command for each affected Team.
+- **Find coordinator seats after losing a Node.** Local `server node list` shows saved Node display names and active coordinator seats. After revocation, `server node delete` prints a recovery command for each affected Team. Run `server node list` again to recover those commands if the deletion response is lost.
 - **Recover a coordinator from the destination window.** The former remote Operator operation that moved another window into a coordinator seat is removed.
 - **Inspect windows from verified seats.** The former Operator view of windows across all Nodes is removed.
 

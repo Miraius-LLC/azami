@@ -185,6 +185,8 @@ If the old machine was lost permanently:
    `azami member move` command printed for the affected Team. The Server checks the
    old Node's explicit revocation in the transaction that moves the seat.
    A disconnected Node or a missing observation alone is insufficient.
+   If the deletion response is lost, run `azami server node list` again to
+   find the commands for any coordinator seats still on the revoked Node.
 3. As the restored coordinator, close reported Tasks with
    `azami task close TASK --team TEAM-ID`. Finish or cancel other work and
    resolve admitted inputs before running `azami team close TEAM-ID`.

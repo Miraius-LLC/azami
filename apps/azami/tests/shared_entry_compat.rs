@@ -7927,7 +7927,7 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
             Err(error) => panic!("reading enrolled fixture panes: {error:?}"),
         }
     };
-    let (mut source, seats) = start_worker_with_view(
+    let (mut source, mut seats) = start_worker_with_view(
         &fixture,
         binary,
         |_| true,
@@ -7935,13 +7935,13 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     )
     .await;
     let panes = observe(&old_client, &old_launch).await.unwrap().panes;
-    let source_node = seats
-        .iter()
+    let coordinator = if revoke_source { "-leader" } else { "leader" };
+    let source_seat = seats
+        .iter_mut()
         .find(|seat| seat.role_id == "lead")
-        .unwrap()
-        .target
-        .node_id
-        .clone();
+        .unwrap();
+    source_seat.member_id = coordinator.into();
+    let source_node = source_seat.target.node_id.clone();
     old_client
         .start_run(StartRunRequest {
             team_name: "entry-compat".into(),
@@ -7994,7 +7994,7 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
         async || observe(&destination_client, &launch).await,
     )
     .await;
-    let command = ["member", "move", "leader", "--team", TEAM];
+    let command = ["member", "move", "--team", TEAM, "--", coordinator];
     let invoke = || fixture.invoke_from(binary, PANE, &command, None, false);
     let before = history(&storage).await;
     let (status, _) = fixture
@@ -8037,21 +8037,49 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
             panic!("expected one coordinator seat: {node}");
         };
         assert_eq!(team["team_name"], "entry-compat");
-        let (status, result) = fixture
+        assert_eq!(team["member_id"], coordinator);
+        assert_eq!(node["state"], "active");
+        assert_eq!(inventory["next_commands"], serde_json::json!([]));
+        // Close the local administrative connection without receiving its
+        // response. The next list request is handled after the revocation.
+        let stream =
+            tokio::net::UnixStream::connect(fixture.directory.path().join("admin/enrollment.sock"))
+                .await
+                .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut identity = String::new();
+        timeout(Duration::from_secs(5), stream.read_line(&mut identity))
+            .await
+            .unwrap()
+            .unwrap();
+        let identity: serde_json::Value = serde_json::from_str(&identity).unwrap();
+        let request = serde_json::json!({
+            "identity": identity,
+            "request": azami_server::enrollment_admin::Request::RevokeWorker { node_id: node_id.into() },
+        });
+        stream
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        drop(stream);
+        let (status, after) = fixture
             .invoke_from(
                 binary,
                 PANE,
-                &["server", "--config", config, "node", "delete", node_id],
+                &["server", "--config", config, "node", "list"],
                 None,
                 false,
             )
             .await;
-        assert!(status.success(), "{result}");
-        assert_eq!(result["result"]["status"], "confirmed");
-        assert_eq!(
-            result["result"]["coordinator_teams"],
-            node["coordinator_teams"]
-        );
+        assert!(status.success(), "{after}");
+        let revoked = after["result"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == node_id)
+            .unwrap();
+        assert_eq!(revoked["state"], "revoked_recovery_pending");
+        assert_eq!(revoked["coordinator_teams"], node["coordinator_teams"]);
         assert!(
             old_client
                 .connect_observing_worker(WorkerHandshake::default())
@@ -8059,8 +8087,8 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
                 .is_err()
         );
         assert_eq!(history(&storage).await, before);
-        let [next] = result["next_commands"].as_array().unwrap().as_slice() else {
-            panic!("expected one recovery command: {result}");
+        let [next] = after["next_commands"].as_array().unwrap().as_slice() else {
+            panic!("expected one recovery command: {after}");
         };
         Some((
             next.as_str().unwrap().to_owned(),
@@ -8128,7 +8156,7 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     };
     let request = MoveCoordinatorRequest {
         team_id: TEAM.into(),
-        member_id: "leader".into(),
+        member_id: coordinator.into(),
         pane_id: PANE.into(),
         session_id: destination_session,
         command_id: "coordinator-move".into(),
@@ -8176,7 +8204,7 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
         invoke().await
     };
     assert!(status.success(), "{result}");
-    assert_eq!(result["result"]["restored"]["member"], "leader");
+    assert_eq!(result["result"]["restored"]["member"], coordinator);
     let stored = history(&storage).await;
     assert!(stored.iter().any(|row| matches!(
         &row.entry.event.transition,
@@ -8184,7 +8212,16 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
             if destination.node_id != source_node && destination.pane_id == PANE && row.schema_version == 3
     )));
     let command_id = result["result"]["command_id"].as_str().unwrap();
-    let lookup = [command.as_slice(), &["--command-id", command_id]].concat();
+    let lookup = [
+        "member",
+        "move",
+        "--team",
+        TEAM,
+        "--command-id",
+        command_id,
+        "--",
+        coordinator,
+    ];
     let (status, recorded) = fixture
         .invoke_from(binary, PANE, &lookup, None, false)
         .await;
@@ -8221,6 +8258,31 @@ async fn check_coordinator_recovery(database: Option<&str>, revoke_source: bool)
     .await;
     assert_eq!(inbox["result"]["messages"][0]["body"], MESSAGE_BODY);
     if let Some((_, run_id)) = &recovery {
+        let config = fixture.directory.path().join("server.toml");
+        let (status, after) = fixture
+            .invoke_from(
+                binary,
+                PANE,
+                &[
+                    "server",
+                    "--config",
+                    config.to_str().unwrap(),
+                    "node",
+                    "list",
+                ],
+                None,
+                false,
+            )
+            .await;
+        assert!(status.success(), "{after}");
+        assert!(
+            after["result"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|entry| entry["id"] != source_node)
+        );
+        assert_eq!(after["next_commands"], serde_json::json!([]));
         successful_member(
             &fixture,
             binary,

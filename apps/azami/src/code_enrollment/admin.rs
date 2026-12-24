@@ -91,22 +91,12 @@ fn write_revocation(
     origin: &str,
     teams: &[azami_storage::CoordinatorTeam],
 ) -> io::Result<()> {
-    let next_commands = teams
-        .iter()
-        .map(|team| {
-            format!(
-                "azami member move {} --team {}",
-                azami_cli::quote_shell_word(&team.member_id),
-                azami_cli::quote_shell_word(&team.run_id),
-            )
-        })
-        .collect::<Vec<_>>();
     if json {
         return write_json(
             output,
             &serde_json::json!({
                 "result": { "origin": origin, "status": "confirmed", "coordinator_teams": teams },
-                "next_commands": next_commands,
+                "next_commands": teams.iter().map(recovery_command).collect::<Vec<_>>(),
             }),
         );
     }
@@ -115,20 +105,37 @@ fn write_revocation(
         "{}",
         azami_cli::service_message(language, "server-node-revoked"),
     )?;
-    if !teams.is_empty() {
+    if teams.is_empty() {
+        return Ok(());
+    }
+    write_recovery_commands(output, language, teams)
+}
+
+fn recovery_command(team: &azami_storage::CoordinatorTeam) -> String {
+    format!(
+        "azami member move --team {} -- {}",
+        azami_cli::quote_shell_word(&team.run_id),
+        azami_cli::quote_shell_word(&team.member_id),
+    )
+}
+
+fn write_recovery_commands(
+    mut output: impl io::Write,
+    language: Language,
+    teams: &[azami_storage::CoordinatorTeam],
+) -> io::Result<()> {
+    writeln!(
+        output,
+        "{}",
+        azami_cli::service_message(language, "server-node-recover-coordinators"),
+    )?;
+    for team in teams {
+        write_coordinator(&mut output, language, team)?;
         writeln!(
             output,
-            "{}",
-            azami_cli::service_message(language, "server-node-recover-coordinators"),
+            "    {}",
+            azami_cli::escape_terminal_text(&recovery_command(team), false)
         )?;
-        for (team, command) in teams.iter().zip(next_commands) {
-            write_coordinator(&mut output, language, team)?;
-            writeln!(
-                output,
-                "    {}",
-                azami_cli::escape_terminal_text(&command, false)
-            )?;
-        }
     }
     Ok(())
 }
@@ -202,6 +209,7 @@ async fn list_nodes(
     let mut after = String::new();
     let mut nodes = Vec::new();
     let mut requests = Vec::new();
+    let mut next_commands = Vec::new();
     loop {
         let response = decode_response(selected.request(Request::ListNodes { after }).await)
             .map_err(|error| error.failure(HELP.into()))?;
@@ -213,6 +221,9 @@ async fn list_nodes(
         if json {
             for entry in page.entries {
                 if entry.kind == "node" {
+                    if entry.state == "revoked_recovery_pending" {
+                        next_commands.extend(entry.coordinator_teams.iter().map(recovery_command));
+                    }
                     nodes.push(entry);
                 } else {
                     requests.push(entry);
@@ -220,12 +231,18 @@ async fn list_nodes(
             }
         } else {
             for entry in page.entries {
+                let pending = entry.state == "revoked_recovery_pending";
+                let state = if pending {
+                    azami_cli::service_message(language, "server-node-recovery-pending")
+                } else {
+                    entry.state
+                };
                 write!(
                     output,
                     "{} {} {}",
                     entry.kind,
                     entry.id.escape_debug(),
-                    entry.state
+                    state
                 )
                 .map_err(Failure::OutputFailed)?;
                 if let Some(name) = entry.display_name {
@@ -235,9 +252,14 @@ async fn list_nodes(
                     write!(output, " {expiry}").map_err(Failure::OutputFailed)?;
                 }
                 writeln!(output).map_err(Failure::OutputFailed)?;
-                for team in &entry.coordinator_teams {
-                    write_coordinator(&mut output, language, team)
+                if pending {
+                    write_recovery_commands(&mut output, language, &entry.coordinator_teams)
                         .map_err(Failure::OutputFailed)?;
+                } else {
+                    for team in &entry.coordinator_teams {
+                        write_coordinator(&mut output, language, team)
+                            .map_err(Failure::OutputFailed)?;
+                    }
                 }
             }
         }
@@ -247,9 +269,14 @@ async fn list_nodes(
         after = next;
     }
     if json {
-        write_json(output, &SuccessReport {
-            result: serde_json::json!({ "origin": origin, "nodes": nodes, "requests": requests }),
-        }).map_err(Failure::OutputFailed)?;
+        write_json(
+            output,
+            &serde_json::json!({
+                "result": { "origin": origin, "nodes": nodes, "requests": requests },
+                "next_commands": next_commands,
+            }),
+        )
+        .map_err(Failure::OutputFailed)?;
     }
     Ok(())
 }
@@ -400,14 +427,14 @@ mod tests {
         let team = azami_storage::CoordinatorTeam {
             team_name: Some("field-notes".into()),
             run_id: "run:notes".into(),
-            member_id: "lead-member".into(),
+            member_id: "-lead-member".into(),
         };
         let teams = [team];
-        let command = "azami member move 'lead-member' --team 'run:notes'";
+        let command = "azami member move --team 'run:notes' -- '-lead-member'";
         let origin = "https://server.example";
         for (language, guidance) in [
-            (Language::English, "from a new window on an enrolled Node"),
-            (Language::Japanese, "登録済みの Node の新しい窓"),
+            (Language::English, "registered with this same Server"),
+            (Language::Japanese, "同じ Server に登録した Node の新しい窓"),
         ] {
             let mut output = Vec::new();
             write_revocation(&mut output, false, language, origin, &teams).unwrap();
@@ -430,7 +457,7 @@ mod tests {
         );
         assert_eq!(
             json["result"]["coordinator_teams"][0]["member_id"],
-            "lead-member"
+            "-lead-member"
         );
     }
 }

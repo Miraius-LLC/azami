@@ -493,7 +493,14 @@ async fn check_local_authority(storage: &Storage, current_id: &str) {
     assert_eq!(affected_team.run_id, listed_team.run_id);
     assert_eq!(affected_team.member_id, listed_team.member_id);
     let after = storage.node_inventory(ORIGIN, "").await.unwrap();
-    assert!(after.entries.iter().all(|entry| entry.id != node));
+    let revoked = after.entries.iter().find(|entry| entry.id == node).unwrap();
+    assert_eq!(revoked.state, "revoked_recovery_pending");
+    assert_eq!(revoked.display_name, listed.display_name);
+    let [team] = revoked.coordinator_teams.as_slice() else {
+        panic!("expected only the coordinator still awaiting recovery");
+    };
+    assert_eq!(team.run_id, affected_team.run_id);
+    assert_eq!(team.member_id, affected_team.member_id);
     assert!(
         storage
             .revoke_worker_as_bootstrap(node, ORIGIN, &OPERATOR)
