@@ -1196,20 +1196,25 @@ async fn move_to_calling_window(
     json: bool,
     language: Language,
 ) -> Result<(), Failure> {
-    if args.team.starts_with("run:") {
+    use azami_cli::{member_current::ReconnectFailure, quote_powershell_word};
+
+    let error = if args.team.starts_with("run:") {
         let result = move_coordinator(&args, binding, json, language).await;
         if !matches!(&result, Err(Failure::MemberConnection(error)) if error.code() == "run_actor_required")
         {
             return result;
         }
-    }
+        ReconnectFailure::Unsupported
+    } else {
+        ReconnectFailure::CoordinatorTeamIdRequired
+    };
     Err(Failure::Reconnect {
-        error: azami_cli::member_current::ReconnectFailure::Unsupported,
+        error,
         no_response: false,
         command: format!(
             "azami member move {} --team {}",
-            quote_shell_word(&args.member),
-            quote_shell_word(&args.team),
+            quote_powershell_word(&args.member),
+            quote_powershell_word(&args.team),
         ),
         next: vec!["azami member move --help".into()],
     })

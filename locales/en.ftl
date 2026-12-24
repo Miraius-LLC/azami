@@ -869,13 +869,15 @@ cli-option-message-page-size = Return 1 to 50 Messages per history page. The def
 cli-option-message-destination = Choose a recipient Team name or ID, coordinator, or member followed by a Role or Member ID.
 cli-option-message-member = Choose a recipient by Role or Member ID. Use id=MEMBER_ID to require an exact Member ID.
 cli-option-message-id = Read one full Message ID or eight hex digits. Omit it to read the latest received Message.
-cli-option-message-command-id = Look up an earlier write using its original Command ID and sender scope. For a recorded send, the original sender can also use eight hex digits. Use </dev/null and omit the destination. To send a new Message, omit --command-id.
+cli-option-message-command-id = Look up an earlier write using its original Command ID and sender scope. For a recorded send, the original sender can also use eight hex digits. Omit the destination and leave standard input at the terminal or redirect it from the null device. To send a new Message, omit --command-id.
 cli-message-lookup-with-write-input =
     The Message was not sent. --command-id is only for looking up an earlier write and cannot be combined with a destination or body input.
     To send the body, omit --command-id.
         azami message write DESTINATION --team=TEAM < message.txt
     To look up the earlier write, use its original Team and Command ID.
         azami message write --team=TEAM --command-id=COMMAND </dev/null
+    In Windows PowerShell, use an empty pipeline.
+        @() | azami message write --team=TEAM --command-id=COMMAND
 cli-message-invalid-destination = Use a Team name or Team ID as the destination. To address a Member, use member followed by the role, or member followed by id=MEMBER_ID.
 cli-message-invalid-input = Check the destination and its required options. For a lookup, pass the original Team and Command ID with terminal or null-device standard input.
 cli-message-body-blank = The Message body is blank. Supply nonblank UTF-8 text on standard input.
@@ -1349,6 +1351,7 @@ cli-service-member-reconnect-list-tasks = List open Tasks with
 cli-error-reconnect-worker-unavailable = The local Worker could not accept the request. Check its status before reconnecting.
 
 cli-error-reconnect-unsupported = This provider or Worker cannot reconnect a seat. Ask the current coordinator to move a Member to an explicit pane. To restore the coordinator, use the new enrolled window.
+cli-error-reconnect-coordinator-team-id-required = To restore the coordinator from the new enrolled window, use the full Team ID starting with run: in --team. For a Member seat, ask the coordinator to specify the destination pane.
 
 cli-error-reconnect-caller-unverified = The Worker could not verify this caller as the current foreground Claude conversation. Use the command inside that conversation once it is visible to the Worker.
 

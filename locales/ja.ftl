@@ -869,13 +869,15 @@ cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します�
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
 cli-option-message-member = 宛先を役名または Member ID で指定します。Member ID の完全一致で指定するには id=MEMBER_ID を使います。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。
-cli-option-message-command-id = 元の送信時と同じ権限で Command ID を照合します。記録済みの送信は、元の送信者なら 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は </dev/null にします。新規送信では --command-id を外してください。
+cli-option-message-command-id = 元の送信時と同じ権限で Command ID を照合します。記録済みの送信は、元の送信者なら 8 桁の 16 進数でも照合できます。宛先を省き、標準入力は端末か null デバイスにしてください。新規送信では --command-id を外してください。
 cli-message-lookup-with-write-input =
     メッセージは送信されていません。--command-id は以前の書き込みの照合専用で、宛先や本文の入力と一緒には使えません。
     本文を送るには --command-id を外してください。
         azami message write DESTINATION --team=TEAM < message.txt
     照合には元の Team と Command ID を使ってください。
         azami message write --team=TEAM --command-id=COMMAND </dev/null
+    Windows PowerShell では空のパイプラインを使ってください。
+        @() | azami message write --team=TEAM --command-id=COMMAND
 cli-message-invalid-destination = 宛先には Team 名か Team ID を指定してください。同じ Team の Member へ送るには、member に続けて役名を指定するか、member に続けて id=MEMBER_ID で完全な Member ID を指定します。
 cli-message-invalid-input = 宛先と必要な指定を確認してください。照合には元の Team と Command ID を使い、標準入力は端末か null デバイスにします。
 cli-message-body-blank = 本文が空白だけです。標準入力に空でない UTF-8 本文を渡してください。
@@ -1349,6 +1351,7 @@ cli-service-member-reconnect-list-tasks = 残っている Task の確認コマ�
 cli-error-reconnect-worker-unavailable = ローカルの Worker が要求を受け付けられませんでした。再接続する前に Worker の状態を確認してください。
 
 cli-error-reconnect-unsupported = このプロバイダーまたは Worker は席の再接続に対応していません。Member の席は現在の司令塔に移動先の窓を指定してもらってください。司令塔の席を復旧するときは、新しい登録済みの窓から操作してください。
+cli-error-reconnect-coordinator-team-id-required = 司令塔の席を復旧するには、新しい登録済みの窓から --team に run: で始まる完全な Team ID を指定してください。Member の席は司令塔に移動先の窓を指定してもらってください。
 
 cli-error-reconnect-caller-unverified = 呼び出し元を前景の Claude 会話として確認できませんでした。Worker が観測できる状態になってから、その会話内でコマンドを実行してください。
 

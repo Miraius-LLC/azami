@@ -792,9 +792,12 @@ fn rejected_report_selection(failure: &Failure) -> Option<ClientError> {
 fn preserve_report_retry(
     error: ClientError,
     origin: Option<&str>,
+    team: &str,
     request: &azami_client::SubmitReportRequest,
     retry: String,
 ) -> Failure {
+    #[cfg(not(windows))]
+    let _ = team;
     #[cfg(unix)]
     let directory =
         crate::private_state::state_home().map(|root| root.join("azami/report-retries"));
@@ -814,8 +817,13 @@ fn preserve_report_retry(
             .ok()
         })
         .map_or(retry.clone(), |path| {
-            let quoted = azami_cli::quote_shell_word(&path.to_string_lossy());
-            format!("{retry} < {quoted} && rm -- {quoted}")
+            #[cfg(windows)]
+            return windows_saved_report_retry(team, request, &path);
+            #[cfg(unix)]
+            {
+                let quoted = azami_cli::quote_shell_word(&path.to_string_lossy());
+                format!("{retry} < {quoted} && rm -- {quoted}")
+            }
         });
     #[cfg(not(any(unix, windows)))]
     let _ = (origin, request);
@@ -823,6 +831,60 @@ fn preserve_report_retry(
         error,
         retry_command: retry,
     }
+}
+
+#[cfg(windows)]
+fn windows_saved_report_retry(
+    team: &str,
+    request: &azami_client::SubmitReportRequest,
+    path: &std::path::Path,
+) -> String {
+    use azami_cli::quote_powershell_word;
+
+    let mut args = vec![
+        "task",
+        "write",
+        &request.assignment_id,
+        "-k",
+        "result",
+        "-c",
+        &request.command_id,
+    ];
+    if !team.is_empty() {
+        args.extend(["--team", team]);
+    }
+    let args = args
+        .into_iter()
+        .map(windows_argument)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let args = quote_powershell_word(&args);
+    let path = quote_powershell_word(&path.to_string_lossy());
+    format!(
+        "if ((Start-Process -FilePath azami.exe -ArgumentList {args} -RedirectStandardInput {path} -NoNewWindow -Wait -PassThru -ErrorAction Stop).ExitCode -eq 0) {{ Remove-Item -LiteralPath {path} }}"
+    )
+}
+
+#[cfg(windows)]
+fn windows_argument(value: &str) -> String {
+    // Start-Process passes one command line to the Windows native parser.
+    let mut quoted = String::from("\"");
+    let mut slashes = 0;
+    for ch in value.chars() {
+        if ch == '\\' {
+            slashes += 1;
+        } else {
+            quoted.extend(std::iter::repeat_n(
+                '\\',
+                if ch == '"' { 2 * slashes + 1 } else { slashes },
+            ));
+            quoted.push(ch);
+            slashes = 0;
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', 2 * slashes));
+    quoted.push('"');
+    quoted
 }
 
 fn create_outcome_unknown(command_id: &str, team: Option<&str>) -> Failure {
@@ -1308,12 +1370,12 @@ pub(super) async fn dispatch_single_task(
                 .as_ref()
                 .map(|server| server.value.as_str());
             let preserve_result =
-                |error, binding: &Option<MemberConnectionBinding>, request: &_, retry| {
+                |error, binding: &Option<MemberConnectionBinding>, team, request: &_, retry| {
                     let origin = binding
                         .as_ref()
                         .map(|binding| binding.origin.as_str())
                         .or(configured_origin);
-                    preserve_report_retry(error, origin, request, retry)
+                    preserve_report_retry(error, origin, team, request, retry)
                 };
             // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
@@ -1361,7 +1423,7 @@ pub(super) async fn dispatch_single_task(
                         "result",
                         &request.command_id,
                     );
-                    preserve_result(error, binding, &request, retry)
+                    preserve_result(error, binding, &args.actor.run, &request, retry)
                 } else {
                     args.selection_failure(failure)
                 }
@@ -1414,7 +1476,7 @@ pub(super) async fn dispatch_single_task(
                             && kind == azami_client::ReportKind::Result
                             && report_seat_rejection(error) =>
                     {
-                        preserve_result(error, binding, &request, retry)
+                        preserve_result(error, binding, &selected.run, &request, retry)
                     }
                     error if error.code() == "report_body_too_large" => Failure::ReportTooLarge {
                         bytes,

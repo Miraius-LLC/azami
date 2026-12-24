@@ -520,6 +520,13 @@ fn announcement_lookup_id<'a>(
 
 #[cfg(any(test, unix, windows))]
 fn lookup_command(team: &str, command: &str) -> String {
+    #[cfg(windows)]
+    return format!(
+        "@() | azami message write --team={} -c {}",
+        azami_cli::quote_powershell_word(team),
+        azami_cli::quote_powershell_word(command)
+    );
+    #[cfg(not(windows))]
     format!(
         "azami message write --team={} -c {} </dev/null",
         quote_shell_word(team),
@@ -630,7 +637,14 @@ fn stdin_is_lookup_safe() -> bool {
         })
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn stdin_is_lookup_safe() -> bool {
+    let stdin = io::stdin();
+    // For redirected input, only EOF proves that no body was supplied.
+    stdin.is_terminal() || matches!(stdin.lock().read(&mut [0]), Ok(0))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn stdin_is_lookup_safe() -> bool {
     io::stdin().is_terminal()
 }
@@ -1045,10 +1059,7 @@ mod tests {
         assert_eq!(after.code, "client_outcome_unknown");
         assert_eq!(after.exit_code, 9);
         assert!(!after.retry_safe);
-        assert_eq!(
-            after.next_commands,
-            ["azami message write --team='run:fixture' -c 'message-write-original' </dev/null"]
-        );
+        assert_eq!(after.next_commands, [lookup]);
     }
 
     #[test]

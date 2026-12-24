@@ -1513,6 +1513,9 @@ pub struct ReportArgs {
 
 /// Format a Report retry for its original scope, identity, kind, and stdin.
 pub fn report_retry_command(team: &str, task: &str, kind: &str, command: &str) -> String {
+    #[cfg(windows)]
+    use crate::quote_powershell_word as quote_shell_word;
+
     let task = quote_shell_word(task);
     let command = quote_shell_word(command);
     if team.is_empty() {
