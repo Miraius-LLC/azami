@@ -947,6 +947,21 @@ impl Member {
         successful_cli_output(args, &output)
     }
 
+    /// Send a fixture event to the substitute provider in this terminal.
+    pub async fn provider_event(&mut self, event: &str) -> Result<Value> {
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(io::Error::other("provider events require a substitute window").into());
+        };
+        let request = json!({"provider_event": event});
+        exchange_with_peer(
+            &mut window.cli,
+            self.deadline,
+            request,
+            &["provider event", event],
+        )
+        .await
+    }
+
     pub async fn invoke_parallel(
         &mut self,
         args: &[&str],
