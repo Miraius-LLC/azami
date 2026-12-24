@@ -718,6 +718,21 @@ impl Member {
 
     /// Wait for readiness reported by the public window inventory.
     pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
+        self.await_inventory(|targets| targets.len() >= expected)
+            .await
+    }
+
+    /// Wait for specific fixture windows, even if unrelated windows are already listed.
+    pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
+        self.await_inventory(|targets| {
+            labels
+                .iter()
+                .all(|label| targets.iter().any(|target| target["label"] == *label))
+        })
+        .await
+    }
+
+    async fn await_inventory(&mut self, ready: impl Fn(&[Value]) -> bool) -> Result<()> {
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
         loop {
             let output = invoke_peer(&mut self.cli, deadline, &["pane", "list"], None).await?;
@@ -730,16 +745,18 @@ impl Member {
             if output["status"] == 0 {
                 if report["result"]["targets"]
                     .as_array()
-                    .is_some_and(|targets| targets.len() >= expected)
+                    .is_some_and(|targets| ready(targets))
                 {
                     return Ok(());
                 }
-            } else if report["code"] != "client_unavailable" {
+            } else if report["code"] != "client_unavailable"
+                && report["diagnostic"]["reason"] != "member_observation_unavailable"
+            {
                 return Err(io::Error::other(format!("window inventory failed: {report}")).into());
             }
             if Instant::now() >= deadline {
                 return Err(io::Error::other(format!(
-                    "window inventory did not show {expected} targets: {report}"
+                    "window inventory did not show the expected targets: {report}"
                 ))
                 .into());
             }
