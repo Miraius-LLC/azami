@@ -40,7 +40,14 @@ pub async fn departures(
             let existing = run!("E19 member move", member::r#move::run);
             let forward = member::r#move::replace_agents(binary, peer, sender, receiver).await;
             let reverse = member::r#move::replace_agents(binary, peer, receiver, sender).await;
-            existing.and(forward).and(reverse)
+            let resumed = member::r#move::resume_elsewhere(binary, peer, sender, receiver).await;
+            let resumed_reverse =
+                member::r#move::resume_elsewhere(binary, peer, receiver, sender).await;
+            existing
+                .and(forward)
+                .and(reverse)
+                .and(resumed)
+                .and(resumed_reverse)
         }
         "member/show" => {
             let window = run!("E20 close the terminal", member::show::close_window);
