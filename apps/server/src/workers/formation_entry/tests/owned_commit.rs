@@ -313,7 +313,7 @@ async fn verify_stale_owned_close_records_no_notice(storage: &Arc<Storage>) {
                 },
                 authority,
                 RebindDelivery::OwnedManual,
-                async |_| Ok(((), Ok(None))),
+                async |_, _| Ok(((), Ok(None))),
             )
             .await
             .unwrap();

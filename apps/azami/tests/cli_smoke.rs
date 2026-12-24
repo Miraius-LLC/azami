@@ -8833,49 +8833,73 @@ mod worker_connection {
                 assert!(server.await.unwrap_err().is_cancelled());
                 return;
             }
+            let storage = Arc::new(
+                azami_storage::Storage::connect(&fixture.database_url)
+                    .await
+                    .unwrap(),
+            );
+            let lifecycle = azami_application::RunLifecycle::new(storage);
+            let source = lifecycle
+                .load_run(&azami_formation::RunId(run.into()))
+                .await
+                .unwrap()
+                .unwrap();
+            let operator_id = source.operator_id().unwrap().to_owned();
+            let actor = azami_formation::SeatingActor::Operator {
+                operator_id: operator_id.clone(),
+            };
+            let principal = azami_application::RunPrincipal::Operator {
+                operator_id: operator_id.clone(),
+            };
             for index in 0..additional_teams {
                 let start_id = format!("additional-fixture-{index}");
-                let ended_team = format!("run:{start_id}");
-                let close_id = format!("close-fixture-{index}");
-                let started = invoke(
-                    "lead-pane",
-                    &[
-                        "team",
-                        "create",
-                        &start_id,
-                        "--operator",
-                        "--formation",
-                        "formation.toml",
-                        "--command-id",
-                        &start_id,
-                        "--seat",
-                        "lead=leader@lead",
-                        "--seat",
-                        "review=reviewer@review",
-                    ],
-                    None,
-                )
-                .await
-                .unwrap();
-                assert!(started.status.success(), "{started:?}");
-                if keep_active {
-                    continue;
+                let team = azami_formation::RunId(format!("run:{start_id}"));
+                let seats = source
+                    .effective_roles()
+                    .filter_map(|role| {
+                        let member = source.occupant(&role.id)?.clone();
+                        let binding = source.seat_binding(&member)?.clone();
+                        Some(azami_formation::SeatingChange::Add {
+                            role: role.id.clone(),
+                            member,
+                            binding,
+                        })
+                    })
+                    .collect();
+                lifecycle
+                    .start_named_with_seating(
+                        &azami_application::SeatingCommand {
+                            run: &team,
+                            command_id: &start_id,
+                            occurred_at: 1,
+                            actor: &actor,
+                        },
+                        azami_application::InitialSeating {
+                            start: source.start_facts().clone(),
+                            operator_id: operator_id.clone(),
+                            communication_tag: None,
+                            source_run: None,
+                            seats,
+                        },
+                        azami_formation::TeamName::parse(&start_id).unwrap(),
+                        None,
+                        |_| true,
+                    )
+                    .await
+                    .unwrap();
+                if !keep_active {
+                    lifecycle
+                        .end(
+                            &azami_application::RunCommand {
+                                run: &team,
+                                command_id: &format!("close-fixture-{index}"),
+                                occurred_at: 2,
+                            },
+                            &principal,
+                        )
+                        .await
+                        .unwrap();
                 }
-                let closed = invoke(
-                    "lead-pane",
-                    &[
-                        "team",
-                        "close",
-                        "--operator",
-                        &ended_team,
-                        "--command-id",
-                        &close_id,
-                    ],
-                    None,
-                )
-                .await
-                .unwrap();
-                assert!(closed.status.success(), "{closed:?}");
             }
             async fn next_task_offer(
                 offers: &mut azami_client::DeliverySubscription,

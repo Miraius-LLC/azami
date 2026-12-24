@@ -1481,7 +1481,7 @@ pub(super) async fn exercise_disband(
         if case == Disband::NewTask {
             assert!(frame.contains("azami team show"), "{frame}");
         }
-        let status = read().await.unwrap();
+        let status = read().await;
         assert!(!status.ended);
         assert_eq!(status.open_assignments, u64::from(case == Disband::NewTask));
         assert_eq!(
@@ -1529,7 +1529,7 @@ pub(super) async fn exercise_disband(
             .body
             .starts_with("azami: チーム「demo」は解散しました。");
         if is_closure {
-            assert!(read().await.unwrap().ended, "notice must follow closure");
+            assert!(read().await.ended, "notice must follow closure");
             assert!(
                 announced.insert(offer.pane_id.clone()),
                 "a second notice for the same window"

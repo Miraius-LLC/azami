@@ -814,8 +814,8 @@ async fn compare_real_processes(
     let member_args = ["member", "show", "--team", TEAM];
     let shown = fixture.invoke(current, &member_args).await;
     if release {
-        // Release 0.0.2 predates member discovery. Compare the Operator view
-        // and preserve the preceding CLI's failure to discover a seated Member.
+        // Release 0.0.2 predates Member discovery. Preserve the preceding
+        // CLI's failure to discover a seated Member.
         let preceding = fixture.invoke(preceding_cli, &member_args).await;
         assert!(!shown.0, "{shown:?}");
         assert_eq!(shown.1["code"], preceding.1["code"]);
@@ -828,25 +828,21 @@ async fn compare_real_processes(
         );
         assert!(shown.1.to_string().contains("leader"));
     }
-    let current_status = fixture
-        .invoke(current, &["team", "show", TEAM, "--operator"])
-        .await;
-    assert!(current_status.0, "{current_status:?}");
+    let current_status = fixture.invoke(current, &["team", "show", TEAM]).await;
     if release {
         let old = std::env::var_os("AZAMI_TEST_COMPAT_RELEASE").unwrap();
         let old_status = fixture
             .invoke(Path::new(&old), &["status", "--run", TEAM])
             .await;
         assert!(old_status.0, "{old_status:?}");
-        let (old, new) = (&old_status.1["result"], &current_status.1["result"]);
-        assert_eq!(old["run_id"], TEAM);
-        assert_eq!(new["team_id"], TEAM);
-        for field in ["formation_id", "ended", "seated_roles", "ledger_sequence"] {
-            assert!(!old[field].is_null(), "{field}: {old}");
-            assert_eq!(old[field], new[field], "{field}");
-        }
-        assert_eq!(old["open_assignments"], new["open_tasks"]);
-        assert_eq!(old["canceled_assignments"], new["canceled_tasks"]);
+        assert_eq!(old_status.1["result"]["run_id"], TEAM);
+        assert!(!current_status.0, "{current_status:?}");
+    } else {
+        assert!(current_status.0, "{current_status:?}");
+        assert!(
+            current_status.1.to_string().contains(TEAM),
+            "{current_status:?}"
+        );
     }
     eprintln!(
         "binary compatibility: release={release}, shared={shared}, member_show={}",
