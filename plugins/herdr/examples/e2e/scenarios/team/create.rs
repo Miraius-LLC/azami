@@ -8,7 +8,7 @@ use std::{
 
 use azami_e2e::{
     Member, Result, World,
-    counts::{MEMBER_WINDOWS, NEIGHBOR_TEAMS, REBUILD_ROUNDS, TEAM_WINDOWS},
+    counts::{MEMBER_WINDOWS, REBUILD_ROUNDS, TEAM_WINDOWS},
     providers::Provider,
     team::{Seat, TeamCheck, assert_team_alive},
     world::formation::starts_team,
@@ -45,10 +45,12 @@ pub(super) async fn run(
                 let team = main.form("reform").await?;
                 let previous: Vec<_> = closed_teams.iter().map(String::as_str).collect();
                 if round == 1 {
-                    neighbor.check(&other_team, &main, &team, &[], &[]).await?;
+                    neighbor
+                        .check(&other_team, &main, Some(&team), &[], &[])
+                        .await?;
                 }
                 if let Err(error) = main
-                    .check(&team, &neighbor, &other_team, &previous, &[])
+                    .check(&team, &neighbor, Some(&other_team), &previous, &[])
                     .await
                 {
                     neighbor.capture(&world, &host, &other_team).await;
@@ -56,7 +58,7 @@ pub(super) async fn run(
                 }
                 main.verify_name_conflict(&team).await?;
                 if let Err(error) = main
-                    .check(&team, &neighbor, &other_team, &previous, &[])
+                    .check(&team, &neighbor, Some(&other_team), &previous, &[])
                     .await
                 {
                     neighbor.capture(&world, &host, &other_team).await;
@@ -71,6 +73,9 @@ pub(super) async fn run(
                         .await?;
                 }
                 main.dissolve(&team.id).await?;
+                if round == 1 {
+                    neighbor.check(&other_team, &main, None, &[], &[]).await?;
+                }
                 if closed_teams.contains(&team.id) {
                     return Err(io::Error::other("reforming reused a closed Team").into());
                 }
@@ -114,7 +119,7 @@ pub(super) async fn run(
                 return Err(io::Error::other("recreating panes reused a closed Team").into());
             }
             let checked = replacement
-                .check(&latest, &neighbor, &other_team, &[], &[OLD_MESSAGE])
+                .check(&latest, &neighbor, Some(&other_team), &[], &[OLD_MESSAGE])
                 .await;
             if let Err(error) = checked {
                 neighbor.capture(&world, &host, &other_team).await;
@@ -129,7 +134,13 @@ pub(super) async fn run(
                 .await?;
             }
             neighbor
-                .check(&other_team, &replacement, &latest, &[], &[OLD_MESSAGE])
+                .check(
+                    &other_team,
+                    &replacement,
+                    Some(&latest),
+                    &[],
+                    &[OLD_MESSAGE],
+                )
                 .await?;
 
             replacement.dissolve(&latest.id).await?;
@@ -252,7 +263,7 @@ impl TeamPanes {
         &mut self,
         team: &FormedTeam,
         other: &Self,
-        other_team: &FormedTeam,
+        other_team: Option<&FormedTeam>,
         previous: &[&str],
         foreign_inputs: &[&str],
     ) -> Result<()> {
@@ -262,7 +273,10 @@ impl TeamPanes {
             &other.members[0].member,
             &other.members[1].member,
         ];
-        let other_teams: [&str; NEIGHBOR_TEAMS] = [other_team.id.as_str()];
+        let other_teams: Vec<_> = other_team
+            .into_iter()
+            .map(|team| team.id.as_str())
+            .collect();
         let mut check = TeamCheck::new(&team.id);
         check.other_windows = &other_windows;
         check.other_teams = &other_teams;
