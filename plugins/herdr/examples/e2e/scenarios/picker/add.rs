@@ -40,11 +40,9 @@ async fn run_one(
     second: &Provider,
 ) -> Result<()> {
     let mut world = World::start(binary, peer).await?;
-    let repository = world.root().join("picker-repo");
-    std::fs::create_dir(&repository)?;
     let mut git = tokio::process::Command::new("git");
     git.args(["init", "--quiet", "--template="])
-        .current_dir(&repository)
+        .current_dir(world.root())
         .kill_on_drop(true);
     let initialized = tokio::time::timeout_at(world.deadline, git.output()).await??;
     if !initialized.status.success() {
@@ -57,10 +55,7 @@ async fn run_one(
     let host = Session::start(herdr, world.root(), world.deadline).await?;
     host.enable_worker(&world)?;
     world.start_worker().await?;
-    let lead_pane = host.workspace_pane(&repository).await?;
-    let mut windows =
-        TeamPanes::start_from_pane(&world, &host, "picker", first, second, false, lead_pane)
-            .await?;
+    let mut windows = TeamPanes::start(&world, &host, "picker", first, second).await?;
     windows.await_windows().await?;
     let team = starts_team(&mut windows.lead.member, TEAM).await?;
     let first_selection = format!("first@{}", windows.members[0].pane);
@@ -188,11 +183,26 @@ async fn run_one(
     }
     .await;
     let outside = async {
-        let outside_pane = host.workspace_pane(world.root()).await?;
-        let outside =
-            Window::start(&world, &host, second, "picker-outside-repo", &outside_pane).await?;
+        let parent = world
+            .root()
+            .parent()
+            .ok_or_else(|| io::Error::other("fixture has no parent"))?;
+        let directory = tempfile::Builder::new()
+            .prefix("aze-outside-")
+            .tempdir_in(parent)?;
+        let label = "picker-outside-repo";
+        let outside = host.workspace_pane(directory.path()).await?;
+        host.invoke(&["pane", "rename", &outside, label]).await?;
+        let launch = |mut command: tokio::process::Command| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<()>> + '_>,
+            > {
+                command.current_dir(directory.path());
+                Box::pin(host.launch(&outside, command))
+            };
+        let member = second.start_in(&world, label, &launch).await?;
+        host.report_conversation(second, &outside, &member).await?;
         host.invoke(&["pane", "send-keys", &pane, "l"]).await?;
-        let _ = host
+        if let Err(error) = host
             .invoke(&[
                 "pane",
                 "wait-output",
@@ -200,15 +210,18 @@ async fn run_one(
                 "--source",
                 "visible",
                 "--match",
-                &outside.label,
+                label,
                 "--timeout",
                 "2000",
             ])
-            .await;
+            .await
+        {
+            eprintln!("Picker did not show the repository-free candidate: {error}");
+        }
         capture_candidate(
             &host,
             &pane,
-            &outside.pane,
+            &outside,
             &mut windows.lead.member,
             "outside repository, observation only",
         )
