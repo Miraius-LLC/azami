@@ -4511,6 +4511,74 @@ async fn message_destination_guidance_and_short_team_address() {
         assert_eq!(sent["result"]["recipient_team_id"], target);
     }
 
+    for source in [None, Some("short-address")] {
+        let (pane, destination) = if source.is_some() {
+            (SUCCESSOR_PANE, "entry-compat")
+        } else {
+            (PANE, short.as_str())
+        };
+        let mut args = vec!["message", "write", destination];
+        if let Some(source) = source {
+            args.extend(["--team", source]);
+        }
+        let mut command = fixture.member_command(binary, pane);
+        command
+            .env_remove(azami_config::CLIENT_TOKEN_ENV)
+            .args(["--lang", "en"])
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"Fixture lookup")
+            .await
+            .unwrap();
+        let output = timeout(Duration::from_secs(10), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = String::from_utf8(output.stdout).unwrap();
+        let lookup = output.lines().last().unwrap();
+        let args = lookup
+            .strip_prefix("azami message write ")
+            .and_then(|lookup| lookup.strip_suffix(" </dev/null"))
+            .unwrap_or_else(|| panic!("{output}"));
+        let (scope, reference) = args.split_once("-c ").unwrap();
+        let reference = reference.trim_matches('\'');
+        assert!(
+            azami_formation::ShortReference::parse(reference).is_some(),
+            "{lookup}"
+        );
+        if source.is_some() {
+            assert_eq!(scope, format!("--team='{short}' "));
+        } else {
+            assert!(scope.is_empty(), "{lookup}");
+        }
+        let mut args = vec!["message", "write", "-c", reference];
+        if source.is_some() {
+            args.extend(["--team", &short]);
+        }
+        let recorded = successful_member(&fixture, binary, pane, &args, None).await;
+        assert_eq!(
+            recorded["result"]["source_team_id"].as_str(),
+            Some(if source.is_some() { target } else { TEAM })
+        );
+        let canonical = recorded["result"]["command_id"].as_str().unwrap();
+        assert!(canonical.starts_with(&format!("message-write-{reference}")));
+        assert!(
+            recorded["result"]["lookup_command"]
+                .as_str()
+                .unwrap()
+                .contains(canonical)
+        );
+    }
+
     let outbox = async || {
         successful_member(
             &fixture,

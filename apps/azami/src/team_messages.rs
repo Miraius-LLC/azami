@@ -89,7 +89,14 @@ pub(super) async fn run(
                                 )
                             })?;
                         let recovery = lookup_command(&actor.run, canonical);
-                        write_receipt(&receipt, json, language, canonical, recovery)
+                        write_receipt(
+                            &receipt,
+                            json,
+                            language,
+                            canonical,
+                            recovery,
+                            args.team.as_deref(),
+                        )
                     }
                     WireResult::Pending(pending) => Err(lookup_failure(
                         MessageCallError::Pending {
@@ -326,7 +333,7 @@ async fn send(
     })?;
     match result {
         WireResult::Recorded(receipt) => {
-            write_receipt(&receipt, json, language, &command_id, recovery)
+            write_receipt(&receipt, json, language, &command_id, recovery, team)
         }
         _ => Err(message_failure(MessageCallError::Unknown, recovery)),
     }
@@ -444,18 +451,21 @@ fn message_seat_failure(error: Failure) -> Failure {
 
 #[cfg(any(test, unix, windows))]
 fn lookup_command(team: &str, command: &str) -> String {
+    format_lookup_command(Some(team), command)
+}
+
+#[cfg(any(test, unix, windows))]
+fn format_lookup_command(team: Option<&str>, command: &str) -> String {
     #[cfg(windows)]
-    return format!(
-        "@() | azami message write --team={} -c {}",
-        azami_cli::quote_powershell_word(team),
-        azami_cli::quote_powershell_word(command)
-    );
+    let quote = azami_cli::quote_powershell_word;
     #[cfg(not(windows))]
-    format!(
-        "azami message write --team={} -c {} </dev/null",
-        quote_shell_word(team),
-        quote_shell_word(command)
-    )
+    let quote = quote_shell_word;
+    let team = team.map_or_else(String::new, |team| format!(" --team={}", quote(team)));
+    let command = quote(command);
+    #[cfg(windows)]
+    return format!("@() | azami message write{team} -c {command}");
+    #[cfg(not(windows))]
+    format!("azami message write{team} -c {command} </dev/null")
 }
 
 #[cfg(any(test, unix, windows))]

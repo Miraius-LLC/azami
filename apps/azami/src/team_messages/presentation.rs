@@ -8,7 +8,7 @@ use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMess
 use azami_storage::messages::DeliveryIssue;
 use serde_json::{Value, json};
 
-use super::{READ_HELP, message_history_command};
+use super::{READ_HELP, format_lookup_command, message_history_command};
 use crate::formation_copy::{bounded_line, delivery_action, delivery_reason};
 
 #[cfg(any(test, unix, windows))]
@@ -275,6 +275,29 @@ pub(super) fn render_message_notice(
     format!("{stage} ({})", render(language, &detail, &[]))
 }
 
+#[cfg(any(test, unix, windows))]
+fn recorded_lookup_command(
+    receipt: &TeamMessageReceipt,
+    requested_team: Option<&str>,
+) -> Option<String> {
+    let reference = azami_formation::ShortReference::from_message_id(&receipt.message_id)?;
+    let team: Option<std::borrow::Cow<'_, str>> = requested_team.map(|requested| {
+        azami_formation::ShortReference::from_team_id(&receipt.source_team_id)
+            .map(|short| short.to_string().into())
+            .unwrap_or_else(|| {
+                if azami_cli::TeamName::parse_selector(requested).is_ok() {
+                    requested.into()
+                } else {
+                    receipt.source_team_id.as_str().into()
+                }
+            })
+    });
+    Some(format_lookup_command(
+        team.as_deref(),
+        &reference.to_string(),
+    ))
+}
+
 #[cfg(any(unix, windows))]
 pub(super) fn write_receipt(
     receipt: &TeamMessageReceipt,
@@ -282,9 +305,14 @@ pub(super) fn write_receipt(
     language: Language,
     command_id: &str,
     recovery: String,
+    requested_team: Option<&str>,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
-    render_receipt(&mut output, receipt, json, language, command_id, &recovery)
+    let short = (!json)
+        .then(|| recorded_lookup_command(receipt, requested_team))
+        .flatten();
+    let displayed = short.as_deref().unwrap_or(&recovery);
+    render_receipt(&mut output, receipt, json, language, command_id, displayed)
         .and_then(|()| output.flush())
         .map_err(|error| Failure::MessageRecordedOutput {
             next: recovery,

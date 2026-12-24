@@ -731,6 +731,7 @@ recipient's notice state. Include a reply address in the body if needed.
 If a write's outcome is uncertain, run the supplied lookup command with the
 original Command ID and standard input redirected from `/dev/null`. A lookup
 reports the recorded or pending outcome without resubmitting the body.
-For a recorded send, the original sender may also pass the eight-digit
-reference with `-c`, keeping the original Team.
+After a recorded send, terminal output shows an eight-digit lookup when
+available. Use it from the sending seat. When the send selected a Team,
+the lookup includes that source Team. JSON keeps the full lookup command.
 The lookup returns the full Command ID.
