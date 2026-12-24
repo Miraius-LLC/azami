@@ -384,18 +384,21 @@ impl World {
         Ok(())
     }
 
-    pub(crate) async fn stop_server_for_restart(&mut self) -> Result<()> {
-        stop_process(&mut self.server, self.deadline, "Server").await?;
-        self.seat_history.restarted();
+    pub async fn stop_server(&mut self) -> Result<()> {
+        if self.server.id().is_some() {
+            stop_process(&mut self.server, self.deadline, "Server").await?;
+            self.seat_history.restarted();
+        }
         Ok(())
     }
 
     pub async fn restart_server(&mut self) -> Result<()> {
-        let signal = Signal::begin("Server restart");
-        if self.server.id().is_some() {
-            self.server.kill().await?;
-            self.seat_history.restarted();
-        }
+        self.stop_server().await?;
+        self.start_server().await
+    }
+
+    pub async fn start_server(&mut self) -> Result<()> {
+        let signal = Signal::begin("Server start");
         self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
         self.server = start_server(
             self.root.path(),
