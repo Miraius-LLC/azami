@@ -7,14 +7,30 @@ mod real;
 mod message;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/task/mod.rs"]
+mod task;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/team/create.rs"]
 mod team_create;
 
 const TEAM_CREATE: &str = "team/create";
 const MESSAGE_ACTIONS: [&str; 3] = ["message/write", "message/read", "message/list"];
+const TASK_ACTIONS: [&str; 7] = [
+    "task/cancel",
+    "task/close",
+    "task/create",
+    "task/list",
+    "task/read",
+    "task/wait",
+    "task/write",
+];
 
 fn list_scenarios() {
     println!("{TEAM_CREATE}");
+    for scenario in TASK_ACTIONS {
+        println!("{scenario}");
+    }
     for scenario in MESSAGE_ACTIONS {
         print!("{scenario}");
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -48,7 +64,9 @@ async fn main() -> azami_e2e::Result<()> {
             Ok(())
         }
         (Some(scenario), None)
-            if scenario == TEAM_CREATE || MESSAGE_ACTIONS.contains(&scenario) =>
+            if scenario == TEAM_CREATE
+                || MESSAGE_ACTIONS.contains(&scenario)
+                || TASK_ACTIONS.contains(&scenario) =>
         {
             let Some(herdr) = real::executable() else {
                 eprintln!(
@@ -57,7 +75,7 @@ async fn main() -> azami_e2e::Result<()> {
                 std::process::exit(77);
             };
             let mode = AgentMode::selected()?;
-            if MESSAGE_ACTIONS.contains(&scenario) && mode != AgentMode::Substitute {
+            if scenario != TEAM_CREATE && mode != AgentMode::Substitute {
                 eprintln!("SKIP {scenario}: this host scenario uses substitute agents");
                 std::process::exit(77);
             }
@@ -75,8 +93,10 @@ async fn main() -> azami_e2e::Result<()> {
             let peer = base.join("azami-e2e-peer");
             if scenario == TEAM_CREATE {
                 team_create::run(binary, &peer, &herdr, &providers).await
-            } else {
+            } else if MESSAGE_ACTIONS.contains(&scenario) {
                 message::run(binary, &peer, &herdr, scenario).await
+            } else {
+                task::run(binary, &peer, &herdr, scenario, &providers).await
             }
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown Herdr E2E scenario").into()),
