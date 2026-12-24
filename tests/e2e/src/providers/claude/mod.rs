@@ -7,7 +7,7 @@ use std::{env, ffi::OsString, io, process::Stdio};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
-    net::UnixListener,
+    net::{UnixListener, UnixStream},
     process::Command,
 };
 
@@ -15,7 +15,7 @@ use crate::peer::{
     cli_control, discards_input, invalid, record_input, record_provider_socket, variable,
 };
 
-use super::{PeerResult, Provider};
+use super::{InputGate, PeerResult, Provider, QueueReply, holds_input};
 
 pub(super) const PROVIDER: Provider = Provider {
     id: "claude-code",
@@ -31,6 +31,15 @@ pub(super) const PROVIDER: Provider = Provider {
     peer,
     task_prompt: None,
     held_launch: None,
+    held_input_launch: Some(|world, name, prefix, reply, _| {
+        Box::pin(async move {
+            let gate = InputGate::new(world, name, reply)?;
+            let member = PROVIDER
+                .start_with(world, name, &gate.environment(prefix)?)
+                .await?;
+            Ok((member, Box::new(gate) as Box<dyn super::HeldTurn>))
+        })
+    }),
     receipt_gate: Some(super::ReceiptGate {
         environment: defer_receipts,
         release: |member, marker| Box::pin(release_receipt(member, marker)),
@@ -62,8 +71,25 @@ pub(crate) async fn serve() -> io::Result<()> {
 }
 
 async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
+    let release = env::var_os("AZAMI_E2E_HOLD_TURN_INPUT")
+        .map(|_| UnixListener::bind(variable("AZAMI_E2E_TRANSCRIPT")?.with_file_name("turn.sock")))
+        .transpose()?;
+    let mut held = Vec::<String>::new();
     loop {
-        let (socket, _) = listener.accept().await?;
+        let (socket, _) = tokio::select! {
+            result = listener.accept() => result?,
+            result = async { release.as_ref().ok_or_else(invalid)?.accept().await }, if release.is_some() => {
+                let (mut signal, _) = result?;
+                if held.is_empty() {
+                    return Err(io::Error::other("No input is held"));
+                }
+                for body in held.drain(..) {
+                    accept_input(&body, session).await?;
+                }
+                signal.write_all(b"released\n").await?;
+                continue;
+            }
+        };
         let mut line = String::new();
         if BufReader::new(socket).read_line(&mut line).await? == 0 {
             continue;
@@ -76,31 +102,44 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
         if discards_input(body) {
             continue;
         }
-        record_input(body).await?;
-        if let Ok(prefix) = env::var("AZAMI_E2E_DEFER_RECEIPTS")
-            && body.lines().any(|line| line.starts_with(&prefix))
-        {
+        if holds_input(body) {
+            held.push(body.to_owned());
+            UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?)
+                .await?
+                .write_all(QueueReply::Send.signal().as_bytes())
+                .await?;
             continue;
         }
-        let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
-            .arg("hook-receipt")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        hook.stdin
-            .take()
-            .ok_or_else(invalid)?
-            .write_all(
-                json!({"hook_event_name":"UserPromptSubmit","session_id":session,"prompt":body})
-                    .to_string()
-                    .as_bytes(),
-            )
-            .await?;
-        if !hook.wait().await?.success() {
-            return Err(io::Error::other("Claude receipt hook failed"));
-        }
+        accept_input(body, session).await?;
     }
+}
+
+async fn accept_input(body: &str, session: &str) -> io::Result<()> {
+    record_input(body).await?;
+    if let Ok(prefix) = env::var("AZAMI_E2E_DEFER_RECEIPTS")
+        && body.lines().any(|line| line.starts_with(&prefix))
+    {
+        return Ok(());
+    }
+    let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
+        .arg("hook-receipt")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    hook.stdin
+        .take()
+        .ok_or_else(invalid)?
+        .write_all(
+            json!({"hook_event_name":"UserPromptSubmit","session_id":session,"prompt":body})
+                .to_string()
+                .as_bytes(),
+        )
+        .await?;
+    if !hook.wait().await?.success() {
+        return Err(io::Error::other("Claude receipt hook failed"));
+    }
+    Ok(())
 }
 
 use crate::{Member, Result, World, world::LaunchTerminal};

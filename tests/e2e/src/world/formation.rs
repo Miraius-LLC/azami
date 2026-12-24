@@ -26,6 +26,18 @@ impl SeatedTeam {
         Self::seat(world, [lead, reviewer, verifier], name).await
     }
 
+    /// Form a Team using the Member labels from the public window inventory.
+    pub async fn create_for_labels(
+        lead: &mut Member,
+        name: &str,
+        reviewer: &str,
+        verifier: &str,
+    ) -> Result<Self> {
+        lead.await_target_labels(&[reviewer, verifier]).await?;
+        let id = starts_team(lead, name).await?;
+        Self::add_members(lead, id, reviewer, verifier).await
+    }
+
     pub(crate) async fn seat(
         world: &World,
         [lead, reviewer, verifier]: [&mut Member; crate::counts::TEAM_WINDOWS],

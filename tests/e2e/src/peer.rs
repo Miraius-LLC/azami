@@ -101,13 +101,20 @@ pub(super) async fn record_input(text: &str) -> io::Result<()> {
 }
 
 pub(super) async fn cli_control() -> io::Result<()> {
+    cli_control_with(|_| {}, async |_| Err(invalid())).await
+}
+
+pub(super) async fn cli_control_with(
+    configure: impl Fn(&mut Command),
+    provider_event: impl AsyncFnMut(&str) -> io::Result<Value>,
+) -> io::Result<()> {
     if env::var_os("AZAMI_E2E_CAPTURE_TERMINAL_INPUT").is_some() {
         tokio::select! {
-            result = serve_cli_control() => result,
+            result = serve_cli_control(configure, provider_event) => result,
             result = capture_terminal_input() => result,
         }
     } else {
-        serve_cli_control().await
+        serve_cli_control(configure, provider_event).await
     }
 }
 
@@ -144,25 +151,39 @@ fn read_terminal_input() -> io::Result<()> {
     }
 }
 
-async fn serve_cli_control() -> io::Result<()> {
-    let mut stream = BufReader::new(UnixStream::connect(variable("AZAMI_E2E_CONTROL")?).await?);
+async fn serve_cli_control(
+    configure: impl Fn(&mut Command),
+    provider_event: impl AsyncFnMut(&str) -> io::Result<Value>,
+) -> io::Result<()> {
+    let stream = UnixStream::connect(variable("AZAMI_E2E_CONTROL")?).await?;
+    serve_control_stream(stream, configure, provider_event).await
+}
+
+async fn serve_control_stream(
+    stream: UnixStream,
+    configure: impl Fn(&mut Command),
+    mut provider_event: impl AsyncFnMut(&str) -> io::Result<Value>,
+) -> io::Result<()> {
+    let mut stream = BufReader::new(stream);
     let mut line = String::new();
     while stream.read_line(&mut line).await? != 0 {
         let request: Value = serde_json::from_str(&line)?;
         if request["exit"] == true {
             return Ok(());
         }
-        let output = if let Some(requests) = request.as_array() {
+        let output = if let Some(event) = request["provider_event"].as_str() {
+            provider_event(event).await?
+        } else if let Some(requests) = request.as_array() {
             let start = Barrier::new(requests.len());
             let results = futures_util::future::try_join_all(
                 requests
                     .iter()
-                    .map(|request| invoke_cli(request, Some(&start))),
+                    .map(|request| invoke_cli(request, Some(&start), &configure)),
             )
             .await?;
             Value::Array(results)
         } else {
-            invoke_cli(&request, None).await?
+            invoke_cli(&request, None, &configure).await?
         };
         let mut response = output.to_string();
         response.push('\n');
@@ -172,10 +193,15 @@ async fn serve_cli_control() -> io::Result<()> {
     Ok(())
 }
 
-async fn invoke_cli(request: &Value, start: Option<&Barrier>) -> io::Result<Value> {
+async fn invoke_cli(
+    request: &Value,
+    start: Option<&Barrier>,
+    configure: &impl Fn(&mut Command),
+) -> io::Result<Value> {
     let args = request["args"].as_array().ok_or_else(invalid)?;
     let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
     command.args(["--lang", "en", "--json"]);
+    configure(&mut command);
     for arg in args {
         command.arg(arg.as_str().ok_or_else(invalid)?);
     }
@@ -204,4 +230,49 @@ async fn invoke_cli(request: &Value, start: Option<&Barrier>) -> io::Result<Valu
         "stdout": String::from_utf8_lossy(&output.stdout),
         "stderr": String::from_utf8_lossy(&output.stderr),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn provider_events_reuse_the_peer_connection() -> crate::Result<()> {
+        let (peer, control) = UnixStream::pair()?;
+        let mut count = 0;
+        let server = serve_control_stream(
+            peer,
+            |_| {},
+            async |event| {
+                if event != "clear-session" {
+                    return Err(invalid());
+                }
+                count += 1;
+                Ok(json!({"session": format!("fixture-session-{count}")}))
+            },
+        );
+        let client = async {
+            let mut control = BufReader::new(control);
+            for expected in ["fixture-session-1", "fixture-session-2"] {
+                control
+                    .get_mut()
+                    .write_all(b"{\"provider_event\":\"clear-session\"}\n")
+                    .await?;
+                let mut line = String::new();
+                control.read_line(&mut line).await?;
+                let result: Value = serde_json::from_str(&line)?;
+                assert_eq!(result["session"], expected);
+            }
+            control.get_mut().write_all(b"{\"exit\":true}\n").await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+        };
+        let (server, client) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(server, client)
+        })
+        .await?;
+        server?;
+        client?;
+        assert_eq!(count, 2);
+        Ok(())
+    }
 }
