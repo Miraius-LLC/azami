@@ -3881,6 +3881,7 @@ mod worker_connection {
         let target =
             azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
                 .unwrap();
+        #[cfg(windows)]
         let _credential_cleanup = core::mem::DropGuard::new(&target, |target| {
             use azami_config::CredentialKeyring as _;
             azami_config::OsKeyring.forget(target).unwrap();
