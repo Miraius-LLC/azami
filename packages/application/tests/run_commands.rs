@@ -2383,8 +2383,18 @@ async fn late_evidence_is_read_only_and_does_not_change_command_replays() {
 }
 
 #[tokio::test]
-async fn task_list_rejects_a_cursor_from_another_seat() {
-    let f = seated_run().await;
+async fn sqlite_task_list_cursor_is_scoped_to_seat_and_view() {
+    task_list_cursor_is_scoped_to_seat_and_view(seated_run().await).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_task_list_cursor_is_scoped_to_seat_and_view() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    task_list_cursor_is_scoped_to_seat_and_view(seated_run_in(database.url()).await).await;
+}
+
+async fn task_list_cursor_is_scoped_to_seat_and_view(f: Fixture) {
     let worker = MemberId("worker".into());
     let leader = MemberId("leader".into());
     for index in 0..52 {
@@ -2463,6 +2473,27 @@ async fn task_list_rejects_a_cursor_from_another_seat() {
         matches!(reused, Err(ReadRunError::InvalidCursor)),
         "foreign cursor was accepted: {reused:?}"
     );
+
+    let open = f
+        .lifecycle
+        .read_inbox_with_entry(&f.leader, &f.run, &leader, None, true, None)
+        .await
+        .unwrap();
+    let open_cursor = open.next_cursor().unwrap();
+    for (cursor, open_only) in [(&open_cursor, false), (&foreign, true)] {
+        let switched = f
+            .lifecycle
+            .read_inbox_with_entry(&f.leader, &f.run, &leader, Some(cursor), open_only, None)
+            .await;
+        assert!(matches!(switched, Err(ReadRunError::InvalidCursor)));
+    }
+    let open_next = f
+        .lifecycle
+        .read_inbox_with_entry(&f.leader, &f.run, &leader, Some(&open_cursor), true, None)
+        .await
+        .unwrap();
+    assert_eq!(open_next.entries.len(), 1);
+    assert_eq!(open_next.entries[0].task, TaskId("cursor-task-51".into()));
 }
 
 #[tokio::test]
