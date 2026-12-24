@@ -757,14 +757,6 @@ async fn run_with_context(
 ) -> Result<(), Failure> {
     let mut binding = None;
     let mut command = match command {
-        #[cfg(windows)]
-        Command::Member(azami_cli::member_current::MemberCommand::Move(args))
-            if args.opens_fresh() =>
-        {
-            return Err(Failure::AgentLaunch {
-                diagnostic: "Opening a fresh Claude Code conversation through Member move is unavailable on Windows.".into(),
-            });
-        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::Member(azami_cli::member_current::MemberCommand::Move(args))
             if args.opens_fresh() =>
@@ -2613,7 +2605,6 @@ async fn write_pane_contexts(
         writeln!(terminal, "Operator").map_err(Failure::OutputFailed)?;
         terminal.extend(bytes);
     } else {
-        #[cfg(not(windows))]
         let classify = |error| Failure::SelectedActor {
             mode: "member",
             error: Box::new(seated_list_failure(error, OperatorRead::PaneList)),
@@ -3543,7 +3534,7 @@ async fn observe_member_connection(
                         .member_binding_at(pane, None)
                         .await
                         .map_err(observation_failed)?;
-                    Ok((
+                    Ok::<_, Failure>((
                         Arc::new(host) as Arc<dyn WorkerHost>,
                         session,
                         generation.clone(),
@@ -5823,7 +5814,7 @@ async fn wait_report_step<T>(
     .await
 }
 
-#[cfg(any(test, unix))]
+#[cfg(any(test, unix, windows))]
 fn task_wait_preparation_failure(error: Failure, wait_deadline: tokio::time::Instant) -> Failure {
     let limited_by_wait = match &error {
         Failure::MemberPreparationTimedOut { deadline }

@@ -148,6 +148,7 @@ async fn list_sent(
     else {
         return Err(sent_list_unsupported());
     };
+    #[cfg(unix)]
     crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
     let mut output = io::stdout().lock();
     write_sent(&mut output, &page, json, language).map_err(Failure::OutputFailed)?;
@@ -212,6 +213,7 @@ async fn read_messages(
         // History starts explicitly with --history or a paging option.
         page.next_page_token.clear();
     }
+    #[cfg(unix)]
     crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
     let mut output = io::stdout().lock();
     write_page(
