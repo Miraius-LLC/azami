@@ -116,6 +116,65 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
             .connections
             .request_disconnect("node", &generation);
     }
+    let ordinary_placement = if matches!(handoff, ClosureHandoff::Receipt) {
+        use azami_formation::message::MessageRoute;
+        use azami_storage::messages::MessageScope;
+        use sha2::Digest as _;
+
+        let sender = RunId("run:closure-message-sender".into());
+        fixture.seed(&sender.0, "operator").await;
+        let binding = SeatBinding {
+            node_id: "node".into(),
+            pane_id: sender.0.clone(),
+            session_id: sender.0.clone(),
+            window_id: None,
+        };
+        let credential = digest("directory-worker");
+        let scope = MessageScope {
+            team: &sender,
+            member: &MemberId("leader".into()),
+            binding: &binding,
+            credential: (&fixture.origin, &credential),
+            confirm_live: &|_| Ok(()),
+            commit_gate: None,
+        };
+        let body = b"An ordinary Message offered before Team closure";
+        let prepared = transport
+            .storage
+            .prepare_message(
+                scope,
+                MessageRoute::TeamCoordinator(run.clone()),
+                Sha256::digest(body).into(),
+            )
+            .await
+            .unwrap();
+        let recorded = transport
+            .storage
+            .submit_direct_message(scope, &prepared.command_id, body, || Ok(()), &|_| false)
+            .await
+            .unwrap();
+        transport.push_direct_to(&prepared.recipient).await;
+        let offer = next(&mut deliveries).await;
+        assert_eq!(
+            offer.delivery_id,
+            format!("delivery:{}", recorded.receipt.id)
+        );
+        assert_eq!(offer.message.body.as_bytes(), body);
+        let placement = transport
+            .connections
+            .direct_offer_placement(
+                "node",
+                &generation,
+                &offer.delivery_id,
+                "closure-window",
+                offer.direct_offer_reference.as_deref(),
+            )
+            .unwrap()
+            .expect("ordinary offer has a current placement");
+        Some((offer.delivery_id, placement))
+    } else {
+        None
+    };
     let close = async {
         let response = fixture
             .rpc("FormationService/EndRun", "directory-operator")
@@ -156,11 +215,24 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         generation
     };
     let deliver = async {
-        let offer = tokio::time::timeout(Duration::from_secs(3), deliveries.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let first = next(&mut deliveries).await;
+        let offer = if let Some((ordinary, _)) = &ordinary_placement {
+            let second = next(&mut deliveries).await;
+            let (withdrawal, notice) =
+                if first.action.as_known() == Some(DeliveryAction::WithdrawDirect) {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+            assert_eq!(
+                withdrawal.action.as_known(),
+                Some(DeliveryAction::WithdrawDirect)
+            );
+            assert_eq!(&withdrawal.delivery_id, ordinary);
+            notice
+        } else {
+            first
+        };
         assert_eq!(offer.message.body, "Team closed");
         assert_eq!(offer.run_id, run.0);
         assert_eq!(offer.pane_id, run.0);
@@ -168,6 +240,31 @@ async fn close_with_handoff(fixture: &Fixture, handoff: ClosureHandoff) {
         assert_eq!(offer.window_id.as_deref(), Some("closure-window"));
         match handoff {
             ClosureHandoff::Receipt | ClosureHandoff::Reconnect => {
+                if let Some((_, placement)) = ordinary_placement {
+                    assert_eq!(
+                        transport
+                            .connections
+                            .direct_offer_placement(
+                                "node",
+                                &generation,
+                                &offer.delivery_id,
+                                "closure-window",
+                                offer.direct_offer_reference.as_deref()
+                            )
+                            .unwrap()
+                            .as_deref(),
+                        Some(placement.as_str()),
+                        "the ordinary Message and the closure notice use the same retired placement"
+                    );
+                    let (_, dispatch) = transport.connections.direct_gate("node").unwrap();
+                    let _held = dispatch.lock().await;
+                    transport.connections.withdraw_retired_direct_placements(
+                        "node",
+                        &generation,
+                        &dispatch,
+                        &[placement].into_iter().collect(),
+                    );
+                }
                 fixture
                     .rpc(
                         "DirectDeliveryService/ReportDirectDeliveryOutcome",
