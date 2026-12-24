@@ -102,10 +102,10 @@ async fn sends_two(
         bodies.len(),
         "{scene} merged separate sends under one Message ID"
     );
-    list::delivered_batch(sender, source.team, &ids).await?;
     for envelope in &envelopes {
         check_delivery(recipient, envelope.body, &[sender, other]).await?;
     }
+    list::delivered_batch(sender, source.team, &ids).await?;
     if !parallel {
         let inputs = recipient.inputs()?;
         let delivered = inputs.iter().filter_map(|input| {
