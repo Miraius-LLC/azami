@@ -79,7 +79,8 @@ impl<'a> RealConversation<'a> {
         stdin: Option<&str>,
     ) -> Result<Value> {
         if let Some((finished, previous)) = self.turn_finished.zip(self.last_prompt.as_deref()) {
-            timeout_at(self.deadline, async {
+            let signal = crate::trace::Signal::begin("previous conversation turn");
+            let finished = timeout_at(self.deadline, async {
                 let mut flush = tokio::time::interval(Duration::from_millis(20));
                 while !finished(&self.profile, previous)? {
                     flush.tick().await;
@@ -89,13 +90,20 @@ impl<'a> RealConversation<'a> {
             .await
             .map_err(|_| {
                 io::Error::other(format!("{args:?}: previous fixture turn did not finish"))
-            })??;
+            });
+            match &finished {
+                Ok(Ok(())) => signal.seen("previous fixture turn ended"),
+                _ => signal.missing(),
+            }
+            finished??;
         }
+        let prompt = crate::trace::Signal::begin("fixture control prompt");
         let marker = format!("Run the fixture CLI tool {}", uuid::Uuid::new_v4());
         self.model
             .state
             .command(marker.clone(), self.control.tool().into());
         timeout_at(self.deadline, (self.submit)(marker.clone())).await??;
+        prompt.seen("control prompt submitted to the terminal");
         self.last_prompt = Some(marker.clone());
         self.control.invoke(args, stdin, self.deadline).await.map_err(|error| {
             let transcript = self.inputs().map(|inputs| inputs.iter().any(|input| input.text.contains(&marker)));

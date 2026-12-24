@@ -18,6 +18,8 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+use crate::trace::Signal;
+
 #[path = "../../support/pty.rs"]
 mod pty;
 
@@ -289,6 +291,7 @@ impl World {
     }
 
     pub async fn start_worker_with(&mut self, mut command: Command) -> Result<()> {
+        let connection = Signal::begin("Worker connection");
         if self.worker.is_some() {
             return Err(io::Error::other("Worker is already running").into());
         }
@@ -304,6 +307,7 @@ impl World {
             }
         }).await.map_err(|_| io::Error::other("Server did not report a Worker connection"))??;
         self.worker = Some(worker);
+        connection.seen("Server reported the Worker connection");
         Ok(())
     }
 
@@ -315,11 +319,15 @@ impl World {
     }
 
     pub async fn restart_worker(&mut self, command: Command) -> Result<()> {
+        let signal = Signal::begin("Worker restart");
         self.stop_worker().await?;
-        self.start_worker_with(command).await
+        self.start_worker_with(command).await?;
+        signal.seen("replacement connected");
+        Ok(())
     }
 
     pub async fn restart_server(&mut self) -> Result<()> {
+        let signal = Signal::begin("Server restart");
         let worker = self
             .worker
             .as_mut()
@@ -341,6 +349,7 @@ impl World {
                 status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
             }
         }).await.map_err(|_| io::Error::other("Worker did not reconnect after the Server restart"))??;
+        signal.seen("Worker reconnected");
         Ok(())
     }
 
@@ -503,11 +512,15 @@ impl World {
             }
         }
         let stderr = directory.join("stderr.log");
+        let control = Signal::begin("fixture terminal CLI connection");
         let stream = timeout_at(self.deadline, async {
             if let Some(launcher) = launcher {
                 let mut command = self.command(executable).map_err(io::Error::other)?;
                 command.args(args).envs(environment);
-                launcher(command).await.map_err(io::Error::other)?;
+                launcher(command).await.map_err(|error| {
+                    control.tool_failed("the fixture terminal launcher rejected the agent command");
+                    io::Error::other(error)
+                })?;
                 return Ok(readiness.accept().await?.0);
             }
             let terminal = terminal
@@ -542,6 +555,7 @@ impl World {
         })
         .await
         .map_err(|_| io::Error::other(format!("{name} did not open its CLI")))??;
+        control.seen("terminal control connected");
         let pid = stream
             .peer_cred()?
             .pid()
@@ -942,6 +956,7 @@ impl Member {
         pending: impl Fn(&Value) -> bool,
         ready: impl Fn(&[Value]) -> Option<T>,
     ) -> Result<T> {
+        let signal = Signal::begin("window publication");
         let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
         loop {
             let output = invoke_peer(&mut self.cli, deadline, &["pane", "list"], None).await?;
@@ -960,15 +975,18 @@ impl Member {
                     .flatten()
                     .filter_map(|context| context["result"]["targets"].as_array());
                 if let Some(target) = direct.chain(scoped).find_map(|targets| ready(targets)) {
+                    signal.seen("requested targets are visible");
                     return Ok(target);
                 }
             } else if report["code"] != "client_unavailable"
                 && report["diagnostic"]["reason"] != "member_observation_unavailable"
                 && !pending(&report)
             {
+                signal.missing();
                 return Err(io::Error::other(format!("window inventory failed: {report}")).into());
             }
             if Instant::now() >= deadline {
+                signal.missing();
                 return Err(io::Error::other(format!(
                     "window inventory did not show the expected targets: {report}"
                 ))
@@ -1021,6 +1039,7 @@ impl Member {
     }
 
     pub async fn end_conversation(&mut self) -> Result<()> {
+        let signal = Signal::begin("agent exit");
         let terminal = self
             .terminal
             .as_mut()
@@ -1037,6 +1056,7 @@ impl Member {
             Ok(())
         })
         .await??;
+        signal.seen("agent exited");
         Ok(())
     }
 
@@ -1182,17 +1202,38 @@ async fn exchange_with_peer(
     request: Value,
     args: &[&str],
 ) -> Result<Value> {
+    let command = match args {
+        ["team" | "member" | "pane" | "task" | "message", _, ..] => {
+            format!("CLI {}/{} result", args[0], args[1])
+        }
+        _ => String::from("CLI result"),
+    };
+    let signal = Signal::begin(command);
     let mut line = request.to_string();
     line.push('\n');
     let mut response = String::new();
-    timeout_at(deadline, async {
+    let bytes = timeout_at(deadline, async {
         stream.get_mut().write_all(line.as_bytes()).await?;
         stream.read_line(&mut response).await
     })
     .await
     .map_err(|_| io::Error::other(format!("CLI timed out: {args:?}")))??;
+    if bytes == 0 {
+        signal.tool_failed("the harness CLI peer closed before returning a result");
+    }
     let output: Value = serde_json::from_str(&response)
         .map_err(|error| io::Error::other(format!("No CLI reply for {args:?}: {error}")))?;
+    if let Some(status) = output["status"].as_i64() {
+        signal.seen(&format!("exit {status}"));
+    } else if let Some(results) = output.as_array() {
+        let exits: Vec<_> = results
+            .iter()
+            .map(|result| result["status"].as_i64())
+            .collect();
+        signal.seen(&format!("parallel exit codes {exits:?}"));
+    } else {
+        signal.seen("peer replied");
+    }
     Ok(output)
 }
 

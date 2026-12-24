@@ -2,6 +2,9 @@
 
 pub mod counts;
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod trace;
+
 #[cfg(windows)]
 pub mod platform;
 
