@@ -184,7 +184,7 @@ New commands and JSON use the names in the
 
 | Earlier command | v0.0.3 command |
 | --- | --- |
-| run start/status/end | `team create NAME` / `team show NAME-OR-ID` / `team close TEAM-ID` |
+| run start/status/end | `team create NAME` / `team show NAME-OR-ID` / `team close NAME-OR-ID` |
 | run seat --add | member add ROLE@LABEL |
 | run seat --vacate / --reseat | member delete MEMBER / member move MEMBER --role ROLE |
 | member current | member show |

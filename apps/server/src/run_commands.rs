@@ -2005,8 +2005,8 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
                 || pair.role.chars().any(char::is_control)
                 || match (&pair.label, &pair.target) {
                     (Some(label), None) => label.trim().is_empty(),
-                    (None, Some(_)) => false,
-                    _ => true,
+                    (None, _) => false,
+                    (Some(_), Some(_)) => true,
                 }
                 || !roles.insert(&pair.role)
         })

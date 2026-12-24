@@ -80,7 +80,8 @@ impl Failure {
                 2,
             ),
             Self::TaskFullIdRequired { next } => ("task_full_id_required", false, next.as_str(), 5),
-            Self::ReadTaskAmbiguous { .. } => {
+            Self::NoTaskReadyToClose => ("task_selection_no_match", false, "azami team show", 2),
+            Self::TaskCloseAmbiguous { .. } | Self::ReadTaskAmbiguous { .. } => {
                 ("task_selection_ambiguous", false, "azami task list", 2)
             }
             Self::ReadSeatAmbiguous { .. } => {
@@ -168,6 +169,12 @@ impl Failure {
                 ("member_add_role_unavailable", false, inspect.as_str(), 2)
             }
             Self::MemberAddMixedModes => ("invalid_arguments", false, "azami member add --help", 2),
+            Self::MemberAddNoEligibleWindow => {
+                ("window_selection_no_match", false, "azami pane list", 2)
+            }
+            Self::MemberAddAmbiguousWindow { .. } => {
+                ("window_selection_ambiguous", false, "azami pane list", 2)
+            }
             Self::MemberAddMissingTarget => ("missing_target", false, "azami member add --help", 2),
             Self::CodeEnrollment { error, next, .. } => (
                 error.code(),

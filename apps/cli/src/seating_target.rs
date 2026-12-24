@@ -59,6 +59,12 @@ pub(crate) fn target_by_label(
     if matches.next().is_some() {
         return Err(TargetSelectionError::Invalid);
     }
+    verified_target(observation)
+}
+
+fn verified_target(
+    observation: &PickerPaneObservation,
+) -> Result<PaneTarget, TargetSelectionError> {
     if observation.freshness == ObservationFreshness::Stale {
         return Err(TargetSelectionError::Stale);
     }
@@ -77,6 +83,27 @@ pub(crate) fn target_by_label(
         .is_some()
         .then_some(target)
         .ok_or(TargetSelectionError::Invalid)
+}
+
+/// Candidates for an addition with no explicit label, drawn from the same verified targets.
+pub(crate) fn unseated_targets(
+    view: &ReadPickerViewResponse,
+) -> impl Iterator<Item = (&PickerPaneObservation, PaneTarget)> {
+    view.panes.iter().filter_map(|observation| {
+        let target = verified_target(observation).ok()?;
+        let pane = observation.pane.as_option()?;
+        let already_seated = view.seating.as_option().is_some_and(|seating| {
+            seating.seats.iter().any(|seat| {
+                seat.node_id == target.node_id
+                    && (seat.pane_id == target.pane_id
+                        || pane
+                            .window_id
+                            .as_ref()
+                            .is_some_and(|window| seat.window_id.as_ref() == Some(window)))
+            })
+        });
+        (!already_seated).then_some((observation, target))
+    })
 }
 
 pub(crate) fn identity_pending(issue: &SeatingIssue) -> bool {

@@ -93,7 +93,7 @@ help precedes generic help without duplicates. Command names come from the same
 clap metadata as parsing, rather than copies in translated messages.
 
 For example, `azami team close` without a Team is a usage error and points to
-`azami team close --help`. The explicit target requirement applies even when
+`azami team close --help`. Supply a Team name or its immutable ID even when
 one own seat exists. Text is localized; JSON diagnostic prose remains English.
 The exact missing-argument list follows clap's positional/flag contract rather
 than a separately maintained example transcript.
@@ -251,7 +251,11 @@ An active lease diagnostic supplies the same status command. When the server
 supplies the deadline, the terminal shows the approximate remaining wait in
 seconds and JSON reports the deadline as `abandon_after_unix_ms`.
 
-`azami task close` requires a Result from the current assignment. When that
+`azami task close` requires a Result from the current assignment. From a
+coordinator seat in one selected Team, omit the Task ID if exactly one open
+Task has such a Result. With several, the CLI lists Task IDs, summaries,
+and assignees. Progress alone does not qualify. Retry uncertain closure with
+the selected immutable Team and Task IDs in the supplied command. When the
 Result is recorded and the input lease and grace period have expired, close
 records any unresolved Delivery input as unknown and closes the Task in one
 write. An active lease advises retrying the same close after expiry. Without a
@@ -352,13 +356,17 @@ See [Claude Code native Delivery approval](../architecture/agent-and-shell-integ
 Use `azami member add --team TEAM --new-role helper@work-pane` to add a
 Role and its first seat together. Repeat `--new-role ROLE@LABEL` for each pair
 in the same batch. Check ready pane labels with `azami pane list`. Use the
-ordinary positional or `--add ROLE@LABEL` form for existing vacant Roles in a
-separate batch. A verified coordinator or the explicit owning Operator can add
-Roles. The Team's existing Tasks and Deliveries keep their identities.
+positional `ROLE@LABEL` form for existing vacant Roles in a separate batch.
+A verified coordinator can use `--new-role ROLE` or `member add ROLE` when
+only one eligible window is free in that Team. If several windows qualify,
+the CLI lists Node, pane, and label so the coordinator can specify a window.
+The Team's existing Tasks and Deliveries keep their identities.
 
 After a lost response, the CLI resubmits the resolved seating request within
 its unary deadline. If the outcome remains unknown, repeat the supplied
-command with the same Command ID, Team, ordered inputs and original actor. `azami team show`
+command with the same Command ID, Team, ordered inputs and original actor.
+When an input omitted the window, that repeat only looks up the original
+addition. `azami team show`
 labels added Roles separately. The original Formation snapshot stays intact, and
 a follow-on Team only receives Roles in its submitted definition.
 
@@ -613,7 +621,7 @@ machine. For future communication, a Team ID is an unambiguous destination,
 including for Teams named `coordinator` or `member`. A private Message to
 that Team resolves its current coordinator.
 
-Membership batches are add (`ROLE@LABEL`), delete (Member IDs), or move
+Membership batches are add (`ROLE[@LABEL]`), delete (Member IDs), or move
 (`ROLE=MEMBER`). They are atomic within one verb; mixing operations or a plan
 file is not supported. Open Task holders and unresolved Delivery inputs retain
 existing protections. See [membership operations](../seated-run-commands.md).

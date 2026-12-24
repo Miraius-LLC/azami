@@ -288,6 +288,7 @@ async fn prepare_entry(
     };
     let mut candidates = Vec::new();
     let mut recipient_selection = None;
+    let mut close_candidates = Vec::new();
     let use_name = team_selector_is_name(&actor.run);
     let prepares_message = message.is_some();
     let prepared = client
@@ -316,6 +317,7 @@ async fn prepare_entry(
             |selection| match selection {
                 SelectionCandidates::Ids(ids) => candidates = ids,
                 SelectionCandidates::Recipients(selection) => recipient_selection = Some(selection),
+                SelectionCandidates::Tasks(tasks) => close_candidates = tasks,
             },
         )
         .await
@@ -349,8 +351,27 @@ async fn prepare_entry(
                     Failure::MemberSelection(member_selection::SelectionError::Ambiguous)
                 }
                 "task_full_id_required" => Failure::task_full_id_required(&actor.run),
+                "task_selection_no_match" if matches!(intent, Intent::TaskClose { task: "" }) => {
+                    Failure::NoTaskReadyToClose
+                }
                 "task_selection_no_match" => {
                     Failure::TaskSelection(task_selection::SelectionError::NoMatch)
+                }
+                "task_selection_ambiguous" if !close_candidates.is_empty() => {
+                    Failure::TaskCloseAmbiguous {
+                        candidates: close_candidates
+                            .iter()
+                            .map(|task| {
+                                format!(
+                                    "{} | {} | {}",
+                                    task.task_id.escape_debug(),
+                                    task.summary.escape_debug(),
+                                    task.member_id.escape_debug(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    }
                 }
                 "task_selection_ambiguous" if !candidates.is_empty() => {
                     Failure::ReadTaskAmbiguous {
@@ -875,7 +896,21 @@ async fn complete_task(
         })?
         .ok_or_else(incompatible)?;
     let selected = actor(&prepared)?;
-    let command = request(&selected);
+    let mut command = request(&selected);
+    if let WireCommand::CloseTask(request) = &mut command
+        && request.assignment_id.is_empty()
+    {
+        let [task] = prepared.scope.target_ids.as_slice() else {
+            return Err(incompatible().for_member(&selected));
+        };
+        request.assignment_id.clone_from(task);
+    }
+    let intent = match &command {
+        WireCommand::CloseTask(request) => Intent::TaskClose {
+            task: &request.assignment_id,
+        },
+        _ => intent,
+    };
     let original = prepared.scope.clone();
     let result = match prepared.execute_task_completion(command.clone()).await {
         Err(azami_client::TaskCompletionError::Client(ClientError::OutcomeUnknown)) => {
@@ -1025,7 +1060,7 @@ pub(super) async fn dispatch_team_mutation(
         publish_single_member_result(io::stdout().lock(), &output, &selected, None, json)?;
         return Ok(true);
     }
-    let (intent, id, request) = match action {
+    let (intent, id, mut request) = match action {
         RunSubcommand::Rename {
             name, command_id, ..
         } => {
@@ -1093,6 +1128,9 @@ pub(super) async fn dispatch_team_mutation(
             }
         })?;
     let selected = actor(&prepared)?;
+    if let WireCommand::CloseTeam(request) = &mut request {
+        request.run_id.clone_from(&selected.run);
+    }
     let result = if rename {
         prepared.execute(request).await.map_err(|error| {
             azami_cli::team_rename_failure(error, &selected.run, &id, false).for_member(&selected)

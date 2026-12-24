@@ -554,10 +554,10 @@ cli-error-positional-team-selection-candidates = Several seats match. Give the i
 cli-member-added = Added { $count } Members.
 cli-error-member-add-role-unavailable = That Role already has a Member. Use azami team show and choose a vacant Role.
 cli-error-member-add-role-unknown = That Role does not exist in the selected Team. Use azami team show to check the Role name.
-cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE@LABEL fill existing vacant Roles. Invoke the two modes separately.
-cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argument to fill a vacant Role. Use --new-role ROLE@LABEL to create a Role and seat its first Member.
+cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE[@LABEL] fill existing vacant Roles. Invoke the two modes separately.
+cli-error-member-add-missing-target = Provide ROLE[@LABEL] as a positional argument to fill a vacant Role. Use --new-role ROLE[@LABEL] to create a Role and seat its first Member.
 
-cli-option-add = Add only to vacant Roles, with automatic Member IDs; repeat ROLE@LABEL entries.
+cli-option-add = Fill vacant Roles. Omit the window label when only one is eligible.
 
 cli-service-codex = Codex executable (saved service environment)
 cli-service-path-restart = Saved the new PATH. To apply it to the running Worker, run azami worker restart.
@@ -646,7 +646,8 @@ cli-example-team-create =
 cli-command-team-show = Inspect Team state, including open Task IDs for each visible Member. Member seats show their Node IDs and any configured Worker display names.
 
 cli-command-team-rename = Rename a Team using its immutable Team ID.
-cli-command-team-close = Close an explicit Team that satisfies its closure conditions. Success confirms closure while withdrawal of old deliveries continues.
+cli-command-team-close = Close a Team by name or ID when it satisfies the closure conditions.
+ Success confirms closure while withdrawal of old deliveries continues.
 
 cli-command-team-list = List active same-owner Teams across machines.
 
@@ -677,7 +678,7 @@ cli-command-task-list =
     List open Tasks. Use --json for scope and acceptance.
     --all includes closed and canceled Tasks and Delivery history. Count distinct task_id values, since a Task can span rows.
 
-cli-command-task-close = Accept the result and close an explicit Task.
+cli-command-task-close = Close a Task with a Result. Omit the Task ID when exactly one Task is ready.
 
 cli-command-task-cancel = Cancel an explicit Task with an optional reason.
 
@@ -789,7 +790,7 @@ cli-service-delivery-child = Worker delivery process PID
 cli-service-activation-pending = A committed Worker activation is pending.
 cli-service-receipt-intake-fault = The Worker host could not save a hook receipt.
 
-cli-option-new-role = Create one new Role and seat its first Member. Repeat --new-role ROLE@LABEL for each pair.
+cli-option-new-role = Create one new Role and seat its first Member. Omit the window label when only one is eligible.
 cli-error-member-add-role-exists = That Role already exists. Choose a new Role ID, or use member add without --new-role for an existing vacant Role.
 cli-team-added-roles = Added Roles: { $roles }
 cli-team-vacant-roles = Vacant Roles: { $roles }
@@ -1394,3 +1395,13 @@ cli-service-coordinator-recovery-recorded = Coordinator restored.
 cli-error-coordinator-recovery-ineligible = The old session has not been confirmed ended, or this window is ineligible.
 cli-error-coordinator-recovery-changed = The placement or observation changed. Check the coordinator and window and try again.
 cli-error-coordinator-recovery-unknown = The coordinator recovery could not be confirmed. Check the original Command ID.
+
+cli-error-no-task-ready-to-close = No open Task in the selected Team has a Result from its current assignment.
+cli-error-task-close-candidates =
+    More than one open Task has a current Result. Specify its Task ID.
+    { $candidates }
+cli-option-task-close-target = Task ID. Omit it when exactly one open Task has a Result from its current assignment.
+cli-error-member-add-no-window = No eligible unseated window was found.
+cli-error-member-add-window-candidates =
+    More than one window can be seated. Specify ROLE@LABEL for the intended window.
+    { $candidates }

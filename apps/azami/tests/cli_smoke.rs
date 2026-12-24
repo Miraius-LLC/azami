@@ -329,12 +329,6 @@ fn invalid_stage_one_targets_stop_before_credentials() {
             "azami task read --help",
         ),
         (
-            &["task", "close"][..],
-            "missing_target",
-            "TASK",
-            "azami task close --help",
-        ),
-        (
             &["task", "close", "task:one", "--task", "task:other"][..],
             "invalid_arguments",
             "Unknown argument",
@@ -433,7 +427,7 @@ fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             let error = String::from_utf8(output.stderr).unwrap();
             assert!(
-                error.contains("ROLE@LABEL") && error.contains("--new-role"),
+                error.contains("ROLE[@LABEL]") && error.contains("--new-role"),
                 "{error}"
             );
             assert!(error.contains("azami member add --help"), "{error}");
@@ -909,7 +903,7 @@ fn executable_localizes_nested_assignment_close_help() {
         (
             "en",
             "Give a Member a bounded Task",
-            "Accept the result",
+            "Omit the Task ID",
             "Describe the work the receiving Member should do",
             "Repeat --acceptance for each condition",
             "recover an unknown result",
@@ -922,7 +916,7 @@ fn executable_localizes_nested_assignment_close_help() {
         (
             "ja",
             "Member に範囲を決めた Task を割り当てます",
-            "結果を受理",
+            "Task ID を省略できます",
             "受け取る Member が行う作業を説明",
             "複数の条件は --acceptance を繰り返します",
             "結果が不明な場合",
@@ -977,7 +971,7 @@ fn executable_localizes_nested_assignment_close_help() {
         for item in [
             close,
             "azami task close",
-            "<TASK>",
+            "[TASK]",
             "--team",
             "--command-id <COMMAND_ID>",
             "--command-id close-review-1",
@@ -1052,7 +1046,7 @@ fn executable_localizes_team_help_from_the_command_tree() {
         for text in [&delete, &moving] {
             assert!(text.contains("Task"), "{text}");
         }
-        assert!(help("team", "close").contains("TEAM-ID"));
+        assert!(help("team", "close").contains("NAME-OR-ID"));
         for text in [create, add, delete, moving] {
             for raw in [
                 "--node-id",
@@ -14552,7 +14546,7 @@ fn team_selectors_explain_invalid_input_and_reject_old_flags() {
     for (action, placeholder) in [
         ("show", "NAME-OR-ID"),
         ("create", "NAME-OR-ID"),
-        ("close", "TEAM-ID"),
+        ("close", "NAME-OR-ID"),
         ("rename", "TEAM-ID"),
     ] {
         let output = fixture

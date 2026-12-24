@@ -248,7 +248,7 @@ pub(crate) fn parse(
                     match value {
                         "<TASK>" => return Some("TASK"),
                         "<MEMBER>" => return Some("MEMBER"),
-                        "<ROLE@LABEL>" => return Some("ROLE@LABEL"),
+                        "<ROLE[@LABEL]>" => return Some("ROLE[@LABEL]"),
                         _ => {}
                     }
                     if !value.starts_with('<') || !value.contains('|') {

@@ -3739,6 +3739,23 @@ async fn unknown_report_keeps_the_task_history_command() {
 async fn task_details_are_optional_in_the_cli() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let command_and_notices = |rows: Vec<azami_storage::LedgerEvent>, command: &str| {
+        // Delivery progress can advance independently of the retried command.
+        rows.into_iter()
+            .filter(|row| {
+                row.entry.command_id.as_deref() == Some(command)
+                    || matches!(
+                        row.entry.event.transition,
+                        azami_formation::RunTransition::RegisterDelivery { .. }
+                            | azami_formation::RunTransition::RegisterMessageNotice { .. }
+                            | azami_formation::RunTransition::RegisterCancellationNotice { .. }
+                    )
+            })
+            .collect::<Vec<_>>()
+    };
     let create = [
         "task",
         "create",
@@ -3762,6 +3779,17 @@ async fn task_details_are_optional_in_the_cli() {
     ];
     let looked_up = successful_member(&fixture, binary, PANE, &lookup, None).await;
     assert_eq!(looked_up["result"]["task_id"], created["result"]["task_id"]);
+    let before = command_and_notices(history(&storage).await, "no-criteria");
+    let changed = [&create[..], &["--acceptance", "Add a condition later"]].concat();
+    let (status, conflict) = fixture
+        .invoke_from(binary, PANE, &changed, None, false)
+        .await;
+    assert_eq!(status.code(), Some(5), "{conflict}");
+    assert_eq!(conflict["code"], "ledger_command_conflict");
+    assert_eq!(
+        command_and_notices(history(&storage).await, "no-criteria"),
+        before
+    );
 
     let list = ["task", "list", "--team", TEAM, "--all"];
     let tasks = successful_member(&fixture, binary, REVIEW_PANE, &list, None).await;
@@ -3791,6 +3819,17 @@ async fn task_details_are_optional_in_the_cli() {
     assert_eq!(
         canceled["result"]["command_id"],
         replayed["result"]["command_id"]
+    );
+    let before = command_and_notices(history(&storage).await, "no-reason");
+    let changed = [&cancel[..], &["--reason", "Add a reason later"]].concat();
+    let (status, conflict) = fixture
+        .invoke_from(binary, PANE, &changed, None, false)
+        .await;
+    assert_eq!(status.code(), Some(5), "{conflict}");
+    assert_eq!(conflict["code"], "ledger_command_conflict");
+    assert_eq!(
+        command_and_notices(history(&storage).await, "no-reason"),
+        before
     );
     let tasks = successful_member(&fixture, binary, REVIEW_PANE, &list, None).await;
     assert!(
@@ -3912,6 +3951,201 @@ async fn task_close_settles_a_lost_response_and_records_once() {
             .count(),
         1,
     );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn shorter_write_targets_are_unique_and_pinned() {
+    check_shorter_write_targets(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_shorter_write_targets_are_unique_and_pinned() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_shorter_write_targets(Some(database.url())).await;
+}
+
+async fn check_shorter_write_targets(database: Option<&str>) {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let trace = fixture.trace.as_ref().unwrap();
+    let (status, error) = fixture
+        .invoke_from(binary, PANE, &["team", "close"], None, false)
+        .await;
+    assert_eq!(status.code(), Some(2), "{error}");
+    assert_eq!(error["code"], "invalid_arguments");
+
+    successful_member(&fixture, binary, PANE, CREATE, None).await;
+    let mut progress = WRITE.to_vec();
+    progress[6] = "progress";
+    successful_member(&fixture, binary, REVIEW_PANE, &progress, Some(REPORT)).await;
+    let (status, error) = fixture
+        .invoke_from(binary, PANE, &["task", "close"], None, false)
+        .await;
+    assert!(!status.success(), "{error}");
+    assert_eq!(error["code"], "task_selection_no_match");
+    for (name, task, summary) in [
+        ("ready-a", "task:ready-a", "First ready Task"),
+        ("ready-b", "task:ready-b", "Second ready Task"),
+    ] {
+        let mut create = CREATE.to_vec();
+        create[6] = summary;
+        *create.last_mut().unwrap() = name;
+        successful_member(&fixture, binary, PANE, &create, None).await;
+        let mut result = WRITE.to_vec();
+        result[4] = task;
+        let report_id = format!("report-{name}");
+        *result.last_mut().unwrap() = &report_id;
+        successful_member(&fixture, binary, REVIEW_PANE, &result, Some(REPORT)).await;
+    }
+    trace.take_all();
+    let (status, error) = fixture
+        .invoke_from(binary, PANE, &["task", "close"], None, false)
+        .await;
+    assert!(!status.success(), "{error}");
+    assert_eq!(error["code"], "task_selection_ambiguous");
+    for value in [
+        "task:ready-a",
+        "task:ready-b",
+        "First ready Task",
+        "Second ready Task",
+        "reviewer",
+    ] {
+        assert!(
+            error["message"].as_str().unwrap().contains(value),
+            "{error}"
+        );
+    }
+    assert_eq!(trace.take_all(), [PREPARE_ENTRY]);
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "close", "task:ready-b"],
+        None,
+    )
+    .await;
+    trace.take_all();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let closed = successful_member(&fixture, binary, PANE, &["task", "close"], None).await;
+    assert_eq!(closed["result"]["task_id"], "task:ready-a");
+    assert_eq!(
+        trace.take_all(),
+        [PREPARE_ENTRY, EXECUTE_ENTRY, PREPARE_ENTRY, EXECUTE_ENTRY]
+    );
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[
+            "task",
+            "cancel",
+            "task:matrix-task",
+            "--reason",
+            "Finished checking Progress",
+        ],
+        None,
+    )
+    .await;
+
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", "reviewer", "--team", TEAM],
+        None,
+    )
+    .await;
+    let (status, error) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["member", "add", "--team", TEAM, "review"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{error}");
+    assert_eq!(error["code"], "window_selection_ambiguous");
+    for pane in [REVIEW_PANE, SUCCESSOR_PANE] {
+        assert!(error["message"].as_str().unwrap().contains(pane), "{error}");
+    }
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "add", "--team", TEAM, "review@successor"],
+        None,
+    )
+    .await;
+    let add = ["member", "add", "--team", TEAM, "--new-role", "docs"];
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let added = successful_member(&fixture, binary, PANE, &add, None).await;
+    assert_eq!(added["result"]["added"][0]["pane_id"], REVIEW_PANE);
+    let command = added["result"]["command_id"].as_str().unwrap();
+    let replay = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &[&add[..], &["--command-id", command]].concat(),
+        None,
+    )
+    .await;
+    assert_eq!(replay, added);
+    let (status, error) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["member", "add", "--team", TEAM, "--new-role", "extra"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{error}");
+    assert_eq!(error["code"], "window_selection_no_match");
+    let docs = added["result"]["added"][0]["member_id"].as_str().unwrap();
+    successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "delete", docs, "--team", TEAM],
+        None,
+    )
+    .await;
+    let refilled = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["member", "add", "--team", TEAM, "docs"],
+        None,
+    )
+    .await;
+    assert_eq!(refilled["result"]["added"][0]["pane_id"], REVIEW_PANE);
+
+    let closed_team = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "close", "entry-compat"],
+        None,
+    )
+    .await;
+    assert_eq!(closed_team["result"]["team_id"], TEAM);
+    let command = closed_team["result"]["command_id"].as_str().unwrap();
+    let repeat = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "close", TEAM, "--command-id", command],
+        None,
+    )
+    .await;
+    assert_eq!(repeat["result"]["team_id"], TEAM);
+
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

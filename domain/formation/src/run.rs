@@ -793,6 +793,14 @@ impl Run {
         self.tasks.get(task)
     }
 
+    /// Open Tasks with a Result from their current assignment.
+    pub fn tasks_ready_to_close(&self) -> impl Iterator<Item = &Task> {
+        self.tasks
+            .values()
+            .filter(|state| !state.is_closed() && state.has_current_result())
+            .map(TaskState::task)
+    }
+
     /// Whether admitted Delivery input still blocks closure.
     pub fn has_unresolved_delivery_input(&self, delivery: &DeliveryId) -> bool {
         self.deliveries

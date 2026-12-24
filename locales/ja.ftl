@@ -554,10 +554,10 @@ cli-error-positional-team-selection-candidates = 一致する席が複数あり�
 cli-member-added = Member を { $count } 人追加しました。
 cli-error-member-add-role-unavailable = その Role にはすでに Member がいます。azami team show で空いている Role を選んでください。
 cli-error-member-add-role-unknown = 選んだ Team にその Role はありません。azami team show で Role 名を確認してください。
-cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE@LABEL は既存の空き Role を埋めます。別々に実行してください。
-cli-error-member-add-missing-target = 空き Role を埋めるには ROLE@LABEL を位置引数で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE@LABEL を使ってください。
+cli-error-member-add-mixed-modes = --new-role は Role を新設します。位置引数 ROLE[@LABEL] は既存の空き Role を埋めます。別々に実行してください。
+cli-error-member-add-missing-target = 空き Role を埋めるには ROLE[@LABEL] を位置引数で指定してください。Role を新設して最初の Member を配席するには --new-role ROLE[@LABEL] を使ってください。
 
-cli-option-add = 空いた Role だけに、自動生成した Member ID で追加します。ROLE@LABEL を複数指定できます。
+cli-option-add = 空き Role に着席させます。着席できる窓が 1 つなら窓のラベルを省略できます。
 
 cli-service-codex = Codex の場所（保存済みの service 環境）
 cli-service-path-restart = 新しい PATH を保存しました。稼働中の Worker に反映するには azami worker restart を実行してください。
@@ -646,7 +646,8 @@ cli-example-team-create =
 cli-command-team-show = Team の状態と、閲覧できる Member ごとの未完了 Task ID を確認します。 席には Node ID と、設定済みの Worker 表示名が出ます。
 
 cli-command-team-rename = 不変の Team ID を指定して Team の名前を変更します。
-cli-command-team-close = 対象を明示し、終了条件を満たした Team を終えます。成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
+cli-command-team-close = 名前か ID で指定した Team が終了条件を満たしていれば閉じます。
+ 成功は解散の確定を示します。古い配送の取り下げはその後も続きます。
 
 cli-command-team-list = 同じ Operator の動いている Team を機械をまたいで一覧表示します。
 
@@ -677,7 +678,7 @@ cli-command-task-list =
     未完了の Task を表示します。範囲と受け入れ条件は --json で確認できます。
     --all は終了・取り消しと配送の履歴を含みます。同じ Task が複数行に出るため、件数は task_id の重複を除いて数えます。
 
-cli-command-task-close = 結果を受理し、明示した Task を閉じます。
+cli-command-task-close = Result が記録された Task を閉じます。該当が 1 件だけなら Task ID を省略できます。
 
 cli-command-task-cancel = 明示した Task を取り消します。理由は任意です。
 
@@ -789,7 +790,7 @@ cli-service-delivery-child = 配送を担当する Worker の PID
 cli-service-activation-pending = 確定した Worker の切り替えが完了していません。
 cli-service-receipt-intake-fault = Worker ホストが hook の受け取り記録を保存できませんでした。
 
-cli-option-new-role = 新しい Role と最初の Member の席を追加します。組ごとに --new-role ROLE@LABEL を指定します。
+cli-option-new-role = Role を新設して最初の Member を着席させます。着席できる窓が 1 つなら窓のラベルを省略できます。
 cli-error-member-add-role-exists = その Role はすでにあります。新しい Role ID を選ぶか、既存の空き Role には --new-role なしで member add を使ってください。
 cli-team-added-roles = 追加した Role: { $roles }
 cli-team-vacant-roles = 空いている Role: { $roles }
@@ -1394,3 +1395,13 @@ cli-service-coordinator-recovery-recorded = 司令塔を復旧しました。
 cli-error-coordinator-recovery-ineligible = 元の会話の終了を確認できないか、この窓を移動先にできません。
 cli-error-coordinator-recovery-changed = 席または観測が変わりました。司令塔と移動先の窓を確認してください。
 cli-error-coordinator-recovery-unknown = 司令塔の復旧結果を確認できません。元の Command ID を照合してください。
+
+cli-error-no-task-ready-to-close = 選択した Team に、現在の担当の Result が記録された未完了の Task はありません。
+cli-error-task-close-candidates =
+    現在の担当の Result が記録された未完了の Task が複数あります。Task ID を指定してください。
+    { $candidates }
+cli-option-task-close-target = Task ID。現在の担当の Result が記録された未完了の Task が 1 件だけなら省略できます。
+cli-error-member-add-no-window = 着席できる空き窓がありません。
+cli-error-member-add-window-candidates =
+    着席できる窓が複数あります。ROLE@LABEL で窓を指定してください。
+    { $candidates }
