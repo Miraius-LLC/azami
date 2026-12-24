@@ -50,6 +50,7 @@ const COMMAND_ID: &str = "native-owned-fixture-task";
 const TASK: &str = "task:native-owned-fixture-task";
 const SUMMARY: &str = "Fresh terminal fixture: return the sum of 2 and 2";
 const TASK_PROMPT: &str = "Read your assigned Task task:native-owned-fixture-task ";
+const CLOSED_TASK: &str = "task:closed-window-fixture-task";
 const REOPEN_TASK: &str = "task:reopened-owned-fixture-task";
 const REOPEN_TASK_LIST_CALL: &str = "fixture-reopened-task-list";
 const BUSY_PROMPT: &str = "Hold the fixture model response";
@@ -1380,6 +1381,31 @@ async fn terminal_round_trip(
             .then_some(())
         })
         .await;
+        let pending = fixture
+            .step(
+                &mut lead,
+                "TASK-WHILE-CLOSED",
+                &[
+                    "task",
+                    "create",
+                    "--team",
+                    TEAM,
+                    "reviewer",
+                    "--summary",
+                    "Task created before the window reopens",
+                    "--acceptance",
+                    "Deliver on the next verified launch",
+                    "--command-id",
+                    "closed-window-fixture-task",
+                ],
+                None,
+            )
+            .await;
+        assert_eq!(pending["result"]["task_id"], CLOSED_TASK);
+        eprintln!(
+            "TASK-WHILE-CLOSED status {}",
+            pending["result"]["delivery"]["status"]
+        );
         herdr
             .run_codex(
                 &fixture,
@@ -1465,9 +1491,17 @@ async fn terminal_round_trip(
             .filter_map(|part| serde_json::from_str::<Value>(part["text"].as_str()?).ok())
             .find_map(|reply| reply["tasks"].as_array().cloned())
             .expect("MCP returns a Task list");
-        let [task] = tasks.as_slice() else {
-            panic!("expected exactly one open Task: {tasks:?}");
-        };
+        assert_eq!(
+            tasks
+                .iter()
+                .filter(|task| task["task_id"] == CLOSED_TASK)
+                .count(),
+            1
+        );
+        let task = tasks
+            .iter()
+            .find(|task| task["task_id"] == REOPEN_TASK)
+            .unwrap();
         assert_eq!(task["task_id"], REOPEN_TASK);
         assert_eq!(task["summary"], "Read the next Task after reopening");
         let next_receipts = until("start Receipt for the reopened Task", async || {
@@ -1499,6 +1533,78 @@ async fn terminal_round_trip(
         assert_eq!(next_turns[0].0, reopened_thread[0].0);
         assert!(next_turns[0].1.is_some());
         eprintln!("REOPEN-TASK: one input, one owned start Receipt, one Task in MCP");
+        let original_delivery = "delivery:closed-window-fixture-task";
+        let all = until(
+            "start Receipt for the Task created while closed",
+            async || {
+                let rows = storage.read_run_events(&team_id).await.unwrap();
+                let successor = rows
+                    .iter()
+                    .find_map(|row| match &row.entry.event.transition {
+                        RunTransition::RegisterReboundDelivery {
+                            delivery,
+                            predecessor,
+                            ..
+                        } if predecessor.0 == original_delivery => Some(delivery),
+                        _ => None,
+                    })?;
+                rows.iter().any(|row| matches!(
+                &row.entry.event.transition,
+                RunTransition::RecordDeliveryReceipt { delivery, receipt, .. }
+                    if delivery == successor && receipt.stage == DeliveryReceiptStage::TurnStarted
+            )).then_some(rows)
+            },
+        )
+        .await;
+        let successors: Vec<_> = all
+            .iter()
+            .filter_map(|row| match &row.entry.event.transition {
+                RunTransition::RegisterReboundDelivery {
+                    delivery,
+                    predecessor,
+                    ..
+                } if predecessor.0 == original_delivery => Some(delivery),
+                _ => None,
+            })
+            .collect();
+        let relevant = |delivery: &azami_formation::DeliveryId| {
+            delivery.0 == original_delivery || successors.contains(&delivery)
+        };
+        let admits = all
+            .iter()
+            .filter(|row| {
+                matches!(
+                    &row.entry.event.transition,
+                    RunTransition::AdmitDeliveryInput { delivery, .. } if relevant(delivery)
+                )
+            })
+            .count();
+        let starts = all
+            .iter()
+            .filter(|row| {
+                matches!(
+                    &row.entry.event.transition,
+                    RunTransition::RecordDeliveryReceipt { delivery, receipt, .. }
+                        if relevant(delivery) && receipt.stage == DeliveryReceiptStage::TurnStarted
+                )
+            })
+            .count();
+        let inputs = until("Task input in the replacement conversation", async || {
+            let turns = user_input_turns(&sessions, CLOSED_TASK);
+            (!turns.is_empty()).then_some(turns)
+        })
+        .await;
+        assert_eq!(inputs[0].0, reopened_thread[0].0);
+        let inputs = inputs.len();
+        eprintln!(
+            "TASK-WHILE-CLOSED: successors {} admission {admits} inputs {inputs} start Receipts {starts}",
+            successors.len()
+        );
+        assert_eq!(
+            (inputs, starts),
+            (1, 1),
+            "a waiting Task follows the verified seat"
+        );
     }
     if check_busy {
         let reviewer = reviewer.as_mut().expect("ordinary terminal");
