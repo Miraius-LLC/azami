@@ -10,7 +10,7 @@ command without moving that path would break first seating.
 
 ## Goals / Non-Goals
 
-- Use the smaller parser, guide, generated command, and completion surface
+- Use the smaller parser, guide, and generated command surface
   in the same commit. Matching builds are the only deployment combination.
 - Preserve canonical Ledger IDs, seat and audience authority, the Command
   ID reconciliation path, and matching-version non-Unix behavior.
@@ -39,7 +39,7 @@ review settles them.
 | Add, delete, move, or show Members | `member add ROLE@LABEL ...`, `member delete MEMBER ...`, `member move MEMBER [PANE]`, `member show [MEMBER]`. Keep distinct creation of a role through `--new-role`. |
 | Select the Team being listed, shown, or changed | `member list [TEAM]`, `team show [TEAM]`, `team rename TEAM-ID`, `team close TEAM-ID`. The rename destination still uses `--name`. |
 | Select a source Team while creating a Team | `team create NAME --team SOURCE`. The source differs from the positional name. |
-| Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator`, `message write TEAM`, `message write @all-coordinators`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
+| Address or reconcile a Message | `message write member SELECTOR`, `message write coordinator` and `message write TEAM`. Preserve the separate read-only `message write --command-id ID` invocation and its explicit scope. |
 | Read sent Messages | `message list [--undelivered]`. |
 | Discover panes and seating targets | `pane list`; use the Node selector and preserve the existing scope. |
 | Register a Node or replace its credential | `node add SERVER` or `node add SERVER --replace`. |
@@ -59,12 +59,10 @@ exact-Member spelling is `member id=MEMBER-ID`. It maps to the existing
 exact-Member destination and never consults a Role when the ID is absent.
 All other selectors retain the current Member-first, unique-Role
 fallback. Use the exact spelling in generated instructions when using a
-bare identifier could redirect the Message. An announcement uses the
-proposed reserved operand `@all-coordinators`. The leading character
-places it outside the Team-name and Team-ID grammars. Both announcement
-flag spellings are removed. Existing selected Team, audience authority,
-body, and lookup rules apply. No new wire shape is required for these
-spellings.
+bare identifier could redirect the Message. Coordinator broadcasts and
+their flags were retired. A Team name that resembles an announcement
+continues to select only that Team's coordinator. The selected Team,
+body, and read-only lookup rules still apply.
 
 ### Naming review for service, enrollment, and seat operations
 
@@ -97,7 +95,6 @@ to disambiguate intents. Approval is recorded in the relevant rows.
 | `server admin revoke-worker NODE` | `server node delete NODE` (approved) | Remove that Node's active registration at the Server. Keep the revocation and audit record. |
 | `server admin cancel ATTEMPT` | `server node cancel ATTEMPT` (approved) | End one pending or approved attempt without completing enrollment. |
 | `server admin reset` | `server node delete --all` (approved) | Revoke restored registrations and close pending approvals in backup recovery mode only. Keep the existing recovery preconditions and retry identity. Team history is outside the target. |
-| `server admin announce` (planned) | `server admin write message` | Record a Message for the reviewed coordinator audience. Keep audience confirmation and read-only lookup by Command ID under `server admin read message COMMAND`. |
 
 Server administration uses the protected local authority.
 
@@ -147,7 +144,7 @@ Use `Node` in English and `Node` in Japanese help and guidance when
 referring to the enrolled machine, its ID, status, credential, or
 removal. Use `Worker` for process startup, shutdown, restarts, service
 management, and process logs. Apply these terms to parser diagnostics,
-localized text, completion, documentation, skills, and generated next
+localized text, documentation, skills, and generated next
 commands together. Keep the existing wire and Ledger identities.
 
 For the default `node add SERVER`, look up the credential for the exact
@@ -307,7 +304,7 @@ renewal, and replay protections.
 
 ## Risks / Trade-offs
 
-Scripts, examples, help, and completion material need to move with these
+Scripts, examples, and help need to move with these
 breaking changes. Update guidance and tests in the same implementation
 commit, with no transitional alias. Reconcile the conflicting alias,
 duplicate-target, and accepted-long-form text in the existing

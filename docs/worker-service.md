@@ -200,6 +200,7 @@ AZAMI_WORKER_PROVIDER_SOCKET=/absolute/saved/herdr.sock azami worker start
 
 Keep that terminal open and use Ctrl+C to stop it. If the service used a
 nondefault deployment file, use `azami worker start --config /absolute/worker.toml`.
+Managed stop and restart use the saved service definition.
 Stop the foreground Worker before logging out or restarting the managed
 Worker. The login definition and enrollment remain available.
 
