@@ -201,6 +201,21 @@ impl Provider {
         self.substitute
     }
 
+    /// Reopen an existing session in a new or retained ordinary terminal.
+    pub async fn resume(
+        &self,
+        world: &World,
+        name: &str,
+        terminal: Option<Terminal>,
+        session: &str,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} cannot resume in this mode", self.name)))?;
+        let terminal = terminal.map(|terminal| LaunchTerminal::Reuse(Box::new(terminal)));
+        launch(world, name, &[], terminal, Some(session)).await
+    }
+
     pub(crate) async fn reopen(
         &self,
         world: &World,

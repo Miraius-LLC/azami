@@ -36,9 +36,33 @@ pub async fn departures(
         "member/delete" => run!("E18 member delete", member::delete::run),
         "member/move" => run!("E19 member move", member::r#move::run),
         "member/show" => {
+            let mode = crate::world::AgentMode::selected()?;
+            let clear = if receiver.supports_conversation_reset(mode) {
+                run!(
+                    "K2c clear the conversation",
+                    member::show::clear_conversation
+                )
+            } else {
+                println!("SKIP K2c: the provider has no conversation reset in {mode:?} mode");
+                Ok(())
+            };
+            if mode == crate::world::AgentMode::Real {
+                println!(
+                    "SKIP E20/E21/K2a/K2d: ordinary terminal relaunch is only wired for substitutes"
+                );
+                return clear;
+            }
             let window = run!("E20 close the terminal", member::show::close_window);
             let agent = run!("E21 end the agent", member::show::end_agent);
-            window.and(agent)
+            let same = run!(
+                "K2a resume in the same terminal",
+                member::show::resume_in_same_window
+            );
+            let other = run!(
+                "K2d resume in a new terminal",
+                member::show::resume_in_new_window
+            );
+            window.and(agent).and(same).and(clear).and(other)
         }
         "team/close" => run!("E22 team close and seat again", team::close::run),
         _ => Err(io::Error::other(format!("unknown departure scenario {selection}")).into()),
