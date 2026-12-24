@@ -4659,6 +4659,7 @@ mod worker_connection {
                                     "source":"fixture","agent":"codex","kind":"id",
                                     "value":if addition_window_changed.load(std::sync::atomic::Ordering::Relaxed) { "replacement-test-session" } else { "test-session" }
                                 }},
+                                {"pane_id":"other-pane","workspace_id":"work","tab_id":"team","label":"other desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"other-session"}},
                                 {"pane_id":"operator-pane","workspace_id":"work","tab_id":"team","label":"operator desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"operator-session"}},
                                 {"pane_id":"self-pane","workspace_id":"work","tab_id":"team","label":"self desk","cwd":cwd,"agent_status":"idle","agent_session":{"source":"fixture","agent":"codex","kind":"id","value":"self-session"}}
                             ]
