@@ -1,0 +1,88 @@
+sample	server-restart	0	base	0	10580250	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	0	base	87182750
+sample	server-stop	0	base	0	9731166	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-stop	0	base	15451791
+sample	server-restart	0	candidate	0	11147250	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	0	candidate	101952750
+sample	server-stop	0	candidate	0	11046875	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-stop	0	candidate	23862291
+sample	server-restart	1	candidate	0	10274917	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	1	candidate	158821000
+sample	server-stop	1	candidate	0	11015458	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-stop	1	candidate	21120208
+sample	server-restart	1	base	0	10154958	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	1	base	113902833
+sample	server-stop	1	base	0	9912542	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-stop	1	base	19346417
+sample	server-restart	2	base	0	8743167	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	2	base	101624292
+sample	server-stop	2	base	0	9644167	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-stop	2	base	33337667
+sample	server-restart	2	candidate	0	9621792	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	2	candidate	106776792
+sample	server-stop	2	candidate	0	10019792	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-stop	2	candidate	18815542
+sample	server-restart	3	candidate	0	9080125	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	3	candidate	86273833
+sample	server-stop	3	candidate	0	9989209	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-stop	3	candidate	17757625
+sample	server-restart	3	base	0	8564666	9.30 11.51 12.90	9.30 11.51 12.90
+complete	server-restart	3	base	73840000
+sample	server-stop	3	base	0	8819667	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	3	base	19669667
+sample	server-restart	4	base	0	9656959	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	4	base	78654917
+sample	server-stop	4	base	0	10298708	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	4	base	18622000
+sample	server-restart	4	candidate	0	10295750	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	4	candidate	105058542
+sample	server-stop	4	candidate	0	9524000	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	4	candidate	14983750
+sample	server-restart	5	candidate	0	9424792	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	5	candidate	89411417
+sample	server-stop	5	candidate	0	9894833	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	5	candidate	14573292
+sample	server-restart	5	base	0	10241667	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	5	base	94824167
+sample	server-stop	5	base	0	10198209	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	5	base	18298000
+sample	server-restart	6	base	0	11136708	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	6	base	81527541
+sample	server-stop	6	base	0	10477833	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	6	base	14797750
+sample	server-restart	6	candidate	0	10235166	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	6	candidate	94806708
+sample	server-stop	6	candidate	0	10362375	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	6	candidate	18873084
+sample	server-restart	7	candidate	0	9073333	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	7	candidate	82941458
+sample	server-stop	7	candidate	0	10614625	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	7	candidate	18647375
+sample	server-restart	7	base	0	11282166	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	7	base	76671000
+sample	server-stop	7	base	0	10881541	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	7	base	14593833
+sample	server-restart	8	base	0	10745708	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	8	base	70034208
+sample	server-stop	8	base	0	10339542	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	8	base	13920292
+sample	server-restart	8	candidate	0	10492291	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	8	candidate	77265583
+sample	server-stop	8	candidate	0	10124000	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	8	candidate	15611084
+sample	server-restart	9	candidate	0	10969750	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	9	candidate	85552500
+sample	server-stop	9	candidate	0	10499167	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	9	candidate	16129459
+sample	server-restart	9	base	0	9508666	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	9	base	91229958
+sample	server-stop	9	base	0	9989875	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	9	base	17680916
+sample	server-restart	10	base	0	10610667	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	10	base	86945333
+sample	server-stop	10	base	0	10432541	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	10	base	20240750
+sample	server-restart	10	candidate	0	9837167	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-restart	10	candidate	74656875
+sample	server-stop	10	candidate	0	10510750	8.95 11.41 12.85	8.95 11.41 12.85
+complete	server-stop	10	candidate	14385875

@@ -1289,7 +1289,7 @@ async fn launchd_refuses_an_overlong_saved_receipt_socket_before_manager_actions
     prepare_files(&paths, &plan).unwrap();
     let manager = FakeManager::default();
 
-    let start_error = Failure::Service(start(&paths, &manager).await.unwrap_err());
+    let start_error = Failure::Service(start(&paths, &manager).await.map(|_| ()).unwrap_err());
     register(&paths, &plan, &manager);
     let restart_error = Failure::Service(restart(&paths, &manager).await.unwrap_err());
     for failure in [start_error, restart_error] {
