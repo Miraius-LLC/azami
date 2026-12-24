@@ -62,7 +62,7 @@ cli-error-ledger-contains-secret = Remove credentials from the input before writ
 cli-error-task-already-closed = This Task is already closed.
 cli-error-task-not-found = This Task was not found in the selected Team.
 cli-error-task-id-prefix-required = Include the task: prefix in the Task ID, for example task:example.
-cli-error-task-result-required = The assigned Member must record a result before the coordinator can close this Task.
+cli-error-task-result-required = The assigned Member must record a Result before you can close this Task. If no Result will follow, use the suggested task cancel command and replace REASON with why you are stopping the work.
 cli-option-as-member = Select the Member context verified by the local Worker.
 cli-option-member = Select the target Member, not the acting seat.
 cli-option-summary = Describe the work the receiving Member should do.
@@ -334,6 +334,7 @@ cli-run-started = Started Team { $run } (command { $command }).
 cli-run-seated = Updated seating for Team { $run } (command { $command }).
 cli-error-formation-file = The Formation TOML file could not be read.
 cli-error-invalid-seating-selection = Select a unique current pane label for each seat and an occupied Role for each removal.
+cli-error-member-delete-target-not-found = No seated Member in this Team matches { $target }. Run the suggested azami team show command and choose a current Member ID.
 cli-error-invalid-initial-seating-selection = Select a unique current pane label for each initial seat. From a verified seat, check labels with azami pane list. If you have no seat, ask an Operator to inspect the panes with azami pane list --operator.
 cli-error-run-write-outcome-unknown = The server may have recorded command { $command }. Inspect the Team with the suggested team show command before submitting another write.
 cli-error-task-create-reconcile = The server may have recorded command { $command }. Use azami task create --command-id with the original ID and no creation inputs to look it up. This creates no Task. If necessary, match command_id in azami --json task list --all. If the first page has no match and returns next_after, use --team and --after to check the next page.
@@ -342,7 +343,7 @@ cli-error-run-end-outcome-unknown = The server may have ended the Team. Check it
 cli-error-run-not-found = The Team does not exist. Verify the Team ID and server origin.
 cli-error-run-actor-required = Use a credential authorized for this Team operation.
 cli-error-run-ended = The Team has already ended.
-cli-error-run-has-open-tasks = Resolve the Team's open Tasks before ending it.
+cli-error-run-has-open-tasks = This Team has open Tasks. Run the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM --reason REASON to stop unfinished work.
 cli-error-delivery-input-unresolved = The outcome of the Delivery is unresolved. Check Team status for a matching Receipt and retry once the input is resolved. If the outcome is still unknown after the input reservation and grace period expire, the Server records it as unknown.
 cli-error-delivery-input-lease-active = The Delivery input reservation and grace period are still in effect. The window may no longer be visible even if an earlier Worker can still use its input permit. A Server that has just observed the saved reservation waits the full period from that first check.
 cli-error-delivery-input-already-admitted = An input permit has already been issued for this Delivery.
@@ -350,16 +351,17 @@ cli-error-delivery-invalid-transition = The current Delivery state does not allo
 cli-error-ledger-command-conflict = This command ID belongs to different work. Verify the original operation before choosing a new ID.
 cli-error-source-formation-mismatch = Use the source Team's Formation file with --formation. A follow-on Team must use the same Formation ID.
 cli-error-ledger-event-kind-unavailable = The server cannot yet record this kind of Event. { -cli-server-check-ready-location }
-cli-error-seating-plan-stale = Refresh and confirm the seating plan before submitting it again.
+cli-error-seating-plan-stale = The Team's seating changed. Run azami team show, check the current seats, and try again.
 cli-error-seat-binding-changed = The pane binding changed. Refresh and confirm the seating plan.
 cli-error-seat-identity-pending = Waiting for the agent session. Do not send input to this pane. Ask a human to complete the first turn there, then refresh seating.
 cli-error-selected-seat-identity-pending = Waiting for agent sessions for { $seats } (Role @ pane). Do not send input to these panes. Ask a human to complete the first turn in each pane, then rerun the same command.
 cli-error-target-session-ineligible = Select a target with a current session and confirm the plan.
-cli-error-role-occupant-changed = The Member seated in the Role changed. Refresh and confirm the seating plan.
-cli-error-seating-plan-conflict = The seating changes conflict. Revise and confirm the plan.
-cli-error-member-has-open-tasks = Resolve the Member's open Tasks before vacating the seat.
+cli-error-role-occupant-changed = The Member in that Role changed. Run azami team show to check the current Member ID before trying again.
+cli-error-seating-plan-conflict = The selected seating changes overlap. Run azami team show and select each Member and Role only once.
+cli-error-member-has-open-tasks = This Member has open Tasks. Run the suggested azami team show command. Use azami task close TASK --team TEAM for a recorded Result or azami task cancel TASK --team TEAM --reason REASON to stop unfinished work.
+cli-error-member-delete-open-tasks-and-input = { cli-error-member-has-open-tasks } An input outcome is still unresolved. Wait for a Receipt or for the Server to record the outcome as unknown after the reservation and grace period.
 cli-error-handover-set-changed = The Tasks to hand over changed. Refresh and confirm the seating plan.
-cli-error-coordinator-role-required = Keep the Coordinator Role occupied in the seating plan.
+cli-error-coordinator-role-required = The coordinator's Role must stay occupied. Run azami team show to see the coordinator. To end the whole Team once its Tasks are resolved, use azami team close TEAM.
 
 cli-error-service-manager-unavailable = The login service manager is unavailable. Execute this command in your logged-in user session with its service manager available.
 
@@ -547,8 +549,8 @@ cli-error-member-selection-candidates = Several seats match. Specify the intende
 cli-error-positional-team-selection-candidates = Several seats match. Give the intended Team as a positional argument. Candidates include { $candidates }.
 
 cli-member-added = Added { $count } Members.
-cli-error-member-add-role-unavailable = That Role is occupied. Use team show to find a vacant Role on the selected Team.
-cli-error-member-add-role-unknown = That Role is unknown on the selected Team. Use team show to find its vacant Roles.
+cli-error-member-add-role-unavailable = That Role already has a Member. Run azami team show and choose a vacant Role.
+cli-error-member-add-role-unknown = That Role does not exist in the selected Team. Run azami team show to check the Role name.
 cli-error-member-add-mixed-modes = --new-role creates a Role. Positional ROLE@LABEL fill existing vacant Roles. Invoke the two modes separately.
 cli-error-member-add-missing-target = Provide ROLE@LABEL as a positional argument to fill a vacant Role. Use --new-role ROLE@LABEL to create a Role and seat its first Member.
 
@@ -570,7 +572,7 @@ cli-error-team-ended = The Team has already ended.
 cli-error-ledger-read = The server could not read the Team Ledger. Ask the Operator to check the storage connection. { -cli-server-check-ready-location }
 cli-error-ledger-history-unreadable = The server could not reconstruct the Team from its recorded history. Ask the Operator to check the server logs before trying again. { -cli-server-check-ready-location }
 cli-error-target-member-not-seated = The target has no usable seat. Check the Team before selecting a target again.
-cli-error-target-seat-unavailable = The selected window has no usable seat. Refresh the available windows before choosing a target.
+cli-error-target-seat-unavailable = That window has no usable Member seat. Run azami pane list to check the available windows before choosing a target.
 cli-error-target-observation-stale = The window status has not refreshed yet. Wait for the Worker to refresh it before confirming a new selection.
 cli-error-target-selection-changed = The selected window or session changed after it was observed. Refresh the Team and select the target again.
 cli-error-worker-retirement-unsupported = The server or Worker generation cannot confirm safe retirement. Inspect Worker status before attempting replacement.
@@ -579,7 +581,7 @@ cli-error-worker-retirement-pending = The server still has unresolved Delivery e
 cli-worker-retirement-not-paused = Could not confirm that the previous Worker paused delivery.
 cli-worker-retirement-released = The previous Worker resumed delivery.
 
-cli-error-team-has-open-tasks = Resolve the Team's open Tasks before ending it.
+cli-error-team-has-open-tasks = { cli-error-run-has-open-tasks }
 
 cli-run-members-self = Below: your own details only (summary scope is unchanged)
 cli-run-members-all = Below: all seated Members in this Team
@@ -956,7 +958,7 @@ cli-error-invalid-team-selector = Use an exact active Team name or an immutable 
 cli-error-team-create-inspect-owner = If you have no verified seat in the new Team, ask its owning Operator to inspect the same Team ID in their own terminal with --operator.
 cli-error-team-name-invalid = Use 1 to 63 lowercase ASCII letters or digits with single hyphens between segments.
 cli-error-team-name-conflict = Another active Team owned by this Operator already uses that name. Choose a different name.
-cli-error-team-name-not-found = No authorized active Team matches that name.
+cli-error-team-name-not-found = No authorized active Team matches that name. Run azami team list to check the spelling or choose a Team ID.
 cli-error-team-name-ambiguous = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one.
 cli-error-team-name-ambiguous-candidates = More than one authorized Team matches. Replace the positional target or --team value with one of these IDs. If both are present, make them agree or keep one. Candidates: { $candidates }
 cli-error-team-target-id-required = The write was not submitted. Inspect the Team by ID. To recover an earlier attempt, use only its original verified Team ID and Command ID. If the original ID is unknown, inspect the original records.
@@ -988,9 +990,9 @@ worker-delivery-input-reason = { $reason ->
 }
 
 cli-error-task-close-input-unresolved =
-    This Task cannot be closed yet. Azami has not confirmed that it reached the member's window. Check the Receipt with the command below, then run the same command again once it is recorded.
-    If the outcome remains unknown after the input reservation and grace period expire, the Server records it as unknown.
-cli-error-task-close-input-active = The Result is recorded. Repeat the same task close command after the input reservation and grace period expire.
+    The input outcome is unresolved. Use the suggested team show command to check the Receipt.
+    When the Receipt arrives or the Server records an unknown outcome after the reservation and grace period, repeat the task close shown below with the original Command ID. If a Result will not follow, cancel the Task with a reason instead.
+cli-error-task-close-input-active = The Result is recorded. After the input reservation and grace period expire, run the suggested task close command with its original Command ID.
 cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
 cli-service-install-switched = Switched the Worker to the selected executable.

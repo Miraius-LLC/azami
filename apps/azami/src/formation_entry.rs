@@ -887,19 +887,26 @@ async fn complete_task(
         {
             return Failure::MemberConnection(error).for_member(&selected);
         }
-        let failure = azami_cli::task_completion_failure(
-            error,
-            subcommand,
-            id,
-            azami_cli::team_inspection_command(&selected.run, false),
-        )
-        .for_member(&selected);
+        let word = azami_cli::quote_shell_word;
+        let guidance = if let WireCommand::CloseTask(request) = &command
+            && matches!(&error, azami_client::TaskCompletionError::Client(error)
+                if error.code() == "assignment_result_required")
+        {
+            format!(
+                "azami task cancel {} --team={} --reason 'REASON'",
+                word(&request.assignment_id),
+                word(&selected.run),
+            )
+        } else {
+            azami_cli::team_inspection_command(&selected.run, false)
+        };
+        let failure = azami_cli::task_completion_failure(error, subcommand, id, guidance)
+            .for_member(&selected);
         let (task, reason) = match &command {
             WireCommand::CloseTask(request) => (&request.assignment_id, None),
             WireCommand::CancelTask(request) => (&request.assignment_id, Some(&request.reason)),
             _ => return failure,
         };
-        let word = azami_cli::quote_shell_word;
         let mut retry = format!(
             "azami task {subcommand} {} --team={} --command-id={}",
             word(task),
@@ -908,6 +915,18 @@ async fn complete_task(
         );
         if let Some(reason) = reason {
             retry.push_str(&format!(" --reason={}", word(reason)));
+        }
+        if subcommand == "close"
+            && matches!(
+                failure.report().code,
+                "delivery_input_lease_active" | "delivery_input_unresolved"
+            )
+        {
+            return Failure::SameCommandRetry {
+                error: Box::new(failure),
+                command: retry,
+                original_stdin: false,
+            };
         }
         failure.with_same_command_retry(retry, false)
     })?;

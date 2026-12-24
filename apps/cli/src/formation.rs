@@ -4192,7 +4192,8 @@ async fn seat_run_in_view(
     view: ReadPickerViewResponse,
     (intent, naming): (Vec<u8>, bool),
 ) -> Result<String, Failure> {
-    let subcommand = "seat";
+    let deleting = !vacate.is_empty() && seats.is_empty() && reseat.is_empty();
+    let subcommand = if deleting { "member-delete" } else { "seat" };
     let failure = |error, run: &str| {
         let failure = run_write_failure(error, subcommand, command_id, run);
         if operator {
@@ -4222,8 +4223,17 @@ async fn seat_run_in_view(
             .ok_or(Failure::InvalidSeatingSelection { subcommand })
     };
     let mut changes = Vec::with_capacity(seats.len() + vacate.len() + reseat.len());
-    for role in vacate {
-        let member = occupant(&role)?;
+    for target in vacate {
+        let member = occupant(&target).map_err(|error| {
+            if deleting {
+                Failure::MemberDeleteTargetNotFound {
+                    target,
+                    inspect: status_command(&run),
+                }
+            } else {
+                error
+            }
+        })?;
         changes.push(SeatingChange {
             action: SeatVacate {
                 role_id: member.role_id.clone(),
