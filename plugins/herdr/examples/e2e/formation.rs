@@ -10,6 +10,7 @@ use azami_e2e::{
     counts::{MEMBER_WINDOWS, TEAM_WINDOWS},
     providers::Provider,
     team::{Seat, TeamCheck, assert_team_alive},
+    trace::Signal,
     world::formation::starts_team,
 };
 use serde_json::Value;
@@ -131,6 +132,7 @@ impl TeamPanes {
         let mut members = [String::new(), String::new()];
         for ((window, role), member_id) in self.members.iter().zip(roles).zip(&mut members) {
             let selection = format!("{role}@{}", window.label);
+            let seating = Signal::begin(format!("Herdr Member seating in {name}: {selection}"));
             let added = self
                 .lead
                 .member
@@ -138,13 +140,15 @@ impl TeamPanes {
                     &["member", "add", "--team", &team, "--new-role", &selection],
                     None,
                 )
-                .await?;
+                .await
+                .inspect_err(|_| seating.missing())?;
             *member_id = added["result"]["added"][0]["member_id"]
                 .as_str()
                 .ok_or_else(|| {
                     io::Error::other(format!("member add omitted the new Member ID: {added}"))
                 })?
                 .to_owned();
+            seating.seen("member add returned the new Member ID");
         }
         Ok(FormedTeam { id: team, members })
     }
@@ -300,6 +304,7 @@ impl Window {
         provider: &Provider,
         round: usize,
     ) -> Result<Self> {
+        let restored = Signal::begin(format!("Herdr restored pane process: {}", self.label));
         let pane = snapshot["result"]["panes"]
             .as_array()
             .into_iter()
@@ -315,17 +320,20 @@ impl Window {
             .ok_or_else(|| io::Error::other("fixture pane had no conversation to resume"))?;
         let process = host
             .invoke(&["pane", "process-info", "--pane", pane])
-            .await?;
+            .await
+            .inspect_err(|_| restored.missing())?;
         if process["result"]["process_info"]["pane_id"] != pane
             || process["result"]["process_info"]["shell_pid"]
                 .as_u64()
                 .is_none()
         {
+            restored.missing();
             return Err(io::Error::other(format!(
                 "Herdr did not report a shell for {pane}: {process}"
             ))
             .into());
         }
+        restored.seen("Herdr process-info returned the restored pane and its shell");
         let member = host
             .resume_member(
                 world,

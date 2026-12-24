@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::world::{departure::*, formation::SeatedTeam};
-use crate::{Result, providers::Provider};
+use crate::{Result, providers::Provider, trace::Signal};
 
 pub(crate) async fn run(
     binary: &Path,
@@ -51,7 +51,19 @@ pub async fn delete_from_fixture(
     assert_eq!(own_pane(&mut b, &team, &replacement).await?, pane);
     deliver_new(&mut a, &b, &team, &replacement).await?;
     assert!(!b.has_input_line(PENDING)?);
-    let outcome = waiting(&mut a, &team, &original, &pending).await;
+    let delivery = Signal::begin("undelivered Message after Member deletion");
+    let outcome = async {
+        let row = message_receipt(&mut a, &team, &original, &pending)
+            .await
+            .inspect_err(|_| delivery.missing())?;
+        match row["delivery_stage"].as_str() {
+            Some("waiting") => delivery.seen("no input and sender list is waiting"),
+            Some("unknown") => delivery.product_failed("no input and sender list is unknown"),
+            _ => delivery.missing(),
+        }
+        assert_waiting(&row)
+    }
+    .await;
     let active = SeatedTeam {
         id: team,
         reviewer_id: replacement,

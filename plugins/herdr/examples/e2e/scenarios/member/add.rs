@@ -6,6 +6,7 @@ use azami_e2e::{
     Result, World,
     providers::Provider,
     team::{Seat, TeamCheck, assert_team_alive},
+    trace::Signal,
     world::formation::starts_team,
 };
 
@@ -86,6 +87,7 @@ async fn same_name(
             }
             let first_selection = format!("first@{}", panes[0].0);
             let second_selection = format!("second@{}", panes[1].0);
+            let seating = Signal::begin("Herdr Member seating by public pane ID");
             let added = lead
                 .invoke(
                     &[
@@ -100,7 +102,9 @@ async fn same_name(
                     ],
                     None,
                 )
-                .await?;
+                .await
+                .inspect_err(|_| seating.missing())?;
+            seating.seen("member add accepted both public pane IDs");
             let added_member = |role: &str| {
                 added["result"]["added"]
                     .as_array()
@@ -217,6 +221,7 @@ async fn picker(binary: &Path, peer: &Path, herdr: &Path, providers: &[&Provider
 }
 
 async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> Result<()> {
+    let signal = Signal::begin(format!("Herdr Picker visibility: {expected}"));
     if let Err(error) = host
         .invoke(&[
             "pane",
@@ -231,6 +236,7 @@ async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> R
         ])
         .await
     {
+        signal.missing();
         let screen = host
             .output(&["pane", "read", pane, "--source", "visible"])
             .await?;
@@ -240,6 +246,7 @@ async fn visible(host: &Session, pane: &str, matcher: &str, expected: &str) -> R
         ))
         .into());
     }
+    signal.seen("matched visible output");
     Ok(())
 }
 

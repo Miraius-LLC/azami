@@ -1001,12 +1001,14 @@ fn failure_evidence(stdout: &str) -> String {
     let mut last_seen = None;
     let mut blocked = None;
     let mut seat_failure = None;
+    let mut departure_failure = None;
     for line in stdout.lines() {
         if line.starts_with("EVENT BEGIN ") || line.starts_with("EVENT PASS ") {
             pending.clear();
             last_seen = None;
             blocked = None;
             seat_failure = None;
+            departure_failure = None;
         }
         let Some(record) = line
             .strip_prefix("TRACE ")
@@ -1024,6 +1026,9 @@ fn failure_evidence(stdout: &str) -> String {
             }
             "missing" | "tool" | "product" => {
                 pending.remove(&record.id);
+                if record.signal == "undelivered Message after Member deletion" {
+                    departure_failure = Some((record.clone(), last_seen.clone()));
+                }
                 if (record.signal == "seat temporarily unavailable" && record.state == "product")
                     || (record.signal == "seated conversation" && record.state == "tool")
                 {
@@ -1034,7 +1039,11 @@ fn failure_evidence(stdout: &str) -> String {
             _ => {}
         }
     }
-    let (unresolved, observed) = match seat_failure.as_ref().or(blocked.as_ref()) {
+    let (unresolved, observed) = match departure_failure
+        .as_ref()
+        .or(seat_failure.as_ref())
+        .or(blocked.as_ref())
+    {
         Some((failure, observed)) => (Some(failure), observed.as_ref()),
         None => (pending.values().next_back(), last_seen.as_ref()),
     };
@@ -1202,6 +1211,20 @@ mod tests {
         assert_eq!(
             failure_evidence(product),
             "product | last observed: CLI member/show result (+20 ms, exit 0) | missing or failed: working Team contract (+30 ms, wrong Member)"
+        );
+    }
+
+    #[test]
+    fn departure_failure_keeps_its_evidence_after_later_team_checks() {
+        let trace = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":40,\"signal\":\"CLI message/list result\",\"state\":\"seen\",\"detail\":\"exit 0\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":41,\"signal\":\"undelivered Message after Member deletion\",\"state\":\"product\",\"detail\":\"no input and sender list is unknown\"}\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":42,\"signal\":\"Task Receipt\",\"state\":\"seen\",\"detail\":\"observed\"}\n",
+            "TRACE {\"id\":4,\"elapsed_ms\":43,\"signal\":\"seat temporarily unavailable\",\"state\":\"product\",\"detail\":\"another seat was refused\"}\n",
+        );
+        assert_eq!(
+            failure_evidence(trace),
+            "product | last observed: CLI message/list result (+40 ms, exit 0) | missing or failed: undelivered Message after Member deletion (+41 ms, no input and sender list is unknown)"
         );
     }
 
