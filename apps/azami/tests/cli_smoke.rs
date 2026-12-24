@@ -12474,16 +12474,22 @@ mod worker_connection {
                 .unwrap();
         assert!(terminal.status.success(), "{terminal:?}");
         let status = String::from_utf8(terminal.stdout).unwrap();
-        assert!(status.contains("was recorded after Team end"), "{status}");
-        assert!(status.contains("received"), "{status}");
+        assert!(
+            status.contains("Add --json for Receipt history."),
+            "{status}"
+        );
+        assert!(!status.contains(&late), "{status}");
         let localized =
             invoke_with_format("lead-pane", &["--lang", "ja"], &["team", "show", run], None)
                 .await
                 .unwrap();
         assert!(localized.status.success(), "{localized:?}");
         let localized = String::from_utf8(localized.stdout).unwrap();
-        assert!(localized.contains("受領"), "{localized}");
-        assert!(localized.contains("Team 終了後"), "{localized}");
+        assert!(
+            localized.contains("Receipt の履歴を見るには --json"),
+            "{localized}"
+        );
+        assert!(!localized.contains(&late), "{localized}");
 
         let other_member = invoke("review-pane", &["team", "show", run], None)
             .await

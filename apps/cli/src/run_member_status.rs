@@ -136,7 +136,11 @@ pub(super) fn write(
         width,
     )?;
     if scope == "none" {
-        return line(&mut output, text(&value["reason"]), width);
+        line(&mut output, text(&value["reason"]), width)?;
+        if detailed.is_none() {
+            line(&mut output, &message(language, "receipt-history"), width)?;
+        }
+        return Ok(());
     }
     for row in value["members"].as_array().into_iter().flatten() {
         line(&mut output, "", width)?;

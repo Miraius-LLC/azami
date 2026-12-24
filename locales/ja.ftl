@@ -604,6 +604,7 @@ cli-run-members-unknown = 不明
 cli-run-members-no-observation = 観測なし
 cli-run-members-received = 受信からの経過時間
 cli-run-members-compact-guidance = 観測だけでは作業の進み具合や停止は分かりません。
+cli-run-members-receipt-history = Receipt の履歴を見るには --json を付けてください。
 cli-run-members-compact-history = 履歴: azami task list --all / azami team show --json
 cli-run-members-closed = 終了済み
 cli-run-members-canceled = 取り消し済み

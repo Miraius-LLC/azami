@@ -604,6 +604,7 @@ cli-run-members-unknown = unknown
 cli-run-members-no-observation = no observation
 cli-run-members-received = receipt age
 cli-run-members-compact-guidance = Observation does not prove work progressed or stopped.
+cli-run-members-receipt-history = Add --json for Receipt history.
 cli-run-members-compact-history = History: azami task list --all / azami team show --json.
 cli-run-members-closed = closed
 cli-run-members-canceled = canceled
