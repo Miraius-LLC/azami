@@ -34,6 +34,21 @@ impl Terminal {
         writeln!(io::stderr().lock(), "{text}").map_err(|_| LocalError::Terminal.into())
     }
 
+    pub(super) async fn confirm_registration(&self) -> Result<bool> {
+        #[cfg(unix)]
+        let answer = self.hidden("cli-enrollment-confirm-registration").await?;
+        #[cfg(not(unix))]
+        let answer = {
+            self.line("cli-enrollment-confirm-registration", &[])?;
+            let mut answer = String::new();
+            io::stdin()
+                .read_line(&mut answer)
+                .map_err(|_| LocalError::Terminal)?;
+            SecretString::from(answer.trim())
+        };
+        Ok(answer.expose_secret().eq_ignore_ascii_case("yes"))
+    }
+
     pub(super) fn effects(&self, attempt: &CodeEnrollmentAttempt) -> Result<()> {
         for effect in &attempt.effects {
             let key = match effect.scope.as_known() {
@@ -61,7 +76,7 @@ impl Terminal {
         Ok(())
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", all(test, unix)))]
+    #[cfg(unix)]
     async fn hidden(&self, key: &str) -> Result<SecretString> {
         let prompt = self.render(key, &[])?;
         let mut cancellation =

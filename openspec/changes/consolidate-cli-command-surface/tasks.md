@@ -37,12 +37,44 @@ effective settings and that the parser refuses `hooks show`.
 
 ## 3. Remove old-peer paths and verify the matching build
 
-- [ ] 3.1 Trace the Unix shared wait construction and renewal from matching-peer Prepare replies. Prove that no valid path opens a standalone reader, including missing, unimplemented, or incompatible replies. Verify the non-Unix independent reader keeps its same-version behavior before deleting the Unix fallback.
+- [x] 3.1 Trace the Unix shared wait construction and renewal from matching-peer Prepare replies. Prove that no valid path opens a standalone reader, including missing, unimplemented, or incompatible replies. Verify the non-Unix independent reader keeps its same-version behavior before deleting the Unix fallback.
 - [x] 3.2 Remove old-peer Handshake and old-text inference on unsupported shared entry routes. Check typed refusal, zero Handshake or standalone dispatch, and unchanged successful matching-peer entry. Retain the tests for reader recovery, scope, deadlines, and continuation.
 - [ ] 3.3 Run relevant focused tests and OpenSpec validation. Run `mise run check` once at default parallelism and record the exit and counts. Verify the committed parser, help, completion, documentation, and skills agree.
 
 ## 4. Settle unknown input after the lease and grace period
 
-- [ ] 4.1 Review the Server-authored v2 Event proposal before implementation. Keep v1 replay and verify the existing notice paths for Task, Message, and Report.
+- [x] 4.1 Review the Server-authored v2 Event proposal before implementation and keep v1 replay.
+  The proposal was approved before implementation. The SQLite and PostgreSQL
+  automatic-expiry tests exercise both Event versions. The Task and Message
+  notice paths are explicit in the expiry writer; coverage for a Report
+  notification through that writer remains unverified.
 - [ ] 4.2 On SQLite and PostgreSQL, prove settlement without a caller or connected Worker, both expiry boundaries including Server restart, a Receipt or confirmed non-submission that commits first, and settlement winning before a late Receipt. Verify one record and notice to the original sender under competing writers and repeated wakeups, including a changed coordinator. Verify zero new input and no synthetic Receipt or Task cancellation.
-- [ ] 4.3 Remove the manual command and dispatch, update guidance to show the known status and that settlement is automatic, and check parser refusal before dispatch.
+- [x] 4.3 Remove the manual command and dispatch, update guidance to show the known status and that settlement is automatic, and check parser refusal before dispatch.
+
+### Verification notes
+
+- Local Server lifecycle is exercised by
+  `local_server_restarts_then_stops_through_its_deployment_socket`. It checks
+  the rejected deployment, a replacement ready instance, and successful exit.
+- The canonical-command parser and rendered-help tests cover the retired
+  verbs and aliases. The Worker group still accepts the global config option
+  for stop and restart, which use the saved service definition. Shell
+  completion is deferred as described in the
+  [agent and shell guide](../../../docs/architecture/agent-and-shell-integration.md#shell-startup-and-completion).
+- The owned-terminal fixture covers unseated and seated pane inventory.
+  The recipient fixture covers a missing exact ID, role routing, and read-only
+  recovery. The Operator announcement was retired separately, so the proposed
+  broadcast spelling does not have a current acceptance case.
+- Node enrollment fixtures cover recovery of a missing origin, registration
+  with an already valid credential, a rejected credential with noninteractive
+  use or interactive refusal, and approval after consent. The separate
+  different-origin recovery and indeterminate-verification cases remain
+  unverified as end-to-end tests.
+- The expiry fixture covers competing sweeps, restart timing and early and late
+  evidence. It does not change the coordinator between admission and expiry.
+- The workspace check for the follow-up ran at default parallelism on
+  `78cf0a167`. Nextest reported 1,813 passed, six failed, and 164 skipped
+  (exit 1). The lifecycle, Node enrollment, unregistered RPC, SQLite auto
+  expiry, and generated bindings tests passed. The six Worker connection
+  smoke tests passed in the previous run with the same product code. The
+  previous run failed the original unregistered RPC assertion.

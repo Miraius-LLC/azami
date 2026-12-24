@@ -201,12 +201,34 @@ pub(crate) async fn register_node(
                 }
             })?;
         let terminal = Terminal { language };
-        if !replace && store.pending_enrollment(origin)?.is_none() && local.reuse_worker().await? {
-            if !json {
-                terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
+        let confirmed_reenrollment = if !replace && store.pending_enrollment(origin)?.is_none() {
+            match local.reuse_worker().await {
+                Ok(true) => {
+                    if !json {
+                        terminal.line("cli-enrollment-registered", &[("origin", Text(origin))])?;
+                    }
+                    return Ok(worker_lock);
+                }
+                Ok(false) => false,
+                Err(
+                    error @ Error::Registry(CodeEnrollmentError::Connection(
+                        ClientError::RemoteAuthenticationRejected,
+                    )),
+                ) => {
+                    if require_terminal(json).is_err() {
+                        return Err(error);
+                    }
+                    local.check_origin()?;
+                    if !terminal.confirm_registration().await? {
+                        return Err(error);
+                    }
+                    true
+                }
+                Err(error) => return Err(error),
             }
-            return Ok(worker_lock);
-        }
+        } else {
+            false
+        };
         require_terminal(json)?;
         #[cfg(windows)]
         let client = match checked_client {
@@ -232,7 +254,11 @@ pub(crate) async fn register_node(
             Some(_) => return Err(LocalError::PendingScope.into()),
             None => {
                 local.check_origin()?;
-                let replacement = local.replacement(replace).await?;
+                let replacement = if confirmed_reenrollment {
+                    None
+                } else {
+                    local.replacement(replace).await?
+                };
                 let pending = Pending::new(scopes, replace, replacement)?;
                 pending.save(&slot)?;
                 pending

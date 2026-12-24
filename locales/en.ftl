@@ -464,6 +464,10 @@ cli-heading-advanced = Advanced
 cli-command-pane = Inspect observed panes.
 cli-command-list = List observed panes before choosing seats.
 cli-command-server-start = Start the central server.
+cli-command-server-stop = Stop the local Server after draining requests.
+cli-command-server-restart = Restart the local Server with its original invocation.
+cli-service-server-stop-requested = The local Server accepted the stop. Check its service status or logs for completion.
+cli-service-server-restart-requested = The local Server accepted the restart. Use server show to check readiness.
 cli-command-worker-start = Start the enrolled Node Worker. The optional [worker].display_name setting labels this Node in authorized seat views.
 cli-worker-display-name-invalid = Worker display name ignored. Check [worker].display_name in the selected Worker configuration.
 cli-command-server-show = Check loopback readiness or validate startup settings.
@@ -1229,6 +1233,7 @@ cli-enrollment-request =
     Approval code { $code }
     Verification phrase { $phrase }
     Ask the Server administrator to run azami server node add and compare this screen. Waiting for approval.
+cli-enrollment-confirm-registration = The Server rejected the saved Node credential. Type yes to request a new registration.
 cli-enrollment-enter-code = Approval code:
 cli-enrollment-enter-phrase = To approve this request, enter the verification phrase from the requester's live screen. Leave it blank to exit:
 cli-enrollment-preview =

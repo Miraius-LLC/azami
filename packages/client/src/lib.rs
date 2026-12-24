@@ -21,14 +21,14 @@ use std::{
 };
 
 pub use azami_protocol::azami::v1::{
-    AbandonDeliveryInputRequest, AbandonDeliveryInputResponse, ActiveTeam, ApplySeatingPlanRequest,
-    ApplySeatingPlanResponse, AssignmentCancellation, AssignmentReport, BindDeliverySessionRequest,
-    CancelAssignmentRequest, CancelAssignmentResponse, CancellationNotice, CloseAssignmentRequest,
-    CloseAssignmentResponse, CreateAssignmentRequest, CreateAssignmentResponse, Delivery,
-    DeliveryAbandonmentNotice, DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice,
-    DeliveryDeferralReason, DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute,
-    DeliveryNonSubmission, DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose,
-    DeliveryReceipt, DeliveryRecoveryOutcome, DeliveryRecoverySummary, DeliveryWaitingDetail,
+    ActiveTeam, ApplySeatingPlanRequest, ApplySeatingPlanResponse, AssignmentCancellation,
+    AssignmentReport, BindDeliverySessionRequest, CancelAssignmentRequest,
+    CancelAssignmentResponse, CancellationNotice, CloseAssignmentRequest, CloseAssignmentResponse,
+    CreateAssignmentRequest, CreateAssignmentResponse, Delivery, DeliveryAbandonmentNotice,
+    DeliveryAbandonmentReason, DeliveryAction, DeliveryDeferralNotice, DeliveryDeferralReason,
+    DeliveryHookEvidence, DeliveryInputLeaseActive, DeliveryNativeRoute, DeliveryNonSubmission,
+    DeliveryNonSubmissionReason, DeliveryPendingNotice, DeliveryPurpose, DeliveryReceipt,
+    DeliveryRecoveryOutcome, DeliveryRecoverySummary, DeliveryWaitingDetail,
     DiscoverMemberSeatsRequest, DiscoverMemberSeatsResponse, DiscoveredMemberSeat, EndRunRequest,
     EndRunResponse, EnrolledTeamSummary, InboxEntry, InboxEntryKind, ListActiveTeamsRequest,
     ListActiveTeamsResponse, ListAssignmentReportsRequest, ListAssignmentReportsResponse,
@@ -2550,25 +2550,6 @@ impl Client {
                 .into_inner()
                 .expect("Team close notice details"),
         })
-    }
-
-    /// Record an unknown input outcome using the authenticated caller's credential.
-    pub async fn abandon_delivery_input(
-        &self,
-        request: AbandonDeliveryInputRequest,
-    ) -> Result<AbandonDeliveryInputResponse, ClientError> {
-        self.formation_unary(
-            ReplayPolicy::Mutation,
-            None,
-            |error| self.classify_ledger_write_rpc_error(error, false),
-            async |client, options| {
-                client
-                    .abandon_delivery_input_with_options(request.clone(), options)
-                    .await
-                    .map(|response| response.into_owned())
-            },
-        )
-        .await
     }
 
     /// Record work for an assignee through the authenticated coordinator's session.

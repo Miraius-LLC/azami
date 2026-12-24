@@ -740,6 +740,38 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     assert!(!diagnostic.contains("Approval code"), "{diagnostic}");
     assert!(store.resolve(&worker).unwrap().is_some());
 
+    let unattended = azami(&home)
+        .args(["node", "add", origin])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(unattended.status.code(), Some(12), "{unattended:?}");
+    assert!(store.pending_enrollment(origin).unwrap().is_none());
+
+    let declined_home = home.clone();
+    let declined_origin = origin.clone();
+    let (status, diagnostic) = tokio::task::spawn_blocking(move || {
+        let mut terminal = Terminal::new();
+        let mut child = spawn_join(&declined_home, &declined_origin, &terminal, false);
+        let prompt = terminal.wait_output(&mut child, "Type yes to request a new registration.");
+        terminal.send(b"no\n");
+        (finish(child).status, prompt + &terminal.output())
+    })
+    .await
+    .unwrap();
+    assert_eq!(status.code(), Some(12), "{diagnostic}");
+    assert!(!diagnostic.contains("Waiting for approval"), "{diagnostic}");
+    assert!(store.pending_enrollment(origin).unwrap().is_none());
+    assert_eq!(
+        store
+            .resolve(&worker)
+            .unwrap()
+            .unwrap()
+            .secret
+            .expose_secret(),
+        stale
+    );
+
     let forgotten = success(
         azami(&home)
             .args(["node", "delete"])
@@ -755,6 +787,9 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     assert!(store.resolve(&client_target).unwrap().is_some());
     assert!(!saved_origin.exists());
 
+    // Recreate the rejected local state and approve its replacement in place.
+    store.save_enrollment(&worker, Ok(stale.into())).unwrap();
+    azami_config::save_worker_origin(&saved_origin, origin).unwrap();
     let config = azami_server::Config::load(Some(&server.config), None, None).unwrap();
     let runtime = tokio::runtime::Handle::current();
     let fresh_home = home.clone();
@@ -762,6 +797,8 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
     let output = tokio::task::spawn_blocking(move || {
         let mut terminal = Terminal::new();
         let mut child = spawn_join(&fresh_home, &fresh_origin, &terminal, false);
+        terminal.wait_output(&mut child, "Type yes to request a new registration.");
+        terminal.send(b"yes\n");
         let prompt = terminal.wait_output(&mut child, "Waiting for approval.");
         let value = |prefix| {
             prompt
@@ -772,6 +809,17 @@ async fn worker_can_forget_a_stale_credential_and_join_a_fresh_ledger() {
         };
         let code = value("Approval code ");
         let phrase = value("Verification phrase ");
+        let store = CredentialStore::new(Some(fresh_home.join("data/azami/credentials")), FileOnly);
+        let target = CredentialTarget::new(&fresh_origin, CredentialScope::Worker).unwrap();
+        assert_eq!(
+            store
+                .resolve(&target)
+                .unwrap()
+                .unwrap()
+                .secret
+                .expose_secret(),
+            stale
+        );
         runtime.block_on(async {
             let Response::Preview(preview) =
                 enrollment_admin::request(&config, Request::Preview { code })

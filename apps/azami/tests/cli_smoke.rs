@@ -5059,7 +5059,7 @@ mod worker_connection {
                 .is_err()
         );
         let denied_ledger_write = worker_client
-            .abandon_delivery_input(azami_client::AbandonDeliveryInputRequest {
+            .create_task(azami_client::CreateAssignmentRequest {
                 run_id: run.clone(),
                 command_id: "forbidden-ledger-write".into(),
                 ..Default::default()
@@ -5379,8 +5379,8 @@ mod worker_connection {
     #[tokio::test]
     async fn operator_starts_seats_and_ends_a_run_using_observed_labels() {
         use azami_client::{
-            AbandonDeliveryInputRequest, EndRunRequest, ObservationSnapshot, ObservedPane,
-            ObservedSession, ReadPickerViewRequest, RenameTeamRequest, WorkerObservationOutcome,
+            EndRunRequest, ObservationSnapshot, ObservedPane, ObservedSession,
+            ReadPickerViewRequest, RenameTeamRequest, WorkerObservationOutcome,
             WorkerObservationReport,
         };
 
@@ -5811,7 +5811,7 @@ mod worker_connection {
                 .any(|team| { team["team_id"] == run && team["team_name"] == "fixture-team" })
         );
 
-        // Bypass CLI validation to cover all three server entry points.
+        // Bypass CLI validation to cover both server entry points.
         let rejected = operator
             .end_run(EndRunRequest {
                 run_id: "fixture-team".into(),
@@ -5831,16 +5831,6 @@ mod worker_connection {
             .await
             .unwrap_err();
         assert_eq!(rejected.code(), "team_target_id_required");
-        let rejected = operator
-            .abandon_delivery_input(AbandonDeliveryInputRequest {
-                run_id: "fixture-team".into(),
-                command_id: "abandon-name".into(),
-                ..Default::default()
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(rejected.code(), "team_target_id_required");
-
         let named_close = [
             "team",
             "close",
@@ -9227,11 +9217,12 @@ mod worker_connection {
             .unwrap();
         let coordinator = Client::new(&fixture.origin, 4_000, credential).unwrap();
         let wrong_team = coordinator
-            .abandon_delivery_input(azami_client::AbandonDeliveryInputRequest {
+            .create_task(azami_client::CreateAssignmentRequest {
                 run_id: "run:another-team".into(),
-                delivery_id: "a1b2c3d4".into(),
-                reason: "Unconfirmed input".into(),
-                command_id: "abandon-outside-team".into(),
+                member_id: "reviewer".into(),
+                summary: "Unauthorized".into(),
+                acceptance_criteria: vec!["Unchanged ledger".into()],
+                command_id: "assign-outside-team".into(),
                 ..Default::default()
             })
             .await

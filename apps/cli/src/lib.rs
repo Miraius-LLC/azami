@@ -306,6 +306,12 @@ pub enum ServerCommand {
         #[arg(long, conflicts_with = "listen")]
         bind_address: Option<IpAddr>,
     },
+    /// Stop the local Server after draining its requests.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Stop,
+    /// Restart the local Server with its original invocation.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Restart,
     /// Inspect readiness or startup configuration.
     Show {
         #[command(subcommand)]
@@ -1979,6 +1985,10 @@ mod noun_command_tests {
                 "--listen",
                 "127.0.0.1:7420",
             ],
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            vec!["server", "stop", "--config", "with spaces.toml"],
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            vec!["server", "restart", "--config", "with spaces.toml"],
             vec!["server", "show", "--config", "with spaces.toml"],
             vec![
                 "server",
@@ -2036,6 +2046,11 @@ mod noun_command_tests {
             vec!["install", "hooks"],
             vec!["uninstall", "hooks"],
             vec!["server", "show", "--listen", "127.0.0.1:7420"],
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            vec!["server", "stop"],
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            vec!["server", "restart"],
+            vec!["team", "abandon-input"],
             vec!["server", "migrate"],
             vec!["server", "start", "--", "--json"],
         ] {
