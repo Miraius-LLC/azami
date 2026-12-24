@@ -2,7 +2,9 @@
 
 use std::{io, path::Path};
 
-use azami_e2e::{Result, World, providers::Provider};
+use azami_e2e::{
+    Result, World, providers::Provider, scenarios::task::create::check_seating_notice,
+};
 
 use crate::{formation::TeamPanes, real::Session};
 
@@ -55,6 +57,7 @@ pub(super) async fn first_task(
             neighbor.await_windows().await?;
             let other = neighbor.form("neighbor").await?;
             main.check(&team, &neighbor, Some(&other), &[], &[]).await?;
+            check_seating_notice(&main.members[0].member, "first-task")?;
             host.stop().await?;
             world.finish().await?;
         }
@@ -232,6 +235,7 @@ async fn real_trial(
             .into());
         }
     }
+    check_seating_notice(&main.members[0].member, "first-task")?;
     if let Some(error) = cold_error {
         readiness.product_failed(&error);
         return Err(io::Error::other(error).into());

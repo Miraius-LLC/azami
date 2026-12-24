@@ -53,6 +53,26 @@ pub async fn run(
     Ok(())
 }
 
+/// A first Task can arrive without a welcome, but the same welcome must appear at most once.
+pub fn check_seating_notice(recipient: &Member, team: &str) -> Result<()> {
+    let notice = format!("azami: You joined Team {team}.");
+    let count = recipient
+        .inputs()?
+        .iter()
+        .map(|input| {
+            crate::providers::input_body(recipient, input)
+                .lines()
+                .filter(|line| line.starts_with(&notice))
+                .count()
+        })
+        .sum::<usize>();
+    println!("Seating notice inputs before first-Task scenario completed: {count}");
+    if count > 1 {
+        return Err(std::io::Error::other("the seating notice entered more than once").into());
+    }
+    Ok(())
+}
+
 /// The receiver gets no fixture prompt before the first Task.
 pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provider) -> Result<()> {
     use tokio::time::{Duration, Instant, timeout_at};
@@ -119,6 +139,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
     );
     let mut windows = [lead, reviewer, verifier];
     seated.check_alive(&mut windows, &[], &[], &[], &[]).await?;
+    check_seating_notice(&windows[1], "first-task")?;
     for window in windows {
         window.stop().await?;
     }
