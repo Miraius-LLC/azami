@@ -91,7 +91,10 @@ fn review_fits(popup: &Popup, catalog: &Catalog, width: u16, height: u16) -> boo
     modal::fits(
         width,
         height,
-        popup.addition.as_ref().map(|addition| addition.rows.len()),
+        popup
+            .addition
+            .as_ref()
+            .map(|addition| addition.rows.len() * 2),
         popup
             .review
             .as_ref()
@@ -344,19 +347,14 @@ fn review(
     width: u16,
 ) -> Option<(Vec<String>, String)> {
     let modal = if let Some(closure) = &popup.closure {
-        Modal::Close(match closure {
+        let state = match closure {
             Closure::Review(review) => {
                 let status = &review.status;
                 let ready = review.can_close();
-                let members = if ready {
-                    &[][..]
-                } else {
-                    &status
-                        .member_overview
-                        .as_option()
-                        .expect("complete closure review")
-                        .members
-                };
+                let members = status
+                    .member_overview
+                    .as_option()
+                    .map_or(&[][..], |overview| overview.members.as_slice());
                 modal::Close::Review(modal::CloseReview {
                     name: status.team_name.as_deref().unwrap_or(&status.run_id),
                     seats: status.seated_roles,
@@ -371,7 +369,10 @@ fn review(
                         .flat_map(|member| {
                             member.open_tasks.iter().map(|task| modal::OpenTask {
                                 role: &member.role_id,
-                                summary: task.summary.as_deref().unwrap_or_default(),
+                                summary: task
+                                    .summary
+                                    .as_deref()
+                                    .filter(|summary| !summary.is_empty()),
                                 has_result: task.has_result,
                             })
                         })
@@ -384,7 +385,14 @@ fn review(
             Closure::Finished(reported, roles) => modal::Close::Finished(*reported, roles),
             Closure::Refused(reason, roles) => modal::Close::Refused(reason, roles),
             Closure::Unknown(command) => modal::Close::Unknown(command),
-        })
+        };
+        let command = popup.team.as_ref().map(|team| {
+            format!(
+                "azami team close {}",
+                azami_cli::quote_shell_word(&team.source().0.run)
+            )
+        });
+        Modal::Close { state, command }
     } else if let Some(outcome) = &popup.outcome {
         match outcome {
             Outcome::Created { result, .. } => Modal::Created {
@@ -405,11 +413,11 @@ fn review(
             let rows = addition
                 .rows
                 .iter()
-                .map(|(member, role, window, activity_value)| notice::Seat {
-                    member,
-                    role,
-                    window: Some(window),
-                    activity: activity(*activity_value),
+                .map(|row| notice::Seat {
+                    member: &row.member,
+                    role: &row.role,
+                    window: Some(&row.label),
+                    activity: activity(row.activity),
                 })
                 .collect::<Vec<_>>();
             let recorded = popup
@@ -428,7 +436,17 @@ fn review(
             seats: addition
                 .rows
                 .iter()
-                .map(|(_, role, pane, _)| (role.as_str(), pane.as_str()))
+                .map(|row| {
+                    (
+                        &*row.role,
+                        modal::Placement {
+                            label: &row.label,
+                            node: &row.binding.node,
+                            pane: &row.binding.pane,
+                            row: Some(row.row),
+                        },
+                    )
+                })
                 .collect(),
             next_commands: addition.failure.as_ref().map_or_else(Vec::new, |failure| {
                 // Keep retries inside the Picker so they retain the confirmed window bindings.
@@ -526,6 +544,47 @@ fn activity(value: Activity) -> notice::Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_close_shows_unavailable_task_description_and_member_command() {
+        for (language, message) in [
+            (Language::English, "Task description unavailable"),
+            (Language::Japanese, "仕事の説明を表示できません"),
+        ] {
+            let catalog = super::super::product_catalog(language).unwrap();
+            let command = "azami team close 'run:demo'";
+            let modal = Modal::Close {
+                state: modal::Close::Review(modal::CloseReview {
+                    name: "demo",
+                    seats: 1,
+                    ready: false,
+                    open_members: 1,
+                    open_tasks: 1,
+                    tasks: vec![modal::OpenTask {
+                        role: "lead",
+                        summary: None,
+                        has_result: false,
+                    }],
+                    unresolved_input: None,
+                    correction: None,
+                }),
+                command: Some(command.into()),
+            };
+            let (rows, controls) = modal.render(
+                &modal::Text {
+                    label: &|key| label(&catalog, key),
+                    plain,
+                    wrap,
+                },
+                20,
+                92,
+                0,
+            );
+            assert!(rows.iter().any(|row| row.contains(message)), "{rows:?}");
+            assert!(rows.iter().any(|row| row == command), "{rows:?}");
+            assert_eq!(controls, label(&catalog, "herdr-picker-close-refresh-help"));
+        }
+    }
 
     #[test]
     fn a_scrolled_close_review_keeps_the_team_name_visible() {
