@@ -311,19 +311,31 @@ async fn report_attempt(
     if *tracking.cancelled.borrow() {
         return Ok(AttemptOutcome::Complete);
     }
-    #[cfg(unix)]
-    let outcome = if matches!(outcome, Err(DirectFailure::NativeSessionChanged))
-        && (offer.retransmission || tracking.retransmission)
-    {
-        Err(DirectFailure::NativeUnconfirmed)
-    } else {
-        outcome
-    };
-    let disposition = disposition(&outcome);
     let message = offer
         .message
         .as_option()
         .is_some_and(|message| message.message_id.starts_with("message:"));
+    #[cfg(unix)]
+    let outcome = if matches!(
+        outcome,
+        Err(DirectFailure::NativeSessionChanged
+            | DirectFailure::Window(DirectWindowError::ClaudeConversationAdvanced))
+    ) && (offer.retransmission || tracking.retransmission)
+    {
+        Err(DirectFailure::NativeUnconfirmed)
+    } else if !message
+        && matches!(
+            outcome,
+            Err(DirectFailure::Window(
+                DirectWindowError::ClaudeConversationAdvanced
+            ))
+        )
+    {
+        Err(DirectFailure::NativeSessionChanged)
+    } else {
+        outcome
+    };
+    let disposition = disposition(&outcome);
     if disposition == AttemptOutcome::RetryReceiptCheck {
         // This attempt wrote nothing. An earlier attempt can still have a
         // saved Receipt, so keep the same offer and retry the check locally.
@@ -615,7 +627,7 @@ async fn submit_body(
         } else {
             CodexReconciliation::None
         };
-        let result = crate::delivery::native_input::try_direct_input(
+        crate::delivery::native_input::try_direct_input(
             host,
             agents,
             offer,
@@ -646,29 +658,7 @@ async fn submit_body(
                 || check_saved_receipt(tracking.receipt.as_ref(), deadline),
             ),
         )
-        .await;
-        if matches!(
-            result,
-            DirectInput::Window(DirectWindowError::ClaudeConversationAdvanced)
-        ) {
-            // A fresh offer can follow the verified seat change. This offer
-            // is still for the old conversation and must never write to the new one.
-            if !offer.retransmission && !tracking.retransmission {
-                let mut cancelled = tracking.cancelled.subscribe();
-                let _ = tokio::time::timeout_at(
-                    tokio::time::Instant::from_std(deadline),
-                    cancelled.wait_for(|value| *value),
-                )
-                .await;
-            }
-            return DirectInput::Native(
-                DirectDeliveryRoute::SessionSocket,
-                SubmissionOutcome::DefinitiveNonSubmission(
-                    azami_plugin::NonSubmissionReason::SessionMismatch,
-                ),
-            );
-        }
-        result
+        .await
     };
     submit_current(native, async {
         if tracking.started.route().is_some() || *tracking.cancelled.borrow() {
@@ -765,6 +755,11 @@ async fn submit_current(
     #[cfg(unix)] terminal: impl Future<Output = Result<SubmissionOutcome, DirectFailure>>,
 ) -> (DirectDeliveryRoute, Result<(), DirectFailure>) {
     match native.await {
+        #[cfg(unix)]
+        DirectInput::Window(error @ DirectWindowError::ClaudeConversationAdvanced) => (
+            DirectDeliveryRoute::SessionSocket,
+            Err(DirectFailure::Window(error)),
+        ),
         #[cfg(unix)]
         DirectInput::Window(error) => (
             DirectDeliveryRoute::Unspecified,

@@ -116,7 +116,7 @@ recovery rules.
 - **WHEN** the Worker verifies a different Claude conversation in the same terminal and the same process instance
 - **THEN** the Server rebinds the existing seat and offers waiting work to the newly verified conversation
 - **AND** an offer for the old conversation cannot enter the new one
-- **AND** while the verified change is being reported, the Worker leaves the old offer for withdrawal within the existing input deadline
+- **AND** the Worker reports a definitive refusal for the old offer, allowing the Server to offer it after rebinding without issuing a failure notice for the conversation change
 - **AND** a start Receipt can confirm the original offer only with the conversation ID stored for that offer
 
 ### Requirement: Tell the sender about non-delivery

@@ -712,6 +712,7 @@ pub enum DirectMessageOutcome<'a> {
     CodexQueued,
     CodexAwaitingPickup,
     NotHandedOff(&'a str),
+    BeforeClaudeRebind,
     ReportNotSubmitted(&'a str),
     InputUnknown(&'a str),
 }
@@ -1774,6 +1775,11 @@ impl Storage {
             DirectMessageOutcome::CodexQueued | DirectMessageOutcome::CodexAwaitingPickup => {
                 (None, Some(CODEX_QUEUED), false)
             }
+            DirectMessageOutcome::BeforeClaudeRebind => (
+                Some(azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT),
+                None,
+                false,
+            ),
             DirectMessageOutcome::NotHandedOff(reason)
             | DirectMessageOutcome::ReportNotSubmitted(reason) => (Some(reason), None, false),
             DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
@@ -1876,8 +1882,10 @@ impl Storage {
             let Some((kind, unoffered_notice)) = row else {
                 return Ok((false, None, false));
             };
-            if !matches!(outcome, DirectMessageOutcome::CodexNotLoaded)
-                && let Some(reason) = failure
+            if !matches!(
+                outcome,
+                DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::BeforeClaudeRebind
+            ) && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((

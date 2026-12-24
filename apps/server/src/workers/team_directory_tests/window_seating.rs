@@ -1043,6 +1043,11 @@ async fn exercise_observed_rebind(url: &str) {
         fixture, &native_team, &native_member, ("plain", plain), "Waiting for the new conversation",
     ).await;
     let waiting_delivery = format!("delivery:{}", waiting_message.message_id);
+    assert_eq!(
+        store.claim_direct_offer(&waiting_delivery, "node", "plain", plain, &native_member, "10000013")
+            .await.unwrap(),
+        Some(("10000013".into(), false))
+    );
     let blocked_task = TaskId("task:blocked-by-occupied-conversation".into());
     let lead = MemberId("lead".into());
     let blocked_binding = SeatBinding {
@@ -1264,6 +1269,19 @@ async fn exercise_observed_rebind(url: &str) {
         )).count();
         assert_eq!(rebound, usize::from(pane == "plain"), "{pane}");
     }
+    let worker_digest = digest("directory-worker");
+    assert_eq!(
+        store.record_direct_message_outcome(
+            &waiting_delivery, "node", ("plain", None), (&fixture.origin, &worker_digest),
+            azami_storage::messages::DirectMessageOutcome::BeforeClaudeRebind,
+        ).await.unwrap(),
+        (true, None, false),
+    );
+    assert_eq!(
+        azami_storage::test_fixtures::fixture_direct_message_notice_count(store, &waiting_delivery)
+            .await.unwrap(),
+        0
+    );
     assert_eq!(
         store.claim_direct_offer(&waiting_delivery, "node", "plain", cleared, &native_member, "10000012")
             .await.unwrap(),

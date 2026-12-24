@@ -12873,9 +12873,7 @@ async fn stock_claude_round_trip(mode: &str) {
     register_worker(&fixture).await;
     let worker_client = fixture_worker_client(&fixture);
     let leader_observations = async || {
-        let Some((target, session)) = stock_claude::leader_binding(path, mode) else {
-            return None;
-        };
+        let (target, session) = stock_claude::leader_binding(path, mode)?;
         let source = azami_cli::enrolled_create_source((&target.0, &session.0), &mode).unwrap();
         match worker_client
             .read_picker_view(azami_client::ReadPickerViewRequest {

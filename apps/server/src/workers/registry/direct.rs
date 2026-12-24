@@ -576,6 +576,20 @@ impl WorkerConnections {
         ))
     }
 
+    pub(in crate::workers) fn is_plain_claude_offer(
+        &self,
+        node: &str,
+        generation: &str,
+        delivery: &str,
+    ) -> bool {
+        current(&mut self.nodes(), node, generation)
+            .ok()
+            .and_then(|connection| connection.direct.as_ref()?.offered.get(delivery))
+            .is_some_and(|offer| {
+                azami_formation::PlainClaudeSession::parse(&offer.session).is_some()
+            })
+    }
+
     pub(in crate::workers) fn is_owned_message_offer(
         &self,
         node: &str,

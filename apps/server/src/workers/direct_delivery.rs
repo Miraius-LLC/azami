@@ -1450,6 +1450,22 @@ impl DirectDeliveryService for WorkerTransport {
             }
             Err(error) => return Err(error),
         };
+        let claude_advanced = message
+            && matches!(outcome, DirectMessageOutcome::NotHandedOff(reason)
+                if reason == azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT)
+            && reported_route == Some(DirectDeliveryRoute::SessionSocket)
+            && request.direct_offer_reference.is_some()
+            && self
+                .connections
+                .is_plain_claude_offer(&node, generation, delivery);
+        // The live reference was checked under the dispatch gate. The seat
+        // may already have advanced in the same window when this refusal arrives.
+        let outcome = if claude_advanced {
+            DirectMessageOutcome::BeforeClaudeRebind
+        } else {
+            outcome
+        };
+
         let original_handoff = message
             && matches!(outcome, DirectMessageOutcome::HandedOff)
             && request.direct_offer_reference.is_some();
@@ -1463,7 +1479,7 @@ impl DirectDeliveryService for WorkerTransport {
             .record_direct_message_outcome(
                 delivery,
                 &node,
-                (window, Some(&placement)),
+                (window, (!claude_advanced).then_some(placement.as_str())),
                 (origin, &digest),
                 outcome,
             )

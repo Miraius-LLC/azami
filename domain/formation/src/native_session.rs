@@ -14,6 +14,10 @@ pub struct PlainClaudeSession<'a> {
 }
 
 impl<'a> PlainClaudeSession<'a> {
+    /// Definitive refusal for an offer to the previous conversation of this process.
+    pub const ADVANCED_BEFORE_INPUT: &'static str =
+        "Claude changed conversation in the same process before input.";
+
     pub const PREFIX: &'static str = "claude:tty:";
 
     pub fn parse(binding: &'a str) -> Option<Self> {

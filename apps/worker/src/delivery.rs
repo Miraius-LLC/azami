@@ -48,7 +48,7 @@ pub(crate) enum DirectWindowError {
     Unavailable,
     #[error("The recipient's window changed before input.")]
     Changed,
-    #[error("Claude changed conversation in the same process before input.")]
+    #[error("{}", azami_formation::PlainClaudeSession::ADVANCED_BEFORE_INPUT)]
     ClaudeConversationAdvanced,
     #[error("A saved start Receipt is awaiting confirmation.")]
     SavedStartReceipt,
