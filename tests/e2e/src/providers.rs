@@ -1,0 +1,556 @@
+use std::{
+    env,
+    ffi::OsString,
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    time::Duration,
+};
+
+use crate::peer::invalid;
+use tokio::{
+    io::{AsyncBufReadExt as _, BufReader},
+    net::{UnixListener, UnixStream},
+    time::{Instant, timeout_at},
+};
+
+use crate::{
+    Member, Result, World,
+    world::{AgentMode, LaunchTerminal, Terminal, TerminalLauncher},
+};
+
+pub(crate) use codex::confined::run as run_confined_provider;
+
+type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
+pub type MemberLauncher =
+    dyn for<'a> Fn(&'a World, &'a Provider, &'a str, &'a [(&'a str, &'a str)]) -> LaunchResult<'a>;
+
+type Launch = for<'a> fn(
+    &'a World,
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    Option<LaunchTerminal<'a>>,
+    Option<&'a str>,
+) -> LaunchResult<'a>;
+type HostLaunch<'a> = Pin<Box<dyn Future<Output = Result<crate::real::HostConversation>> + 'a>>;
+type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+type ResetConversation =
+    for<'a> fn(&'a mut Member) -> Pin<Box<dyn Future<Output = Result<String>> + 'a>>;
+type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
+type HeldLaunch = for<'a> fn(
+    &'a World,
+    &'a str,
+    &'a str,
+    QueueReply,
+    Option<&'a TerminalLauncher<'a>>,
+) -> HeldLaunchResult<'a>;
+
+#[derive(Clone, Copy)]
+enum QueueReply {
+    Send,
+    Drop,
+}
+
+pub trait HeldTurn {
+    fn wait_for_queue(&self) -> ActionResult<'_>;
+    fn release(&self) -> ActionResult<'_>;
+}
+
+struct ReceiptGate {
+    environment: fn(&str) -> (&str, &str),
+    release: for<'a> fn(&'a mut Member, &'a str) -> ActionResult<'a>,
+}
+
+type PeerResult<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
+
+pub struct Provider {
+    id: &'static str,
+    pub name: &'static str,
+    substitute: &'static str,
+    launch: Launch,
+    real: Option<Launch>,
+    real_executable_override: &'static str,
+    install: &'static str,
+    stage_real: Option<fn(&World, &Path) -> Result<()>>,
+    host: for<'a> fn(&'a World, &'a Path, bool) -> HostLaunch<'a>,
+    real_unprompted: Launch,
+    reset_substitute: Option<ResetConversation>,
+    reset_real: Option<ResetConversation>,
+    peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
+    task_prompt: Option<fn(&str) -> String>,
+    held_launch: Option<HeldLaunch>,
+    held_input_launch: Option<HeldLaunch>,
+    receipt_gate: Option<ReceiptGate>,
+    input_body: fn(&str) -> &str,
+}
+
+impl Provider {
+    /// Whether this agent can reset a conversation in the chosen fixture mode.
+    pub fn supports_conversation_reset(&self, mode: AgentMode) -> bool {
+        self.conversation_reset(mode).is_some()
+    }
+
+    /// Reset the conversation in the same running agent and window.
+    /// Returns the new conversation ID after the provider has observed the change.
+    pub async fn reset_conversation(&self, member: &mut Member) -> Result<String> {
+        if member.provider() != Some(self.id) {
+            return Err(io::Error::other("conversation belongs to a different provider").into());
+        }
+        let reset = self
+            .conversation_reset(member.agent_mode())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "provider cannot reset in this mode",
+                )
+            })?;
+        let session = reset(member).await?;
+        member.record_conversation_reset(session.clone())?;
+        Ok(session)
+    }
+
+    fn conversation_reset(&self, mode: AgentMode) -> Option<ResetConversation> {
+        match mode {
+            AgentMode::Substitute => self.reset_substitute,
+            AgentMode::Real => self.reset_real,
+        }
+    }
+
+    pub(crate) fn holds_turn(&self) -> bool {
+        self.held_launch.is_some()
+    }
+
+    pub(crate) fn defers_receipts(&self) -> bool {
+        self.receipt_gate.is_some()
+    }
+
+    pub(crate) async fn start_with_held_turn(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        self.start_held_turn(world, name, prefix, None).await
+    }
+
+    /// Start the existing substitute turn gate in a host-owned terminal.
+    pub async fn start_in_with_held_turn<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        prefix: &'a str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        self.start_held_turn(world, name, prefix, Some(launcher))
+            .await
+    }
+
+    async fn start_held_turn<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        prefix: &'a str,
+        launcher: Option<&'a TerminalLauncher<'a>>,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_launch
+            .filter(|_| world.agents() == AgentMode::Substitute)
+            .ok_or_else(|| io::Error::other("provider cannot hold a turn"))?;
+        launch(world, name, prefix, QueueReply::Send, launcher).await
+    }
+
+    /// Keep matching input in the substitute receiver until the gate is released.
+    pub async fn start_with_held_input(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_input_launch
+            .or(self.held_launch)
+            .filter(|_| world.agents() == AgentMode::Substitute)
+            .ok_or_else(|| io::Error::other("provider cannot hold input"))?;
+        launch(world, name, prefix, QueueReply::Send, None).await
+    }
+
+    /// Start a substitute whose matching queue request is kept while its reply is lost.
+    /// The returned gate signals after the queue insertion and the reply connection closes.
+    pub async fn start_with_lost_queue_reply(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_launch
+            .filter(|_| world.agents() == AgentMode::Substitute)
+            .ok_or_else(|| io::Error::other("provider cannot lose a queue reply"))?;
+        launch(world, name, prefix, QueueReply::Drop, None).await
+    }
+
+    pub(crate) async fn start_with_held_receipts(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<Member> {
+        let gate = self
+            .receipt_gate
+            .as_ref()
+            .ok_or_else(|| io::Error::other("provider cannot defer a Receipt"))?;
+        self.start_with(world, name, &[(gate.environment)(prefix)])
+            .await
+    }
+
+    pub async fn start_unprompted(&self, world: &World, name: &str) -> Result<Member> {
+        (self.real_unprompted)(world, name, &[], None, None).await
+    }
+
+    pub async fn start(&self, world: &World, name: &str) -> Result<Member> {
+        self.start_with(world, name, &[]).await
+    }
+
+    pub async fn start_with(
+        &self,
+        world: &World,
+        name: &str,
+        environment: &[(&str, &str)],
+    ) -> Result<Member> {
+        if let Some(launcher) = &world.member_launcher {
+            return launcher(world, self, name, environment).await;
+        }
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
+        launch(world, name, environment, None, None).await
+    }
+
+    /// Reopen an existing session in a new or retained ordinary terminal.
+    pub async fn resume(
+        &self,
+        world: &World,
+        name: &str,
+        terminal: Option<Terminal>,
+        session: &str,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} cannot resume in this mode", self.name)))?;
+        let terminal = terminal.map(|terminal| LaunchTerminal::Reuse(Box::new(terminal)));
+        launch(world, name, &[], terminal, Some(session)).await
+    }
+
+    pub async fn start_in<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+    ) -> Result<Member> {
+        self.start_in_with_session(world, name, launcher, &[], None)
+            .await
+    }
+
+    pub async fn start_in_session<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        session: &'a str,
+    ) -> Result<Member> {
+        self.start_in_with_session(world, name, launcher, &[], Some(session))
+            .await
+    }
+
+    pub async fn start_in_with<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        environment: &'a [(&'a str, &'a str)],
+    ) -> Result<Member> {
+        self.start_in_with_session(world, name, launcher, environment, None)
+            .await
+    }
+
+    async fn start_in_with_session<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        environment: &'a [(&'a str, &'a str)],
+        session: Option<&'a str>,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
+        launch(
+            world,
+            name,
+            environment,
+            Some(LaunchTerminal::External(launcher)),
+            session,
+        )
+        .await
+    }
+
+    pub fn terminal_agent(&self) -> &'static str {
+        self.substitute
+    }
+
+    pub(crate) async fn reopen(
+        &self,
+        world: &World,
+        name: &str,
+        terminal: Terminal,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} cannot reopen in this mode", self.name)))?;
+        launch(
+            world,
+            name,
+            &[],
+            Some(LaunchTerminal::Reuse(Box::new(terminal))),
+            None,
+        )
+        .await
+    }
+
+    fn launcher(&self, mode: AgentMode) -> Option<Launch> {
+        match mode {
+            AgentMode::Substitute => Some(self.launch),
+            AgentMode::Real => self.real,
+        }
+    }
+}
+
+macro_rules! register {
+    ($($agent:ident),+ $(,)?) => {
+        $(pub mod $agent;)+
+        pub const PROVIDERS: &[Provider] = &[$($agent::PROVIDER),+];
+    };
+}
+
+register! {
+    claude,
+    codex,
+}
+
+/// Register the fixture's tool and capabilities for runner discovery.
+pub fn list() {
+    for provider in PROVIDERS {
+        let mut flags = Vec::new();
+        if provider.real.is_some() && cfg!(target_os = "macos") {
+            flags.push("real");
+        }
+        if provider.holds_turn() {
+            flags.push("hold-turn");
+        }
+        if provider.defers_receipts() {
+            flags.push("defer-receipt");
+        }
+        println!(
+            "@agent\t{}\t{}\t{}\t{}\t{}",
+            provider.id,
+            provider.substitute,
+            provider.real_executable_override,
+            provider.install,
+            flags.join(","),
+        );
+    }
+}
+
+/// Resolve the coordinator and member assigned by the runner.
+pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
+    let team = std::env::var("AZAMI_E2E_TEAM")?;
+    team.split(',')
+        .map(|id| {
+            PROVIDERS
+                .iter()
+                .find(|provider| provider.id == id && provider.launcher(mode).is_some())
+                .ok_or_else(|| {
+                    io::Error::other(format!("Runner selected an unsupported provider: {id}"))
+                        .into()
+                })
+        })
+        .collect()
+}
+
+pub(crate) fn stage_substitutes(root: &Path, peer: &Path) -> io::Result<()> {
+    for provider in PROVIDERS {
+        rustix::fs::link(peer, root.join("bin").join(provider.substitute))?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
+    match PROVIDERS.iter().find_map(|provider| (provider.peer)(args)) {
+        Some(run) => run.await,
+        None => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Result<bool> {
+    let saw_summary = member.has_input_line(summary)?;
+    let Some(prompt) = PROVIDERS
+        .iter()
+        .find(|provider| Some(provider.id) == member.provider())
+        .and_then(|provider| provider.task_prompt)
+    else {
+        return Ok(saw_summary);
+    };
+    let saw_prompt = member.has_input_line(&prompt(task))?;
+    if saw_summary && saw_prompt {
+        return Err(io::Error::other("a conversation received two Task inputs").into());
+    }
+    Ok(saw_summary || saw_prompt)
+}
+
+pub(crate) fn input_body<'a>(member: &Member, input: &'a str) -> &'a str {
+    PROVIDERS
+        .iter()
+        .find(|provider| Some(provider.id) == member.provider())
+        .map_or(input, |provider| (provider.input_body)(input))
+}
+
+pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result<()> {
+    let gate = PROVIDERS
+        .iter()
+        .find(|provider| Some(provider.id) == member.provider())
+        .and_then(|provider| provider.receipt_gate.as_ref())
+        .ok_or_else(|| io::Error::other("provider cannot release a Receipt"))?;
+    (gate.release)(member, marker).await
+}
+
+impl Provider {
+    fn real_executable(&self) -> Result<std::path::PathBuf> {
+        std::env::var_os(self.real_executable_override)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| io::Error::other(format!("Runner did not resolve {}", self.name)).into())
+    }
+}
+
+pub(crate) fn stage_real(world: &World) -> Result<()> {
+    let team = available(AgentMode::Real)?;
+    for provider in PROVIDERS.iter().filter(|provider| {
+        team.iter()
+            .any(|selected| std::ptr::eq(*provider, *selected))
+    }) {
+        if let Some(stage) = provider.stage_real {
+            stage(world, &provider.real_executable()?)?;
+        }
+    }
+    Ok(())
+}
+
+impl QueueReply {
+    fn signal(self) -> &'static str {
+        match self {
+            Self::Send => "queued\n",
+            Self::Drop => "queued-reply-dropped\n",
+        }
+    }
+}
+
+struct InputGate {
+    queued: UnixListener,
+    queued_path: PathBuf,
+    release_path: PathBuf,
+    deadline: Instant,
+    reply: QueueReply,
+}
+
+impl InputGate {
+    fn new(world: &World, member: &str, reply: QueueReply) -> Result<Self> {
+        let queued_path = world.root().join("held-queue.sock");
+        Ok(Self {
+            queued: UnixListener::bind(&queued_path)?,
+            queued_path,
+            release_path: world.root().join(member).join("turn.sock"),
+            deadline: world.deadline,
+            reply,
+        })
+    }
+
+    fn environment<'a>(&'a self, prefix: &'a str) -> Result<Vec<(&'a str, &'a str)>> {
+        let queued_path = self.queued_path.to_str().ok_or_else(invalid)?;
+        let mut environment = vec![
+            ("AZAMI_E2E_HOLD_TURN_INPUT", prefix),
+            ("AZAMI_E2E_QUEUED_SIGNAL", queued_path),
+        ];
+        if matches!(self.reply, QueueReply::Drop) {
+            environment.push(("AZAMI_E2E_DROP_QUEUE_REPLY", "1"));
+        }
+        Ok(environment)
+    }
+
+    async fn wait_for_queue_signal(&self) -> Result<()> {
+        timeout_at(
+            self.deadline.min(Instant::now() + Duration::from_secs(8)),
+            async {
+                let (socket, _) = self.queued.accept().await?;
+                read_turn_signal(socket, self.reply.signal()).await
+            },
+        )
+        .await
+        .map_err(|_| io::Error::other("the provider did not acknowledge the held input"))??;
+        Ok(())
+    }
+
+    async fn release_turn(&self) -> Result<()> {
+        timeout_at(self.deadline, async {
+            let socket = UnixStream::connect(&self.release_path).await?;
+            read_turn_signal(socket, "released\n").await
+        })
+        .await??;
+        Ok(())
+    }
+}
+
+impl HeldTurn for InputGate {
+    fn wait_for_queue(&self) -> ActionResult<'_> {
+        Box::pin(self.wait_for_queue_signal())
+    }
+
+    fn release(&self) -> ActionResult<'_> {
+        Box::pin(self.release_turn())
+    }
+}
+
+async fn read_turn_signal(socket: UnixStream, expected: &str) -> io::Result<()> {
+    let mut received = String::new();
+    BufReader::new(socket).read_line(&mut received).await?;
+    if received != expected {
+        return Err(io::Error::other(format!(
+            "Expected held input signal {expected:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn holds_input(body: &str) -> bool {
+    env::var("AZAMI_E2E_HOLD_TURN_INPUT")
+        .is_ok_and(|prefix| body.lines().any(|line| line.starts_with(&prefix)))
+}
+
+impl Provider {
+    pub async fn prepare_host(
+        &self,
+        world: &World,
+        directory: &Path,
+        direct: bool,
+    ) -> Result<crate::real::HostConversation> {
+        (self.host)(world, directory, direct).await
+    }
+
+    pub fn external_conversation(
+        &self,
+        window: crate::real::RealConversation<'static>,
+        pid: u32,
+        deadline: tokio::time::Instant,
+    ) -> Member {
+        Member::external_real(self.id, window, pid, deadline)
+    }
+}

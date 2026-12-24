@@ -78,6 +78,7 @@ Then read the references for the work you are doing.
 | Server, protocol, or authentication | [Repository boundaries](docs/adr/0002-layout-and-boundaries.md), [protocol and authentication](docs/adr/0003-protocol-transport-and-auth.md), and the [Phase 1 scope](docs/adr/0007-phase-1-scope-and-central-server.md). |
 | Storage or migrations | [Storage and version compatibility](docs/adr/0005-storage-and-speed.md#migrations-and-version-compatibility) and [Phase 1 ledger data](docs/adr/0004-delivery-and-state.md#phase-1-ledger-data). |
 | Plugins or host integration | [Host plugin independence](docs/adr/0018-keep-azami-independent-of-host-plugins.md), [plugin lifecycle and hooks](docs/adr/0006-plugins.md) and the [workspace dependency rules](docs/adr/0002-layout-and-boundaries.md#workspace-dependency-rules). |
+| End-to-end tests | [End-to-end test conventions](docs/conventions/e2e.md) before adding or changing a scene, an agent provider, or the harness. |
 | Naming | [Naming conventions](docs/conventions/naming.md) before naming files, directories, crates, or identifiers. |
 | Refactoring, dependencies, performance, or check changes | Search the [improvements index](docs/experiments/improvements/README.md) and [historical decision records](docs/experiments/decisions/) by path and approach. Follow the [experiment guide](docs/experiments/README.md). |
 | Release or distribution | [Release guide](docs/release.md) before touching tags, installation channels, or release assets. |

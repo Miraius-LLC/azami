@@ -546,6 +546,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "azami-e2e"
+version = "0.0.3-dev"
+dependencies = [
+ "axum",
+ "futures-util",
+ "rcgen",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "azami-formation"
 version = "0.0.3-dev"
 dependencies = [
@@ -615,6 +631,7 @@ dependencies = [
 name = "azami-plugin-herdr"
 version = "0.0.3-dev"
 dependencies = [
+ "azami-e2e",
  "azami-plugin",
  "crossterm",
  "hex",
@@ -4615,6 +4632,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "syn 3.0.10",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",

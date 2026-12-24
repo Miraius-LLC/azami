@@ -1,0 +1,1495 @@
+use std::{
+    fs,
+    future::Future,
+    io,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    pin::Pin,
+    process::Stdio,
+    time::Duration,
+};
+
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net::{UnixListener, UnixStream},
+    process::{Child, Command},
+    time::{Instant, timeout_at},
+};
+
+use crate::trace::Signal;
+
+#[path = "../../support/pty.rs"]
+mod pty;
+
+pub mod departure;
+pub mod formation;
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub type TerminalLauncher<'a> =
+    dyn Fn(Command) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
+
+pub(crate) enum LaunchTerminal<'a> {
+    Reuse(Box<Terminal>),
+    External(&'a TerminalLauncher<'a>),
+}
+
+pub struct Terminal {
+    master: fs::File,
+    slave: fs::File,
+    owner: Option<TerminalOwner>,
+}
+
+struct TerminalOwner {
+    child: Child,
+    control: BufReader<UnixStream>,
+}
+
+impl TerminalOwner {
+    async fn agent_status(&mut self) -> io::Result<Option<i32>> {
+        let mut line = String::new();
+        self.control.read_line(&mut line).await?;
+        Ok(serde_json::from_str(&line)?)
+    }
+}
+
+impl Terminal {
+    fn open() -> io::Result<Self> {
+        let (master, slave) = pty::open_pty()?;
+        Ok(Self {
+            master,
+            slave,
+            owner: None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentMode {
+    Substitute,
+    Real,
+}
+
+impl AgentMode {
+    pub fn selected() -> Result<Self> {
+        match std::env::var("AZAMI_E2E_AGENTS").as_deref() {
+            Ok("substitute") | Err(std::env::VarError::NotPresent) => Ok(Self::Substitute),
+            Ok("real") => Ok(Self::Real),
+            _ => Err(io::Error::other("AZAMI_E2E_AGENTS must be substitute or real").into()),
+        }
+    }
+}
+
+/// Owns a disposable enrolled Server. The caller chooses when to start the Worker.
+pub struct World {
+    server: Child,
+    worker: Option<Child>,
+    connected: std::sync::Arc<tokio::sync::Notify>,
+    binary: PathBuf,
+    pub peer: PathBuf,
+    pub deadline: Instant,
+    origin: String,
+    agents: AgentMode,
+    pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
+    postgres: Option<Child>,
+    root: tempfile::TempDir,
+}
+
+impl World {
+    pub async fn start(binary: &Path, peer: &Path) -> Result<Self> {
+        if AgentMode::selected()? != AgentMode::Substitute {
+            return Err(
+                io::Error::other("this scenario has no registered real agent launcher").into(),
+            );
+        }
+        Self::start_isolated(binary, peer, AgentMode::Substitute).await
+    }
+
+    pub async fn start_real(binary: &Path, peer: &Path) -> Result<Self> {
+        if std::env::var_os("AZAMI_E2E_AGENTS").is_some()
+            && AgentMode::selected()? != AgentMode::Real
+        {
+            return Err(io::Error::other("real agents were not selected").into());
+        }
+        Self::start_isolated(binary, peer, AgentMode::Real).await
+    }
+
+    async fn start_isolated(binary: &Path, peer: &Path, agents: AgentMode) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let parent = PathBuf::from(
+            std::env::var_os("HOME").ok_or_else(|| io::Error::other("E2E requires a user home"))?,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let parent = Path::new("/tmp");
+        // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
+        let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
+        let path = root.path().canonicalize()?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        for name in ["home", "config", "data", "runtime", "admin", "bin"] {
+            use std::os::unix::fs::DirBuilderExt as _;
+            fs::DirBuilder::new().mode(0o700).create(path.join(name))?;
+        }
+        let binary = stage(binary, path.join("bin/azami"))?;
+        let peer = stage(peer, path.join("bin/peer"))?;
+        if agents == AgentMode::Substitute {
+            crate::providers::stage_substitutes(&path, &peer)?;
+        }
+        #[cfg(target_os = "macos")]
+        fs::write(
+            path.join("sandbox.sb"),
+            format!(
+                r#"(version 1)
+(allow default)
+(deny network-outbound (remote ip))
+(allow network-outbound (remote ip "localhost:*"))
+(deny process-exec (literal "/bin/launchctl"))
+(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer"))
+(deny file-write* (subpath {}))
+"#,
+                json!(std::env::var("HOME")?),
+            ),
+        )?;
+        let api = TcpListener::bind("127.0.0.1:0")?;
+        let health = TcpListener::bind("127.0.0.1:0")?;
+        let port = api.local_addr()?.port();
+        let origin = format!("https://localhost:{port}");
+        let bootstrap = uuid::Uuid::new_v4().simple().to_string().repeat(2);
+        install_tls(&path)?;
+        let (database, postgres) = match std::env::var("AZAMI_E2E_LEDGER").as_deref() {
+            Ok("postgres") => {
+                let (database, child) = start_postgres(&path, deadline).await?;
+                (database, Some(child))
+            }
+            Ok("sqlite") | Err(std::env::VarError::NotPresent) => {
+                ("sqlite://ledger.db?mode=rwc".into(), None)
+            }
+            _ => {
+                return Err(io::Error::other("AZAMI_E2E_LEDGER must be sqlite or postgres").into());
+            }
+        };
+        fs::write(
+            path.join("server.toml"),
+            format!(
+                "listen = \"127.0.0.1:{port}\"\nhealth_port = {}\ndatabase_url = {database:?}\n             tls_cert = \"cert.pem\"\ntls_key = \"key.pem\"\n             [enrollment_admin]\nruntime_directory = {:?}\nhttps_origin = {origin:?}\nbootstrap_sha256 = {bootstrap:?}\n",
+                health.local_addr()?.port(),
+                path.join("admin"),
+            ),
+        )?;
+        drop((api, health));
+        let connected = std::sync::Arc::new(tokio::sync::Notify::new());
+        let server = start_server(
+            &path,
+            &origin,
+            &binary,
+            deadline,
+            connected.clone(),
+            "server.log",
+        )
+        .await?;
+        let world = Self {
+            server,
+            worker: None,
+            connected,
+            binary,
+            peer,
+            deadline,
+            origin,
+            agents,
+            member_launcher: None,
+            postgres,
+            root,
+        };
+        if agents == AgentMode::Real {
+            crate::providers::stage_real(&world)?;
+        }
+        world.enroll().await?;
+        Ok(world)
+    }
+
+    pub fn with_member_launcher(mut self, launcher: Box<crate::providers::MemberLauncher>) -> Self {
+        self.member_launcher = Some(launcher);
+        self
+    }
+
+    pub fn api_address(&self) -> Result<std::net::SocketAddr> {
+        let (_, port) = self
+            .origin
+            .rsplit_once(':')
+            .ok_or_else(|| io::Error::other("missing fixture port"))?;
+        Ok(([127, 0, 0, 1], port.parse()?).into())
+    }
+
+    pub fn command_in_sandbox(&self, program: &Path, profile: &Path) -> Result<Command> {
+        command_in_profile(self.root(), &self.origin, program, profile)
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn agents(&self) -> AgentMode {
+        self.agents
+    }
+
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+
+    pub fn root(&self) -> &Path {
+        self.root.path()
+    }
+
+    pub fn cli(&self) -> Result<Command> {
+        let mut command = self.command(&self.binary)?;
+        command.args(["--lang", "en"]);
+        Ok(command)
+    }
+
+    pub fn command(&self, program: &Path) -> Result<Command> {
+        command(self.root(), &self.origin, program)
+    }
+
+    pub fn terminal(&self, program: &Path) -> Result<(Command, fs::File)> {
+        self.terminal_with_profile(program, &self.root().join("sandbox.sb"))
+    }
+
+    pub fn terminal_with_profile(
+        &self,
+        program: &Path,
+        profile: &Path,
+    ) -> Result<(Command, fs::File)> {
+        let terminal = Terminal::open()?;
+        let command = self.terminal_command(program, profile, &terminal)?;
+        Ok((command, terminal.master))
+    }
+
+    fn terminal_command(
+        &self,
+        program: &Path,
+        profile: &Path,
+        terminal: &Terminal,
+    ) -> Result<Command> {
+        let mut command = command_in_profile(self.root(), &self.origin, &self.peer, profile)?;
+        command
+            .arg("terminal")
+            .arg(program)
+            .stdin(terminal.slave.try_clone()?)
+            .stdout(terminal.slave.try_clone()?)
+            .stderr(terminal.slave.try_clone()?);
+        Ok(command)
+    }
+
+    async fn start_terminal_owner(
+        &self,
+        terminal: &Terminal,
+        directory: &Path,
+    ) -> Result<TerminalOwner> {
+        let control = directory.join("terminal.sock");
+        let listener = UnixListener::bind(&control)?;
+        let mut command =
+            self.terminal_command(&self.peer, &self.root().join("sandbox.sb"), terminal)?;
+        let mut child = command
+            .args(["terminal-owner"])
+            .arg(&control)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let control = timeout_at(self.deadline, async {
+            tokio::select! {
+                accepted = listener.accept() => accepted.map(|(stream, _)| stream),
+                status = child.wait() => Err(io::Error::other(format!("terminal owner exited: {}", status?))),
+            }
+        }).await??;
+        Ok(TerminalOwner {
+            child,
+            control: BufReader::new(control),
+        })
+    }
+
+    pub async fn start_worker(&mut self) -> Result<()> {
+        let command = self.cli()?;
+        self.start_worker_with(command).await
+    }
+
+    pub async fn start_worker_with(&mut self, mut command: Command) -> Result<()> {
+        let connection = Signal::begin("Worker connection");
+        if self.worker.is_some() {
+            return Err(io::Error::other("Worker is already running").into());
+        }
+        let mut worker = command
+            .args(["worker", "start", "--json"])
+            .stderr(Stdio::inherit())
+            .stdout(Stdio::null())
+            .spawn()?;
+        timeout_at(self.deadline, async {
+            tokio::select! {
+                () = self.connected.notified() => Ok(()),
+                status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
+            }
+        }).await.map_err(|_| io::Error::other("Server did not report a Worker connection"))??;
+        self.worker = Some(worker);
+        connection.seen("Server reported the Worker connection");
+        Ok(())
+    }
+
+    pub async fn stop_worker(&mut self) -> Result<()> {
+        if let Some(mut worker) = self.worker.take() {
+            worker.kill().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn restart_worker(&mut self, command: Command) -> Result<()> {
+        let signal = Signal::begin("Worker restart");
+        self.stop_worker().await?;
+        self.start_worker_with(command).await?;
+        signal.seen("replacement connected");
+        Ok(())
+    }
+
+    pub async fn restart_server(&mut self) -> Result<()> {
+        let signal = Signal::begin("Server restart");
+        let worker = self
+            .worker
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Server restart requires a running Worker"))?;
+        self.server.kill().await?;
+        self.connected = std::sync::Arc::new(tokio::sync::Notify::new());
+        self.server = start_server(
+            self.root.path(),
+            &self.origin,
+            &self.binary,
+            self.deadline,
+            self.connected.clone(),
+            "server-restart.log",
+        )
+        .await?;
+        timeout_at(self.deadline, async {
+            tokio::select! {
+                () = self.connected.notified() => Ok(()),
+                status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
+            }
+        }).await.map_err(|_| io::Error::other("Worker did not reconnect after the Server restart"))??;
+        signal.seen("Worker reconnected");
+        Ok(())
+    }
+
+    pub async fn finish(mut self) -> Result<()> {
+        self.stop_worker().await?;
+        self.server.kill().await?;
+        if let Some(postgres) = &mut self.postgres {
+            if let Some(pid) = postgres
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                rustix::process::kill_process(pid, rustix::process::Signal::INT)?;
+            }
+            timeout_at(self.deadline, postgres.wait()).await??;
+        }
+        Ok(())
+    }
+
+    async fn enroll(&self) -> Result<()> {
+        let (mut requester, master) = self.terminal(&self.binary)?;
+        let mut request = requester
+            .args(["--lang", "en", "node", "add", &self.origin, "--executable"])
+            .arg(self.root().join("unavailable-worker"))
+            .spawn()?;
+        drop(requester);
+        let mut request_terminal = Console::new(master)?;
+        request_terminal
+            .until("Waiting for approval.", self.deadline)
+            .await?;
+        let line = |prefix: &str| {
+            request_terminal
+                .output
+                .lines()
+                .find_map(|line| line.trim().strip_prefix(prefix))
+                .map(str::trim)
+                .map(str::to_owned)
+                .ok_or_else(|| io::Error::other(format!("Enrollment did not print {prefix}")))
+        };
+        let code = line("Approval code ")?;
+        let phrase = line("Verification phrase ")?;
+
+        let (mut approver, master) = self.terminal(&self.binary)?;
+        let mut approve = approver
+            .args([
+                "--lang",
+                "en",
+                "server",
+                "node",
+                "add",
+                "--config",
+                "server.toml",
+            ])
+            .spawn()?;
+        drop(approver);
+        let mut approval = Console::new(master)?;
+        approval.until("Approval code:", self.deadline).await?;
+        approval.send(&code)?;
+        approval
+            .until("Leave it blank to exit:", self.deadline)
+            .await?;
+        approval.send(&phrase)?;
+        approval.until("Approved.", self.deadline).await?;
+        request_terminal
+            .until("Registration is ready", self.deadline)
+            .await?;
+        // The deliberately absent installed Worker leaves the enrolled Node
+        // available for a disposable foreground Worker.
+        request_terminal
+            .until_any(
+                &[
+                    "service_executable_unavailable",
+                    "service_manager_unavailable",
+                    "service_definition_conflict",
+                ],
+                self.deadline,
+            )
+            .await?;
+        timeout_at(self.deadline, async {
+            let approved = approve.wait().await?;
+            let registered = request.wait().await?;
+            if approved.success() && registered.code() == Some(5) {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!(
+                    "Unexpected enrollment exits: approval {approved}, registration {registered}"
+                )))
+            }
+        })
+        .await??;
+        Ok(())
+    }
+
+    pub(crate) async fn member_in_terminal(
+        &self,
+        name: &str,
+        executable: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        target: Option<LaunchTerminal<'_>>,
+    ) -> Result<Member> {
+        let (mut terminal, launcher) = match target {
+            Some(LaunchTerminal::Reuse(terminal)) => (Some(*terminal), None),
+            Some(LaunchTerminal::External(launcher)) => (None, Some(launcher)),
+            None => (Some(Terminal::open()?), None),
+        };
+        let directory = self.root().join(name);
+        fs::create_dir(&directory)?;
+        let control = directory.join("cli.sock");
+        let input = UnixListener::bind(directory.join("input.sock"))?;
+        let transcript = directory.join("conversation.jsonl");
+        let readiness = UnixListener::bind(&control)?;
+        let mut environment = env
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect::<Vec<(String, String)>>();
+        for (key, path) in [
+            ("AZAMI_E2E_CONTROL", control),
+            ("AZAMI_E2E_BINARY", self.binary.clone()),
+            ("AZAMI_E2E_TRANSCRIPT", transcript.clone()),
+            (
+                "AZAMI_E2E_TERMINAL_TRANSCRIPT",
+                directory.join("terminal-input"),
+            ),
+            ("AZAMI_E2E_INPUT_EVENT", directory.join("input.sock")),
+            (
+                "AZAMI_E2E_PROVIDER_SOCKET",
+                directory.join("provider-socket"),
+            ),
+        ] {
+            environment.push((
+                key.into(),
+                path.into_os_string()
+                    .into_string()
+                    .map_err(|_| io::Error::other("non-UTF-8 fixture path"))?,
+            ));
+        }
+        for fault in ["AZAMI_E2E_DROP_INPUT", "AZAMI_E2E_DUPLICATE_INPUT"] {
+            if let Ok(target) = std::env::var(fault) {
+                let (window, body) = target.split_once(':').unwrap_or((&target, "1"));
+                if window == name {
+                    environment.push((fault.into(), body.into()));
+                }
+            }
+        }
+        if let Ok(route) = std::env::var("AZAMI_E2E_MISROUTE_INPUT") {
+            let (from, to) = route
+                .split_once(':')
+                .filter(|(_, to)| {
+                    matches!(
+                        std::path::Path::new(to)
+                            .components()
+                            .collect::<Vec<_>>()
+                            .as_slice(),
+                        [std::path::Component::Normal(_)]
+                    )
+                })
+                .ok_or_else(|| {
+                    io::Error::other("Use AZAMI_E2E_MISROUTE_INPUT=SOURCE:DESTINATION")
+                })?;
+            if from == name {
+                let destination = self.root().join(to);
+                let destination = destination
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("non-UTF-8 fixture path"))?;
+                environment.push(("AZAMI_E2E_MISROUTE_INPUT".into(), destination.into()));
+            }
+        }
+        let stderr = directory.join("stderr.log");
+        let control = Signal::begin("fixture terminal CLI connection");
+        let stream = timeout_at(self.deadline, async {
+            if let Some(launcher) = launcher {
+                let mut command = self.command(executable).map_err(io::Error::other)?;
+                command.args(args).envs(environment);
+                launcher(command).await.map_err(|error| {
+                    control.tool_failed("the fixture terminal launcher rejected the agent command");
+                    io::Error::other(error)
+                })?;
+                return Ok(readiness.accept().await?.0);
+            }
+            let terminal = terminal
+                .as_mut()
+                .expect("an ordinary terminal has an owner");
+            if terminal.owner.is_none() {
+                terminal.owner = Some(
+                    self.start_terminal_owner(terminal, &directory)
+                        .await
+                        .map_err(io::Error::other)?,
+                );
+            }
+            let owner = terminal.owner.as_mut().expect("started terminal owner");
+            let launch = json!({
+                "program": executable, "args": args, "env": environment,
+                "stdout": directory.join("stdout.log"), "stderr": stderr,
+            });
+            owner
+                .control
+                .get_mut()
+                .write_all(format!("{launch}\n").as_bytes())
+                .await?;
+            tokio::select! {
+                result = readiness.accept() => result.map(|(stream, _)| stream),
+                status = owner.agent_status() => {
+                    let stderr = fs::read_to_string(stderr).unwrap_or_default();
+                    Err(io::Error::other(format!(
+                        "{name} exited before opening its CLI: {:?}: {}", status?, stderr.trim()
+                    )))
+                },
+            }
+        })
+        .await
+        .map_err(|_| io::Error::other(format!("{name} did not open its CLI")))??;
+        control.seen("terminal control connected");
+        let pid = stream
+            .peer_cred()?
+            .pid()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or_else(|| io::Error::other("terminal peer PID is unavailable"))?;
+        Ok(Member {
+            provider: None,
+            session_id: None,
+            pid,
+            window: MemberWindow::Substitute(SubstituteWindow {
+                directory,
+                terminal,
+                cli: BufReader::new(stream),
+                input,
+                transcript,
+            }),
+            deadline: self.deadline,
+        })
+    }
+}
+
+fn stage(source: &Path, destination: PathBuf) -> io::Result<PathBuf> {
+    fs::copy(source, &destination)?;
+    Ok(destination)
+}
+
+async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child)> {
+    let bindir = std::env::var_os("AZAMI_E2E_POSTGRES_BIN")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("runner did not resolve PostgreSQL 19"))?;
+    let postgres = bindir.join("postgres");
+    let data = root.join("pg-data");
+    let socket = root.join("pg-socket");
+    fs::create_dir(&socket)?;
+    let database_command = |program: &Path| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("HOME", root.join("home"))
+            .env("LANG", "C")
+            .arg("-D")
+            .arg(&data)
+            .kill_on_drop(true);
+        command
+    };
+    let init = timeout_at(
+        deadline,
+        database_command(&bindir.join("initdb"))
+            .args(["-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8"])
+            .output(),
+    )
+    .await??;
+    if !init.status.success() {
+        return Err(io::Error::other(format!(
+            "isolated initdb failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        ))
+        .into());
+    }
+    let mut child = database_command(&postgres)
+        .args(["-h", "", "-k"])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    follow(
+        &mut child,
+        deadline,
+        "database system is ready to accept connections",
+        root.join("postgres.log"),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    )
+    .await?;
+    Ok((
+        format!(
+            "postgresql://postgres@localhost/postgres?host={}&sslmode=disable",
+            socket.display()
+        ),
+        child,
+    ))
+}
+
+fn command(root: &Path, origin: &str, program: &Path) -> Result<Command> {
+    command_in_profile(root, origin, program, &root.join("sandbox.sb"))
+}
+
+fn command_in_profile(
+    root: &Path,
+    origin: &str,
+    program: &Path,
+    _profile: &Path,
+) -> Result<Command> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command.arg("-f").arg(_profile).arg(program);
+        command
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .current_dir(root)
+        .env(
+            "PATH",
+            std::env::join_paths([root.join("bin"), "/usr/bin".into(), "/bin".into()])?,
+        )
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_RUNTIME_DIR", root.join("runtime"))
+        .env("TMPDIR", root)
+        .env("SSL_CERT_FILE", root.join("ca.pem"))
+        .env("AZAMI_SERVER_URL", origin)
+        .env("RUST_LOG", "info")
+        .env("TERM", "xterm-256color")
+        .env("LANG", "en_US.UTF-8")
+        .kill_on_drop(true);
+    Ok(command)
+}
+
+async fn start_server(
+    root: &Path,
+    origin: &str,
+    binary: &Path,
+    deadline: Instant,
+    connected: std::sync::Arc<tokio::sync::Notify>,
+    log: &str,
+) -> Result<Child> {
+    let mut server = command(root, origin, binary)?
+        .args(["--lang", "en", "server", "start", "--config", "server.toml"])
+        .stderr(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    follow(
+        &mut server,
+        deadline,
+        "Server listening",
+        root.join(log),
+        connected,
+    )
+    .await?;
+    Ok(server)
+}
+
+async fn follow(
+    child: &mut Child,
+    deadline: Instant,
+    expected: &str,
+    log: PathBuf,
+    connected: std::sync::Arc<tokio::sync::Notify>,
+) -> Result<()> {
+    use std::io::Write as _;
+    let stream: Box<dyn tokio::io::AsyncRead + Send + Unpin> =
+        if let Some(stderr) = child.stderr.take() {
+            Box::new(stderr)
+        } else {
+            Box::new(
+                child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| io::Error::other("missing child output"))?,
+            )
+        };
+    let mut lines = BufReader::new(stream).lines();
+    let mut file = fs::File::create(log)?;
+    loop {
+        let line = timeout_at(deadline, lines.next_line())
+            .await
+            .map_err(|_| io::Error::other(format!("timed out waiting for {expected}")))??;
+        let Some(line) = line else {
+            return Err(io::Error::other(format!("process ended before {expected}")).into());
+        };
+        writeln!(file, "{line}")?;
+        if line.to_lowercase().contains(&expected.to_lowercase()) {
+            break;
+        }
+    }
+    tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            if serde_json::from_str::<Value>(&line)
+                .is_ok_and(|value| value["fields"]["event"] == "worker_connected")
+            {
+                connected.notify_one();
+            }
+            let _ = writeln!(file, "{line}");
+        }
+    });
+    Ok(())
+}
+
+fn install_tls(root: &Path) -> Result<()> {
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_key = KeyPair::generate()?;
+    let ca = params.self_signed(&ca_key)?;
+    let issuer = Issuer::new(params, ca_key);
+    let key = KeyPair::generate()?;
+    let leaf = CertificateParams::new(vec!["localhost".into()])?.signed_by(&key, &issuer)?;
+    fs::write(root.join("ca.pem"), ca.pem())?;
+    fs::write(root.join("cert.pem"), leaf.pem())?;
+    fs::write(root.join("key.pem"), key.serialize_pem())?;
+    Ok(())
+}
+
+pub struct Console {
+    master: fs::File,
+    output: String,
+}
+
+impl Console {
+    pub fn new(master: fs::File) -> Result<Self> {
+        use rustix::fs::{OFlags, fcntl_setfl};
+        fcntl_setfl(&master, OFlags::NONBLOCK)?;
+        Ok(Self {
+            master,
+            output: String::new(),
+        })
+    }
+
+    pub async fn until(&mut self, expected: &str, deadline: Instant) -> Result<()> {
+        self.until_any(&[expected], deadline).await
+    }
+
+    async fn until_any(&mut self, expected: &[&str], deadline: Instant) -> Result<()> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        use std::io::Read as _;
+
+        let mut master = self.master.try_clone()?;
+        let mut output = self.output.as_bytes().to_vec();
+        let expected: Vec<_> = expected.iter().map(|value| (*value).to_owned()).collect();
+        self.output = tokio::task::spawn_blocking(move || -> io::Result<String> {
+            loop {
+                let text = String::from_utf8_lossy(&output);
+                if expected.iter().any(|marker| text.contains(marker)) {
+                    return Ok(text.into_owned());
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let interval = Timespec {
+                    tv_sec: remaining.as_secs() as i64,
+                    tv_nsec: remaining.subsec_nanos().into(),
+                };
+                let mut fds = [PollFd::new(&master, PollFlags::IN)];
+                if remaining.is_zero() || poll(&mut fds, Some(&interval))? == 0 {
+                    return Err(io::Error::other(format!(
+                        "console did not reach {expected:?}"
+                    )));
+                }
+                let mut buffer = [0; 2048];
+                match master.read(&mut buffer) {
+                    Ok(count) if count > 0 => output.extend_from_slice(&buffer[..count]),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) => {}
+                    outcome => {
+                        return Err(io::Error::other(format!(
+                            "console ended before {expected:?}: {outcome:?}\n{}",
+                            String::from_utf8_lossy(&output[output.len().saturating_sub(2048)..])
+                        )));
+                    }
+                }
+            }
+        })
+        .await??;
+        Ok(())
+    }
+
+    pub fn send(&self, input: &str) -> Result<()> {
+        use std::io::Write as _;
+        writeln!(&self.master, "{input}")?;
+        Ok(())
+    }
+}
+
+pub struct Member {
+    provider: Option<&'static str>,
+    session_id: Option<String>,
+    pub pid: u32,
+    window: MemberWindow,
+    deadline: Instant,
+}
+
+enum MemberWindow {
+    Substitute(SubstituteWindow),
+    Real(crate::real::TerminalConversation),
+    ExternalReal(Box<crate::real::RealConversation<'static>>),
+}
+
+struct SubstituteWindow {
+    directory: PathBuf,
+    terminal: Option<Terminal>,
+    cli: BufReader<UnixStream>,
+    input: UnixListener,
+    transcript: PathBuf,
+}
+
+impl Member {
+    pub(crate) fn real_conversation(
+        provider: &'static str,
+        conversation: crate::real::TerminalConversation,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let pid = conversation
+            .pid()
+            .ok_or_else(|| io::Error::other("agent exited"))?;
+        Ok(Self {
+            provider: Some(provider),
+            session_id: None,
+            pid,
+            window: MemberWindow::Real(conversation),
+            deadline,
+        })
+    }
+
+    pub(crate) fn external_real(
+        provider: &'static str,
+        conversation: crate::real::RealConversation<'static>,
+        pid: u32,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            provider: Some(provider),
+            session_id: None,
+            pid,
+            window: MemberWindow::ExternalReal(Box::new(conversation)),
+            deadline,
+        }
+    }
+
+    fn substitute(&self) -> Result<&SubstituteWindow> {
+        match &self.window {
+            MemberWindow::Substitute(window) => Ok(window),
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
+                Err(io::Error::other("requires a substitute window").into())
+            }
+        }
+    }
+    pub fn with_identity(mut self, provider: &'static str, session_id: String) -> Self {
+        self.provider = Some(provider);
+        self.session_id = Some(session_id);
+        self
+    }
+
+    pub fn provider(&self) -> Option<&str> {
+        self.provider
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub(crate) fn agent_mode(&self) -> AgentMode {
+        match self.window {
+            MemberWindow::Substitute(_) => AgentMode::Substitute,
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => AgentMode::Real,
+        }
+    }
+
+    pub(crate) fn record_conversation_reset(&mut self, session: String) -> Result<()> {
+        if session.is_empty() || self.session_id() == Some(session.as_str()) {
+            return Err(io::Error::other("provider did not return a new conversation ID").into());
+        }
+        self.session_id = Some(session);
+        Ok(())
+    }
+
+    pub(crate) async fn cli_response(
+        &mut self,
+        args: &[&str],
+        stdin: Option<&str>,
+    ) -> Result<Value> {
+        match &mut self.window {
+            MemberWindow::Substitute(window) => {
+                invoke_peer(&mut window.cli, self.deadline, args, stdin).await
+            }
+            MemberWindow::Real(window) => window.conversation.cli_response(args, stdin).await,
+            MemberWindow::ExternalReal(window) => window.cli_response(args, stdin).await,
+        }
+    }
+
+    pub async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
+        let output = self.cli_response(args, stdin).await?;
+        successful_cli_output(args, &output)
+    }
+
+    /// Send a fixture event to the substitute provider in this terminal.
+    pub async fn provider_event(&mut self, event: &str) -> Result<Value> {
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(io::Error::other("provider events require a substitute window").into());
+        };
+        let request = json!({"provider_event": event});
+        exchange_with_peer(
+            &mut window.cli,
+            self.deadline,
+            request,
+            &["provider event", event],
+        )
+        .await
+    }
+
+    pub async fn invoke_parallel(
+        &mut self,
+        args: &[&str],
+        bodies: &[String],
+    ) -> Result<Vec<Value>> {
+        let request = Value::Array(
+            bodies
+                .iter()
+                .map(|body| json!({"args": args, "stdin": body}))
+                .collect(),
+        );
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(
+                io::Error::other("parallel invocation requires a substitute window").into(),
+            );
+        };
+        let output = exchange_with_peer(&mut window.cli, self.deadline, request, args).await?;
+        let rows = output
+            .as_array()
+            .ok_or_else(|| io::Error::other("Expected parallel CLI results"))?;
+        if rows.len() != bodies.len() {
+            return Err(io::Error::other("Unexpected number of parallel CLI results").into());
+        }
+        rows.iter()
+            .map(|row| successful_cli_output(args, row))
+            .collect()
+    }
+
+    pub async fn invoke_failure(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
+        let output = self.cli_response(args, stdin).await?;
+        failed_cli_output(args, &output)
+    }
+
+    pub(crate) async fn expect_failure(&mut self, args: &[&str], code: &str) -> Result<Value> {
+        let report = self.invoke_failure(args, None).await?;
+        assert_eq!(report["code"], code, "{report}");
+        Ok(report)
+    }
+
+    /// Wait for readiness reported by the public window inventory.
+    pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| (targets.len() >= expected).then_some(()),
+        )
+        .await
+    }
+
+    /// Wait for specific fixture windows, even if unrelated windows are already listed.
+    pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| {
+                labels
+                    .iter()
+                    .all(|label| targets.iter().any(|target| target["label"] == *label))
+                    .then_some(())
+            },
+        )
+        .await
+    }
+
+    async fn await_inventory<T>(
+        &mut self,
+        deadline: Instant,
+        pending: impl Fn(&Value) -> bool,
+        ready: impl Fn(&[Value]) -> Option<T>,
+    ) -> Result<T> {
+        let signal = Signal::begin("window publication");
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
+        loop {
+            let output = timeout_at(deadline, self.cli_response(&["pane", "list"], None)).await??;
+            let field = if output["status"] == 0 {
+                "stdout"
+            } else {
+                "stderr"
+            };
+            let report: Value = serde_json::from_str(output[field].as_str().unwrap_or(""))?;
+            if output["status"] == 0 {
+                let result = &report["result"];
+                let direct = result["targets"].as_array().into_iter();
+                let scoped = result["contexts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|context| context["result"]["targets"].as_array());
+                if let Some(target) = direct.chain(scoped).find_map(|targets| ready(targets)) {
+                    signal.seen("requested targets are visible");
+                    return Ok(target);
+                }
+            } else if report["code"] != "client_unavailable"
+                && report["diagnostic"]["reason"] != "member_observation_unavailable"
+                && !pending(&report)
+            {
+                signal.missing();
+                return Err(io::Error::other(format!("window inventory failed: {report}")).into());
+            }
+            if Instant::now() >= deadline {
+                signal.missing();
+                return Err(io::Error::other(format!(
+                    "window inventory did not show the expected targets: {report}"
+                ))
+                .into());
+            }
+        }
+    }
+
+    fn provider_socket(&self) -> Result<(u32, PathBuf)> {
+        Ok(serde_json::from_slice(&fs::read(
+            self.substitute()?.directory.join("provider-socket"),
+        )?)?)
+    }
+
+    pub(crate) fn external_label(&self) -> Option<&str> {
+        let window = self.substitute().ok()?;
+        window
+            .terminal
+            .is_none()
+            .then(|| window.directory.file_name()?.to_str())?
+    }
+
+    pub(crate) fn provider_pid(&self) -> Result<u32> {
+        if matches!(
+            self.window,
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(_)
+        ) {
+            return Ok(self.pid);
+        }
+        let (pid, _) = self.provider_socket()?;
+        Ok(pid)
+    }
+
+    pub fn pause_delivery(&self) -> Result<PausedDelivery> {
+        let (_, endpoint) = self.provider_socket()?;
+        let parked = endpoint.with_extension("paused");
+        fs::rename(&endpoint, &parked)?;
+        Ok(PausedDelivery { endpoint, parked })
+    }
+
+    pub async fn close_terminal(self) -> Result<()> {
+        let terminal = match self.window {
+            MemberWindow::Substitute(window) => window.terminal,
+            MemberWindow::Real(window) => return window.stop().await,
+            MemberWindow::ExternalReal(_) => return Ok(()),
+        };
+        let Some(terminal) = terminal else {
+            return Ok(());
+        };
+        let Terminal {
+            master,
+            slave,
+            owner,
+        } = terminal;
+        drop(master);
+        drop(slave);
+        if let Some(mut owner) = owner {
+            timeout_at(self.deadline, owner.child.wait()).await??;
+        }
+        Ok(())
+    }
+
+    pub async fn end_agent(mut self) -> Result<Terminal> {
+        self.end_conversation().await?;
+        let MemberWindow::Substitute(window) = self.window else {
+            unreachable!("only a substitute can end the conversation in place");
+        };
+        Ok(window.terminal.expect("stopped the ordinary agent"))
+    }
+
+    pub async fn end_conversation(&mut self) -> Result<()> {
+        let signal = Signal::begin("agent exit");
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(
+                io::Error::other("in-place terminal restart requires a substitute window").into(),
+            );
+        };
+        timeout_at(self.deadline, async {
+            window.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
+            if let Some(terminal) = &mut window.terminal {
+                let owner = terminal.owner.as_mut().expect("started terminal owner");
+                let status = owner.agent_status().await?;
+                if status != Some(0) {
+                    return Err(io::Error::other(format!(
+                        "agent did not exit cleanly: {status:?}"
+                    )));
+                }
+            } else if !window.cli.fill_buf().await?.is_empty() {
+                return Err(io::Error::other("agent replied instead of closing its CLI"));
+            }
+            Ok(())
+        })
+        .await??;
+        signal.seen("agent exited");
+        Ok(())
+    }
+
+    pub async fn sends_to(&mut self, recipient: &str, body: &str) -> Result<String> {
+        let response = self
+            .invoke(&["message", "write", "member", recipient], Some(body))
+            .await?;
+        response["result"]["message_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                io::Error::other(format!("send did not return a Message ID: {response}")).into()
+            })
+    }
+
+    pub async fn conversation_shows_once(&self, body: &str) -> Result<()> {
+        self.await_input(|| self.check_input_count(body), body)
+            .await
+    }
+
+    /// Wait for a whole one-line payload, including within a formatted input.
+    pub async fn await_input_line(&self, body: &str) -> Result<()> {
+        self.await_input(|| self.has_input_line(body), body).await
+    }
+
+    pub async fn await_turn_after(&self, text: &str) -> Result<()> {
+        match &self.window {
+            MemberWindow::ExternalReal(window) => window.await_turn_after(text).await,
+            MemberWindow::Real(window) => window.conversation.await_turn_after(text).await,
+            MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
+        }
+    }
+
+    pub async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
+        self.await_input(
+            || crate::providers::has_task_input(self, task, summary),
+            summary,
+        )
+        .await
+    }
+
+    /// Wait for the substitute to read actual terminal input.
+    pub async fn await_terminal_input(&self, body: &str) -> Result<()> {
+        self.await_input(|| Ok(self.terminal_input_count(body)? > 0), body)
+            .await
+    }
+
+    pub fn terminal_input_count(&self, body: &str) -> io::Result<usize> {
+        let MemberWindow::Substitute(window) = &self.window else {
+            return Err(io::Error::other(
+                "terminal-input recording requires a substitute window",
+            ));
+        };
+        let input = fs::read(window.directory.join("terminal-input"))?;
+        Ok(String::from_utf8_lossy(&input).matches(body).count())
+    }
+
+    pub(crate) async fn await_input(
+        &self,
+        matches: impl Fn() -> Result<bool>,
+        body: &str,
+    ) -> Result<()> {
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        let mut flush = tokio::time::interval(Duration::from_millis(20));
+        crate::team::wait_for_conversation_input(
+            deadline,
+            matches,
+            async || {
+                match &self.window {
+                    MemberWindow::Substitute(window) => {
+                        window.input.accept().await?;
+                    }
+                    MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
+                        flush.tick().await;
+                    }
+                }
+                Ok(())
+            },
+            || io::Error::other(format!("input {body:?} did not reach the conversation")),
+        )
+        .await
+    }
+
+    pub(crate) fn has_matching_input(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
+        self.check_input(|input| usize::from(matches(input)))
+    }
+
+    pub fn check_input_count(&self, body: &str) -> Result<bool> {
+        self.check_input(|input| usize::from(input.contains(body)))
+    }
+
+    /// Observe the initial substitute conversation without sending it a CLI command.
+    pub fn verify_unprompted(&self) -> Result<()> {
+        let signal = Signal::begin("substitute conversation before first input");
+        if conversation_inputs(&self.substitute()?.transcript)?.is_empty() {
+            signal.seen("no complete input in the conversation");
+            Ok(())
+        } else {
+            signal.missing();
+            Err(io::Error::other("the substitute conversation already contains input").into())
+        }
+    }
+
+    /// Check a one-line payload without counting excerpts in delivery notices.
+    pub fn has_input_line(&self, body: &str) -> Result<bool> {
+        self.check_input(|input| input.lines().filter(|line| *line == body).count())
+    }
+
+    pub(crate) fn input_containing_line(&self, marker: &str) -> Result<String> {
+        let mut matches = self
+            .inputs()?
+            .into_iter()
+            .filter(|input| input.lines().any(|line| line == marker));
+        let input = matches
+            .next()
+            .ok_or_else(|| io::Error::other("Missing input line"))?;
+        if matches.next().is_some() {
+            return Err(io::Error::other("More than one input contains the line").into());
+        }
+        Ok(input)
+    }
+
+    pub(crate) async fn invoke_no_output(&mut self, args: &[&str], stdin: &str) -> Result<()> {
+        let output = self.cli_response(args, Some(stdin)).await?;
+        if output["status"] != 0 {
+            return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn inputs(&self) -> Result<Vec<String>> {
+        match &self.window {
+            MemberWindow::Substitute(window) => conversation_inputs(&window.transcript),
+            MemberWindow::Real(window) => Ok(window
+                .conversation
+                .inputs()?
+                .into_iter()
+                .map(|input| input.text)
+                .collect()),
+            MemberWindow::ExternalReal(window) => Ok(window
+                .inputs()?
+                .into_iter()
+                .map(|input| input.text)
+                .collect()),
+        }
+    }
+
+    fn check_input(&self, matches: impl Fn(&str) -> usize) -> Result<bool> {
+        check_inputs(&self.inputs()?, matches)
+    }
+
+    pub async fn stop(self) -> Result<()> {
+        self.close_terminal().await
+    }
+}
+
+fn conversation_inputs(path: &Path) -> Result<Vec<String>> {
+    let transcript = match fs::read(path) {
+        Ok(transcript) => transcript,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    // The appended fragment may end in the middle of a UTF-8 character.
+    transcript
+        .split_inclusive(|byte| *byte == b'\n')
+        .take_while(|frame| frame.ends_with(b"\n"))
+        .map(|frame| serde_json::from_slice(frame).map_err(Into::into))
+        .collect()
+}
+
+fn check_inputs(inputs: &[String], matches: impl Fn(&str) -> usize) -> Result<bool> {
+    crate::team::one_input(inputs.iter().map(|input| matches(input)).sum())
+}
+
+pub async fn invoke_peer(
+    stream: &mut BufReader<UnixStream>,
+    deadline: Instant,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<Value> {
+    exchange_with_peer(stream, deadline, json!({"args":args,"stdin":stdin}), args).await
+}
+
+pub(crate) fn failed_cli_output(args: &[&str], output: &Value) -> Result<Value> {
+    if output["status"] == 0 {
+        return Err(io::Error::other(format!(
+            "{args:?} unexpectedly succeeded: {}",
+            output["stdout"]
+        ))
+        .into());
+    }
+    let report: Value = serde_json::from_str(output["stderr"].as_str().unwrap_or(""))?;
+    assert_eq!(output["status"], report["exit_code"], "{output}");
+    Ok(report)
+}
+
+pub(crate) fn successful_cli_output(args: &[&str], output: &Value) -> Result<Value> {
+    if output["status"] != 0 {
+        return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
+    }
+    Ok(serde_json::from_str(
+        output["stdout"].as_str().unwrap_or(""),
+    )?)
+}
+
+async fn exchange_with_peer(
+    stream: &mut BufReader<UnixStream>,
+    deadline: Instant,
+    request: Value,
+    args: &[&str],
+) -> Result<Value> {
+    let command = match args {
+        ["team" | "member" | "pane" | "task" | "message", _, ..] => {
+            format!("CLI {}/{} result", args[0], args[1])
+        }
+        _ => String::from("CLI result"),
+    };
+    let signal = Signal::begin(command);
+    let mut line = request.to_string();
+    line.push('\n');
+    let mut response = String::new();
+    let bytes = timeout_at(deadline, async {
+        stream.get_mut().write_all(line.as_bytes()).await?;
+        stream.read_line(&mut response).await
+    })
+    .await
+    .map_err(|_| io::Error::other(format!("CLI timed out: {args:?}")))??;
+    if bytes == 0 {
+        signal.tool_failed("the harness CLI peer closed before returning a result");
+    }
+    let output: Value = serde_json::from_str(&response)
+        .map_err(|error| io::Error::other(format!("No CLI reply for {args:?}: {error}")))?;
+    if let Some(status) = output["status"].as_i64() {
+        signal.seen(&format!("exit {status}"));
+    } else if let Some(results) = output.as_array() {
+        let exits: Vec<_> = results
+            .iter()
+            .map(|result| result["status"].as_i64())
+            .collect();
+        signal.seen(&format!("parallel exit codes {exits:?}"));
+    } else {
+        signal.seen("peer replied");
+    }
+    Ok(output)
+}
+
+pub struct PausedDelivery {
+    endpoint: PathBuf,
+    parked: PathBuf,
+}
+
+impl PausedDelivery {
+    pub fn resume(self) -> Result<()> {
+        fs::rename(&self.parked, &self.endpoint)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    #[test]
+    fn conversation_reads_only_newline_terminated_frames() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let transcript = directory.path().join("conversation.jsonl");
+
+        let mut bytes = b"\"First input\"\n\"".to_vec();
+        bytes.push(0xe3);
+        fs::write(&transcript, &bytes)?;
+        assert_eq!(conversation_inputs(&transcript)?, ["First input"]);
+
+        bytes.extend_from_slice(&[0x81, 0x82, b'"']);
+        fs::write(&transcript, &bytes)?;
+        assert_eq!(conversation_inputs(&transcript)?, ["First input"]);
+
+        bytes.push(b'\n');
+        fs::write(&transcript, &bytes)?;
+        assert_eq!(conversation_inputs(&transcript)?, ["First input", "あ"]);
+
+        bytes.extend_from_slice(b"malformed\n");
+        fs::write(&transcript, &bytes)?;
+        assert!(conversation_inputs(&transcript).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_rejects_missing_and_duplicate_input() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let transcript = directory.path().join("conversation.jsonl");
+        let body = "Expected input.";
+        let matches = |input: &str| input.lines().filter(|line| *line == body).count();
+        assert!(!check_inputs(&conversation_inputs(&transcript)?, matches)?);
+        let unrelated = json!("Another Message.");
+        let expected = json!(body);
+        fs::write(&transcript, format!("{unrelated}\n{expected}\n"))?;
+        assert!(check_inputs(&conversation_inputs(&transcript)?, matches)?);
+        fs::write(
+            &transcript,
+            format!("{unrelated}\n{expected}\n{expected}\n"),
+        )?;
+        let error = check_inputs(&conversation_inputs(&transcript)?, matches)
+            .expect_err("duplicate input accepted");
+        assert_eq!(error.to_string(), "conversation received 2 copies");
+        let doubled = json!(format!("{body}\n{body}"));
+        fs::write(&transcript, format!("{doubled}\n"))?;
+        assert!(check_inputs(&conversation_inputs(&transcript)?, matches).is_err());
+        Ok(())
+    }
+}

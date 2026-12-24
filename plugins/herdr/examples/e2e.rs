@@ -1,0 +1,194 @@
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/real.rs"]
+mod real;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/formation.rs"]
+mod formation;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/member/add.rs"]
+mod member_add;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/member/delete.rs"]
+mod member_delete;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/member/move.rs"]
+mod member_move;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/member/show.rs"]
+mod member_show;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/message/mod.rs"]
+mod message;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/server/restart.rs"]
+mod server_restart;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/task/create.rs"]
+mod task_create;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/task/mod.rs"]
+mod task;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/team/create.rs"]
+mod team_create;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/worker/restart.rs"]
+mod worker_restart;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/worker/start.rs"]
+mod worker_start;
+
+const TEAM_CREATE: &str = "team/create";
+const MEMBER_ADD: &str = "member/add";
+const MEMBER_DELETE: &str = "member/delete";
+const MEMBER_MOVE: &str = "member/move";
+const MEMBER_SHOW: &str = "member/show";
+const SERVER_RESTART: &str = "server/restart";
+const TASK_CREATE: &str = "task/create";
+const WORKER_RESTART: &str = "worker/restart";
+const WORKER_START: &str = "worker/start";
+const MESSAGE_ACTIONS: [&str; 3] = ["message/write", "message/read", "message/list"];
+const TASK_ACTIONS: [&str; 7] = [
+    "task/cancel",
+    "task/close",
+    TASK_CREATE,
+    "task/list",
+    "task/read",
+    "task/wait",
+    "task/write",
+];
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> azami_e2e::Result<()> {
+    use azami_e2e::{providers::available, world::AgentMode};
+    use std::{io, path::Path};
+    let mut args = std::env::args_os().skip(1);
+    let binary = args
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected the Azami binary"))?;
+    let selected = args.next();
+    match (
+        selected.as_deref().and_then(|value| value.to_str()),
+        args.next(),
+    ) {
+        (Some("--list"), None) => {
+            list_scenarios();
+            Ok(())
+        }
+        (Some(scenario), None)
+            if matches!(
+                scenario,
+                TEAM_CREATE
+                    | MEMBER_ADD
+                    | MEMBER_DELETE
+                    | MEMBER_MOVE
+                    | MEMBER_SHOW
+                    | SERVER_RESTART
+                    | WORKER_RESTART
+                    | WORKER_START
+            ) || MESSAGE_ACTIONS.contains(&scenario)
+                || TASK_ACTIONS.contains(&scenario) =>
+        {
+            let herdr = std::env::var_os("AZAMI_E2E_HOST")
+                .map(std::path::PathBuf::from)
+                .ok_or_else(|| io::Error::other("runner did not resolve its host"))?;
+            let mode = AgentMode::selected()?;
+            let providers = available(mode)?;
+            let executable = std::env::current_exe()?;
+            let base = executable
+                .parent()
+                .and_then(Path::parent)
+                .ok_or_else(|| io::Error::other("cannot locate the E2E peer beside the example"))?;
+            let binary = Path::new(&binary);
+            let peer = base.join("azami-e2e-peer");
+            match scenario {
+                MEMBER_ADD => member_add::run(binary, &peer, &herdr, &providers).await,
+                MEMBER_DELETE => member_delete::run(binary, &peer, &herdr, &providers).await,
+                MEMBER_MOVE => member_move::run(binary, &peer, &herdr, &providers).await,
+                MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
+                SERVER_RESTART => server_restart::run(binary, &peer, &herdr, &providers).await,
+                WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
+                WORKER_START => {
+                    worker_start::run(binary, &peer, &herdr, providers[0], providers[1]).await
+                }
+                TEAM_CREATE => team_create::run(binary, &peer, &herdr, &providers).await,
+                "message/write" if mode == AgentMode::Real => {
+                    message::write::real_message(binary, &peer, &herdr, &providers).await
+                }
+                TASK_CREATE if mode == AgentMode::Real => {
+                    task_create::first_real_task(binary, &peer, &herdr, &providers).await
+                }
+                _ if MESSAGE_ACTIONS.contains(&scenario) => {
+                    message::run(binary, &peer, &herdr, scenario).await
+                }
+                _ => {
+                    task::run(binary, &peer, &herdr, scenario, &providers).await?;
+                    if scenario == TASK_CREATE {
+                        task_create::first_task(binary, &peer, &herdr, &providers).await?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown Herdr E2E scenario").into()),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn main() {
+    if std::env::args_os()
+        .nth(2)
+        .is_some_and(|arg| arg == "--list")
+    {
+        list_scenarios();
+        return;
+    }
+    eprintln!("The scenario runner requires Unix controlling terminals.");
+    std::process::exit(1);
+}
+
+fn list_scenarios() {
+    println!(
+        "@host\therdr\therdr\tAZAMI_TEST_HERDR\tInstall Herdr from https://herdr.dev and put it on PATH.\t"
+    );
+    println!("{MEMBER_ADD}\t@substitute");
+    println!("{MEMBER_DELETE}\t@substitute");
+    println!("{MEMBER_MOVE}\t@substitute\t@distinct");
+    println!("{MEMBER_SHOW}\t@substitute");
+    println!("{SERVER_RESTART}\t@substitute");
+    println!("{TEAM_CREATE}");
+    println!("{WORKER_RESTART}\t@substitute");
+    println!("{WORKER_START}\t@substitute");
+    for scenario in TASK_ACTIONS {
+        if scenario == TASK_CREATE {
+            println!("{scenario}\t@members");
+        } else {
+            println!("{scenario}\t@substitute\t@members");
+        }
+    }
+    for scenario in MESSAGE_ACTIONS {
+        print!("{scenario}");
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for event in match scenario {
+            "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
+            "message/list" => azami_e2e::scenarios::message::list::EVENTS.as_slice(),
+            _ => &[],
+        } {
+            print!("\t{event}");
+        }
+        println!();
+    }
+}

@@ -2,6 +2,7 @@
 
 mod command_surface;
 mod decisions;
+mod e2e;
 mod experiments;
 mod figures;
 mod git_environment;
@@ -74,6 +75,9 @@ fn main() -> ExitCode {
     let command = args.next();
     if command.as_deref() == Some("experiment") {
         return experiments::run(args);
+    }
+    if command.as_deref() == Some("e2e") {
+        return e2e::run(args);
     }
     match (
         command.as_deref(),

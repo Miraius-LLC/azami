@@ -4,7 +4,8 @@ use super::*;
 use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt;
+#[path = "../../../../tests/support/claude_peer.rs"]
+mod claude_peer;
 
 pub(super) const ROOT: &str = "AZAMI_TEST_CLAUDE_PTY_PEER_ROOT";
 pub(super) const RECEIPTS: &str = "AZAMI_TEST_CLAUDE_PTY_PEER_RECEIPTS";
@@ -18,14 +19,8 @@ async fn entry() {
     rustix::process::ioctl_tiocsctty(std::io::stdin()).unwrap();
     let pid = std::process::id();
     let config = root.join("home/.claude");
-    let sessions = config.join("sessions");
-    fs::create_dir_all(&sessions).unwrap();
     let socket = managed_fixture_socket_name(&root, pid);
-    fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
-    let registration = sessions.join(format!("{pid}.json"));
-    let stage = registration.with_extension("next");
+    let listener = claude_peer::listen(&socket).unwrap();
     let mut terminate =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
     let mut published = String::new();
@@ -36,13 +31,7 @@ async fn entry() {
         let session = fs::read_to_string(root.join("claude-session")).unwrap();
         let session = session.trim();
         if published != session {
-            fs::write(
-                &stage,
-                json!({"pid": pid, "sessionId": session, "messagingSocketPath": socket})
-                    .to_string(),
-            )
-            .unwrap();
-            fs::rename(&stage, &registration).unwrap();
+            claude_peer::register(&config, &socket, session).unwrap();
             fs::write(root.join("claude-registered"), pid.to_string()).unwrap();
             published = session.to_owned();
         }

@@ -1,0 +1,629 @@
+//! The shared working-Team check, using only public CLI and conversation evidence.
+
+use std::{collections::BTreeSet, future::Future, io, time::Duration};
+
+use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
+use uuid::Uuid;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::Member;
+use crate::{Result, trace::Signal};
+
+/// The operations a scene needs from an agent's live conversation.
+pub trait Conversation {
+    fn invoke(&mut self, args: &[&str], stdin: Option<&str>)
+    -> impl Future<Output = Result<Value>>;
+
+    fn shows_once(&self, marker: &str) -> impl Future<Output = Result<()>>;
+
+    fn has_input_line(&self, body: &str) -> Result<bool>;
+
+    fn await_input_line(&self, body: &str) -> impl Future<Output = Result<()>> {
+        self.shows_once(body)
+    }
+
+    fn await_task_input(&self, _task: &str, summary: &str) -> impl Future<Output = Result<()>> {
+        self.await_input_line(summary)
+    }
+
+    fn has_task_input(&self, _task: &str, summary: &str) -> Result<bool> {
+        self.has_input_line(summary)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Conversation for Member {
+    async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
+        self.invoke(args, stdin).await
+    }
+
+    async fn shows_once(&self, marker: &str) -> Result<()> {
+        self.conversation_shows_once(marker).await
+    }
+
+    fn has_input_line(&self, body: &str) -> Result<bool> {
+        self.has_input_line(body)
+    }
+
+    async fn await_input_line(&self, body: &str) -> Result<()> {
+        self.await_input_line(body).await
+    }
+
+    async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
+        self.await_task_input(task, summary).await
+    }
+
+    fn has_task_input(&self, task: &str, summary: &str) -> Result<bool> {
+        crate::providers::has_task_input(self, task, summary)
+    }
+}
+
+/// The Team under test and the evidence provided by the scene around it.
+pub struct TeamCheck<'a, C> {
+    pub team: &'a str,
+    pub other_windows: &'a [&'a C],
+    pub other_teams: &'a [&'a str],
+    pub previous_teams: &'a [&'a str],
+    /// Markers sent to a different Team that none of these Members should receive.
+    pub foreign_inputs: &'a [&'a str],
+}
+
+impl<'a, C> TeamCheck<'a, C> {
+    pub fn new(team: &'a str) -> Self {
+        Self {
+            team,
+            other_windows: &[],
+            other_teams: &[],
+            previous_teams: &[],
+            foreign_inputs: &[],
+        }
+    }
+}
+
+pub struct Seat<'a, C> {
+    id: &'a str,
+    role: &'a str,
+    conversation: &'a mut C,
+}
+
+impl<'a, C> Seat<'a, C> {
+    pub fn new(id: &'a str, role: &'a str, conversation: &'a mut C) -> Self {
+        Self {
+            id,
+            role,
+            conversation,
+        }
+    }
+}
+
+/// Verify the Team from its coordinator and each seated Member.
+/// Scenes supply the coordinator first. Each invocation writes fresh probe text.
+pub async fn assert_team_alive<'a, C: Conversation + 'a>(
+    team: TeamCheck<'_, C>,
+    mut seats: impl AsMut<[Seat<'a, C>]>,
+) -> Result<()> {
+    let seats = seats.as_mut();
+    if seats.len() < 2 {
+        return Err(io::Error::other("the Team check needs a coordinator and a Member").into());
+    }
+    println!("CHECK team_alive BEGIN");
+    step("membership", membership(&team, seats).await)?;
+
+    let probe = Uuid::new_v4().simple().to_string();
+    let mut messages = Vec::new();
+    for right in 1..seats.len() {
+        let left = right - 1;
+        let (before, after) = seats.split_at_mut(right);
+        let (a, b) = (&mut before[left], &mut after[0]);
+        let sent = send(team.team, a, b, &format!("{probe}-{left}-{right}")).await;
+        messages.push((left, right, step("messages", sent)?));
+        let sent = send(team.team, b, a, &format!("{probe}-{right}-{left}")).await;
+        messages.push((right, left, step("messages", sent)?));
+    }
+    let (lead, members) = seats.split_at_mut(1);
+    let (lead, reviewer) = (&mut lead[0], &mut members[0]);
+    let work = step("tasks", task(team.team, lead, reviewer, &probe).await)?;
+    step(
+        "clear outcome",
+        outcome(team.team, seats, &messages, &work).await,
+    )?;
+    step(
+        "separation",
+        separation(team, seats, &messages, &work).await,
+    )?;
+    println!("CHECK team_alive PASS");
+    Ok(())
+}
+
+async fn membership<C: Conversation>(
+    expected: &TeamCheck<'_, C>,
+    seats: &mut [Seat<'_, C>],
+) -> Result<()> {
+    let team = expected.team;
+    let directory = seats[0]
+        .conversation
+        .invoke(&["team", "list"], None)
+        .await?;
+    let listed = rows(&directory["result"]["teams"])?;
+    check(
+        listed.len() == expected.other_teams.len() + 1
+            && directory["result"]["next_page_token"]
+                .as_str()
+                .is_none_or(str::is_empty),
+        "the active Team directory has unexpected rows",
+    )?;
+    for id in std::iter::once(team).chain(expected.other_teams.iter().copied()) {
+        one(listed, "team_id", id)?;
+    }
+    let status = seats[0]
+        .conversation
+        .invoke(&["team", "show", team], None)
+        .await?;
+    let result = scoped(&status, team)?;
+    check(
+        result["team_id"] == team
+            && result["ended"] == false
+            && result["seated_roles"] == seats.len()
+            && result["vacant_role_ids"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+        "expected an open Team with the supplied occupied roles",
+    )?;
+    let coordinator = seats[0]
+        .conversation
+        .invoke(&["member", "show", "coordinator", "--team", team], None)
+        .await?;
+    let named = &scoped_context(&coordinator, team)?["result"]["member_overview"]["members"];
+    check(
+        rows(named)?.len() == 1 && named[0]["member_id"] == seats[0].id,
+        "the expected coordinator was not selected",
+    )?;
+    let rows = rows(&result["member_overview"]["members"])?;
+    check(rows.len() == seats.len(), "unexpected Team membership")?;
+    let mut placements = BTreeSet::new();
+    for seat in seats {
+        let row = one(rows, "member_id", seat.id)?;
+        let placement = &row["seat"];
+        let node = field(placement, "node_id")?;
+        let pane = field(placement, "pane_id")?;
+        check(
+            placements.insert((node, pane)),
+            "two Members share one seat",
+        )?;
+        check(
+            row["role_id"] == seat.role,
+            "unexpected recorded Member Role",
+        )?;
+        verify_seated_conversation(seat.conversation, team, seat.id, seat.role, node, pane).await?;
+    }
+    Ok(())
+}
+
+/// Use the conversation itself to prove that the expected seat is usable.
+pub async fn verify_seated_conversation(
+    conversation: &mut impl Conversation,
+    team: &str,
+    member: &str,
+    role: &str,
+    node: &str,
+    pane: &str,
+) -> Result<()> {
+    let identity_visible = Signal::begin("Member identity in the seated conversation");
+    let identity = conversation
+        .invoke(&["member", "show", "--team", team], None)
+        .await?;
+    let context = scoped_context(&identity, team)?;
+    let current = one(
+        rows(&context["result"]["member_overview"]["members"])?,
+        "member_id",
+        member,
+    )?;
+    check(
+        context["actor"]["member_id"] == member
+            && current["role_id"] == role
+            && current["seat"]["node_id"] == node
+            && current["seat"]["pane_id"] == pane,
+        "the expected Member and Role were not verified in their conversation",
+    )?;
+    identity_visible.seen("Member, Role and placement match the public Team status");
+    Ok(())
+}
+
+struct Message {
+    id: String,
+    body: String,
+}
+
+async fn send(
+    team: &str,
+    from: &mut Seat<'_, impl Conversation>,
+    to: &mut Seat<'_, impl Conversation>,
+    marker: &str,
+) -> Result<Message> {
+    let target = format!("id={}", to.id);
+    let output = from
+        .conversation
+        .invoke(
+            &["message", "write", "member", &target, "--team", team],
+            Some(marker),
+        )
+        .await?;
+    let id = field(&output["result"], "message_id")?;
+    to.conversation.await_input_line(marker).await?;
+    let read = to
+        .conversation
+        .invoke(&["message", "read", id, "--team", team], None)
+        .await?;
+    let received = one(rows(&read["result"]["messages"])?, "message_id", id)?;
+    check(
+        received["body"] == marker
+            && received["source_team_id"] == team
+            && received["recipient_team_id"] == team
+            && received["source_member_id"] == from.id
+            && received["recipient_member_id"] == to.id,
+        "the recipient could not read the exact Message and its sender",
+    )?;
+    Ok(Message {
+        id: id.into(),
+        body: marker.into(),
+    })
+}
+
+struct Work {
+    id: String,
+    command: String,
+    summary: String,
+    progress: String,
+    result: String,
+}
+
+async fn task(
+    team: &str,
+    coordinator: &mut Seat<'_, impl Conversation>,
+    assignee: &mut Seat<'_, impl Conversation>,
+    marker: &str,
+) -> Result<Work> {
+    let target = format!("id={}", assignee.id);
+    let command = format!("e2e-{marker}");
+    let summary = format!("{marker}-assignment");
+    let create = coordinator
+        .conversation
+        .invoke(
+            &[
+                "task",
+                "create",
+                &target,
+                "--team",
+                team,
+                "--summary",
+                &summary,
+                "--command-id",
+                &command,
+            ],
+            None,
+        )
+        .await?;
+    let id = field(&create["result"], "task_id")?;
+    assignee.conversation.await_task_input(id, &summary).await?;
+    let read = assignee
+        .conversation
+        .invoke(&["task", "read", id, "--team", team], None)
+        .await?;
+    // Task read exposes Reports. Task list exposes the assignment itself.
+    rows(&read["result"]["reports"])?;
+    let assigned = assignee
+        .conversation
+        .invoke(&["task", "list", "--team", team], None)
+        .await?;
+    let row = one(rows(&scoped(&assigned, team)?["entries"])?, "task_id", id)?;
+    check(
+        row["summary"] == summary && row["assignee_member_id"] == assignee.id,
+        "the assignee could not read the expected assignment",
+    )?;
+
+    let progress = format!("{marker}-progress");
+    let result = format!("{marker}-result");
+    for (kind, body) in [("progress", &progress), ("result", &result)] {
+        let write = assignee
+            .conversation
+            .invoke(
+                &["task", "write", id, "--kind", kind, "--team", team],
+                Some(body),
+            )
+            .await?;
+        let report = field(&write["result"], "report_id")?;
+        coordinator.conversation.await_input_line(body).await?;
+        let history = coordinator
+            .conversation
+            .invoke(&["task", "read", id, "--history", "--team", team], None)
+            .await?;
+        let received = one(rows(&history["result"]["reports"])?, "report_id", report)?;
+        check(
+            received["kind"] == kind
+                && received["member_id"] == assignee.id
+                && received["task_id"] == id
+                && received["body"] == *body,
+            "the coordinator could not read the exact Report",
+        )?;
+    }
+
+    coordinator
+        .conversation
+        .invoke(&["task", "close", id, "--team", team], None)
+        .await?;
+    let open = coordinator
+        .conversation
+        .invoke(&["task", "list", "--team", team], None)
+        .await?;
+    check(
+        rows(&scoped(&open, team)?["entries"])?
+            .iter()
+            .all(|row| row["task_id"] != id),
+        "closed Task still appears in the open list",
+    )?;
+    Ok(Work {
+        id: id.into(),
+        command,
+        summary,
+        progress,
+        result,
+    })
+}
+
+type Route = (usize, usize, Message);
+
+pub(crate) async fn wait_for_message_receipts(
+    sender: &mut impl Conversation,
+    team: &str,
+    ids: &[&str],
+    deadline: Instant,
+    require_started: bool,
+    verify: impl Fn(&Value) -> Result<()>,
+) -> Result<()> {
+    let receipt = Signal::begin("public Message receipt");
+    timeout_at(deadline, async {
+        loop {
+            let sent = sender
+                .invoke(&["message", "list", "--team", team], None)
+                .await?;
+            let listed = rows(&sent["messages"])?;
+            let mut complete = true;
+            for id in ids {
+                let row = one(listed, "message_id", id)?;
+                verify(row)?;
+                match field(row, "delivery_stage")? {
+                    "started" => {}
+                    "handed_off" if !require_started => {}
+                    "waiting" | "awaiting_confirmation" | "handed_off" => complete = false,
+                    stage => {
+                        return Err(io::Error::other(format!(
+                            "sender sees delivery {stage}: {row}"
+                        ))
+                        .into());
+                    }
+                }
+            }
+            if complete {
+                receipt.seen("sender sees delivery confirmation");
+                return Ok(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        receipt.missing();
+        io::Error::other(format!(
+            "Messages {ids:?} did not reach the expected receipt stage"
+        ))
+    })?
+}
+
+async fn outcome(
+    team: &str,
+    seats: &mut [Seat<'_, impl Conversation>],
+    messages: &[Route],
+    task: &Work,
+) -> Result<()> {
+    // The conversation signal can precede publication of the provider's
+    // receipt. Observe the public status within one deadline for all sends.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    for (from, to, message) in messages {
+        let recipient = seats[*to].id;
+        wait_for_message_receipts(
+            seats[*from].conversation,
+            team,
+            &[&message.id],
+            deadline,
+            false,
+            |row| {
+                check(
+                    row["recipient_team_id"] == team
+                        && row["recipient_member_id"] == recipient
+                        && row["preview"] == message.body,
+                    "the sender could not see the expected Message and its recipient",
+                )
+            },
+        )
+        .await?;
+    }
+    let receipt = Signal::begin("public Task receipt");
+    let history = seats[0]
+        .conversation
+        .invoke(&["task", "list", "--all", "--team", team], None)
+        .await?;
+    let row = one(
+        rows(&scoped(&history, team)?["entries"])?,
+        "command_id",
+        &task.command,
+    )?;
+    check(
+        row["task_id"] == task.id
+            && row["status"] == "closed"
+            && rows(&row["delivery_receipts"])?.iter().any(|receipt| {
+                matches!(
+                    receipt["stage_code"].as_str(),
+                    Some("received" | "turn_started")
+                )
+            }),
+        "sender cannot see a confirmed Task delivery",
+    )?;
+    receipt.seen("sender sees the Task receipt");
+    Ok(())
+}
+
+async fn separation<C: Conversation>(
+    team: TeamCheck<'_, C>,
+    seats: &mut [Seat<'_, C>],
+    messages: &[Route],
+    task: &Work,
+) -> Result<()> {
+    for (_, to, message) in messages {
+        confined(seats, team.other_windows, *to, |window| {
+            window.has_input_line(&message.body)
+        })?;
+    }
+    confined(seats, team.other_windows, 1, |window| {
+        window.has_task_input(&task.id, &task.summary)
+    })?;
+    for marker in [&task.progress, &task.result] {
+        confined(seats, team.other_windows, 0, |window| {
+            window.has_input_line(marker)
+        })?;
+    }
+    for marker in team.foreign_inputs {
+        for seat in &*seats {
+            check(
+                !seat.conversation.has_input_line(marker)?,
+                "a foreign body entered this Team",
+            )?;
+        }
+    }
+    for previous in team.previous_teams {
+        verify_closed_team(seats[0].conversation, previous).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify_closed_team(
+    conversation: &mut impl Conversation,
+    team: &str,
+) -> Result<()> {
+    let history = conversation.invoke(&["team", "show", team], None).await?;
+    let status = scoped(&history, team)?;
+    check(
+        status["team_id"] == team && status["ended"] == true,
+        "the closed Team's record could not be read",
+    )
+}
+
+fn confined<C: Conversation>(
+    seats: &[Seat<'_, C>],
+    other_windows: &[&C],
+    recipient: usize,
+    contains: impl Fn(&C) -> Result<bool>,
+) -> Result<()> {
+    for (index, seat) in seats.iter().enumerate() {
+        check(
+            contains(seat.conversation)? == (index == recipient),
+            "an input entered the wrong conversation or disappeared",
+        )?;
+    }
+    for window in other_windows {
+        check(!contains(window)?, "an input escaped to a different Team")?;
+    }
+    Ok(())
+}
+
+fn field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
+    value[field]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| io::Error::other(format!("missing {field} in CLI output")).into())
+}
+
+fn rows(value: &Value) -> Result<&[Value]> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| io::Error::other("missing rows in CLI output").into())
+}
+
+fn scoped<'a>(output: &'a Value, team: &str) -> Result<&'a Value> {
+    Ok(&scoped_context(output, team)?["result"])
+}
+
+fn scoped_context<'a>(output: &'a Value, team: &str) -> Result<&'a Value> {
+    let contexts = rows(&output["result"]["contexts"])?;
+    let mut matches = contexts
+        .iter()
+        .filter(|row| row["actor"]["team_id"] == team);
+    let context = matches
+        .next()
+        .ok_or_else(|| io::Error::other("selected Team is missing from the CLI response"))?;
+    check(
+        matches.next().is_none(),
+        "selected Team appears twice in the CLI response",
+    )?;
+    Ok(context)
+}
+
+fn one<'a>(rows: &'a [Value], field: &str, key: &str) -> Result<&'a Value> {
+    let mut matches = rows.iter().filter(|row| row[field] == key);
+    let row = matches
+        .next()
+        .ok_or_else(|| io::Error::other(format!("no row for {field}={key}")))?;
+    check(matches.next().is_none(), "duplicate row in CLI output")?;
+    Ok(row)
+}
+
+fn check(condition: bool, detail: &str) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Signal::begin("working Team contract").product_failed(detail);
+        Err(io::Error::other(detail).into())
+    }
+}
+
+fn step<T>(stage: &str, result: Result<T>) -> Result<T> {
+    result.map_err(|error| io::Error::other(format!("Team liveness / {stage}: {error}")).into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn wait_for_conversation_input(
+    deadline: Instant,
+    observed: impl Fn() -> Result<bool>,
+    mut changed: impl AsyncFnMut() -> Result<()>,
+    missing: impl FnOnce() -> io::Error,
+) -> Result<()> {
+    let signal = Signal::begin("complete conversation input");
+    let result = timeout_at(deadline, async {
+        while !observed()? {
+            changed().await?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| missing().into())
+    .and_then(|received| received);
+    if result.is_ok() {
+        signal.seen("matching input recorded");
+    } else {
+        signal.missing();
+    }
+    result
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) fn one_input(count: usize) -> Result<bool> {
+    match count {
+        0 => Ok(false),
+        1 => Ok(true),
+        count => Err(io::Error::other(format!("conversation received {count} copies")).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,180 @@
+use std::{env, process::ExitCode};
+
+const SCENARIOS: &[&str] = &[
+    "team/create",
+    "task/cancel",
+    "task/close",
+    "task/create",
+    "task/list",
+    "task/read",
+    "task/wait",
+    "task/write",
+    "member/add",
+    "member/delete",
+    "member/move",
+    "member/show",
+    "message/list",
+    "message/read",
+    "message/write",
+    "team/close",
+    "worker/start",
+    "worker/restart",
+];
+
+fn main() -> ExitCode {
+    let mut args = env::args_os().skip(1);
+    let binary = args.next();
+    let selection = args.next();
+    if selection.as_deref().is_some_and(|value| value == "--list") {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        azami_e2e::providers::list();
+        for scenario in SCENARIOS {
+            print!("{scenario}");
+            if scenario.starts_with("task/") {
+                print!("\t@members");
+            }
+            if scenario.starts_with("member/")
+                || scenario.starts_with("worker/")
+                || *scenario == "team/close"
+            {
+                print!("\t@substitute");
+            }
+            if *scenario == "member/move" {
+                print!("\t@distinct");
+            }
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            for event in match *scenario {
+                "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
+                "message/list" => azami_e2e::scenarios::message::list::EVENTS.as_slice(),
+                _ => &[],
+            } {
+                print!("\t{event}");
+            }
+            println!();
+        }
+        return ExitCode::SUCCESS;
+    }
+    let selection = selection
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(SCENARIOS[0]);
+    if !SCENARIOS.contains(&selection) || args.next().is_some() {
+        eprintln!("Unknown ordinary-terminal scenario.");
+        return ExitCode::FAILURE;
+    }
+    run(binary.as_deref().map(std::path::Path::new), selection)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
+    use azami_e2e::{
+        providers,
+        scenarios::{departures, message, task, team::create::exercises, worker},
+        world::{AgentMode, World},
+    };
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { error.into() })
+        .and_then(|runtime| {
+            runtime.block_on(async {
+                let runner = env::current_exe()?;
+                let default_binary = runner.with_file_name("azami");
+                let binary = binary.unwrap_or(&default_binary);
+                let peer = runner.with_file_name("azami-e2e-peer");
+                let mode = AgentMode::selected()?;
+                let available = providers::available(mode)?;
+                if matches!(selection, "worker/start" | "worker/restart") {
+                    if selection == "worker/start" {
+                        let mut world = World::start(binary, &peer).await?;
+                        let outcome =
+                            worker::start::after_window(&mut world, available[0], available[1])
+                                .await;
+                        let finish = world.finish().await;
+                        outcome.and(finish)?;
+                    } else {
+                        worker::restart::run(binary, &peer, available[0], available[1]).await?;
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                if selection.starts_with("message/") {
+                    let mut world = match mode {
+                        AgentMode::Substitute => World::start(binary, &peer).await?,
+                        AgentMode::Real => World::start_real(binary, &peer).await?,
+                    };
+                    message::run(selection, &mut world).await?;
+                    world.finish().await?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                let mut failed = false;
+                let mut moves = Ok(());
+                if selection == "task/create" && mode == AgentMode::Real {
+                    for (index, recipient) in available.iter().enumerate() {
+                        let coordinator = available[(index + 1) % available.len()];
+                        println!("RUN first Task: {} to {}", coordinator.name, recipient.name);
+                        let mut world = World::start_real(binary, &peer).await?;
+                        world.start_worker().await?;
+                        if let Err(error) =
+                            task::create::first_task(&world, coordinator, recipient).await
+                        {
+                            failed = true;
+                            eprintln!("FAIL first Task ({}): {error}", recipient.name);
+                        }
+                        world.finish().await?;
+                    }
+                }
+                for (index, provider_a) in available.iter().enumerate() {
+                    for provider_b in &available[index + 1..] {
+                        println!(
+                            "Running ordinary terminals ({mode:?}): {} and {}",
+                            provider_a.name, provider_b.name
+                        );
+                        if selection.starts_with("member/") || selection == "team/close" {
+                            let result =
+                                departures(selection, binary, &peer, provider_b, provider_a).await;
+                            if selection == "member/move" {
+                                moves = moves.and(result);
+                            } else {
+                                result?;
+                            }
+                            continue;
+                        }
+                        let mut world = match mode {
+                            AgentMode::Substitute => World::start(binary, &peer).await?,
+                            AgentMode::Real => World::start_real(binary, &peer).await?,
+                        };
+                        world.start_worker().await?;
+                        if selection == "team/create" {
+                            exercises(&world, provider_a, provider_b).await?;
+                        } else {
+                            let mut a = provider_a.start(&world, "a").await?;
+                            let mut b = provider_b.start(&world, "b").await?;
+                            task::run(selection, &world, provider_a, &mut a, &mut b).await?;
+                            a.stop().await?;
+                            b.stop().await?;
+                        }
+                        world.finish().await?;
+                    }
+                }
+                moves?;
+                Ok(if failed {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                })
+            })
+        });
+    match result {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("{selection}: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn run(_: Option<&std::path::Path>, selection: &str) -> ExitCode {
+    eprintln!("{selection}: the scenario runner requires Unix controlling terminals.");
+    ExitCode::FAILURE
+}
