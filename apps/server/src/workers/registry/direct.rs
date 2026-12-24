@@ -272,12 +272,23 @@ impl WorkerConnections {
         node: &str,
         generation: &str,
     ) -> Option<Arc<Mutex<DirectRetry>>> {
+        self.direct_retry_for_dispatch(node, generation, None)
+    }
+
+    pub(in crate::workers) fn direct_retry_for_dispatch(
+        &self,
+        node: &str,
+        generation: &str,
+        dispatch: Option<&Arc<tokio::sync::Mutex<()>>>,
+    ) -> Option<Arc<Mutex<DirectRetry>>> {
         let mut nodes = self.nodes();
         let direct = current(&mut nodes, node, generation)
             .ok()?
             .direct
             .as_ref()?;
-        (!direct.sender.is_closed()).then(|| Arc::clone(&direct.retry))
+        (!direct.sender.is_closed()
+            && dispatch.is_none_or(|dispatch| Arc::ptr_eq(dispatch, &direct.dispatch)))
+        .then(|| Arc::clone(&direct.retry))
     }
 
     pub(in crate::workers) fn live_direct_subscriptions(&self) -> Vec<(String, String)> {
