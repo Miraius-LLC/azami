@@ -1,0 +1,20 @@
+set timeout 4
+log_user 0
+set start [clock microseconds]
+spawn -noecho [lindex $argv 0] --lang en node add https://127.0.0.1:49871
+expect {
+  -exact "Waiting for approval." {
+    set ready [clock microseconds]
+    send -- "\003"
+  }
+  eof { exit 96 }
+  timeout { exit 124 }
+}
+expect {
+  eof {
+    set status [lindex [wait] 3]
+    send_user "$status\t[expr {$ready - $start}]\n"
+    exit 0
+  }
+  timeout { exit 124 }
+}

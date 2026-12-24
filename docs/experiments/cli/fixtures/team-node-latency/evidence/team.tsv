@@ -1,0 +1,133 @@
+case	index	exit	ns	code	connections	rpcs
+team-create-pg	-2	0	71205916		4	7
+team-rename-pg	-2	0	22363083		1	2
+team-list-coordinator-pg	-2	0	20405208		1	2
+team-show-id-pg	-2	0	18081125		1	2
+team-show-unknown-pg	-2	5	15154458	team_name_not_found	1	1
+team-close-pg	-2	0	37194000		1	2
+team-create-pg	-1	0	61556959		4	7
+team-rename-pg	-1	0	16235042		1	2
+team-list-coordinator-pg	-1	0	17020667		1	2
+team-show-id-pg	-1	0	18276292		1	2
+team-show-unknown-pg	-1	5	14836458	team_name_not_found	1	1
+team-close-pg	-1	0	33639958		1	2
+team-create-pg	0	0	47068459		4	7
+team-rename-pg	0	0	12758417		1	2
+team-list-coordinator-pg	0	0	12249375		1	2
+team-show-id-pg	0	0	11559083		1	2
+team-show-unknown-pg	0	5	8920167	team_name_not_found	1	1
+team-close-pg	0	0	23162291		1	2
+team-create-pg	1	0	55880125		4	7
+team-rename-pg	1	0	12786583		1	2
+team-list-coordinator-pg	1	0	12652208		1	2
+team-show-id-pg	1	0	11386458		1	2
+team-show-unknown-pg	1	5	9112000	team_name_not_found	1	1
+team-close-pg	1	0	22080125		1	2
+team-create-pg	2	0	42649709		4	7
+team-rename-pg	2	0	13136959		1	2
+team-list-coordinator-pg	2	0	12673917		1	2
+team-show-id-pg	2	0	11693750		1	2
+team-show-unknown-pg	2	5	8629084	team_name_not_found	1	1
+team-close-pg	2	0	26198167		1	2
+team-create-pg	3	0	41035375		4	7
+team-rename-pg	3	0	12197042		1	2
+team-list-coordinator-pg	3	0	11771958		1	2
+team-show-id-pg	3	0	11015958		1	2
+team-show-unknown-pg	3	5	8964792	team_name_not_found	1	1
+team-close-pg	3	0	22486833		1	2
+team-create-pg	4	0	58105708		4	7
+team-rename-pg	4	0	13258416		1	2
+team-list-coordinator-pg	4	0	13540125		1	2
+team-show-id-pg	4	0	12403958		1	2
+team-show-unknown-pg	4	5	9248792	team_name_not_found	1	1
+team-close-pg	4	0	23231916		1	2
+team-create-pg	5	0	42238291		4	7
+team-rename-pg	5	0	12329208		1	2
+team-list-coordinator-pg	5	0	12537750		1	2
+team-show-id-pg	5	0	11086334		1	2
+team-show-unknown-pg	5	5	9153083	team_name_not_found	1	1
+team-close-pg	5	0	24789042		1	2
+team-create-pg	6	0	44055959		4	7
+team-rename-pg	6	0	16984083		1	2
+team-list-coordinator-pg	6	0	12541375		1	2
+team-show-id-pg	6	0	11280666		1	2
+team-show-unknown-pg	6	5	8517125	team_name_not_found	1	1
+team-close-pg	6	0	21530667		1	2
+team-create-pg	7	0	41322542		4	7
+team-rename-pg	7	0	12318916		1	2
+team-list-coordinator-pg	7	0	12023000		1	2
+team-show-id-pg	7	0	11027834		1	2
+team-show-unknown-pg	7	5	8314000	team_name_not_found	1	1
+team-close-pg	7	0	21599750		1	2
+team-create-pg	8	0	56205458		4	7
+team-rename-pg	8	0	13610292		1	2
+team-list-coordinator-pg	8	0	12485625		1	2
+team-show-id-pg	8	0	11803459		1	2
+team-show-unknown-pg	8	5	9103292	team_name_not_found	1	1
+team-close-pg	8	0	22219375		1	2
+team-create-pg	9	0	41016417		4	7
+team-rename-pg	9	0	12504334		1	2
+team-list-coordinator-pg	9	0	11718375		1	2
+team-show-id-pg	9	0	10911250		1	2
+team-show-unknown-pg	9	5	8903083	team_name_not_found	1	1
+team-close-pg	9	0	22537833		1	2
+team-create-pg	10	0	40241708		4	7
+team-rename-pg	10	0	12336708		1	2
+team-list-coordinator-pg	10	0	11638333		1	2
+team-show-id-pg	10	0	11073625		1	2
+team-show-unknown-pg	10	5	8519375	team_name_not_found	1	1
+team-close-pg	10	0	22036000		1	2
+team-create-pg	11	0	39767542		4	7
+team-rename-pg	11	0	11784500		1	2
+team-list-coordinator-pg	11	0	11736417		1	2
+team-show-id-pg	11	0	10613500		1	2
+team-show-unknown-pg	11	5	8475334	team_name_not_found	1	1
+team-close-pg	11	0	21672916		1	2
+team-create-pg	12	0	40003459		4	7
+team-rename-pg	12	0	12632458		1	2
+team-list-coordinator-pg	12	0	11715375		1	2
+team-show-id-pg	12	0	11501917		1	2
+team-show-unknown-pg	12	5	8467375	team_name_not_found	1	1
+team-close-pg	12	0	22420125		1	2
+team-create-pg	13	0	40236833		4	7
+team-rename-pg	13	0	12324541		1	2
+team-list-coordinator-pg	13	0	11934959		1	2
+team-show-id-pg	13	0	11004584		1	2
+team-show-unknown-pg	13	5	10195250	team_name_not_found	1	1
+team-close-pg	13	0	27102291		1	2
+team-create-pg	14	0	41324917		4	7
+team-rename-pg	14	0	12085041		1	2
+team-list-coordinator-pg	14	0	11468209		1	2
+team-show-id-pg	14	0	11399167		1	2
+team-show-unknown-pg	14	5	8566209	team_name_not_found	1	1
+team-close-pg	14	0	22152916		1	2
+team-create-pg	15	0	40327792		4	7
+team-rename-pg	15	0	12111042		1	2
+team-list-coordinator-pg	15	0	11561125		1	2
+team-show-id-pg	15	0	11000167		1	2
+team-show-unknown-pg	15	5	10133625	team_name_not_found	1	1
+team-close-pg	15	0	31940833		1	2
+team-create-pg	16	0	43665333		4	7
+team-rename-pg	16	0	12562042		1	2
+team-list-coordinator-pg	16	0	12176625		1	2
+team-show-id-pg	16	0	11634750		1	2
+team-show-unknown-pg	16	5	8904333	team_name_not_found	1	1
+team-close-pg	16	0	22460375		1	2
+team-create-pg	17	0	40318125		4	7
+team-rename-pg	17	0	12284583		1	2
+team-list-coordinator-pg	17	0	11701792		1	2
+team-show-id-pg	17	0	10878958		1	2
+team-show-unknown-pg	17	5	8490750	team_name_not_found	1	1
+team-close-pg	17	0	23128250		1	2
+team-create-pg	18	0	40760500		4	7
+team-rename-pg	18	0	11712750		1	2
+team-list-coordinator-pg	18	0	11675333		1	2
+team-show-id-pg	18	0	10705541		1	2
+team-show-unknown-pg	18	5	8289625	team_name_not_found	1	1
+team-close-pg	18	0	22361167		1	2
+team-create-pg	19	0	40265541		4	7
+team-rename-pg	19	0	12604000		1	2
+team-list-coordinator-pg	19	0	12055792		1	2
+team-show-id-pg	19	0	11141833		1	2
+team-show-unknown-pg	19	5	8473833	team_name_not_found	1	1
+team-close-pg	19	0	21754333		1	2

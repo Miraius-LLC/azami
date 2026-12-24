@@ -4,6 +4,8 @@
 
 ## Installed CLI baseline
 
+[Team and Node recheck on the installed build](team-node-latency.md#results) covers the current command forms and PostgreSQL 19 plan reuse.
+
 [Measurement conditions and coverage](../startup/command-latency-baseline.md#results) · [Thresholds and count scope](../README.md)
 
 | Command | Cohort | Warm p50 / p95 (ms) | Server connections | Server RPCs |

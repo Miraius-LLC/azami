@@ -1,0 +1,7 @@
+case	index	exit	ns	code	connections	rpcs
+team-create-pg	-2	5	50680000	source_formation_mismatch	4	7
+team-rename-pg	-2	0	25123833		1	2
+team-close-pg	-2	0	47747333		1	2
+team-create-pg	-1	5	43636416	source_formation_mismatch	4	7
+team-rename-pg	-1	0	20168333		1	2
+team-close-pg	-1	0	36284959		1	2

@@ -1,0 +1,7 @@
+case	index	exit	ns	code	connections	rpcs
+team-create-pg	-2	0	56881875		4	7
+team-rename-pg	-2	0	15394125		1	2
+team-close-pg	-2	0	30787459		1	2
+team-create-pg	-1	0	47477750		4	7
+team-rename-pg	-1	0	12869083		1	2
+team-close-pg	-1	0	23156583		1	2
