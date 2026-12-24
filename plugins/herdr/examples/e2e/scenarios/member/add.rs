@@ -9,7 +9,10 @@ use azami_e2e::{
     world::formation::starts_team,
 };
 
-use crate::{formation::TeamPanes, real::Session};
+use crate::{
+    formation::{TeamPanes, Window},
+    real::Session,
+};
 
 pub(super) async fn run(
     binary: &Path,
@@ -165,29 +168,52 @@ async fn picker(binary: &Path, peer: &Path, herdr: &Path, providers: &[&Provider
             let pane = open_picker(&world, &host, source).await?;
 
             visible(&host, &pane, "--match", "picker-add").await?;
-            host.invoke(&["pane", "send-keys", &pane, "l"]).await?;
-            visible(&host, &pane, "--match", "picker-c").await?;
-            // The fixture contains the coordinator, one seated Member, and one
-            // unseated pane. Navigate by the visible label on the focused row.
-            for (before, after) in [("picker-a", "picker-b"), ("picker-b", "picker-c")] {
-                let screen = host
-                    .output(&["pane", "read", &pane, "--source", "visible"])
-                    .await?;
-                if String::from_utf8_lossy(&screen.stdout)
-                    .lines()
-                    .any(|row| row.contains('❯') && row.contains(before))
-                {
-                    host.invoke(&["pane", "send-keys", &pane, "down"]).await?;
-                    visible(&host, &pane, "--regex", &format!("❯[^\\n]*{after}")).await?;
-                }
-            }
-            visible(&host, &pane, "--regex", "❯[^\\n]*picker-c").await?;
-            host.invoke(&["pane", "send-keys", &pane, "n"]).await?;
-            visible(&host, &pane, "--match", "New Role").await?;
-            host.invoke(&["pane", "send-text", &pane, "second"]).await?;
-            host.invoke(&["pane", "send-keys", &pane, "enter", "enter"])
+            review_second_seat(&host, &pane).await?;
+
+            // Keep the pending review open across the Worker replacement.
+            world.stop_worker().await?;
+            host.invoke(&["pane", "close", &windows.members[1].pane])
                 .await?;
-            visible(&host, &pane, "--match", "Review seats to add").await?;
+            let replacement_pane = host.workspace_pane(world.root()).await?;
+            world.start_worker().await?;
+            let replacement = Window::start(
+                &world,
+                &host,
+                first,
+                "picker-c-replacement",
+                &replacement_pane,
+            )
+            .await?;
+            host.invoke(&["pane", "rename", &replacement_pane, "picker-c"])
+                .await?;
+            windows
+                .lead
+                .member
+                .await_target_labels(&["picker-c"])
+                .await?;
+            windows.members[1] = replacement;
+
+            host.invoke(&["pane", "send-keys", &pane, "c"]).await?;
+            visible(
+                &host,
+                &pane,
+                "--match",
+                "A selected window or the seating plan changed.",
+            )
+            .await?;
+            let status = windows
+                .lead
+                .member
+                .invoke(&["team", "show", &team], None)
+                .await?;
+            assert_eq!(
+                status["result"]["contexts"][0]["result"]["seated_roles"], 2,
+                "{status}"
+            );
+
+            host.invoke(&["pane", "send-keys", &pane, "r"]).await?;
+            visible(&host, &pane, "--match", "picker-add").await?;
+            review_second_seat(&host, &pane).await?;
             host.invoke(&["pane", "send-keys", &pane, "c"]).await?;
             visible(&host, &pane, "--match", "Seats added.").await?;
             let shown = windows.members[1]
@@ -213,6 +239,33 @@ async fn picker(binary: &Path, peer: &Path, herdr: &Path, providers: &[&Provider
             world.finish().await?;
         }
     }
+    Ok(())
+}
+
+async fn review_second_seat(host: &Session, pane: &str) -> Result<()> {
+    host.invoke(&["pane", "send-keys", pane, "l"]).await?;
+    visible(host, pane, "--match", "picker-c").await?;
+    // The fixture contains the coordinator, one seated Member, and one
+    // unseated pane. Navigate by the visible label on the focused row.
+    for (before, after) in [("picker-a", "picker-b"), ("picker-b", "picker-c")] {
+        let screen = host
+            .output(&["pane", "read", pane, "--source", "visible"])
+            .await?;
+        if String::from_utf8_lossy(&screen.stdout)
+            .lines()
+            .any(|row| row.contains('❯') && row.contains(before))
+        {
+            host.invoke(&["pane", "send-keys", pane, "down"]).await?;
+            visible(host, pane, "--regex", &format!("❯[^\\n]*{after}")).await?;
+        }
+    }
+    visible(host, pane, "--regex", "❯[^\\n]*picker-c").await?;
+    host.invoke(&["pane", "send-keys", pane, "n"]).await?;
+    visible(host, pane, "--match", "New Role").await?;
+    host.invoke(&["pane", "send-text", pane, "second"]).await?;
+    host.invoke(&["pane", "send-keys", pane, "enter", "enter"])
+        .await?;
+    visible(host, pane, "--match", "Review seats to add").await?;
     Ok(())
 }
 
