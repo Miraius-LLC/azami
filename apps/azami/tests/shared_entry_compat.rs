@@ -2029,6 +2029,24 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
             );
         }
     }
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            REVIEW_PANE,
+            &["member", "move", "leader"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{refusal}");
+    assert_eq!(refusal["code"], "coordinator_recovery_ineligible");
+    assert!(
+        refusal["next_commands"][0]
+            .as_str()
+            .unwrap()
+            .contains(&team),
+        "{refusal}"
+    );
     let task = successful_member(
         &fixture,
         binary,
@@ -2105,43 +2123,6 @@ async fn shared_reads_distinguish_an_unseated_pane_from_a_seat_on_another_team()
     )
     .await;
     assert_eq!(renamed["result"]["team_id"], team);
-    std::fs::remove_file(fixture.socket.with_file_name("fixture-review-hidden")).unwrap();
-    let review_session = serde_json::json!(["fixture", "codex", REVIEW_SESSION]).to_string();
-    let target_launch =
-        azami_cli::enrolled_create_source((REVIEW_PANE, &review_session), &()).unwrap();
-    timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(view) = fixture_enrolled_view(&client, &target_launch).await
-                && view
-                    .panes
-                    .iter()
-                    .any(|pane| pane.pane.pane_id == REVIEW_PANE)
-            {
-                break;
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let (status, refusal) = fixture
-        .invoke_from(
-            binary,
-            REVIEW_PANE,
-            &["member", "move", "leader"],
-            None,
-            false,
-        )
-        .await;
-    assert!(!status.success(), "{refusal}");
-    assert_eq!(refusal["code"], "coordinator_recovery_ineligible");
-    assert!(
-        refusal["next_commands"][0]
-            .as_str()
-            .unwrap()
-            .contains(&team),
-        "{refusal}"
-    );
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
