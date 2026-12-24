@@ -743,30 +743,54 @@ async fn stop_process(
     let Some(job) = job else {
         return Ok(());
     };
-    if job.pid.is_none() && job.state != "stopped" {
-        return Err(Error::ManagerUnavailable);
-    }
-    if job.pid.is_some() {
-        manager.action(&["kill".into(), "SIGTERM".into(), paths.target()])?;
-        let deadline = Instant::now() + budget;
-        loop {
-            let observed = owned(paths, manager)?.1;
-            if observed
-                .as_ref()
-                .is_some_and(|job| job.pid.is_none() && job.state != "stopped")
-            {
-                return Err(Error::ManagerUnavailable);
-            }
-            if Instant::now() >= deadline {
-                return Err(Error::StopTimeout);
-            }
-            if observed.as_ref().is_none_or(|job| job.pid.is_none()) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    let Some(pid) = job.pid else {
+        return if job.state == "stopped" {
+            Ok(())
+        } else {
+            Err(Error::ManagerUnavailable)
+        };
+    };
+    #[cfg(target_os = "macos")]
+    let mut exit = azami_plugin::unix_process::process_stamp(pid, paths.uid)
+        .and_then(|(birth, _)| child_exit::ExitWatch::for_worker(pid, paths.uid, birth));
+    #[cfg(not(target_os = "macos"))]
+    let _ = pid;
+    manager.action(&["kill".into(), "SIGTERM".into(), paths.target()])?;
+    let deadline = Instant::now() + budget;
+    loop {
+        let observed = owned(paths, manager)?.1;
+        if observed
+            .as_ref()
+            .is_some_and(|job| job.pid.is_none() && job.state != "stopped")
+        {
+            return Err(Error::ManagerUnavailable);
         }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(Error::StopTimeout);
+        }
+        let Some(observed_pid) = observed.and_then(|job| job.pid) else {
+            return Ok(());
+        };
+        let next_check = deadline.min(now + Duration::from_millis(100));
+        #[cfg(target_os = "macos")]
+        if observed_pid == pid
+            && let Some(mut watch) = exit.take()
+        {
+            match tokio::task::spawn_blocking(move || {
+                watch.wait(next_check).map(|exited| (exited, watch))
+            })
+            .await
+            {
+                Ok(Ok((true, _))) => continue,
+                Ok(Ok((false, watch))) => exit = Some(watch),
+                _ => {}
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = observed_pid;
+        tokio::time::sleep_until(next_check.into()).await;
     }
-    Ok(())
 }
 
 async fn stop(paths: &Paths, manager: &impl Manager, budget: Duration) -> Result<(), Error> {
