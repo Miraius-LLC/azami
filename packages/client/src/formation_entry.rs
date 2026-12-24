@@ -172,16 +172,14 @@ impl Client {
                 if matches!(
                     error.message.as_deref(),
                     Some(
-                        "message_audience_empty"
-                            | "team_name_ambiguous"
+                        "team_name_ambiguous"
                             | "member_selection_ambiguous"
                             | "task_selection_ambiguous"
                             | "message_destination_unavailable"
                     )
                 ) {
                     use azami_protocol::azami::v1::{
-                        CoordinatorAnnouncementReceipt, ReadSelectionCandidates,
-                        TaskCloseCandidates, TeamNameCandidates,
+                        ReadSelectionCandidates, TaskCloseCandidates, TeamNameCandidates,
                     };
                     use buffa::Message as _;
                     if let Some(found) = error.details.iter().find_map(|detail| {
@@ -192,15 +190,6 @@ impl Client {
                             .or_else(|_| base64::engine::general_purpose::STANDARD.decode(value))
                             .ok()?;
                         match detail.type_url.rsplit('/').next()? {
-                            "azami.v1.CoordinatorAnnouncementReceipt"
-                                if error.message.as_deref() == Some("message_audience_empty") =>
-                            {
-                                CoordinatorAnnouncementReceipt::decode_from_slice(&raw)
-                                    .ok()
-                                    .map(|found| {
-                                        SelectionCandidates::Ids(found.skipped_unseated_teams)
-                                    })
-                            }
                             "azami.v1.TeamNameCandidates" => {
                                 TeamNameCandidates::decode_from_slice(&raw)
                                     .ok()

@@ -1720,7 +1720,7 @@ async fn contract(storage: Storage) {
             MessageEntryIntent::Fresh(MessageRoute::OwnCoordinator.into()),
             [0; 32],
             select,
-            |_, (), id, _| {
+            |_, (), id| {
                 abandoned = Some(id);
                 Err("proof could not be issued")
             },
@@ -1842,13 +1842,6 @@ async fn contract(storage: Storage) {
             .unwrap(),
         MessageOutcome::Unavailable
     );
-    assert_eq!(
-        storage
-            .lookup_operator_announcement("owner", &prepared.command_id)
-            .await
-            .unwrap(),
-        MessageOutcome::Unavailable
-    );
     let checks = AtomicUsize::new(0);
     let fail_after_insert = |_: &MessagePlacement| {
         if checks.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -1909,13 +1902,6 @@ async fn contract(storage: Storage) {
         ),
     );
     let first_write = first.unwrap();
-    assert_eq!(
-        storage
-            .lookup_operator_announcement("owner", &prepared.command_id)
-            .await
-            .unwrap(),
-        MessageOutcome::Unavailable
-    );
     assert!(matches!(
         first_write.notice,
         MessageNotice::Pending {
@@ -1973,7 +1959,7 @@ async fn contract(storage: Storage) {
         .await
         .expect("lookup must finish while the writer fence is held")
         .unwrap(),
-        MessageOutcome::Recorded(first_write.clone())
+        MessageOutcome::Recorded(Box::new(first_write.clone()))
     );
     assert_eq!(
         storage
@@ -2015,7 +2001,7 @@ async fn contract(storage: Storage) {
             .lookup_message(lead.scope(), &prepared.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Recorded(first_write.clone())
+        MessageOutcome::Recorded(Box::new(first_write.clone()))
     );
     assert_eq!(
         storage
@@ -2152,7 +2138,7 @@ async fn contract(storage: Storage) {
                 MessageEntryIntent::Resume(expired.command_id.clone()),
                 Sha256::digest(b"Try after expiry").into(),
                 select,
-                |_, (), id, _| Ok(id),
+                |_, (), id| Ok(id),
             )
             .await,
         Err(MessageError::OutcomeUnavailable)
@@ -2177,7 +2163,7 @@ async fn contract(storage: Storage) {
             .lookup_message(lead.scope(), &prepared.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Recorded(first_write.clone())
+        MessageOutcome::Recorded(Box::new(first_write.clone()))
     );
     assert!(
         storage
@@ -2314,21 +2300,12 @@ async fn contract(storage: Storage) {
     );
     notice_scan_restores_each_team_once(&storage).await;
     Box::pin(prepare_entry_message_with_multiple_teams(&storage)).await;
-    Box::pin(announcement_contract(&storage)).await;
-    Box::pin(member_announcement_excludes_all_seats_on_the_same_binding(
-        &storage,
-    ))
-    .await;
     // Keep the rebind transaction futures off the stack of this shared contract.
     Box::pin(coordinator_notice_rebind_preserves_schedule(&storage)).await;
     Box::pin(rebind_writer_order(&storage)).await;
-    // The announcement fixture leaves an unreadable Team on another pane.
-    // It must not prevent short notices for the valid recipient binding.
     Box::pin(short_message_references(&storage)).await;
     Box::pin(formation_messages_use_each_committed_seat(&storage)).await;
-    Box::pin(announcement_notices_share_a_binding(&storage)).await;
     Box::pin(cross_team_notice_receipt(&storage)).await;
-    Box::pin(direct_announcement_notifies_each_window_once(&storage)).await;
     Box::pin(lookup_waits_for_a_staged_commit(&storage)).await;
 }
 
@@ -2387,9 +2364,8 @@ async fn prepare_entry_message_with_multiple_teams(storage: &Storage) {
                         .expect("the explicitly selected sender is among the verified seats");
                     Ok((placement, ()))
                 },
-                |placement, (), command, announcement| {
+                |placement, (), command| {
                     assert_eq!(Some(&placement.seat.run), chosen);
-                    assert!(!announcement);
                     Ok(command)
                 },
             )
@@ -2477,7 +2453,6 @@ async fn lookup_waits_for_a_staged_commit(storage: &Storage) {
             recipient: &intent.recipient.endpoint,
             encoded: &saved.intent,
             body: BODY.as_bytes(),
-            announcement: 0,
         },
     )
     .await
@@ -2504,805 +2479,6 @@ async fn lookup_waits_for_a_staged_commit(storage: &Storage) {
         };
         assert_eq!(receipt.receipt.id, event.event_id);
     }).await.expect("lookup must acquire the writer fence and observe the committed result");
-}
-
-const UNOBSERVED_AUDIENCE: AnnouncementAudience<'static> = AnnouncementAudience {
-    response_limit: usize::MAX,
-    seat_absent: &|_| false,
-};
-
-async fn member_announcement_excludes_all_seats_on_the_same_binding(storage: &Storage) {
-    const OWNER: &str = "shared-seat-announcement-owner";
-    const BODY: &[u8] = b"Announcement for other seats";
-    let digest = Sha256::digest(BODY).into();
-    worker(storage, "announcement-shared-seat-node", 46).await;
-    let node = "announcement-shared-seat-node";
-    let [lead, _] = seed_team(storage, "run:announcement-source", OWNER, node, 46).await;
-    let [other, _] = seed_team(storage, "run:announcement-peer", OWNER, node, 46).await;
-    let [alias, different_pane, different_session] = [
-        ("alias", None, None),
-        ("different-pane", Some("other-pane"), None),
-        ("different-session", None, Some("other-session")),
-    ]
-    .map(|(suffix, pane, session)| Seat {
-        placement: MemberPlacement {
-            seat: ActiveMemberSeat {
-                run: RunId(format!("run:announcement-{suffix}")),
-                member: MemberId("second-lead".into()),
-                ..lead.placement.seat.clone()
-            },
-            event_id: format!("announcement-{suffix}-placement"),
-            ..lead.placement.clone()
-        },
-        binding: SeatBinding {
-            window_id: None,
-            pane_id: pane.unwrap_or(&lead.binding.pane_id).into(),
-            session_id: session.unwrap_or(&lead.binding.session_id).into(),
-            ..lead.binding.clone()
-        },
-        digest: lead.digest,
-    });
-    for seat in [&alias, &different_pane, &different_session] {
-        seed_team_seats(
-            storage,
-            &seat.team(),
-            OWNER,
-            None,
-            std::slice::from_ref(seat),
-        )
-        .await;
-    }
-    let id = storage
-        .prepare_entry_message(
-            crate::MemberEntryQuery {
-                binding: &lead.binding,
-                team: Some(&lead.placement.seat.run),
-                team_name: None,
-                authorize: None,
-                allow_ended_coordinator: false,
-                infer_task: false,
-            },
-            lead.scope().credential,
-            MessageEntryIntent::Fresh(MessageDestination::AllCoordinators(UNOBSERVED_AUDIENCE)),
-            digest,
-            |placements| {
-                let [source] = placements.try_into().map_err(|_| MessageError::Source)?;
-                Ok((source, ()))
-            },
-            |_, (), id, announcement| {
-                assert!(announcement);
-                Ok::<_, MessageError>(id)
-            },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let receipt = storage
-        .submit_direct_announcement(
-            AnnouncementScope::Member(lead.scope()),
-            &id,
-            BODY,
-            || Ok(()),
-            &|_| false,
-        )
-        .await
-        .unwrap();
-    let short = azami_formation::ShortReference::from_message_id(&message_id(&id))
-        .unwrap()
-        .to_string();
-    let MessageOutcome::Announcement(short_lookup) =
-        storage.lookup_message(lead.scope(), &short).await.unwrap()
-    else {
-        panic!("recorded announcement must be reachable by its short reference");
-    };
-    assert_eq!(short_lookup, receipt);
-    assert_eq!(short_lookup.command_id, id);
-    assert_eq!(
-        storage.lookup_message(other.scope(), &short).await,
-        Err(MessageError::FullIdRequired)
-    );
-    let mut teams: Vec<_> = receipt
-        .recipients
-        .into_iter()
-        .map(|recipient| recipient.endpoint.team)
-        .collect();
-    teams.sort_by(|left, right| left.0.cmp(&right.0));
-    assert_eq!(
-        teams,
-        [
-            different_pane.team(),
-            different_session.team(),
-            other.team()
-        ]
-    );
-    let before = storage
-        .message_inbox(other.scope(), None, None)
-        .await
-        .unwrap();
-    let [original] = before.messages.as_slice() else {
-        panic!("expected one committed announcement");
-    };
-
-    // Simulate a preparation made before matching bindings were excluded.
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    let (_, _, sender) = source(&mut tx.0, lead.scope()).await.unwrap();
-    let old = announcements::reserve(
-        &mut tx,
-        announcements::Sender::Member(sender),
-        OWNER,
-        None,
-        digest,
-        UNOBSERVED_AUDIENCE,
-    )
-    .await
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    assert_eq!(
-        storage
-            .submit_announcement(AnnouncementScope::Member(lead.scope()), &old, BODY, || Ok(
-                ()
-            ))
-            .await,
-        Err(MessageError::DestinationChanged)
-    );
-    let after = storage
-        .message_inbox(other.scope(), None, None)
-        .await
-        .unwrap();
-    let [retained] = after.messages.as_slice() else {
-        panic!("expected one announcement after rejecting the old preparation");
-    };
-    assert_eq!(retained.receipt, original.receipt);
-    for excluded in [&lead, &alias] {
-        assert!(
-            storage
-                .message_inbox(excluded.scope(), None, None)
-                .await
-                .unwrap()
-                .messages
-                .is_empty()
-        );
-    }
-
-    let delivery = format!("delivery:{}", original.receipt.id);
-    let window = "announcement-expiry-window";
-    storage
-        .remember_direct_window(
-            node,
-            &other.binding.pane_id,
-            &other.binding.session_id,
-            window,
-        )
-        .await
-        .unwrap();
-    assert!(
-        storage
-            .claim_direct_offer(
-                &delivery,
-                node,
-                window,
-                &other.binding.session_id,
-                &other.placement.seat.member,
-                "abcd0123",
-            )
-            .await
-            .unwrap()
-            .is_some()
-    );
-    let (_, early_notice, _) = storage
-        .record_direct_message_outcome(
-            &delivery,
-            node,
-            (window, None),
-            other.scope().credential,
-            DirectMessageOutcome::ReconcilingCodex,
-        )
-        .await
-        .unwrap();
-    assert!(early_notice.is_none());
-    let unoffered = storage
-        .message_inbox(different_pane.scope(), None, None)
-        .await
-        .unwrap();
-    let [unoffered] = unoffered.messages.as_slice() else {
-        panic!("expected one unoffered announcement");
-    };
-    let unoffered = format!("delivery:{}", unoffered.receipt.id);
-    assert_eq!(
-        crate::test_fixtures::direct_input_evidence(storage, &unoffered)
-            .await
-            .unwrap(),
-        (0, false, None)
-    );
-    for id in [&delivery, &unoffered] {
-        crate::test_fixtures::expire_fixture_message(storage, id)
-            .await
-            .unwrap();
-    }
-    let (_, notified) = storage.sweep_messages_with_notices().await.unwrap();
-    assert_eq!(
-        notified
-            .iter()
-            .filter(
-                |sender| sender.team == lead.team() && sender.member == lead.placement.seat.member
-            )
-            .count(),
-        2
-    );
-    for id in [&delivery, &unoffered] {
-        let notice = format!("non-delivery:{id}");
-        assert!(
-            crate::test_fixtures::direct_input_evidence(storage, &notice)
-                .await
-                .is_ok()
-        );
-    }
-    assert!(
-        storage
-            .sweep_messages_with_notices()
-            .await
-            .unwrap()
-            .1
-            .is_empty()
-    );
-}
-
-async fn announcement_notices_share_a_binding(storage: &Storage) {
-    const OWNER: &str = "notice-binding-owner";
-    const BODY: &str = "One announcement for a shared conversation";
-    let node = "notice-binding-node";
-    worker(storage, node, 49).await;
-    let [first, _] = seed_team(storage, "run:notice-binding-a", OWNER, node, 49).await;
-    let [second, third, distinct] = ["b", "c", "d"].map(|suffix| Seat {
-        placement: MemberPlacement {
-            seat: ActiveMemberSeat {
-                run: RunId(format!("run:notice-binding-{suffix}")),
-                ..first.placement.seat.clone()
-            },
-            event_id: format!("notice-binding-{suffix}-lead"),
-            ..first.placement.clone()
-        },
-        binding: SeatBinding {
-            window_id: None,
-            pane_id: if suffix == "d" {
-                "another-pane".into()
-            } else {
-                first.binding.pane_id.clone()
-            },
-            ..first.binding.clone()
-        },
-        digest: first.digest,
-    });
-    for seat in [&third, &second] {
-        seed_team_seats(
-            storage,
-            &seat.team(),
-            OWNER,
-            None,
-            std::slice::from_ref(seat),
-        )
-        .await;
-    }
-
-    let announce = async || {
-        let id = storage
-            .prepare_operator_announcement(
-                OWNER,
-                None,
-                Sha256::digest(BODY.as_bytes()).into(),
-                UNOBSERVED_AUDIENCE,
-                Ok::<_, MessageError>,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        let receipt = storage
-            .submit_announcement(
-                AnnouncementScope::Operator(OWNER),
-                &id,
-                BODY.as_bytes(),
-                || Ok(()),
-            )
-            .await
-            .unwrap();
-        let lookup = storage
-            .lookup_operator_announcement(OWNER, &id)
-            .await
-            .unwrap();
-        let MessageOutcome::Announcement(looked_up) = lookup else {
-            panic!("lookup must return the committed announcement");
-        };
-        assert_eq!(looked_up, receipt);
-        receipt
-    };
-
-    let receipt = announce().await;
-    let expected = [&first, &second, &third];
-    assert_eq!(
-        receipt
-            .recipients
-            .iter()
-            .map(|r| &r.endpoint.team)
-            .collect::<Vec<_>>(),
-        expected
-            .iter()
-            .map(|seat| &seat.placement.seat.run)
-            .collect::<Vec<_>>(),
-    );
-    assert!(matches!(&receipt.recipients[0].notice,
-        MessageNotice::Pending { destination, .. } if destination == &first.binding));
-    assert_eq!(
-        receipt.recipients[1].notice,
-        MessageNotice::State("not_registered")
-    );
-    assert_eq!(
-        receipt.recipients[2].notice,
-        MessageNotice::State("not_registered")
-    );
-    for seat in expected {
-        let page = storage
-            .message_inbox(seat.scope(), None, None)
-            .await
-            .unwrap();
-        assert_eq!(page.messages.len(), 1);
-        assert_eq!(page.messages[0].body.as_deref(), Some(BODY));
-    }
-    let notices = storage
-        .message_notice_candidates(node, "generation")
-        .await
-        .unwrap();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].team, first.team());
-
-    // Notices already waiting for a seat never suppress a later one.
-    for _ in 1..20 {
-        let receipt = announce().await;
-        assert!(matches!(
-            receipt.recipients[0].notice,
-            MessageNotice::Pending { .. }
-        ));
-    }
-    seed_team_seats(
-        storage,
-        &distinct.team(),
-        OWNER,
-        None,
-        std::slice::from_ref(&distinct),
-    )
-    .await;
-    let receipt = announce().await;
-    assert_eq!(receipt.recipients.len(), 4);
-    assert!(matches!(&receipt.recipients[0].notice,
-        MessageNotice::Pending { destination, .. } if destination == &first.binding));
-    // The next two Teams share that window, which is notified once.
-    assert_eq!(first.binding, second.binding);
-    for shared in &receipt.recipients[1..3] {
-        assert_eq!(shared.notice, MessageNotice::State("not_registered"));
-    }
-    assert!(matches!(&receipt.recipients[3].notice,
-        MessageNotice::Pending { destination, .. } if destination == &distinct.binding));
-}
-
-async fn direct_announcement_notifies_each_window_once(storage: &Storage) {
-    const OWNER: &str = "notice-window-owner";
-    const NODE: &str = "notice-window-node";
-    const WINDOW: &str = "shared-window";
-    const BODY: &[u8] = b"Announcement for three Teams in one window";
-    worker(storage, NODE, 50).await;
-    let mut seats = Vec::new();
-    for team in [
-        "run:notice-window-a",
-        "run:notice-window-b",
-        "run:notice-window-c",
-    ] {
-        let [seat, _] = seed_team(storage, team, OWNER, NODE, 50).await;
-        storage
-            .remember_direct_window(
-                NODE,
-                &seat.binding.pane_id,
-                &seat.binding.session_id,
-                WINDOW,
-            )
-            .await
-            .unwrap();
-        seats.push(seat);
-    }
-
-    let announce = async |legacy| {
-        let id = storage
-            .prepare_operator_announcement(
-                OWNER,
-                None,
-                Sha256::digest(BODY).into(),
-                UNOBSERVED_AUDIENCE,
-                Ok::<_, MessageError>,
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        storage
-            .submit_direct_announcement(
-                AnnouncementScope::Operator(OWNER),
-                &id,
-                BODY,
-                || Ok(()),
-                &|_| legacy,
-            )
-            .await
-            .unwrap()
-    };
-
-    let direct = announce(false).await;
-    let waiting = storage.waiting_direct_messages(NODE, None).await.unwrap();
-    assert_eq!(
-        waiting.len(),
-        1,
-        "exactly one announcement may reach the window"
-    );
-    assert_eq!(waiting[0].recipient.team, seats[0].team());
-    assert_eq!(waiting[0].body.as_bytes(), BODY);
-    assert!(
-        storage
-            .record_direct_message_outcome(
-                &waiting[0].delivery_id,
-                NODE,
-                (WINDOW, None),
-                (ORIGIN, &seats[0].digest),
-                DirectMessageOutcome::HandedOff,
-            )
-            .await
-            .unwrap()
-            .0
-    );
-
-    let legacy = announce(true).await;
-    let candidates = async || {
-        storage
-            .message_notice_candidates(NODE, "generation")
-            .await
-            .unwrap()
-    };
-    let before = candidates().await;
-    assert_eq!(before.len(), 1);
-    assert_eq!(before[0].team, seats[0].team());
-    storage
-        .resume_legacy_message_notices(NODE, (ORIGIN, &seats[0].digest))
-        .await
-        .unwrap();
-    let after = candidates().await;
-    assert_eq!(
-        after.len(),
-        1,
-        "reconnect must not register a notice for an alias"
-    );
-    assert_eq!(after[0].team, seats[0].team());
-
-    for receipt in [direct, legacy] {
-        assert_eq!(receipt.recipients.len(), 3);
-        let MessageOutcome::Announcement(lookup) = storage
-            .lookup_operator_announcement(OWNER, &receipt.command_id)
-            .await
-            .unwrap()
-        else {
-            panic!("expected a recorded announcement")
-        };
-        for (index, seat) in seats.iter().enumerate() {
-            assert_eq!(receipt.recipients[index].endpoint.team, seat.team());
-            if index > 0 {
-                assert_eq!(
-                    receipt.recipients[index].notice,
-                    MessageNotice::State("not_registered")
-                );
-                assert_eq!(
-                    lookup.recipients[index].notice,
-                    MessageNotice::State("not_registered")
-                );
-            }
-            let inbox = storage
-                .message_inbox(seat.scope(), None, None)
-                .await
-                .unwrap();
-            assert_eq!(inbox.messages.len(), 2);
-            assert!(
-                inbox
-                    .messages
-                    .iter()
-                    .all(|message| message.body.as_deref() == std::str::from_utf8(BODY).ok())
-            );
-        }
-    }
-}
-
-async fn announcement_contract(storage: &Storage) {
-    const OWNER: &str = "announcement-owner";
-    const BODY: &[u8] = b"Fixture announcement";
-    let digest = Sha256::digest(BODY).into();
-    let [first, _] = seed_team(storage, "run:announcement-a", OWNER, "node-a", 1).await;
-    worker(storage, "announcement-node", 4).await;
-    let [peer, _] = seed_team(storage, "run:announcement-b", OWNER, "announcement-node", 4).await;
-    let start = async || {
-        storage
-            .prepare_operator_announcement(
-                OWNER,
-                None,
-                digest,
-                UNOBSERVED_AUDIENCE,
-                Ok::<_, MessageError>,
-            )
-            .await
-            .and_then(std::convert::identity)
-    };
-    let submit = async |id: &str| {
-        storage
-            .submit_announcement(AnnouncementScope::Operator(OWNER), id, BODY, || Ok(()))
-            .await
-    };
-    let id = start().await.unwrap();
-    let committed = submit(&id).await.unwrap();
-    let short = azami_formation::ShortReference::from_message_id(&message_id(&id))
-        .unwrap()
-        .to_string();
-    assert_eq!(committed.command_id, id);
-    let MessageOutcome::Announcement(short_lookup) = storage
-        .lookup_operator_announcement(OWNER, &short)
-        .await
-        .unwrap()
-    else {
-        panic!("the original Operator must be able to look up the recorded announcement");
-    };
-    assert_eq!(short_lookup, committed);
-    assert_eq!(
-        storage
-            .lookup_operator_announcement("other-operator", &short)
-            .await,
-        Err(MessageError::FullIdRequired)
-    );
-    assert_eq!(
-        committed
-            .recipients
-            .iter()
-            .map(|r| &r.endpoint.team)
-            .collect::<Vec<_>>(),
-        [&first.team(), &peer.team()]
-    );
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    let child: String = query!(tx, |conn| sqlx::query_scalar(
-        "SELECT command_id FROM azami_messages WHERE source_operator = $1 AND announcement = 2"
-    )
-    .bind(OWNER)
-    .fetch_one(conn))
-    .unwrap();
-    execute!(tx, |conn| sqlx::query(
-        "UPDATE azami_messages SET expires_ms = 1 WHERE command_id = $1"
-    )
-    .bind(&id)
-    .execute(conn))
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    let peer_record = storage
-        .read_message(peer.scope(), &message_id(&child))
-        .await
-        .unwrap();
-    assert_eq!(peer_record.receipt.source, MessageAuthor::Operator);
-    assert_eq!(peer_record.body.as_deref(), Some("Fixture announcement"));
-    assert_eq!(submit(&child).await, Err(MessageError::OutcomeUnavailable));
-    assert_eq!(
-        storage
-            .prepare_operator_announcement(
-                OWNER,
-                Some(&child),
-                digest,
-                UNOBSERVED_AUDIENCE,
-                Ok::<_, MessageError>
-            )
-            .await,
-        Err(MessageError::OutcomeUnavailable)
-    );
-    assert_eq!(
-        storage
-            .lookup_operator_announcement(OWNER, &child)
-            .await
-            .unwrap(),
-        MessageOutcome::Unavailable
-    );
-    assert_eq!(
-        storage
-            .lookup_operator_announcement("other-operator", &id)
-            .await
-            .unwrap(),
-        MessageOutcome::Unavailable
-    );
-
-    let child_short = azami_formation::ShortReference::from_message_id(&message_id(&child))
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        storage
-            .lookup_operator_announcement(OWNER, &child_short)
-            .await,
-        Err(MessageError::FullIdRequired)
-    );
-
-    let limited = start().await.unwrap();
-    let pending_short = azami_formation::ShortReference::from_message_id(&message_id(&limited))
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        storage
-            .lookup_operator_announcement(OWNER, &pending_short)
-            .await,
-        Err(MessageError::FullIdRequired)
-    );
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    let saved: i64 = query!(tx, |conn| sqlx::query_scalar(
-        "SELECT bytes FROM azami_message_body_usage WHERE team = '' AND member = ''"
-    )
-    .fetch_one(conn))
-    .unwrap();
-    execute!(tx, |conn| sqlx::query(
-        "UPDATE azami_message_body_usage SET bytes = $1 WHERE team = '' AND member = ''"
-    )
-    .bind(1_073_741_824 - BODY.len() as i64)
-    .execute(conn))
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    assert_eq!(submit(&limited).await, Err(MessageError::Capacity));
-    assert_eq!(submit(&limited).await, Err(MessageError::NotRecorded));
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    assert!(recorded(&mut tx.0, &limited).await.unwrap().is_none());
-    assert!(preparation(&mut tx.0, &limited).await.unwrap().is_none());
-    execute!(tx, |conn| sqlx::query(
-        "UPDATE azami_message_body_usage SET bytes = $1 WHERE team = '' AND member = ''"
-    )
-    .bind(saved)
-    .execute(conn))
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-
-    let expired_during_submit = start().await.unwrap();
-    // Observe the write before expiring it, then discard the refusal as if
-    // the connection died after the writer committed the closure.
-    let reply = storage
-        .submit_announcement_with_expiry(
-            AnnouncementScope::Operator(OWNER),
-            &expired_during_submit,
-            BODY,
-            || Ok(()),
-            async |tx, _| {
-                assert!(
-                    recorded(&mut tx.0, &expired_during_submit)
-                        .await
-                        .unwrap()
-                        .is_some()
-                );
-                Ok(true)
-            },
-        )
-        .await;
-    assert_eq!(reply, Err(MessageError::AnnouncementExpired));
-    drop(reply);
-    assert_eq!(
-        storage
-            .lookup_operator_announcement(OWNER, &expired_during_submit)
-            .await
-            .unwrap(),
-        MessageOutcome::NotRecorded
-    );
-    assert_eq!(
-        submit(&expired_during_submit).await,
-        Err(MessageError::NotRecorded)
-    );
-    let mut tx = storage.begin_ledger_read().await.unwrap().0;
-    assert!(
-        recorded(&mut tx, &expired_during_submit)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        preparation(&mut tx, &expired_during_submit)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    tx.complete(true).await.unwrap();
-
-    let stale = start().await.unwrap();
-    storage
-        .append_run_end(
-            &NewLedgerEvent {
-                event_id: "announcement-end".into(),
-                occurred_at: 2,
-                source_at: None,
-                actor: LedgerActor::default(),
-                node_id: None,
-                command_id: Some("announcement-end".into()),
-                causation_id: None,
-                event: RunEvent {
-                    run: first.team(),
-                    transition: RunTransition::End,
-                },
-            },
-            &SeatingActor::Operator {
-                operator_id: OWNER.into(),
-            },
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(submit(&stale).await, Err(MessageError::DestinationChanged));
-    assert_eq!(submit(&stale).await, Err(MessageError::NotRecorded));
-    let MessageOutcome::Announcement(current) = storage
-        .lookup_operator_announcement(OWNER, &id)
-        .await
-        .unwrap()
-    else {
-        panic!("original Operator can reconcile after the first recipient Team ended");
-    };
-    assert_eq!(
-        current
-            .recipients
-            .iter()
-            .map(|r| &r.endpoint)
-            .collect::<Vec<_>>(),
-        committed
-            .recipients
-            .iter()
-            .map(|r| &r.endpoint)
-            .collect::<Vec<_>>()
-    );
-
-    let expired = start().await.unwrap();
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    execute!(tx, |conn| sqlx::query(
-        "UPDATE azami_message_preparations SET deadline_ms = 1 WHERE command_id = $1"
-    )
-    .bind(&expired)
-    .execute(conn))
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    assert_eq!(
-        storage
-            .lookup_operator_announcement("other-operator", &expired)
-            .await
-            .unwrap(),
-        MessageOutcome::Unavailable,
-    );
-    assert_eq!(submit(&expired).await, Err(MessageError::NotRecorded));
-    assert_eq!(submit(&expired).await, Err(MessageError::NotRecorded));
-
-    for index in 0..32 {
-        let name = (index % 2 == 0).then(|| TeamName::parse(&format!("cohort-{index}")).unwrap());
-        seed_team_with_name(
-            storage,
-            &format!("run:cohort-{index:02}"),
-            OWNER,
-            "node-a",
-            1,
-            name,
-        )
-        .await;
-    }
-    assert_eq!(start().await, Err(MessageError::AudienceLimit));
-    for index in 32..64 {
-        seed_team(
-            storage,
-            &format!("run:cohort-{index:02}"),
-            OWNER,
-            "node-a",
-            1,
-        )
-        .await;
-    }
-    // The 65th candidate must be detected before a candidate's history is read.
-    let mut tx = storage.begin_ledger_write().await.unwrap();
-    execute!(tx, |conn| sqlx::query(
-        "UPDATE azami_ledger_events SET transition = '{}' WHERE event_id = 'run:cohort-00-lead'"
-    )
-    .execute(conn))
-    .unwrap();
-    tx.finish(Ok(())).await.unwrap();
-    assert_eq!(start().await, Err(MessageError::AudienceLimit));
 }
 
 async fn same_team_members_exchange_messages(storage: &Storage) {
@@ -3485,7 +2661,7 @@ async fn placement_changes(
             .lookup_message(lead.scope(), &notice.command_id)
             .await
             .unwrap(),
-        MessageOutcome::Recorded(suppressed.clone()),
+        MessageOutcome::Recorded(Box::new(suppressed.clone())),
     );
     let delivery = format!("delivery:{}", suppressed.receipt.id);
     let offers = storage
@@ -3919,7 +3095,7 @@ async fn cross_team_notice_receipt(storage: &Storage) {
     assert_eq!(recipient_history().await, before_begin);
     assert_eq!(
         lookup().await.unwrap(),
-        MessageOutcome::Recorded(first.clone())
+        MessageOutcome::Recorded(Box::new(first.clone()))
     );
 
     // Discard the successful reply. The durable grant alone identifies the outcome.
@@ -3954,7 +3130,7 @@ async fn cross_team_notice_receipt(storage: &Storage) {
     expected.notice = MessageNotice::State("input_unknown");
     assert_eq!(
         lookup().await.unwrap(),
-        MessageOutcome::Recorded(expected.clone())
+        MessageOutcome::Recorded(Box::new(expected.clone()))
     );
     assert_eq!(submit().await.unwrap(), expected);
 
@@ -3987,7 +3163,7 @@ async fn cross_team_notice_receipt(storage: &Storage) {
     expected.notice = MessageNotice::State("turn_started");
     assert_eq!(
         lookup().await.unwrap(),
-        MessageOutcome::Recorded(expected.clone())
+        MessageOutcome::Recorded(Box::new(expected.clone()))
     );
     assert_eq!(submit().await.unwrap(), expected);
     assert_eq!(recipient_history().await, with_receipt);
@@ -4160,7 +3336,9 @@ async fn notice_reservations(
 async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
     let live = send(storage, lead, route.clone(), "keep this").await;
     let mut tx = storage.begin_ledger_write().await.unwrap();
-    let (_, _, source) = source(&mut tx.0, lead.scope()).await.unwrap();
+    let source = current_message_source(&mut tx.0, lead.scope())
+        .await
+        .unwrap();
     let body = "é".as_bytes();
     for index in 0..CLEANUP_BATCH + 2 {
         let command = format!("sweep-full-{index}");
@@ -4211,7 +3389,6 @@ async fn sweep_full_batch(storage: &Storage, lead: &Seat, route: MessageRoute) {
                 recipient: &intent.recipient.endpoint,
                 encoded: &encode(&intent).unwrap(),
                 body,
-                announcement: 0,
             },
         )
         .await
@@ -6297,10 +5474,7 @@ async fn prepared_write_replays_history_once(storage: Storage, seed_empty_fixtur
                         assert_eq!(seats.as_slice(), std::slice::from_ref(&lead.placement));
                         Ok((lead.placement.clone(), ()))
                     },
-                    |_, (), _, announcement| {
-                        assert!(!announcement);
-                        Err("fixture rolls back after reservation")
-                    },
+                    |_, (), _| Err("fixture rolls back after reservation"),
                 )
                 .await
                 .unwrap();

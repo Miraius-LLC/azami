@@ -365,7 +365,6 @@ async fn prepare_entry(
                         super::team_messages::task_recipient_failure(&actor.run, Vec::new())
                     }
                 }
-                "message_audience_empty" => super::team_messages::empty_announcement(candidates),
                 "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
                 "team_name_ambiguous" => ambiguous_team_ids(candidates),
                 "ledger_command_conflict"
@@ -513,9 +512,7 @@ async fn submit_message(
         .map_err(MessageCallError::from_shared)?
     {
         WireResult::Message(message) => match message.result {
-            Some(result @ (MessageResult::Recorded(_) | MessageResult::Announcement(_))) => {
-                Ok(result)
-            }
+            Some(result @ MessageResult::Recorded(_)) => Ok(result),
             _ => Err(MessageCallError::Unknown),
         },
         _ => Err(MessageCallError::Unknown),
@@ -574,7 +571,7 @@ impl MessageSender<'_> {
             result => return result,
         }
         match self.lookup(id, deadline).await {
-            Ok(result @ (MessageResult::Recorded(_) | MessageResult::Announcement(_))) => {
+            Ok(result @ MessageResult::Recorded(_)) => {
                 return Ok(result);
             }
             Ok(MessageResult::Pending(_)) => {}
@@ -1095,6 +1092,14 @@ async fn complete_task(
                 word(&request.assignment_id),
                 word(&selected.run),
             )
+        } else if subcommand == "close"
+            && (matches!(
+                &error,
+                azami_client::TaskCompletionError::UnresolvedInput { .. }
+            ) || matches!(&error, azami_client::TaskCompletionError::Client(error)
+                    if error.code() == "delivery_input_lease_active"))
+        {
+            azami_cli::team_receipt_inspection_command(&selected.run)
         } else {
             azami_cli::team_inspection_command(&selected.run)
         };

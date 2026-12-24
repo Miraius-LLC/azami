@@ -4,12 +4,11 @@ use azami_cli::team_messages::{escape_body, message_failure, render};
 use azami_cli::{Failure, Language, MemberArgs, quote_shell_word, write_json};
 use azami_client::ClientError;
 #[cfg(any(test, unix, windows))]
-use azami_client::team_messages::CoordinatorAnnouncementReceipt;
 use azami_client::team_messages::{SentTeamMessagePage, TeamMessagePage, TeamMessageReceipt};
 use azami_storage::messages::DeliveryIssue;
 use serde_json::{Value, json};
 
-use super::{READ_HELP, message_history_command};
+use super::{READ_HELP, format_lookup_command, message_history_command};
 use crate::formation_copy::{bounded_line, delivery_action, delivery_reason};
 
 #[cfg(any(test, unix, windows))]
@@ -271,125 +270,32 @@ pub(super) fn render_message_notice(
     }
     let detail = match state {
         "pending" | "received" | "turn_started" => return stage,
-        "not_registered" if short => "cli-message-announcement-no-separate-notice".into(),
         _ => notice_label(state, reason, short),
     };
     format!("{stage} ({})", render(language, &detail, &[]))
 }
 
-#[cfg(any(unix, windows))]
-pub(super) fn write_announcement(
-    receipt: &CoordinatorAnnouncementReceipt,
-    json: bool,
-    language: Language,
-    command: &str,
-    recovery: String,
-) -> Result<(), Failure> {
-    let mut output = io::stdout().lock();
-    render_announcement(&mut output, receipt, json, language, command, &recovery)
-        .and_then(|()| output.flush())
-        .map_err(|error| Failure::MessageRecordedOutput {
-            next: recovery,
-            error,
-        })
-}
-
 #[cfg(any(test, unix, windows))]
-pub(super) fn render_announcement(
-    mut output: impl Write,
-    receipt: &CoordinatorAnnouncementReceipt,
-    json: bool,
-    language: Language,
-    command: &str,
-    recovery: &str,
-) -> io::Result<()> {
-    let next = receipt
-        .recipients
-        .iter()
-        .any(|recipient| {
-            recipient.notice_state != "not_registered"
-                && notice_needs_follow_up(&recipient.notice_state)
-        })
-        .then(|| render(language, "cli-message-announcement-follow-up", &[]));
-    if json {
-        let recipients: Vec<_> = receipt
-            .recipients
-            .iter()
-            .map(|recipient| {
-                let mut result =
-                    json!({"team_id": recipient.team_id, "member_id": recipient.member_id});
-                add_notice_json(
-                    &mut result,
-                    &recipient.notice_state,
-                    recipient.notice_reason.as_deref(),
-                );
-                if let Some(stage) = &recipient.delivery_stage {
-                    result["delivery_stage"] = json!(stage);
+fn recorded_lookup_command(
+    receipt: &TeamMessageReceipt,
+    requested_team: Option<&str>,
+) -> Option<String> {
+    let reference = azami_formation::ShortReference::from_message_id(&receipt.message_id)?;
+    let team: Option<std::borrow::Cow<'_, str>> = requested_team.map(|requested| {
+        azami_formation::ShortReference::from_team_id(&receipt.source_team_id)
+            .map(|short| short.to_string().into())
+            .unwrap_or_else(|| {
+                if azami_cli::TeamName::parse_selector(requested).is_ok() {
+                    requested.into()
+                } else {
+                    receipt.source_team_id.as_str().into()
                 }
-                result
             })
-            .collect();
-        let mut result = json!({
-            "command_id": command, "recorded": recipients.len(), "recipients": recipients,
-            "lookup_command": recovery,
-        });
-        if !receipt.skipped_unseated_teams.is_empty() {
-            result["skipped_unseated_teams"] = json!(receipt.skipped_unseated_teams);
-        }
-        if let Some(next) = next {
-            result["notice_next"] = json!(next);
-        }
-        write_json(&mut output, &json!({"result": result}))?;
-    } else {
-        let count = receipt.recipients.len().to_string();
-        writeln!(
-            output,
-            "{}",
-            render(
-                language,
-                "cli-message-announcement-recorded",
-                &[("count", azami_i18n::MessageValue::Text(&count))]
-            )
-        )?;
-        for recipient in &receipt.recipients {
-            let label = if recipient.notice_state == "not_registered"
-                && recipient.delivery_stage.is_none()
-            {
-                render(language, "cli-message-announcement-no-separate-notice", &[])
-            } else {
-                render_message_notice(
-                    language,
-                    recipient.delivery_stage.as_deref(),
-                    &recipient.notice_state,
-                    recipient.notice_reason.as_deref(),
-                    true,
-                )
-            };
-            writeln!(
-                output,
-                "{} / {}: {}",
-                recipient.team_id.escape_debug(),
-                recipient.member_id.escape_debug(),
-                label
-            )?;
-        }
-        if let Some(skipped) = azami_cli::team_messages::announcement_skipped_line(
-            language,
-            &receipt.skipped_unseated_teams,
-        ) {
-            writeln!(output, "{skipped}")?;
-        }
-        if let Some(next) = next {
-            writeln!(output, "{next}")?;
-            writeln!(
-                output,
-                "{}",
-                render(language, "cli-message-announcement-read", &[])
-            )?;
-        }
-        writeln!(output, "{recovery}")?;
-    }
-    Ok(())
+    });
+    Some(format_lookup_command(
+        team.as_deref(),
+        &reference.to_string(),
+    ))
 }
 
 #[cfg(any(unix, windows))]
@@ -399,9 +305,14 @@ pub(super) fn write_receipt(
     language: Language,
     command_id: &str,
     recovery: String,
+    requested_team: Option<&str>,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
-    render_receipt(&mut output, receipt, json, language, command_id, &recovery)
+    let short = (!json)
+        .then(|| recorded_lookup_command(receipt, requested_team))
+        .flatten();
+    let displayed = short.as_deref().unwrap_or(&recovery);
+    render_receipt(&mut output, receipt, json, language, command_id, displayed)
         .and_then(|()| output.flush())
         .map_err(|error| Failure::MessageRecordedOutput {
             next: recovery,

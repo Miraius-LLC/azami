@@ -592,12 +592,10 @@ cli-run-members-self = 以下は自分の分だけ（集計の公開範囲は従
 cli-run-members-all = 以下はこのTeamのMember全員
 cli-run-members-unavailable = Memberの概要は利用できません
 cli-run-members-role = Role
+cli-run-members-unnamed-node = 名前のない Node
 cli-run-members-window = 窓
 cli-run-members-open = 未終了Task
-cli-run-members-closed = 終了済み
-cli-run-members-canceled = 取り消し済み
 cli-run-members-report = 最後に出した報告
-cli-run-members-cancellation = 最後の取り消し
 cli-run-members-observation = 観測
 cli-run-members-codex-thread-missing = 配送を保留しました。窓と Worker が同じ Codex の保存先を使っているか確かめてください。
 cli-run-members-current = 連続性あり
@@ -605,10 +603,17 @@ cli-run-members-stale = 古い観測
 cli-run-members-unknown = 不明
 cli-run-members-no-observation = 観測なし
 cli-run-members-received = 受信からの経過時間
+cli-run-members-compact-guidance = 観測だけでは作業の進み具合や停止は分かりません。
+cli-team-ended-receipt-history = Receipt の履歴を見るには --json を付けてください。
+cli-team-history = 履歴: { $tasks } / { $receipts }
+cli-run-members-closed = 終了済み
+cli-run-members-canceled = 取り消し済み
+cli-run-members-cancellation = 最後の取り消し
 cli-run-members-guidance = 観測からTaskの進み具合や停止は判断できません。受信時刻は採取時刻ではありません。報告がなくても質問はあり得ます。報告で分からなければ示した窓を確認してください。
 cli-run-members-template = 報告確認の共通形（TASK_IDを上の完全なIDに置換）:
 cli-run-members-state-open = 未終了
-cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attempt }: { $state ->
+cli-delivery-recovery-attempt = : Delivery { $delivery }、試行 { $attempt }
+cli-delivery-recovery = Task { $task }{ $attempt }: { $state ->
     [pending] 配送はまだ確認できていません
     [waiting] 自動復旧を待っています
     [retrying] 届け直し中です。入力結果はまだ確認できていません
@@ -619,7 +624,9 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }、試行 { $attem
     }。理由: { cli-delivery-reason }（{ $reason }）。{ $next }
 cli-delivery-recovery-next = 次回確認（Unix ms、— は予定なし）: { $time }。
 cli-delivery-recovery-capacity = 順番待ちです。元の配送を自動で再確認します。
-cli-task-list-reported-input-unconfirmed = Task { $task }: Delivery { $delivery }、試行 { $attempt }: Report あり（自動入力は未確認）。再送や手動での再入力はしないでください。
+cli-task-list-reported-input-unconfirmed = Task { $task }{ $attempt }: Report あり（自動入力は未確認）。再送や手動での再入力はしないでください。
+cli-team-task-delivery-stopped = Task { $task }: 自動配送を停止しました。
+cli-team-awaiting-handoff = Task { $task }: 引き渡しの証拠を待っています
 cli-task-input-awaiting-confirmation = Task { $task }: 入力の確認待ち
 cli-task-input-outcome-unknown = Task { $task }: 入力結果が不明です。再送しないでください。
 cli-recovery-more-in-task-list = 続きの復旧状況は { $command } を開き、ページの続きを確認してください。
@@ -628,6 +635,7 @@ worker-task-cancellation = 取り消した Task { $task }{ $scope }
     この Task は取り消されました。この Task の作業や Report は不要です。許可済みの後続の仕事はそのままです。取り消しの履歴を確認: { $task_list } --all
     この通知は実行中のツールを停止したり変更を巻き戻したりしません。理由:
 
+cli-team-cancellation-undelivered = Task { $task } の取消通知: { $state }。作業が止まったか確認してください。
 cli-cancellation-notice = Task { $task } の取消通知 { $delivery }: { $state }。前の作業が停止したことを示すものではありません。
 
 cli-cancellation-worker-unsupported = この Worker は取り消し通知に対応していません。今後の通知には Worker の更新が必要です。この保留済み通知は自動再送されません。azami task list --all を確認してください。
@@ -960,7 +968,6 @@ cli-message-notice-short-received = 引き渡し済み
 cli-message-notice-short-turn-started = ターン開始済み
 cli-message-notice-short-unknown = 未確認
 cli-message-notice-short-unavailable = 記録なし
-cli-message-announcement-read = 受信者は確認済みの席で azami message read を実行できます。
 cli-message-notice-binding-changed = 保留中です。観測された窓またはセッションが宛先の席と一致しません。
 cli-message-notice-observation-unavailable = 保留中です。宛先の窓とセッションを観測できません。
 cli-message-notice-retrying = 保留中です。Worker が通知を再試行できるのを待っています。
@@ -968,7 +975,6 @@ cli-message-notice-short-binding-changed = 保留（席と不一致）
 cli-message-notice-short-observation-unavailable = 保留（観測なし）
 cli-message-notice-short-retrying = 保留（再試行待ち）
 cli-message-notice-follow-up = 別の手段で連絡するか、相手の司令塔に azami team show { $team } で席を確かめてもらってください。
-cli-message-announcement-follow-up = 別の手段で対象の宛先に連絡するか、相手の Operator に席を確認してもらってください。
 cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
 cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
 cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
@@ -1011,7 +1017,6 @@ cli-error-task-close-input-unresolved =
     入力の結果が未確定です。下の team show で Receipt を確認してください。
     Receipt が記録されるか、入力の期限と猶予の後に Server が結果を不明として記録したら、表示された task close を元の Command ID のまま実行してください。Result が来ない場合は Task を取り消してください。
 cli-error-task-close-input-active = Result は記録済みです。入力の期限と猶予が過ぎたら、下に表示された task close を元の Command ID のまま実行してください。
-cli-delivery-deferral-history = 過去の延期記録。Task { $assignment }、Delivery { $delivery }。{ cli-delivery-reason }。
 cli-service-install-unchanged = Worker は選択済みの実行ファイルで動作しています。
 cli-service-install-switched = Worker を選択した実行ファイルに切り替えました。
 cli-service-install-unconfirmed = Worker の切り替えを確認できませんでした。azami node show を実行してください。
@@ -1023,18 +1028,10 @@ worker-picker-coordinator-guide =
     登録済み Worker がチーム { $run } を作成しました。あなたはコーディネーターです。
     まず `azami skills read coordinator` を読んでください。
 
-cli-message-audience-limit = 記録は0件です。稼働中の Team が64件、または着席済みのコーディネーターが32人を超えています。{ $advice }
-cli-message-announcement-recorded = メッセージを { $count } 件記録しました。
-cli-message-announcement-skipped-unseated = 司令塔の席が無いので送らなかった Team: { $teams }
-cli-message-announcement-no-separate-notice = Message 記録済み。個別通知なし（この Team で読めます）。
 cli-message-operator = Operator
-cli-message-announcement-individual = 一覧で確認し、Team ごとに送ってください。
 worker-team-message-operator = Operator
 worker-team-announcement = お知らせ · { $address }
     { $command }
-cli-message-audience-empty = 記録は0件です。お知らせを受け取れるコーディネーターがいません。
-cli-message-announcement-expired = 記録は0件です。準備は期限切れで閉じました。書き直す前に宛先を確認してください。
-cli-message-announcement-response-too-large = 記録は0件です。結果が通信の上限を超えます。{ $advice }
 
 cli-member-rebind-restored = 立て直した席
 cli-member-rebind-unsent = 入力を送り直さなかった Task
@@ -1387,7 +1384,7 @@ cli-error-reconnect-cannot-confirm = 結果を確認できませんでした。�
 
 cli-error-reconnect-no-response = Worker が返答せずに接続を閉じました。Worker の状態を確認し、次の移動を試す前に元の Command ID で照会してください。
 
-cli-window-loss-notice = 窓の消失の通知 { $id } — { $state ->
+cli-window-loss-notice = 窓の消失の通知: { $state ->
     [waiting_for_coordinator] コーディネーター待ち
     [waiting_for_placement] コーディネーターの着席待ち
     [waiting_for_route] 確認済みの配送経路待ち

@@ -3818,7 +3818,7 @@ async fn postgres_message_response_uses_the_dispatch_destination_after_a_move() 
 async fn message_response_uses_the_dispatch_destination_after_a_move(url: &str) {
     use azami_formation::message::MessageRoute;
     use azami_protocol::azami::v1::team_message_response::Result::Recorded;
-    use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+    use azami_storage::messages::{MessageNotice, MessageScope};
 
     Fixture::with_database(url)
         .await
@@ -3902,7 +3902,7 @@ async fn message_response_uses_the_dispatch_destination_after_a_move(url: &str) 
                 ));
                 place(dispatched_to).await;
                 let Recorded(receipt) = transport
-                    .finish_message_delivery(Ok(MessageOutcome::Recorded(write)), None)
+                    .finish_message_delivery(Ok(write), None)
                     .await
                     .unwrap()
                 else {

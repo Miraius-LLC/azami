@@ -1,6 +1,6 @@
 # Announce to coordinators
 
-Superseded by the [coordinator announcement implementation](../../../../packages/storage/src/ledger/messages/announcements.rs) and the [direct Message delivery design](../../deliver-directly/proposal.md).
+See the [direct Message delivery design](../../deliver-directly/proposal.md) and the [retirement requirements](../../use-enrolled-nodes-for-daily-operations/specs/node-enrollment-administration/spec.md#requirement-retire-cross-team-announcements).
 
 ## Why
 

@@ -90,7 +90,6 @@ async fn address(
             recipient: &recipient,
             encoded: "{}",
             body: body.as_bytes(),
-            announcement: 0,
         },
     )
     .await?;

@@ -7,7 +7,6 @@ use azami_cli::team_messages::render;
 use azami_cli::team_messages::{MESSAGE_BODY_LIMIT, MessageBodyError};
 use azami_cli::team_messages::{MessageCommand, message_failure};
 #[cfg(any(test, unix, windows))]
-use azami_client::team_messages::CoordinatorAnnouncementReceipt;
 use azami_client::team_messages::MessageCallError;
 #[cfg(any(unix, windows))]
 use azami_client::team_messages::{
@@ -27,9 +26,9 @@ use std::io::{IsTerminal as _, Read as _};
 mod presentation;
 
 #[cfg(test)]
-use presentation::{render_announcement, render_message_notice};
+use presentation::render_message_notice;
 #[cfg(any(unix, windows))]
-use presentation::{write_announcement, write_receipt};
+use presentation::write_receipt;
 #[cfg(any(test, unix, windows))]
 use presentation::{write_page, write_sent};
 
@@ -90,12 +89,14 @@ pub(super) async fn run(
                                 )
                             })?;
                         let recovery = lookup_command(&actor.run, canonical);
-                        write_receipt(&receipt, json, language, canonical, recovery)
-                    }
-                    WireResult::Announcement(receipt) => {
-                        let canonical = announcement_lookup_id(&receipt, &command_id)?;
-                        let recovery = lookup_command(&actor.run, canonical);
-                        write_announcement(&receipt, json, language, canonical, recovery)
+                        write_receipt(
+                            &receipt,
+                            json,
+                            language,
+                            canonical,
+                            recovery,
+                            args.team.as_deref(),
+                        )
                     }
                     WireResult::Pending(pending) => Err(lookup_failure(
                         MessageCallError::Pending {
@@ -332,10 +333,7 @@ async fn send(
     })?;
     match result {
         WireResult::Recorded(receipt) => {
-            write_receipt(&receipt, json, language, &command_id, recovery)
-        }
-        WireResult::Announcement(receipt) => {
-            write_announcement(&receipt, json, language, &command_id, recovery)
+            write_receipt(&receipt, json, language, &command_id, recovery, team)
         }
         _ => Err(message_failure(MessageCallError::Unknown, recovery)),
     }
@@ -451,36 +449,23 @@ fn message_seat_failure(error: Failure) -> Failure {
     }
 }
 
-#[cfg(any(unix, windows))]
-fn announcement_lookup_id<'a>(
-    receipt: &'a CoordinatorAnnouncementReceipt,
-    requested: &'a str,
-) -> Result<&'a str, Failure> {
-    receipt
-        .command_id
-        .as_deref()
-        .or_else(|| {
-            azami_formation::ShortReference::parse(requested)
-                .is_none()
-                .then_some(requested)
-        })
-        .ok_or_else(|| message_failure(ClientError::ProtocolIncompatible.into(), WRITE_HELP))
+#[cfg(any(test, unix, windows))]
+fn lookup_command(team: &str, command: &str) -> String {
+    format_lookup_command(Some(team), command)
 }
 
 #[cfg(any(test, unix, windows))]
-fn lookup_command(team: &str, command: &str) -> String {
+fn format_lookup_command(team: Option<&str>, command: &str) -> String {
     #[cfg(windows)]
-    return format!(
-        "@() | azami message write --team={} -c {}",
-        azami_cli::quote_powershell_word(team),
-        azami_cli::quote_powershell_word(command)
-    );
+    let quote = azami_cli::quote_powershell_word;
     #[cfg(not(windows))]
-    format!(
-        "azami message write --team={} -c {} </dev/null",
-        quote_shell_word(team),
-        quote_shell_word(command)
-    )
+    let quote = quote_shell_word;
+    let team = team.map_or_else(String::new, |team| format!(" --team={}", quote(team)));
+    let command = quote(command);
+    #[cfg(windows)]
+    return format!("@() | azami message write{team} -c {command}");
+    #[cfg(not(windows))]
+    format!("azami message write{team} -c {command} </dev/null")
 }
 
 #[cfg(any(test, unix, windows))]
@@ -496,13 +481,7 @@ fn write_failure(
         (error, _) => error,
     };
     let next = match error {
-        Error::AudienceLimit
-        | Error::AnnouncementResponseTooLarge
-        | Error::EmptyAudience
-        | Error::AnnouncementExpired
-        | Error::CrossTeamCoordinatorRequired
-        | Error::DestinationUnavailable
-        | Error::DestinationChanged => inspect,
+        Error::DestinationUnavailable | Error::DestinationChanged => inspect,
         Error::Source => "azami member show",
         Error::Connection(ClientError::ExactMessageRecipientUnsupported) => "azami --version",
         Error::Unknown | Error::Conflict => recovery.unwrap_or(WRITE_HELP),
@@ -519,22 +498,6 @@ fn write_failure(
         lookup: false,
         candidates: Vec::new(),
         command_id: None,
-        skipped_unseated_teams: Box::default(),
-    }))
-}
-
-#[cfg(any(unix, windows))]
-pub(super) fn empty_announcement(skipped_unseated_teams: Vec<String>) -> Failure {
-    Failure::Message(Box::new(MessageFailure {
-        command_id: None,
-        prepare_timed_out: false,
-        error: MessageCallError::EmptyAudience,
-        next: "azami team list".into(),
-        lookup: false,
-        team_address: false,
-        invalid_destination: false,
-        candidates: Vec::new(),
-        skipped_unseated_teams: skipped_unseated_teams.into_boxed_slice(),
     }))
 }
 
@@ -564,7 +527,6 @@ fn lookup_failure(error: MessageCallError, command: &str) -> Failure {
         candidates: Vec::new(),
         command_id: None,
         prepare_timed_out: false,
-        skipped_unseated_teams: Box::default(),
         team_address: false,
         invalid_destination: false,
     }))
@@ -837,18 +799,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn legacy_announcement_lookup_keeps_full_command_id_and_recovery() {
-        let receipt = CoordinatorAnnouncementReceipt::default();
-        let requested = "message-write-fixture";
-        let canonical = announcement_lookup_id(&receipt, requested).unwrap();
-        assert_eq!(canonical, requested);
-        assert_eq!(
-            lookup_command("run:fixture", canonical),
-            "azami message write --team='run:fixture' -c 'message-write-fixture' </dev/null"
-        );
-    }
-
-    #[test]
     fn invalid_text_is_rejected_without_echoing_it() {
         let private = [b"private fixture".as_slice(), &[0xff]].concat();
         let failure = read_body(private.as_slice()).unwrap_err();
@@ -887,156 +837,6 @@ mod tests {
             ),
             "{output}"
         );
-    }
-
-    #[test]
-    fn announcement_json_distinguishes_skipped_capacity_from_not_registered() {
-        let expected = [
-            ("run:capacity-fixture", "lead-a", "skipped_capacity"),
-            ("run:shared-seat-fixture", "lead-b", "not_registered"),
-        ];
-        let receipt = CoordinatorAnnouncementReceipt {
-            recipients: expected
-                .into_iter()
-                .map(|(team, member, state)| {
-                    azami_protocol::azami::v1::CoordinatorAnnouncementRecipient {
-                        team_id: team.into(),
-                        member_id: member.into(),
-                        notice_state: state.into(),
-                        ..Default::default()
-                    }
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let command = "message-write-fixture";
-        let lookup = lookup_command("run:fixture", command);
-        let mut output = Vec::new();
-        render_announcement(
-            &mut output,
-            &receipt,
-            true,
-            Language::English,
-            command,
-            &lookup,
-        )
-        .unwrap();
-
-        let value: Value = serde_json::from_slice(&output).unwrap();
-        let recipients = value["result"]["recipients"].as_array().unwrap();
-        assert_eq!(recipients.len(), expected.len());
-        for (team, member, state) in expected {
-            let recipient = recipients
-                .iter()
-                .find(|row| row["team_id"] == team && row["member_id"] == member)
-                .unwrap();
-            assert_eq!(recipient["notice_state"], state, "{recipient}");
-        }
-    }
-
-    #[test]
-    fn announcement_text_uses_short_states_and_one_read_hint() {
-        let command = "message-write-fixture";
-        let lookup = lookup_command("run:fixture", command);
-        for (language, received, deferred, no_notice, skipped) in [
-            (
-                Language::English,
-                "Handed off",
-                "Could not notify",
-                "Message recorded. No separate notice. Read it in this Team.",
-                "Teams skipped because no coordinator was seated: run:vacant-a, run:vacant-b",
-            ),
-            (
-                Language::Japanese,
-                "引き渡し済み",
-                "通知不可",
-                "Message 記録済み。個別通知なし（この Team で読めます）。",
-                "司令塔の席が無いので送らなかった Team: run:vacant-a, run:vacant-b",
-            ),
-        ] {
-            for states in [
-                ["received", "pending", "turn_started"],
-                ["received", "deferred", "expired"],
-                ["received", "not_registered", "turn_started"],
-            ] {
-                let mut receipt = CoordinatorAnnouncementReceipt {
-                    skipped_unseated_teams: vec!["run:vacant-a".into(), "run:vacant-b".into()],
-                    ..Default::default()
-                };
-                receipt
-                    .recipients
-                    .resize_with(states.len(), Default::default);
-                for (index, (recipient, state)) in
-                    receipt.recipients.iter_mut().zip(states).enumerate()
-                {
-                    recipient.team_id = format!("run:fixture-{index}");
-                    recipient.member_id = "lead".into();
-                    recipient.notice_state = state.into();
-                }
-                let mut output = Vec::new();
-                render_announcement(&mut output, &receipt, false, language, command, &lookup)
-                    .unwrap();
-                let output = String::from_utf8(output).unwrap();
-                assert!(
-                    output
-                        .lines()
-                        .any(|line| line == format!("run:fixture-0 / lead: {received}"))
-                );
-                assert_eq!(
-                    output.lines().filter(|line| *line == skipped).count(),
-                    1,
-                    "{output}"
-                );
-                assert_eq!(
-                    output.matches("azami message read").count(),
-                    usize::from(states[1] == "deferred")
-                );
-                if states[1] == "deferred" {
-                    assert!(
-                        output
-                            .lines()
-                            .any(|line| line == format!("run:fixture-1 / lead: {deferred}"))
-                    );
-                }
-                if states[1] == "not_registered" {
-                    assert!(
-                        output
-                            .lines()
-                            .any(|line| line == format!("run:fixture-1 / lead: {no_notice}"))
-                    );
-                }
-                assert_eq!(output.lines().last(), Some(lookup.as_str()));
-            }
-        }
-    }
-
-    #[test]
-    fn announcement_text_shows_an_unknown_stage_with_no_separate_notice() {
-        let receipt = CoordinatorAnnouncementReceipt {
-            recipients: vec![
-                azami_protocol::azami::v1::CoordinatorAnnouncementRecipient {
-                    team_id: "run:fixture".into(),
-                    member_id: "lead".into(),
-                    notice_state: "not_registered".into(),
-                    delivery_stage: Some("unknown".into()),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        let mut output = Vec::new();
-        render_announcement(
-            &mut output,
-            &receipt,
-            false,
-            Language::English,
-            "command",
-            "lookup",
-        )
-        .unwrap();
-        assert!(std::str::from_utf8(&output).unwrap().lines().any(|line|
-            line == "run:fixture / lead: Unknown (Message recorded. No separate notice. Read it in this Team.)"
-        ));
     }
 
     #[test]

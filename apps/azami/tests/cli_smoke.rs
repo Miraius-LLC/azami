@@ -7795,18 +7795,19 @@ mod worker_connection {
             );
             assert!(!sent.contains(PRIVATE_TEXT), "{sent}");
             let lookup_line = sent.lines().last().unwrap();
-            let sent_command = lookup_line
-                .strip_prefix(&format!("azami message write --team='{run}' -c '"))
+            let sent_reference = lookup_line
+                .strip_prefix("azami message write --team='member-cli' -c '")
                 .and_then(|command| command.strip_suffix("' </dev/null"))
-                .expect("successful send prints the sender's exact lookup command");
+                .expect("successful send prints a short lookup scoped to the sender");
+            let lookup_reference = azami_formation::ShortReference::parse(sent_reference).unwrap();
             println!("send ({language_flag}): {}", sent.trim());
             let lookup_args = [
                 "message",
                 "write",
                 "--team",
-                run,
+                "member-cli",
                 "--command-id",
-                sent_command,
+                sent_reference,
             ];
             let notice_lookup = async || {
                 let held = invoke_seated("lead-pane", &lookup_args).await.unwrap();
@@ -8159,7 +8160,10 @@ mod worker_connection {
                 );
                 println!("read ({language_flag}): {}", text.trim());
                 let command = message.message_id.strip_prefix("message:").unwrap();
-                assert_eq!(sent_command, command);
+                assert_eq!(
+                    azami_formation::ShortReference::from_message_id(&message.message_id),
+                    Some(lookup_reference)
+                );
                 let mut lookup = fixture.directory.azami();
                 lookup
                     .env("HERDR_PANE_ID", "lead-pane")
@@ -10153,7 +10157,7 @@ mod worker_connection {
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains("azami pane list --json"), "{text}");
             assert!(text.contains(hint), "{text}");
-            assert!(text.contains(history), "{text}");
+            assert!(!text.contains(history), "{text}");
         }
 
         for args in [vec!["task", "list"], vec!["task", "list", "--team", run]] {
@@ -11114,10 +11118,14 @@ mod worker_connection {
         let pending_en = read(pending_en);
         let pending_ja = read(pending_ja);
         assert!(
-            pending_en.contains("If the target is a Claude Code pane"),
+            pending_en.contains("Awaiting input confirmation"),
             "{pending_en}"
         );
         assert!(pending_ja.contains("元のメッセージ1件"), "{pending_ja}");
+        assert!(
+            !pending_en.contains("delivery:assign-input-fixture"),
+            "{pending_en}"
+        );
         let recovery_guidance = [
             "5 minutes by default",
             "Wait for confirmation before resending",
@@ -11127,9 +11135,6 @@ mod worker_connection {
             "azami task list",
             "azami task write",
         ];
-        for fragment in recovery_guidance {
-            assert!(pending_en.contains(fragment), "{pending_en}");
-        }
         for fragment in [
             "既定は5分",
             "確認を待ってください",
@@ -11194,7 +11199,7 @@ mod worker_connection {
         assert_eq!(report["retry_safe"], false);
         assert_eq!(
             report["next_commands"],
-            serde_json::json!([format!("azami team show '{run}'")])
+            serde_json::json!([format!("azami team show --json '{run}'")])
         );
         assert_eq!(report["retry_same_command"], repeat_close);
         for (output, wait, retry) in [
@@ -11713,9 +11718,11 @@ mod worker_connection {
         assert!(terminal_status.status.success(), "{terminal_status:?}");
         let terminal_status = String::from_utf8(terminal_status.stdout).unwrap();
         assert!(
-            terminal_status.contains(
-                "Task task:assign-cancel-fixture canceled. Reason: No further work is needed"
-            ),
+            terminal_status.contains("Cancellation notice for task:assign-cancel-fixture:"),
+            "{terminal_status}"
+        );
+        assert!(
+            !terminal_status.contains("No further work is needed"),
             "{terminal_status}"
         );
         let inbox_args = ["task", "list", "--team", run, "--all", "--after", cursor];
@@ -12089,6 +12096,35 @@ mod worker_connection {
         assert!(multiple.status.success(), "{multiple:?}");
         let contexts: serde_json::Value = serde_json::from_slice(&multiple.stdout).unwrap();
         assert_eq!(contexts["result"]["contexts"].as_array().unwrap().len(), 2);
+        let shown =
+            invoke_with_format("lead-pane", &["--lang", "en"], &["team", "show", run], None)
+                .await
+                .unwrap();
+        assert!(shown.status.success(), "{shown:?}");
+        let shown = String::from_utf8(shown.stdout).unwrap();
+        let (tasks, receipts) = shown
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("History: ")
+                    .and_then(|commands| commands.split_once(" / "))
+            })
+            .unwrap_or_else(|| panic!("{shown}"));
+        assert_eq!(tasks, "azami task list --team='member-cli' --all");
+        assert_eq!(receipts, "azami team show --json 'member-cli'");
+        for command in [tasks, receipts] {
+            let args: Vec<_> = command
+                .split_ascii_whitespace()
+                .skip(1)
+                .map(|argument| argument.replace('\'', ""))
+                .collect();
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            let response = invoke_seated("lead-pane", &args).await.unwrap();
+            assert!(response.status.success(), "{command}: {response:?}");
+            let response: serde_json::Value = serde_json::from_slice(&response.stdout).unwrap();
+            let contexts = response["result"]["contexts"].as_array().unwrap();
+            assert_eq!(contexts.len(), 1, "{command}: {response}");
+            assert_eq!(contexts[0]["actor"]["team_id"], run, "{command}");
+        }
         let narrowed = invoke_seated("lead-pane", &["task", "list", "--team", follow_run])
             .await
             .unwrap();
@@ -12467,16 +12503,22 @@ mod worker_connection {
                 .unwrap();
         assert!(terminal.status.success(), "{terminal:?}");
         let status = String::from_utf8(terminal.stdout).unwrap();
-        assert!(status.contains("was recorded after Team end"), "{status}");
-        assert!(status.contains("received"), "{status}");
+        assert!(
+            status.contains("Add --json for Receipt history."),
+            "{status}"
+        );
+        assert!(!status.contains(&late), "{status}");
         let localized =
             invoke_with_format("lead-pane", &["--lang", "ja"], &["team", "show", run], None)
                 .await
                 .unwrap();
         assert!(localized.status.success(), "{localized:?}");
         let localized = String::from_utf8(localized.stdout).unwrap();
-        assert!(localized.contains("受領"), "{localized}");
-        assert!(localized.contains("Team 終了後"), "{localized}");
+        assert!(
+            localized.contains("Receipt の履歴を見るには --json"),
+            "{localized}"
+        );
+        assert!(!localized.contains(&late), "{localized}");
 
         let other_member = invoke("review-pane", &["team", "show", run], None)
             .await

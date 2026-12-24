@@ -1,25 +1,22 @@
 //! Verified-seat access to private correspondence.
 
-#[cfg(test)]
-use azami_formation::SeatBinding;
 use azami_formation::message::{
     MESSAGE_BODY_LIMIT, MessageBodyError, MessagePlacement, MessageRoute,
 };
 use azami_protocol::{
     azami::v1::{
-        CoordinatorAnnouncementReceipt, CoordinatorAnnouncementRecipient, ReadTeamMessage,
-        SentTeamMessage, SentTeamMessagePage, TeamMessageItem, TeamMessagePage, TeamMessagePending,
-        TeamMessageReceipt, TeamMessageResponse, execute_formation_entry_request::Command,
-        prepare_team_message::Destination, team_message_request::Action,
-        team_message_response::Result as WireResult,
+        ReadTeamMessage, SentTeamMessage, SentTeamMessagePage, TeamMessageItem, TeamMessagePage,
+        TeamMessagePending, TeamMessageReceipt, TeamMessageResponse,
+        execute_formation_entry_request::Command, prepare_team_message::Destination,
+        team_message_request::Action, team_message_response::Result as WireResult,
     },
     formation_entry::Intent,
 };
 use azami_storage::{
     LedgerError,
     messages::{
-        AnnouncementReceipt, MessageAuthor, MessageDestination, MessageError, MessageNotice,
-        MessageOutcome, MessageRead, MessageReceipt, MessageScope, MessageWriteReceipt,
+        MessageAuthor, MessageDestination, MessageError, MessageNotice, MessageOutcome,
+        MessageRead, MessageReceipt, MessageScope, MessageWriteReceipt,
     },
 };
 use sha2::{Digest as _, Sha256};
@@ -28,7 +25,7 @@ use super::{formation_entry::PreparedEntry, *};
 
 pub(super) fn message_destination(
     destination: Option<Destination>,
-) -> Result<MessageDestination<'static>, ConnectError> {
+) -> Result<MessageDestination, ConnectError> {
     match destination {
         Some(Destination::OwnCoordinator(true)) => Ok(MessageRoute::OwnCoordinator.into()),
         Some(Destination::CoordinatorTeamId(team)) if team_id(&team) => {
@@ -65,22 +62,6 @@ fn validate_submit(
 }
 
 impl WorkerTransport {
-    #[cfg(test)]
-    pub(super) fn announcement_seat_absent(&self, binding: &SeatBinding) -> bool {
-        use crate::observations::PaneView;
-
-        !binding.awaiting_session()
-            && self
-                .connections
-                .with_active_projection(&binding.node_id, |_, projection| {
-                    matches!(projection.pane(&binding.pane_id), PaneView::Current(pane)
-                    if pane.observation.session.as_ref().is_some_and(|session| {
-                        !session.continuity_only && session.session_id != binding.session_id
-                    }))
-                })
-                .unwrap_or(false)
-    }
-
     pub(super) async fn execute_prepared_message(
         &self,
         command: Command,
@@ -138,8 +119,7 @@ impl WorkerTransport {
                         consume,
                         &legacy,
                     )
-                    .await
-                    .map(MessageOutcome::Recorded);
+                    .await;
                 if matches!(&receipt, Err(MessageError::Source)) {
                     // Source verification can fail before the writer spends the proof.
                     let _ = consume();
@@ -285,7 +265,7 @@ fn notice_fields(code: &'static str) -> (String, Option<String>) {
 impl WorkerTransport {
     pub(super) async fn finish_message_delivery(
         &self,
-        receipt: Result<MessageOutcome, MessageError>,
+        receipt: Result<MessageWriteReceipt, MessageError>,
         admission: Option<&crate::AdmittedRequest>,
     ) -> Result<WireResult, ConnectError> {
         let receipt =
@@ -299,15 +279,12 @@ impl WorkerTransport {
                 }
                 other => other.map_err(message_error)?,
             };
-        Ok(match receipt {
-            MessageOutcome::Recorded(receipt) => {
-                let node = self
-                    .push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
-                    .await;
-                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt, node.as_deref())))
-            }
-            other => return self.wire_outcome(other),
-        })
+        let node = self
+            .push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
+            .await;
+        Ok(WireResult::Recorded(Box::new(
+            self.wire_write_receipt(receipt, node.as_deref()),
+        )))
     }
 
     fn notice_code(&self, notice: &MessageNotice) -> &'static str {
@@ -382,9 +359,8 @@ impl WorkerTransport {
     fn wire_outcome(&self, outcome: MessageOutcome) -> Result<WireResult, ConnectError> {
         Ok(match outcome {
             MessageOutcome::Recorded(receipt) => {
-                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt, None)))
+                WireResult::Recorded(Box::new(self.wire_write_receipt(*receipt, None)))
             }
-            MessageOutcome::Announcement(receipt) => self.wire_announcement(receipt),
             MessageOutcome::Pending { remaining_ms } => {
                 WireResult::Pending(Box::new(TeamMessagePending {
                     remaining_ms: remaining_ms.max(0) as u64,
@@ -398,32 +374,6 @@ impl WorkerTransport {
                 return Err(message_error(MessageError::OutcomeUnavailable));
             }
         })
-    }
-
-    fn wire_announcement(&self, receipt: AnnouncementReceipt) -> WireResult {
-        WireResult::Announcement(Box::new(CoordinatorAnnouncementReceipt {
-            command_id: Some(receipt.command_id),
-            recipients: receipt
-                .recipients
-                .into_iter()
-                .map(|recipient| {
-                    let code = self.notice_code(&recipient.notice);
-                    let (notice_state, notice_reason) =
-                        self.message_notice_fields(&recipient.notice, code);
-                    CoordinatorAnnouncementRecipient {
-                        team_id: recipient.endpoint.team.0,
-                        member_id: recipient.endpoint.member.0,
-                        notice_state,
-                        notice_reason,
-                        delivery_stage: (code != "not_registered")
-                            .then(|| self.delivery_stage(&recipient.notice, code).into()),
-                        ..Default::default()
-                    }
-                })
-                .collect(),
-            skipped_unseated_teams: receipt.skipped_unseated_teams,
-            ..Default::default()
-        }))
     }
 
     fn message_notice_fields(
@@ -533,27 +483,6 @@ pub(super) fn message_error(error: MessageError) -> ConnectError {
         }
         MessageError::DestinationChanged => {
             ConnectError::failed_precondition("message_destination_changed")
-        }
-        MessageError::AudienceLimit => ConnectError::failed_precondition("message_audience_limit"),
-        MessageError::EmptyAudience(skipped_unseated_teams) => {
-            let error = ConnectError::failed_precondition("message_audience_empty");
-            if skipped_unseated_teams.is_empty() {
-                error
-            } else {
-                error.with_detail(connectrpc::ErrorDetail::from_message(
-                    "azami.v1.CoordinatorAnnouncementReceipt",
-                    &CoordinatorAnnouncementReceipt {
-                        skipped_unseated_teams,
-                        ..Default::default()
-                    },
-                ))
-            }
-        }
-        MessageError::AnnouncementExpired => {
-            ConnectError::failed_precondition("message_announcement_expired")
-        }
-        MessageError::AnnouncementResponseTooLarge => {
-            ConnectError::failed_precondition("message_announcement_response_too_large")
         }
         MessageError::Conflict => ConnectError::failed_precondition("ledger_command_conflict"),
         MessageError::OutcomeUnavailable => {

@@ -140,6 +140,13 @@ closure with submission so a delayed submission cannot reopen a preparation.
 - **THEN** the CLI rejects the combination before submitting or consuming the body
 - **AND** the diagnostic explains how to send without the flag and how to look up the original Command ID with null-device standard input
 
+#### Scenario: Execute ends with a terminal refusal
+
+- **WHEN** Execute must refuse a prepared write after submission begins, including when the existing deadline is reached
+- **THEN** the Server rolls back the submission writes and commits preparation closure under the same writer fence before it confirms zero recorded
+- **AND** a delayed Submit using the same ID cannot commit after a confirmed refusal
+- **AND** if closure or the commit outcome is uncertain, the CLI reports an unknown outcome and gives the same-ID read-only lookup
+
 ### Requirement: Send an optional native pointer with verified admission
 
 The Server and Worker SHALL reuse verified native Delivery and Receipt handling
@@ -177,123 +184,9 @@ pinned recipient, placement, authority and Node generation.
 - **THEN** the outcome stays uncertain until evidence resolves it
 - **AND** the system neither repeats the native input nor types through the terminal as a fallback
 
-## ADDED Requirements
-
-### Requirement: Address all current coordinators in the same Operator scope
-
-`message write --all-coordinators` SHALL accept a verified current
-coordinator, or an authenticated Operator selected by `--operator`.
-The audience SHALL be current coordinator seats on active Teams of that
-Operator on the connected Server. Other Members SHALL receive no Message.
-
-#### Scenario: Announce from a seated coordinator or Operator
-
-- **WHEN** a verified coordinator or an authenticated Operator sends to all coordinators
-- **THEN** each eligible coordinator receives one private Message with the authenticated sender's attribution
-- **AND** each recipient can read only the Message addressed to them through the existing Message authorization
-- **AND** Azami creates no Task, reply workflow, or automatic reply address; a sender can include a reply address in the body
-
-#### Scenario: Refuse an invalid source or destination
-
-- **WHEN** the source is unauthorized or ambiguous, the destination is combined with a direct destination or lookup, or no coordinator is eligible
-- **THEN** the command refuses without recording a Message and explains what failed, why, and the next action within the caller's scope
-- **AND** the refusal exposes no information about Teams outside that scope
-
-#### Scenario: Include only eligible active seats
-
-- **WHEN** Prepare selects announcement recipients
-- **THEN** it excludes ended Teams, vacant or unbound coordinator seats, and seats without a valid Worker registration
-- **AND** a coordinator send excludes every seat sharing the sender's verified Node, pane, and session, while an Operator send includes every eligible seat
-- **AND** a disconnected but still registered Worker does not disqualify an eligible seat
-- **AND** only a different verified session in a current Worker observation excludes the old seat. A missing pane, missing session, or continuity-only session leaves it eligible.
-
-#### Scenario: An announcement skips a Team without a seated coordinator
-
-- **WHEN** an announcement records Messages for eligible seats and skips active Teams without a seated coordinator
-- **THEN** it records nothing for those Teams and lists their IDs on one line or in the JSON field `skipped_unseated_teams`
-- **AND** a lookup returns the same skipped IDs even if the seats change later
-- **AND** an empty audience retains its existing refusal and reports any skipped IDs
-- **AND** an explicit Message to a Team continues to use the existing delivery rules
-
-#### Scenario: Render an announcement notice
-
-- **WHEN** a Worker renders an announcement notice
-- **THEN** it identifies the authenticated sender, shows an Operator sender as Operator, and includes the recipient's Message read command
-- **AND** neither language adds guidance for a reply
-
-### Requirement: Bound the announcement before preparing it
-
-An uninterrupted send or manual lookup SHALL use one transport with
-Prepare and Execute and zero per-recipient RPCs for either credential.
-Audience selection SHALL use existing ledger indexes to restrict history
-replay to active Teams in the sender's owner scope.
-
-#### Scenario: An announcement exceeds a preparation limit
-
-- **WHEN** the owner has more than 64 active candidate Teams or more than 32 eligible recipients, or the response cannot fit the existing transport limit
-- **THEN** Prepare refuses all recipients, records zero Messages, explains the limit and gives the next action
-- **AND** the Server includes unnamed active Teams in the candidate count and checks for the 65th candidate before replaying any Team history
-- **AND** a coordinator can inspect the Teams and send explicit single-Team Messages, while an Operator is directed to `azami team list --operator` and can ask a coordinator to relay the Message
-
-### Requirement: Record and reconcile the announcement by one Command ID
-
-An announcement SHALL pin its recipient placements, sender, body digest
-and deadline when prepared. Submit SHALL recheck authority and the pinned
-placements and record the selected Messages atomically. The first Message
-SHALL carry the public Command ID and pin the child IDs allocated within
-that transaction. The Server SHALL record a private Message for each
-recipient and register at most one notice for each distinct Node, pane, and
-session binding in the announcement.
-
-#### Scenario: Several eligible seats share a conversation
-
-- **WHEN** several recipient seats have the same Node, pane, and session binding at Submit
-- **THEN** the first seat in Team ID order with available notice capacity gets the notice
-- **AND** a seat that cannot obtain capacity retains the `skipped_capacity` notice state, and the Server tries the next seat for that binding
-- **AND** once a notice is registered, subsequent seats on that binding have state `not_registered`, and the CLI explains that their recorded Messages can be read in their Teams
-- **AND** a distinct binding is eligible for its own notice, even if it differs only by pane
-- **AND** Command ID lookup returns the original recipients and their notice states without registering more notices
-
-#### Scenario: A pinned placement changes before submit
-
-- **WHEN** a pinned Team ends or its coordinator placement ceases to be eligible before submission is authorized
-- **THEN** the write records zero Messages and reports the change
-- **AND** it does not replace the recipient or add new Teams to the pinned set
-
-#### Scenario: A submission response is lost
-
-- **WHEN** the sender knows the prepared Command ID and cannot tell whether the write committed
-- **THEN** the existing `message write --command-id` lookup is read-only and reports the original outcome when available under the original sender's authority
-- **AND** recovery with that ID does not resolve the audience again, extend the preparation, or record duplicate Messages
-
-#### Scenario: The first recipient is no longer seated
-
-- **WHEN** the original authorized sender looks up a committed announcement after the first recipient's Team ends or its coordinator changes
-- **THEN** the Server returns the same ordered recipient list with the latest notice states from one snapshot, including after body expiry
-- **AND** only the original sender's authority is required
-
-#### Scenario: A caller supplies a child ID
-
-- **WHEN** a caller supplies a Command ID already recorded as an announcement child to Prepare, Execute, or lookup
-- **THEN** the Server refuses the operation without sending or disclosing the announcement outcome
-- **AND** the spelling of an unrelated Command ID does not change how the Server treats it
-- **AND** an authorized recipient can still read the private Message addressed to them using its Message ID
-
-#### Scenario: Storage rejects the whole write
-
-- **WHEN** an announcement exceeds a Message storage budget or write quota
-- **THEN** the Server records zero Messages and gives the appropriate refusal and next action
-
-#### Scenario: Execute ends with a terminal refusal
-
-- **WHEN** Execute must refuse a prepared write after submission begins, including when the existing deadline is reached
-- **THEN** the Server rolls back the submission writes and commits preparation closure under the same writer fence before it confirms zero recorded
-- **AND** a delayed Submit using the same ID cannot commit after a confirmed refusal
-- **AND** if closure or the commit outcome is uncertain, the CLI reports an unknown outcome and gives the same-ID read-only lookup
-
 #### Scenario: A native notice is missed
 
-- **WHEN** the Messages are recorded and one or more notices are deferred, skipped, expired, suppressed or uncertain
-- **THEN** send and lookup give the full recorded count and each recipient's notice outcome, including a notice skipped at capacity
+- **WHEN** a Message is recorded and its notice is deferred, skipped, expired, suppressed or uncertain
+- **THEN** send and lookup report the recorded Message and its notice outcome separately
 - **AND** the result does not represent the notice as a read receipt or prompt the sender to resend
-- **AND** recipients can still read their private Messages within the existing body retention period
+- **AND** the recipient can still read the private Message within the existing body retention period

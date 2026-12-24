@@ -233,7 +233,7 @@ and Member reports.
 | `team_not_found` | 5 | No | Verify the Team ID and check the resolved origin with `azami config show`. |
 | `ledger_event_kind_unavailable` | 5 | No | Check server readiness with `azami server show` and verify that the Ledger supports the required event. |
 | `ledger_command_conflict` | 5 | No | Use the supplied `azami team show` command to inspect the requested Team before deciding what to do next. |
-| `delivery_input_unresolved` | 5 | No | Check the supplied `azami team show` for a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Server records it and notifies the original sender. |
+| `delivery_input_unresolved` | 5 | No | Add `--json` to the supplied `azami team show` to find a matching Receipt. If the outcome remains unknown after the input lease and grace period, the Server records it and notifies the original sender. |
 | `delivery_input_lease_active` | 5 | Yes, after expiry | Wait for the lease and grace period to expire, then repeat the same command. |
 | `team_ended`, `team_has_open_tasks` | 5 | No | Inspect the recorded state or outstanding work before choosing a new action. Follow the help command supplied with the diagnostic. |
 
@@ -259,13 +259,13 @@ using `azami task cancel <TASK> --team <TEAM> [--reason <REASON>] --command-id <
 from the verified coordinator pane. Cancellation records any reason given, preserves
 existing Reports and Delivery evidence, and rejects later Reports. If the
 command returns `delivery_input_unresolved`, check the Delivery ID in Team
-status. The coordinator can cancel after the Server settles the input.
+status with `--json`. The coordinator can cancel after the Server settles the input.
 
 Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.
 The Worker sends a cancellation-specific notice through the verified native
 route; it does not request a Report on closed work. `cancellation_notices` in
-`azami team show` and `azami task list --all` associates each notice with its own
+`azami team show --json` and `azami task list --all` associates each notice with its own
 Delivery evidence. A late Report keeps `task_already_closed` and directs the
 Member to `azami task list --all`.
 
@@ -292,8 +292,8 @@ sequence. To continue, pass the returned cursor to `--after` with an explicit
 entry. A cursor is valid only for its original Member and seat generation.
 Read from the beginning after changing seats or when you only have a ledger
 sequence.
-`azami team show` shows the latest cancellation visible to the caller, and JSON
-includes the visible count. Use `azami team close` once all Tasks are
+`azami team show` highlights undelivered cancellation notices. Its JSON
+includes the latest visible cancellation and the visible count. Use `azami team close` once all Tasks are
 terminal and all admitted Delivery inputs are resolved.
 
 With an observed Herdr session, a Worker can use the Codex session queue
@@ -702,7 +702,10 @@ Reply commands use this form so a reply fails if its original sender no
 longer has a seat on the Team. This form requires an updated Server.
 
 Use `azami message list` to see the latest 20 recipients of Messages
-sent from your current Member seat. An announcement has one row per recipient.
+sent from your current Member seat. A historical announcement has one row per
+recipient. Use `message read` with a Message ID to inspect an individual Message.
+The retired announcement Command ID returns `message_not_found` from
+`message write -c`.
 Each row shows when the delivery last changed and whether it is waiting,
 awaiting confirmation, handed off to the window, started, or unknown.
 While the Worker checks the original offer, the list and lookup show
@@ -728,6 +731,7 @@ recipient's notice state. Include a reply address in the body if needed.
 If a write's outcome is uncertain, run the supplied lookup command with the
 original Command ID and standard input redirected from `/dev/null`. A lookup
 reports the recorded or pending outcome without resubmitting the body.
-For a recorded send, the original sender may also pass the eight-digit
-reference with `-c`, keeping the original Team.
+After a recorded send, terminal output shows an eight-digit lookup when
+available. Use it from the sending seat. When the send selected a Team,
+the lookup includes that source Team. JSON keeps the full lookup command.
 The lookup returns the full Command ID.
