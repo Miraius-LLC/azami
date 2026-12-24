@@ -15,6 +15,7 @@ pub const CONCURRENT_TASKS: usize = 2;
 pub const TASKS_DURING_WORK: usize = 1;
 
 pub const QUICK_RUNS: usize = 1;
+pub const DEFAULT_JOBS: usize = 1;
 pub const CONFIDENCE_RUNS: usize = 5;
 pub const REAL_RUNS: usize = 3;
 pub const FIX_VERIFICATION_RUNS: usize = 20;

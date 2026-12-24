@@ -2,8 +2,10 @@ use std::{
     collections::BTreeMap,
     io::{self, Write as _},
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
-    time::Instant,
+    process::{Command, ExitCode, Output, Stdio},
+    sync::{Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -15,10 +17,10 @@ mod counts;
 #[path = "e2e_inventory.rs"]
 mod inventory;
 
-use counts::{CONFIDENCE_RUNS, QUICK_RUNS, REAL_RUNS};
+use counts::{CONFIDENCE_RUNS, DEFAULT_JOBS, QUICK_RUNS, REAL_RUNS};
 use inventory::{Installed, Tool};
 
-const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents NAME[,NAME...]] [--real | --substitute] [--runs N | --stage quick|confidence|release]";
+const USAGE: &str = "cargo xtask e2e [family[/verb] | --list] [--azami PATH] [--ledger sqlite|postgres] [--agents NAME[,NAME...]] [--real | --substitute] [--jobs N] [--runs N | --stage quick|confidence|release]";
 
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     match Options::parse(args).and_then(|options| check(&options)) {
@@ -35,6 +37,7 @@ struct Options {
     selector: Option<String>,
     azami: Option<PathBuf>,
     agents: Option<Vec<String>>,
+    jobs: usize,
     plans: Vec<Plan>,
 }
 
@@ -69,9 +72,10 @@ impl Options {
             selector: None,
             azami: None,
             agents: None,
+            jobs: DEFAULT_JOBS,
             plans: Vec::new(),
         };
-        let (mut ledger, mut mode, mut runs, mut stage) = (None, None, None, None);
+        let (mut ledger, mut mode, mut runs, mut stage, mut jobs) = (None, None, None, None, None);
         let invalid = || io::Error::other(USAGE);
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -89,16 +93,8 @@ impl Options {
                 }
                 "--real" if mode.is_none() => mode = Some("real"),
                 "--substitute" if mode.is_none() => mode = Some("substitute"),
-                "--runs" if runs.is_none() => {
-                    runs = Some(
-                        args.next()
-                            .and_then(|value| value.parse::<usize>().ok())
-                            .filter(|&count| count > 0)
-                            .ok_or_else(|| {
-                                io::Error::other("--runs requires a positive integer")
-                            })?,
-                    );
-                }
+                "--runs" if runs.is_none() => runs = Some(positive(args.next(), "--runs")?),
+                "--jobs" if jobs.is_none() => jobs = Some(positive(args.next(), "--jobs")?),
                 "--stage" if stage.is_none() => {
                     stage = Some(args.next().ok_or_else(invalid)?);
                 }
@@ -122,6 +118,7 @@ impl Options {
             mixed_only,
         };
         let runs = runs.unwrap_or(QUICK_RUNS);
+        options.jobs = jobs.unwrap_or(DEFAULT_JOBS);
         options.plans = match stage.as_deref() {
             None => vec![
                 plan("sqlite", "substitute", runs, false, false),
@@ -150,6 +147,13 @@ impl Options {
     }
 }
 
+fn positive(value: Option<String>, option: &str) -> io::Result<usize> {
+    value
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .ok_or_else(|| io::Error::other(format!("{option} requires a positive integer")))
+}
+
 #[derive(Deserialize)]
 struct Metadata {
     target_directory: PathBuf,
@@ -171,28 +175,18 @@ struct Target {
 
 enum Suite {
     Plain(PathBuf),
-    Plugin(String),
+    Plugin {
+        package: String,
+        executable: PathBuf,
+    },
 }
 
 impl Suite {
     fn command(&self, azami: &Path, selection: &str, plan: &Plan) -> Command {
-        let mut command = match self {
-            Self::Plain(executable) => Command::new(executable),
-            Self::Plugin(package) => {
-                let mut cargo = cargo();
-                cargo.args([
-                    "run",
-                    "--quiet",
-                    "--locked",
-                    "-p",
-                    package,
-                    "--example",
-                    "e2e",
-                    "--",
-                ]);
-                cargo
-            }
+        let executable = match self {
+            Self::Plain(executable) | Self::Plugin { executable, .. } => executable,
         };
+        let mut command = Command::new(executable);
         command
             .arg(azami)
             .arg(selection)
@@ -204,9 +198,47 @@ impl Suite {
     fn label(&self) -> &str {
         match self {
             Self::Plain(_) => "ordinary terminals",
-            Self::Plugin(package) => package,
+            Self::Plugin { package, .. } => package,
         }
     }
+}
+
+fn build_example(package: String) -> io::Result<Suite> {
+    let output = cargo()
+        .args([
+            "build",
+            "--locked",
+            "-p",
+            &package,
+            "--example",
+            "e2e",
+            "--message-format=json",
+        ])
+        .stderr(Stdio::inherit())
+        .output()?;
+    let mut executable = None;
+    for line in output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let item: serde_json::Value = serde_json::from_slice(line)?;
+        if let Some(message) = item["message"]["rendered"].as_str() {
+            eprint!("{message}");
+        }
+        if let Some(path) = item["executable"].as_str()
+            && item["target"]["name"] == "e2e"
+        {
+            executable = Some(PathBuf::from(path));
+        }
+    }
+    let executable = executable
+        .filter(|_| output.status.success())
+        .ok_or_else(|| io::Error::other(format!("could not build the {package} E2E example")))?;
+    Ok(Suite::Plugin {
+        package,
+        executable,
+    })
 }
 
 fn cargo() -> Command {
@@ -246,18 +278,14 @@ fn check(options: &Options) -> io::Result<bool> {
         .map_or_else(|| Ok(executable("azami")), |path| path.canonicalize())?;
     let mut suites = vec![Suite::Plain(executable("azami-e2e"))];
     let plugins = super::workspace_root().join("plugins");
-    suites.extend(
-        metadata
-            .packages
-            .into_iter()
-            .filter(|package| {
-                package.manifest_path.starts_with(&plugins)
-                    && package.targets.iter().any(|target| {
-                        target.name == "e2e" && target.kind.iter().any(|kind| kind == "example")
-                    })
+    for package in metadata.packages.into_iter().filter(|package| {
+        package.manifest_path.starts_with(&plugins)
+            && package.targets.iter().any(|target| {
+                target.name == "e2e" && target.kind.iter().any(|kind| kind == "example")
             })
-            .map(|package| Suite::Plugin(package.name)),
-    );
+    }) {
+        suites.push(build_example(package.name)?);
+    }
 
     let mut selected = Vec::new();
     let mut registrations = Vec::new();
@@ -403,6 +431,8 @@ fn check(options: &Options) -> io::Result<bool> {
     if let Some(probe) = &postgres {
         print_tool("PostgreSQL 19", probe);
     }
+    print_machine();
+    println!("Jobs: {}", options.jobs);
     let running = Instant::now();
     let mut prepared = Vec::new();
     for plan in &options.plans {
@@ -436,78 +466,84 @@ fn check(options: &Options) -> io::Result<bool> {
     let mut all_passed = !discovery_failed;
     for (plan, (ledger, planned, skipped)) in options.plans.iter().zip(prepared) {
         let database = postgres.as_ref().filter(|_| plan.ledger == "postgres");
-        let mut passed = 0;
-        let mut failed = 0;
-        for Scheduled {
-            suite,
-            name,
-            events,
-            context,
-            team,
-            group,
-            runs,
-            controlled,
-        } in planned
-        {
-            let mut scene_passes = 0;
-            let mut scene_checks = 0;
-            let mut event_totals = vec![RunCounts::default(); events.len()];
-            for run in 1..=runs {
+        let mut totals = planned
+            .iter()
+            .map(|scene| SceneTotals {
+                passes: 0,
+                checks: 0,
+                events: vec![RunCounts::default(); scene.events.len()],
+            })
+            .collect::<Vec<_>>();
+        let pending = planned
+            .iter()
+            .enumerate()
+            .flat_map(|(index, scene)| (1..=scene.runs).map(move |run| (index, run)))
+            .collect::<Vec<_>>();
+        run_concurrently(
+            pending.into_iter(),
+            options.jobs,
+            |(index, run)| {
+                let scene = &planned[index];
+                let host = hosts
+                    .get(scene.suite.label())
+                    .and_then(|probe| probe.as_ref().ok());
+                let database = database.and_then(|probe| probe.as_ref().ok());
+                let started = Instant::now();
+                let output = scene.command(&azami, plan, host, database).output();
+                (index, run, output, started.elapsed())
+            },
+            |(index, run, output, elapsed)| {
+                let scene = &planned[index];
+                let context = &scene.context;
+                let runs = scene.runs;
                 let attempt = format!(
                     "{context} | {} | {}/{} | run {run}/{runs}",
                     version.trim(),
                     std::env::consts::OS,
-                    std::env::consts::ARCH
+                    std::env::consts::ARCH,
                 );
-                let mut command = suite.command(&azami, name, plan);
-                command
-                    .env(
-                        "AZAMI_E2E_TEAM",
-                        group
-                            .iter()
-                            .map(|agent| agent.0.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    )
-                    .env("AZAMI_E2E_CONTROLLED", if controlled { "1" } else { "0" });
-                for (tool, installed) in group {
-                    command.env(&tool.override_key, &installed.path);
-                }
-                if let Some(Ok(host)) = hosts.get(suite.label()) {
-                    command.env("AZAMI_E2E_HOST", &host.path);
-                }
-                if let Some(Ok(database)) = database {
-                    command.env("AZAMI_E2E_POSTGRES_BIN", &database.path);
-                }
-                let (outcome, checked) = run_scene(command, &attempt, events, &mut event_totals)?;
+                let total = &mut totals[index];
+                let (outcome, checked) =
+                    report_scene(output, elapsed, &attempt, scene.events, &mut total.events)?;
                 if matches!(outcome, SceneResult::Passed) {
-                    scene_passes += 1;
+                    total.passes += 1;
                 } else {
                     let executable = azami.display().to_string().replace('\'', "'\\''");
-                    let mode = plan.mode;
-                    let agents = if group[0].0.name == group[1].0.name {
-                        group[0].0.executable.as_str()
-                    } else {
-                        &team
-                    };
+                    let agents = scene.agents_argument();
                     eprintln!(
-                        "  cargo xtask e2e {name} --azami '{executable}' --ledger {} --{mode} --agents {agents}",
-                        plan.ledger
+                        "  cargo xtask e2e {} --azami '{executable}' --ledger {} --{} --agents {agents}",
+                        scene.name, plan.ledger, plan.mode,
                     );
                 }
-                scene_checks += usize::from(checked);
-            }
+                total.checks += usize::from(checked);
+                Ok(())
+            },
+        )?;
+        let mut passed = 0;
+        let mut failed = 0;
+        for (scene, total) in planned.iter().zip(totals) {
+            let Scheduled {
+                context,
+                events,
+                runs,
+                ..
+            } = scene;
+            let SceneTotals {
+                passes,
+                checks,
+                events: event_totals,
+            } = total;
             println!(
-                "SCENE {context} | {scene_passes}/{runs} passed | reached team_alive {scene_checks}/{runs}"
+                "SCENE {context} | {passes}/{runs} passed | reached team_alive {checks}/{runs}"
             );
             for (event, totals) in events.iter().zip(event_totals) {
                 println!(
-                    "EVENT {context}/{event} | {}/{runs} passed | reached team_alive {}/{runs}",
-                    totals.passed, totals.checked
+                    "EVENT {context} | {event} | {}/{runs} passed | reached team_alive {}/{runs}",
+                    totals.passed, totals.checked,
                 );
             }
-            passed += scene_passes;
-            failed += runs - scene_passes;
+            passed += passes;
+            failed += runs - passes;
         }
         println!(
             "{passed} passed, {failed} failed, {skipped} unexecuted | {ledger} | {}.",
@@ -534,6 +570,123 @@ struct Scheduled<'a> {
     group: [Agent<'a>; 2],
     runs: usize,
     controlled: bool,
+}
+
+impl Scheduled<'_> {
+    fn command(
+        &self,
+        azami: &Path,
+        plan: &Plan,
+        host: Option<&Installed>,
+        database: Option<&Installed>,
+    ) -> Command {
+        let mut command = self.suite.command(azami, self.name, plan);
+        let [lead, member] = self.group;
+        command
+            .env(
+                "AZAMI_E2E_TEAM",
+                format!("{},{}", lead.0.name, member.0.name),
+            )
+            .env(
+                "AZAMI_E2E_CONTROLLED",
+                if self.controlled { "1" } else { "0" },
+            );
+        for (tool, installed) in self.group {
+            command.env(&tool.override_key, &installed.path);
+        }
+        if let Some(host) = host {
+            command.env("AZAMI_E2E_HOST", &host.path);
+        }
+        if let Some(database) = database {
+            command.env("AZAMI_E2E_POSTGRES_BIN", &database.path);
+        }
+        command
+    }
+
+    fn agents_argument(&self) -> &str {
+        let [lead, member] = self.group;
+        if lead.0.name == member.0.name {
+            &lead.0.executable
+        } else {
+            &self.team
+        }
+    }
+}
+
+struct SceneTotals {
+    passes: usize,
+    checks: usize,
+    events: Vec<RunCounts>,
+}
+
+fn run_concurrently<T: Send, O: Send>(
+    pending: impl ExactSizeIterator<Item = T> + Send,
+    jobs: usize,
+    run: impl Fn(T) -> O + Sync,
+    mut report: impl FnMut(O) -> io::Result<()>,
+) -> io::Result<()> {
+    let workers = jobs.min(pending.len());
+    let pending = Mutex::new(pending);
+    thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        for _ in 0..workers {
+            let send = send.clone();
+            let (pending, run) = (&pending, &run);
+            thread::Builder::new().spawn_scoped(scope, move || {
+                loop {
+                    let next = pending.lock().expect("scene queue").next();
+                    let Some(attempt) = next else { break };
+                    if send.send(run(attempt)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        }
+        drop(send);
+        for completed in receive {
+            report(completed)?;
+        }
+        Ok(())
+    })
+}
+
+fn print_machine() {
+    let system = sysinfo::System::new_with_specifics(
+        sysinfo::RefreshKind::nothing()
+            .with_cpu(sysinfo::CpuRefreshKind::nothing())
+            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+    );
+    let (cpu, cores, memory) = system.as_ref().map_or_else(
+        |_| {
+            (
+                std::env::consts::ARCH,
+                thread::available_parallelism()
+                    .map_or_else(|_| "unknown".into(), |n| n.to_string()),
+                "unknown".into(),
+            )
+        },
+        |system| {
+            (
+                system
+                    .cpus()
+                    .first()
+                    .map_or(std::env::consts::ARCH, sysinfo::Cpu::brand),
+                system.cpus().len().to_string(),
+                format!(
+                    "{:.2} GiB",
+                    system.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)
+                ),
+            )
+        },
+    );
+    println!(
+        "Machine: {}/{} | OS version: {} | CPU: {cpu} | logical CPUs: {cores} | RAM: {memory}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        sysinfo::System::os_version()
+            .as_deref()
+            .unwrap_or("unknown"),
+    );
 }
 
 fn prepare<'a>(
@@ -798,15 +951,15 @@ fn failure_evidence(stdout: &str) -> String {
     format!("{class} | last observed: {observed} | missing or failed: {missing}")
 }
 
-fn run_scene(
-    mut command: Command,
+fn report_scene(
+    output: io::Result<Output>,
+    elapsed: Duration,
     context: &str,
     events: &[String],
     event_totals: &mut [RunCounts],
 ) -> io::Result<(SceneResult, bool)> {
     println!("RUN {context}");
-    let started = Instant::now();
-    let output = match command.output() {
+    let output = match output {
         Ok(output) => output,
         Err(error) => {
             eprintln!(
@@ -828,7 +981,7 @@ fn run_scene(
         .count();
     let event_success = record_events(&stdout, events, event_totals);
     let checked = calls != 0;
-    let seconds = started.elapsed().as_secs_f64();
+    let seconds = elapsed.as_secs_f64();
     if output.status.success() && checked && calls == healthy && event_success {
         println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
         return Ok((SceneResult::Passed, checked));
@@ -992,6 +1145,34 @@ mod tests {
     }
 
     #[test]
+    fn scheduler_runs_repeated_scenes_up_to_the_requested_concurrency() -> io::Result<()> {
+        let (started, changed) = (Mutex::new(0_usize), std::sync::Condvar::new());
+        let mut seen = Vec::new();
+        run_concurrently(
+            [(0, 1), (0, 2), (1, 1), (1, 2)].into_iter(),
+            2,
+            |attempt| {
+                let mut count = started.lock().unwrap();
+                *count += 1;
+                let target = count.next_multiple_of(2);
+                changed.notify_all();
+                let (_count, elapsed) = changed
+                    .wait_timeout_while(count, Duration::from_secs(2), |count| *count < target)
+                    .unwrap();
+                (attempt, elapsed.timed_out())
+            },
+            |(attempt, timed_out)| {
+                assert!(!timed_out, "the next scene did not start in parallel");
+                seen.push(attempt);
+                Ok(())
+            },
+        )?;
+        seen.sort_unstable();
+        assert_eq!(seen, [(0, 1), (0, 2), (1, 1), (1, 2)]);
+        Ok(())
+    }
+
+    #[test]
     fn run_counts_and_stage_matrix() -> io::Result<()> {
         let parse = |args: &[&str]| Options::parse(args.iter().map(ToString::to_string));
         assert_eq!(parse(&[])?.plans[0].runs, QUICK_RUNS);
@@ -1025,6 +1206,8 @@ mod tests {
         assert_eq!(parse(&["--real"])?.plans.len(), 1);
         assert_eq!(parse(&["--substitute"])?.plans.len(), 2);
         assert!(parse(&["--real", "--substitute"]).is_err());
+        assert!(parse(&["--jobs", "0"]).is_err());
+        assert_eq!(parse(&["--stage", "quick", "--jobs", "16"])?.jobs, 16);
         Ok(())
     }
 }

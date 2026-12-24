@@ -276,7 +276,7 @@ substitutes and SQLite. The `confidence` stage runs all available Teams
 with substitutes on SQLite five times. The `release` stage adds real
 SQLite runs and a PostgreSQL 19 run with substitutes for each Team.
 `--agents` selects the agents, `--real` and `--substitute` select the
-mode, and `--ledger` selects the database within the plan.
+mode, and `--ledger` selects the database within the plan. Use `--jobs N` to run up to N independent scene attempts at once, including repetitions. The runner prints each attempt with its own output.
 
 A scene that shares one launch across several events registers their names
 in its scenario file. It prints `EVENT BEGIN <name>` before the event,
