@@ -183,6 +183,10 @@ impl Terminal {
         Ok(kill_process_group(group, Signal::CONT)?)
     }
 
+    pub(crate) fn owns_foreground(&self) -> bool {
+        tcgetpgrp(&self.tty) == Ok(self.owner)
+    }
+
     pub(crate) fn restore(&self) -> Result<(), LaunchError> {
         // Only this synchronous section runs with SIGTTOU blocked. The
         // waiting parent is a background process group until it reclaims TTY.

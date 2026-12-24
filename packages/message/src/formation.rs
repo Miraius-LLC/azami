@@ -7,6 +7,7 @@ pub enum Activity {
     Idle,
     Working,
     Blocked,
+    Done,
     WaitingForConversation,
     Unknown,
 }
@@ -53,6 +54,7 @@ pub fn render(
                 Activity::Idle => "formation-notice-idle",
                 Activity::Working => "formation-notice-working",
                 Activity::Blocked => "formation-notice-blocked",
+                Activity::Done => "formation-notice-done",
                 Activity::WaitingForConversation => "formation-notice-waiting",
                 Activity::Unknown => "formation-notice-unknown",
             },

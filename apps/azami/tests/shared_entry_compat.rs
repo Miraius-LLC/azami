@@ -10128,7 +10128,18 @@ async fn codex_fixture_withheld_reply() -> (TempDir, Child, tokio::process::Chil
         )
         .await
         .unwrap();
-    await_fixture_native_input(&home.join("native-input"), "fixture reply withheld").await;
+    timeout(Duration::from_secs(12), async {
+        while !home.join("hold-reply-ready").is_file() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("replacement fixture ready to watch for EOF");
+    assert!(
+        std::fs::read_to_string(home.join("native-input"))
+            .unwrap()
+            .contains("fixture reply withheld")
+    );
 
     (directory, child, input)
 }
@@ -10151,6 +10162,7 @@ fn withheld_native_reply_fixture() {
     };
     let input = std::io::stdin();
     let mut descriptors = [PollFd::new(&input, PollFlags::IN)];
+    std::fs::write(home.join("hold-reply-ready"), []).unwrap();
     let tick = Timespec {
         tv_sec: 0,
         tv_nsec: 10_000_000,

@@ -20,6 +20,7 @@ Experiments for the Worker in `apps/worker`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Memory | Release the idle dedicated Codex launcher runtime | Adopted | The median paired owner footprint fell by 6.05 MiB while guardian footprint stayed within 32 KiB. | [Record](../worker/codex-window-launch.md#idle-launcher-runtime) |
 | 2026-12-24 | CPU | Measure Worker CPU while an approved terminal is absent | Adopted | Keep the approved endpoint attached and reuse the existing bounded observation retry. | [Record](../worker/late-terminal-adapter-cpu.md) |
 | 2026-12-21 | Latency | Measure Codex pickup lookups in legacy rollouts | Adopted | The live App Server found a recent input in one RPC and needed eight to exhaust the same rollout. Bound repeated scans and keep incomplete input unknown. | [Record](../worker/codex-legacy-history-pages.md) |
 | 2026-12-21 | Memory | Check the dedicated Codex launcher and live Message route | Adopted | The opt-in four-process launch cleaned up after either owner died, and isolated Server and Worker Messages reached real Codex. | [Record](../worker/codex-window-launch.md) |
