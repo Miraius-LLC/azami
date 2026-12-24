@@ -379,9 +379,9 @@ Use `fg` to resume the same job in an interactive shell with job control.
 
 ## Start a fresh Claude Code conversation in the same terminal
 
-Start the terminal with `azami agent create claude`, or use the Azami Herdr
-plugin's **Open managed Claude Code** action. Claude Code uses the current
-directory and its normal settings and saved history.
+From an interactive terminal on macOS or Linux, start Claude Code with
+`azami agent create claude`. Claude Code uses the current directory and
+its normal settings and saved history.
 
 When the person exits Claude Code, Azami keeps the terminal open. After
 the current Member has finished all Tasks and Delivery input is settled,
@@ -393,9 +393,9 @@ result for the new Member ID before assigning more work.
 If the result is pending or a response is lost, use
 `azami member move MEMBER --fresh --command-id ID --team TEAM` to inspect the
 original operation. This lookup leaves the terminal and Delivery alone.
-If the Worker cannot observe the new conversation, inspect the terminal
-and the Team before changing its seating. Without a terminal provider
-that can verify the session, the launcher can run Claude Code locally.
+If the restart finishes without seating a new conversation, the old
+placement remains. Inspect the terminal and use `azami team show TEAM`
+to check the placement before changing it.
 
 ## Shell startup and completion
 
