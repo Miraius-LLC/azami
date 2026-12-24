@@ -24,6 +24,9 @@
 and the [command census](../startup/all-commands-census.md#results) record
 earlier Message read and write timings and request counts.
 
+[Write timeouts at the shared deadline](message-write-outcome-boundaries.md#results)
+records held PostgreSQL writer locks and delayed Herdr and TLS replies.
+
 ## PostgreSQL exchanges
 
 [PostgreSQL 19 command census](../postgres-command-round-trips.md#results) covers these forms.

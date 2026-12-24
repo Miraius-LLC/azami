@@ -60,6 +60,7 @@ is outside that count. A dash marks an unmeasured count.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Diagnosis | Locate Message write timeouts at the shared deadline | On hold | Controlled delays reproduced slow success and an unknown outcome. The original call had no Command ID to correlate with a request phase. | [Record](../cli/message/message-write-outcome-boundaries.md#results) |
 | 2026-12-24 | Latency | Read Message placement Events with the seat lookup | On hold | The candidate removes four PostgreSQL exchanges per write and passes the macOS workspace check. Windows verification is pending. | [Record](../cli/message/write-placement-events.md#results) |
 | 2026-12-24 | Latency | Count PostgreSQL and Server exchanges by CLI command | On hold | The baseline identifies repeated ledger reads and closure polling. Candidate changes have not been measured. | [Record](../cli/postgres-command-round-trips.md#results) |
 | 2026-12-24 | Latency | Measure previously unmeasured CLI cutover commands | On hold | On the merged release, 31 isolated command paths had no red timings and six yellow timings. Agent launch and fresh Node registration remain unmeasured. | [Record](../cli/startup/cli-cutover-coverage.md) |
@@ -98,6 +99,7 @@ is outside that count. A dash marks an unmeasured count.
 
 ## Revisit conditions
 
+- **Locate Message write timeouts at the shared deadline** — A later incident has a Command ID and phase evidence from the original invocation. ([Record](../cli/message/message-write-outcome-boundaries.md#results))
 - **Read Message placement Events with the seat lookup** — Run the Windows workspace check on the boxed implementation before integration. Compare wall time again only if it shows a consistent paired change. ([Record](../cli/message/write-placement-events.md#results))
 - **Count PostgreSQL and Server exchanges by CLI command** — Measure the same seated and Operator command cases after changing closure notice completion or seating entry. Compare PostgreSQL exchanges and response correctness before elapsed time. ([Record](../cli/postgres-command-round-trips.md#results))
 - **Measure previously unmeasured CLI cutover commands** — Repeat with a disposable provider login profile or isolated native trust for first-time Node registration. ([Record](../cli/startup/cli-cutover-coverage.md))
