@@ -29,7 +29,6 @@ const STOCK_BINARY: &str = "AZAMI_TEST_STOCK_CLAUDE_BINARY";
 const DATABASE: &str = "AZAMI_TEST_STOCK_DATABASE";
 const HERDR: &str = "AZAMI_TEST_STOCK_HERDR";
 const REAL_HOME: &str = "AZAMI_TEST_STOCK_REAL_HOME";
-const DIALOG: &[u8] = b"Make auto mode your default permission mode?";
 
 pub(super) fn spawn(root: &Path, mode: &str, database: &str, herdr: &Path) -> Child {
     fixture_command(root, &std::env::current_exe().unwrap())
@@ -111,6 +110,7 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
         config.join(".claude.json"),
         json!({
             "hasCompletedOnboarding": true,
+            "autoModeOptInDismissed": true,
             "projects": {project.to_str().unwrap(): {"hasTrustDialogAccepted": true}},
         })
         .to_string(),
@@ -213,19 +213,8 @@ async fn drive(root: PathBuf, stock: PathBuf, mode: &str) {
             },
         )
         .await;
-    for role in roles {
-        windows
-            .wait("permission prompt", Duration::from_secs(10), |windows| {
-                contains(&windows.children[role].screen, DIALOG)
-            })
-            .await;
-        windows
-            .children
-            .get_mut(role)
-            .unwrap()
-            .terminal
-            .send(b"\x1b");
-        if report_mode {
+    if report_mode {
+        for role in roles {
             reports::native_prompt(&mut windows, role, "fixture bootstrap").await;
         }
     }
