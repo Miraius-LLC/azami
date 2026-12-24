@@ -24,7 +24,16 @@ fn main() -> ExitCode {
     let selection = args.next();
     if selection.as_deref().is_some_and(|value| value == "--list") {
         for scenario in SCENARIOS {
-            println!("{scenario}");
+            print!("{scenario}");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            for event in match *scenario {
+                "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
+                "message/list" => azami_e2e::scenarios::message::list::EVENTS.as_slice(),
+                _ => &[],
+            } {
+                print!("\t{event}");
+            }
+            println!();
         }
         return ExitCode::SUCCESS;
     }

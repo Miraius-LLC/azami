@@ -241,6 +241,14 @@ combination a fixed number of times. Use 20 consecutive runs after fixing an
 intermittent failure. Every scheduled run must pass. Four passes out of five
 is a failure. Each run starts a fresh scene and no run is retried.
 
+A scene that shares one launch across several events registers their names
+in its scenario file. It prints `EVENT BEGIN <name>` before the event,
+calls `assert_team_alive` exactly once, and prints `EVENT PASS <name>` after
+the check and the event assertions succeed. The runner reports how many of
+the requested runs passed and how many reached the shared check, for both
+the scene and each named event. If the launch stops early, events that did
+not run stay in the denominator.
+
 | Inside a scene | Count |
 | --- | --- |
 | Team | One coordinator and two Members, with one neighboring Team when separation is at risk |

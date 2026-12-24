@@ -5,6 +5,15 @@ use crate::{
     providers::{HeldTurn, release_receipt},
 };
 
+pub const EVENTS: [&str; 6] = [
+    "active-turn",
+    "sequential",
+    "concurrent",
+    "independent-receipts",
+    "held-turn",
+    "distinct-teams",
+];
+
 pub struct Seat<'a> {
     pub team: &'a str,
     pub member: &'a str,

@@ -124,6 +124,8 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
 
     match action {
         "message/write" => {
+            let [active, sequential, concurrent, receipts, held, distinct] = write::EVENTS;
+            println!("EVENT BEGIN {active}");
             write::received_once(
                 &mut reviewer,
                 &mut lead,
@@ -134,7 +136,75 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
                 "The launch checklist is ready while the coordinator is working.",
             )
             .await?;
-            println!("PASS message/write active turn and recorded Command ID");
+            check_team(
+                &lead_seat,
+                &mut lead,
+                (&reviewer_id, &mut reviewer),
+                (&author_id, &mut author),
+                TeamCheck::new(&team),
+            )
+            .await?;
+            println!("EVENT PASS {active}");
+            for (event, parallel) in [(sequential, false), (concurrent, true)] {
+                println!("EVENT BEGIN {event}");
+                write::burst(
+                    &mut reviewer,
+                    &mut lead,
+                    &author,
+                    &review_seat,
+                    &lead_id,
+                    parallel,
+                )
+                .await?;
+                check_team(
+                    &lead_seat,
+                    &mut lead,
+                    (&reviewer_id, &mut reviewer),
+                    (&author_id, &mut author),
+                    TeamCheck::new(&team),
+                )
+                .await?;
+                println!("EVENT PASS {event}");
+            }
+
+            println!("EVENT BEGIN {receipts}");
+            write::independent_receipts(&mut lead, &mut author, &reviewer, &lead_seat, &author_id)
+                .await?;
+            check_team(
+                &lead_seat,
+                &mut lead,
+                (&reviewer_id, &mut reviewer),
+                (&author_id, &mut author),
+                TeamCheck::new(&team),
+            )
+            .await?;
+            println!("EVENT PASS {receipts}");
+
+            println!("EVENT BEGIN {held}");
+            let turn = held_turn
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Missing held turn"))?;
+            write::held_turn(
+                turn,
+                &mut reviewer,
+                &mut lead,
+                &mut author,
+                &review_seat,
+                &lead_id,
+                &author_id,
+            )
+            .await?;
+            check_team(
+                &lead_seat,
+                &mut lead,
+                (&reviewer_id, &mut reviewer),
+                (&author_id, &mut author),
+                TeamCheck::new(&team),
+            )
+            .await?;
+            println!("EVENT PASS {held}");
+
+            println!("EVENT BEGIN {distinct}");
             let second_lead = spare
                 .as_mut()
                 .ok_or_else(|| io::Error::other("Missing second coordinator"))?;
@@ -170,51 +240,7 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
             .await?;
             input_once(first_body, &reviewer, &[&lead, &author, second_lead])?;
             input_once(second_body, &reviewer, &[&lead, &author, second_lead])?;
-            println!("PASS message/write distinct Teams sharing a conversation");
 
-            for parallel in [false, true] {
-                write::burst(
-                    &mut reviewer,
-                    &mut lead,
-                    &author,
-                    &review_seat,
-                    &lead_id,
-                    parallel,
-                )
-                .await?;
-            }
-
-            write::independent_receipts(&mut lead, &mut author, &reviewer, &lead_seat, &author_id)
-                .await?;
-
-            let turn = held_turn
-                .as_ref()
-                .ok_or_else(|| io::Error::other("Missing held turn"))?;
-            write::held_turn(
-                turn,
-                &mut reviewer,
-                &mut lead,
-                &mut author,
-                &review_seat,
-                &lead_id,
-                &author_id,
-            )
-            .await?;
-
-            let first = TeamCheck {
-                other_windows: &[second_lead],
-                other_teams: &[&second],
-                ..TeamCheck::new(&team)
-            };
-            assert_team_alive(
-                first,
-                [
-                    Seat::new(&lead_id, "lead", &mut lead),
-                    Seat::new(&reviewer_id, "reviewer", &mut reviewer),
-                    Seat::new(&author_id, "author", &mut author),
-                ],
-            )
-            .await?;
             let neighbor = TeamCheck {
                 other_windows: &[&lead],
                 other_teams: &[&team],
@@ -229,6 +255,7 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
                 ],
             )
             .await?;
+            println!("EVENT PASS {distinct}");
         }
         "message/read" => {
             read::scenario(
@@ -270,6 +297,24 @@ pub async fn run(action: &str, world: &mut crate::World) -> Result<()> {
         _ => return Err(io::Error::other(format!("Unknown Message scene: {action}")).into()),
     }
     Ok(())
+}
+
+async fn check_team(
+    source: &write::Seat<'_>,
+    lead: &mut Member,
+    (reviewer_id, reviewer): (&str, &mut Member),
+    (author_id, author): (&str, &mut Member),
+    check: TeamCheck<'_, Member>,
+) -> Result<()> {
+    assert_team_alive(
+        check,
+        [
+            Seat::new(source.member, "lead", lead),
+            Seat::new(reviewer_id, "reviewer", reviewer),
+            Seat::new(author_id, "author", author),
+        ],
+    )
+    .await
 }
 
 async fn current_seat(member: &mut Member, team: &str) -> Result<String> {

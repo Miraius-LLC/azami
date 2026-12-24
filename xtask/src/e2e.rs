@@ -262,14 +262,32 @@ fn check(options: &Options) -> io::Result<bool> {
         }
         let list = String::from_utf8(output.stdout).map_err(io::Error::other)?;
         for name in list.lines().map(str::trim).filter(|name| !name.is_empty()) {
-            if !name.contains('/') || !valid_selector(name) {
+            let mut fields = name.split('\t');
+            let scenario = fields.next().unwrap_or_default();
+            let mut events = Vec::new();
+            for event in fields {
+                if !valid_selector(event) || event.contains('/') || events.contains(&event) {
+                    return Err(io::Error::other(format!(
+                        "Invalid or duplicate event {event:?} in {scenario} from {}",
+                        suite.label()
+                    )));
+                }
+                events.push(event);
+            }
+            if !scenario.contains('/') || !valid_selector(scenario) {
                 return Err(io::Error::other(format!(
                     "Invalid scenario label from {}: {name:?}",
                     suite.label()
                 )));
             }
-            if selector.is_none_or(|filter| filter == "--list" || matches_selector(name, filter)) {
-                selected.push((suite, name.to_owned()));
+            if selector
+                .is_none_or(|filter| filter == "--list" || matches_selector(scenario, filter))
+            {
+                selected.push((
+                    suite,
+                    scenario.to_owned(),
+                    events.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+                ));
             }
         }
     }
@@ -278,8 +296,11 @@ fn check(options: &Options) -> io::Result<bool> {
         return Ok(false);
     }
     if selector == Some("--list") {
-        for (suite, name) in selected {
+        for (suite, name, events) in selected {
             println!("{name}\t{}", suite.label());
+            for event in events {
+                println!("  {event}");
+            }
         }
         return Ok(!discovery_failed);
     }
@@ -313,7 +334,7 @@ fn check(options: &Options) -> io::Result<bool> {
             plan.agents
         );
         let (mut passed, mut failed) = (0, 0);
-        for (suite, name) in &selected {
+        for (suite, name, events) in &selected {
             let context = format!(
                 "{name} | {} | Agents: {} | Ledger: {ledger} | Host: {} | Platform: {}/{}",
                 version.trim(),
@@ -324,18 +345,33 @@ fn check(options: &Options) -> io::Result<bool> {
             );
             let runs = plan.runs_for(name);
             let mut scene_passes = 0;
+            let mut scene_checks = 0;
+            let mut event_totals = vec![RunCounts::default(); events.len()];
             for run in 1..=runs {
                 let attempt = format!("{context} | run {run}/{runs}");
-                if run_scene(suite.command(&azami, name, plan), &attempt)? {
-                    scene_passes += 1;
-                }
+                let (passed, checked) = run_scene(
+                    suite.command(&azami, name, plan),
+                    &attempt,
+                    events,
+                    &mut event_totals,
+                )?;
+                scene_passes += usize::from(passed);
+                scene_checks += usize::from(checked);
             }
             println!(
-                "SCENE {name} | {} | {ledger} | {} | {scene_passes}/{} passed",
+                "SCENE {name} | {} | {ledger} | {} | {scene_passes}/{runs} passed | reached team_alive {scene_checks}/{runs}",
                 suite.label(),
                 plan.agents,
-                runs
             );
+            for (event, totals) in events.iter().zip(event_totals) {
+                println!(
+                    "EVENT {name}/{event} | {} | {ledger} | {} | {}/{runs} passed | reached team_alive {}/{runs}",
+                    suite.label(),
+                    plan.agents,
+                    totals.passed,
+                    totals.checked,
+                );
+            }
             passed += scene_passes;
             failed += runs - scene_passes;
         }
@@ -353,14 +389,85 @@ fn check(options: &Options) -> io::Result<bool> {
     Ok(all_passed)
 }
 
-fn run_scene(mut command: Command, context: &str) -> io::Result<bool> {
+#[derive(Clone, Default)]
+struct RunCounts {
+    passed: usize,
+    checked: usize,
+}
+
+#[derive(Clone, Default)]
+struct EventRun {
+    started: bool,
+    calls: usize,
+    healthy: usize,
+    passed: bool,
+    invalid: bool,
+}
+
+fn record_events(stdout: &str, names: &[String], totals: &mut [RunCounts]) -> bool {
+    if names.is_empty() {
+        return true;
+    }
+    let mut events = vec![EventRun::default(); names.len()];
+    let mut active: Option<usize> = None;
+    let mut valid = true;
+    for line in stdout.lines() {
+        if let Some(name) = line.strip_prefix("EVENT BEGIN ") {
+            if let Some(index) = active.take() {
+                events[index].invalid = true;
+                valid = false;
+            }
+            if let Some(index) = names.iter().position(|event| event == name) {
+                events[index].invalid |= events[index].started;
+                events[index].started = true;
+                active = Some(index);
+            } else {
+                valid = false;
+            }
+        } else if let Some(name) = line.strip_prefix("EVENT PASS ") {
+            if let Some(index) = active.take() {
+                let event = &mut events[index];
+                event.invalid |= names[index] != name || event.calls != 1 || event.healthy != 1;
+                event.passed = !event.invalid;
+            } else {
+                valid = false;
+            }
+        } else if matches!(line, "CHECK team_alive BEGIN" | "CHECK team_alive PASS") {
+            if let Some(index) = active {
+                let event = &mut events[index];
+                if line.ends_with("BEGIN") {
+                    event.calls += 1;
+                } else {
+                    event.healthy += 1;
+                    event.invalid |= event.calls != 1;
+                }
+            } else {
+                valid = false;
+            }
+        }
+    }
+    for (event, total) in events.iter().zip(totals) {
+        let passed = event.passed && !event.invalid;
+        total.checked += usize::from(event.calls != 0);
+        total.passed += usize::from(passed);
+        valid &= passed;
+    }
+    valid
+}
+
+fn run_scene(
+    mut command: Command,
+    context: &str,
+    events: &[String],
+    event_totals: &mut [RunCounts],
+) -> io::Result<(bool, bool)> {
     println!("RUN {context}");
     let started = Instant::now();
     let output = match command.output() {
         Ok(output) => output,
         Err(error) => {
             eprintln!("FAIL {context} | Could not start the scene: {error}");
-            return Ok(false);
+            return Ok((false, false));
         }
     };
     io::stdout().write_all(&output.stdout)?;
@@ -375,18 +482,23 @@ fn run_scene(mut command: Command, context: &str) -> io::Result<bool> {
         .lines()
         .filter(|line| *line == "CHECK team_alive PASS")
         .count();
+    let event_success = record_events(&stdout, events, event_totals);
+    let checked = calls != 0;
     let seconds = started.elapsed().as_secs_f64();
     let omitted = stdout
         .lines()
         .chain(stderr.lines())
         .find(|line| line.starts_with("SKIP "));
-    if output.status.success() && calls > 0 && calls == healthy && omitted.is_none() {
+    if output.status.success() && checked && calls == healthy && omitted.is_none() && event_success
+    {
         println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
-        return Ok(true);
+        return Ok((true, checked));
     }
     let reason = omitted.unwrap_or_else(|| {
         if !output.status.success() {
             "scene exited unsuccessfully"
+        } else if !event_success {
+            "a registered event did not pass with exactly one working Team check"
         } else {
             "scene did not finish every working Team check"
         }
@@ -408,7 +520,7 @@ fn run_scene(mut command: Command, context: &str) -> io::Result<bool> {
         Ok(path) => eprintln!("  Log: {}", path.display()),
         Err(error) => eprintln!("  Could not preserve the scene log: {error}"),
     }
-    Ok(false)
+    Ok((false, checked))
 }
 
 fn valid_selector(value: &str) -> bool {
@@ -430,6 +542,35 @@ fn matches_selector(name: &str, selector: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_preserve_completed_work_and_require_one_team_check() {
+        let names = ["first".to_owned(), "second".to_owned()];
+        let mut totals = vec![RunCounts::default(); names.len()];
+        let first =
+            "EVENT BEGIN first\nCHECK team_alive BEGIN\nCHECK team_alive PASS\nEVENT PASS first\n";
+        let second = "EVENT BEGIN second\nCHECK team_alive BEGIN\nCHECK team_alive PASS\nEVENT PASS second\n";
+        assert!(record_events(
+            &format!("{first}{second}"),
+            &names,
+            &mut totals
+        ));
+        assert!(!record_events(first, &names, &mut totals));
+        assert!(!record_events(
+            &format!("{first}EVENT BEGIN second\nCHECK team_alive BEGIN\n"),
+            &names,
+            &mut totals,
+        ));
+        assert!(!record_events(
+            &format!(
+                "{first}EVENT BEGIN second\nCHECK team_alive BEGIN\nCHECK team_alive PASS\nCHECK team_alive BEGIN\nCHECK team_alive PASS\nEVENT PASS second\n"
+            ),
+            &names,
+            &mut totals,
+        ));
+        assert_eq!((totals[0].passed, totals[0].checked), (4, 4));
+        assert_eq!((totals[1].passed, totals[1].checked), (1, 3));
+    }
 
     #[test]
     fn run_counts_and_stage_matrix() -> io::Result<()> {
