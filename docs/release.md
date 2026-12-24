@@ -58,12 +58,13 @@ The overlay inserts the stable-or-numbered-RC version guard before dist
 installation and the mandatory full-workflow check after installation, before any host or
 Release creation, and adds RC plan validation and resumable publication.
 Regeneration preserves these steps. If the generated workflow differs
-from the checked-in file, the comparison fails before publishing. The normal CI workflow also installs pinned dist and runs the
-same full comparison on the checked-out source.
+from the checked-in file, the comparison fails before publishing. The Linux
+job in [platform check](release-candidates.md#prepare-before-tagging) also runs
+the full comparison with pinned dist.
 Use this check instead of bare `dist generate --mode ci --check`, which
 cannot account for the mandatory overlay. Do not publish regenerated YAML
 that bypasses the guard. The workspace tests check the publication guards, RC
-channel handling, ordering, the normal CI invocation and the scoped `allow-dirty` setting, so dropping a guard or its
+channel handling, ordering, the pre-release invocation and the scoped `allow-dirty` setting, so dropping a guard or its
 verification step fails `mise run check`.
 
 ## v0.0.1 baseline
@@ -79,7 +80,7 @@ for subsequent versions.
 Use the `dist` version pinned in `Cargo.toml`. The
 [cargo-dist release downloads](https://github.com/axodotdev/cargo-dist/releases)
 provide the matching executable and checksum. From the checkout root,
-generate the same plan as the pull request release job and inspect it.
+generate and inspect the release plan locally.
 Save the generated plan with the release checks.
 
 ```sh

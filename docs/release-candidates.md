@@ -34,13 +34,19 @@ explicit path instead of `release <version>` (which can create a tag too early).
    Planning creates no release or tag. Save plan evidence outside the source tree.
 4. Once authorized, make that commit available on a candidate branch and dispatch
    **platform check** on that branch with `expected_commit` equal to its full SHA.
-   The entry job and each platform's setup verify the actual checkout against the
-   workflow SHA; the plugin job does too. Moving a branch before dispatch cannot
-   silently select another commit. Obtain the completed run's JSON with
-   `gh api repos/OWNER/REPO/actions/runs/RUN_ID > platform-run.json` and run
-   `bash .config/release/check-evidence.sh "$release_commit" platform-run.json`.
-   Inspect the verified-checkout log in each job. A check of `origin/develop`
-   before the version commit is not evidence for this release.
+   Each job verifies its checkout against that SHA. Require successful macOS,
+   Windows MSVC, and Linux with PostgreSQL 19 in the same workflow attempt.
+   Save both the completed run and the jobs for that attempt:
+
+   ```sh
+   gh api repos/OWNER/REPO/actions/runs/RUN_ID > platform-run.json
+   attempt=$(jq -er '.run_attempt' platform-run.json)
+   gh api "repos/OWNER/REPO/actions/runs/RUN_ID/attempts/$attempt/jobs" > platform-jobs.json
+   bash .config/release/check-evidence.sh "$release_commit" platform-run.json platform-jobs.json
+   ```
+
+   A failed, skipped, or missing platform blocks tagging. After a failure,
+   start a new complete dispatch or rerun all jobs for the same commit.
 5. Only after successful exact-SHA evidence and explicit publication approval,
    create the annotated `v0.0.3-rc.1` tag on `release_commit` and push that tag.
    Inspect Release results, both platform archives/checksums/attestations, GitHub
