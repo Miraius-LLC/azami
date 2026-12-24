@@ -9,7 +9,8 @@ use crate::real::Session;
 pub(super) mod write;
 
 pub(super) async fn run(binary: &Path, peer: &Path, herdr: &Path, action: &str) -> Result<()> {
-    let native = if action == "message/write" {
+    let mode = azami_e2e::world::AgentMode::selected()?;
+    let native = if action == "message/write" && mode == azami_e2e::world::AgentMode::Substitute {
         let result = write::native_input(binary, peer, herdr).await;
         if let Err(error) = &result {
             eprintln!("Herdr native input: {error}");
@@ -18,7 +19,11 @@ pub(super) async fn run(binary: &Path, peer: &Path, herdr: &Path, action: &str) 
     } else {
         Ok(())
     };
-    let (mut world, host) = Session::attach(herdr, World::start(binary, peer).await?).await?;
+    let world = match mode {
+        azami_e2e::world::AgentMode::Substitute => World::start(binary, peer).await?,
+        azami_e2e::world::AgentMode::Real => World::start_real(binary, peer).await?,
+    };
+    let (mut world, host) = Session::attach(herdr, world).await?;
     let outcome = message::run(action, &mut world).await;
     let finish = Session::finish(host, world).await;
     outcome.and(finish).and(native)

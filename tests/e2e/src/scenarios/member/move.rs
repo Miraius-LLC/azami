@@ -30,7 +30,7 @@ pub(crate) async fn run(
     wait_for_departure(&mut a, world.deadline, &pane).await?;
     let pending_before_move = waiting(&mut a, &team, &original, &pending).await;
 
-    let mut next = receiver.start(&world, "next").await?;
+    let mut next = sender.start(&world, "next").await?;
     let destination = ready_target(&world, &mut next).await?;
     assert_unseated(&mut next).await?;
     assert!(!next.has_input_line(PENDING)?);
