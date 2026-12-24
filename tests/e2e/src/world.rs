@@ -113,7 +113,14 @@ impl World {
     }
 
     async fn start_isolated(binary: &Path, peer: &Path, agents: AgentMode) -> Result<Self> {
-        let root = tempfile::Builder::new().prefix("aze-").tempdir_in("/tmp")?;
+        #[cfg(target_os = "linux")]
+        let parent = PathBuf::from(
+            std::env::var_os("HOME").ok_or_else(|| io::Error::other("E2E requires a user home"))?,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let parent = Path::new("/tmp");
+        // Linux Node enrollment checks the ancestors of XDG_CONFIG_HOME.
+        let root = tempfile::Builder::new().prefix("aze-").tempdir_in(parent)?;
         let path = root.path().canonicalize()?;
         let deadline = Instant::now() + Duration::from_secs(60);
         for name in ["home", "config", "data", "runtime", "admin", "bin"] {
