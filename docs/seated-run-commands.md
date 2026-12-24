@@ -209,10 +209,10 @@ azami team close 'run:example' --command-id close-team-1
 The target is required even with one seat. All Tasks must be terminal and input
 uncertainty resolved. Run it from the verified coordinator seat.
 
-Keep the close result if you need to refer to the closure later. The
-current CLI allows the final verified coordinator to read an ended Team
-when it has late Delivery Receipts. The registered Node's Team directory
-and summary cover active Teams.
+To verify the closure, run `azami team show TEAM-ID` from the same
+registered Node and conversation that held the final coordinator seat.
+Use the immutable Team ID. Name lookup and the Team directory remain
+scoped to active Teams.
 
 After an uncertain write, inspect the selected Team and keep the command ID,
 content, authority and ordered selections unchanged. Do not blindly create a

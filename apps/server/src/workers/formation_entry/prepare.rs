@@ -234,7 +234,9 @@ impl WorkerTransport {
                 }),
             team_name: team_name.as_ref(),
             team: selected_team.as_ref(),
-            allow_ended_coordinator: scope.route == Route::TeamShow,
+            allow_ended_coordinator: scope.route == Route::TeamShow
+                && selected_team.is_some()
+                && team_name.is_none(),
             infer_task: scope.infers_task(),
         };
         if let Some(message) = request.message_write.into_option() {
@@ -324,6 +326,9 @@ impl WorkerTransport {
                 return Ok(Err(ConnectError::failed_precondition(
                     "member_pane_unseated",
                 )));
+            }
+            if query.allow_ended_coordinator && placements.is_empty() {
+                return Ok(Err(ConnectError::not_found("run_not_found")));
             }
             if observation.is_none()
                 && !(permits_observation_gap(scope.route) && authorized && !placements.is_empty())

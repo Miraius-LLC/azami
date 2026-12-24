@@ -634,7 +634,7 @@ fn operation_authorized(
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
-        Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
+        Route::TeamShow if placement.ended => permits(RunIntent::ReadEndedTeamStatus),
         Route::TeamShow | Route::MemberShow | Route::MemberList | Route::PaneList => {
             permits(RunIntent::Status)
         }

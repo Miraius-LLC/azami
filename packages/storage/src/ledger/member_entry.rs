@@ -358,7 +358,6 @@ async fn read_placements(
         for role in run.effective_roles() {
             if run.is_ended()
                 && !(query.allow_ended_coordinator
-                    && run.has_late_delivery_receipts()
                     && role.id == run.start_facts().definition.coordinator)
             {
                 continue;
@@ -789,7 +788,6 @@ fn check_member_read_placement(
     if scope.proof_access.is_some()
         && if projection.is_ended() {
             seat.role != projection.start_facts().definition.coordinator
-                || !projection.has_late_delivery_receipts()
         } else {
             projection.effective_roles().any(|role| {
                 role.id != seat.role

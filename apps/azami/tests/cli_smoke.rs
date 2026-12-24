@@ -5713,9 +5713,15 @@ mod worker_connection {
                 "agent_session":{"source":"fixture","agent":"codex","kind":"id","value":format!("session-{index}")}
             })).collect::<Vec<_>>()
         }}}).to_string() + "\n";
+        let changed_session = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let changed_in_terminal = changed_session.clone();
         let terminal_listener = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let snapshot = snapshot.clone();
+                let snapshot = if changed_in_terminal.load(std::sync::atomic::Ordering::Acquire) {
+                    snapshot.replace("session-2", "session-replacement")
+                } else {
+                    snapshot.clone()
+                };
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let mut request = String::new();
@@ -5817,8 +5823,8 @@ mod worker_connection {
         };
         let missing_id = azami_client::start_run_id("unrecorded-fixture");
         let missing = status(&["--json"], &missing_id).await.unwrap();
-        assert_eq!(missing.status.code(), Some(2), "{missing:?}");
-        assert!(String::from_utf8_lossy(&missing.stderr).contains("member_selection_no_match"));
+        assert_eq!(missing.status.code(), Some(5), "{missing:?}");
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("team_not_found"));
 
         let active = status(&["--json"], run).await.unwrap();
         assert!(active.status.success(), "{active:?}");
@@ -5858,7 +5864,7 @@ mod worker_connection {
         let other_worker = Client::new(
             &fixture.origin,
             4_000,
-            Credential::Worker(other_enrollment.credential),
+            Credential::Worker(other_enrollment.credential.clone()),
         )
         .unwrap();
         assert!(
@@ -6291,6 +6297,7 @@ mod worker_connection {
             before_b,
             ledger.read_run_events(&replacement).await.unwrap()
         );
+        let finalized_events = ledger.read_run_events(&original).await.unwrap();
         let missing_original_rename = invoke(&[
             "team",
             "rename",
@@ -6304,10 +6311,105 @@ mod worker_connection {
         .unwrap();
         let error: serde_json::Value =
             serde_json::from_slice(&missing_original_rename.stderr).unwrap();
-        assert_eq!(error["code"], "team_ended");
+        assert_eq!(error["code"], "seat_binding_changed");
+        // Ended status does not grant access to the mutation route, even for an
+        // already recorded rename. The live retry is asserted above.
         let replay = invoke(&explicit_rename).await.unwrap();
-        assert_eq!(renamed_output.stdout, replay.stdout);
+        assert!(!replay.status.success(), "{replay:?}");
+        let error: serde_json::Value = serde_json::from_slice(&replay.stderr).unwrap();
+        assert_eq!(error["code"], "seat_binding_changed");
 
+        let finalized = azami_formation::Run::replay(
+            &finalized_events
+                .iter()
+                .map(|row| row.entry.event.clone())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(finalized.is_ended());
+        assert!(!finalized.has_late_delivery_receipts());
+
+        // Neither the implicit context nor name lookup includes ended Teams.
+        for args in [
+            &["team", "show"][..],
+            &["team", "show", "renamed-team"][..],
+            &["team", "list"][..],
+        ] {
+            let response = invoke(args).await.unwrap();
+            assert!(
+                !String::from_utf8_lossy(&response.stdout).contains(run),
+                "{response:?}"
+            );
+        }
+        let missing_status = async || {
+            let response = status(&["--json"], run).await.unwrap();
+            assert_eq!(response.status.code(), Some(5), "{response:?}");
+            let diagnostic: serde_json::Value = serde_json::from_slice(&response.stderr).unwrap();
+            assert_eq!(diagnostic["code"], "team_not_found", "{diagnostic}");
+        };
+
+        current_pane.set("pane-1");
+        missing_status().await; // The final tester is not the final coordinator.
+
+        let pane = |id: &str, session| ObservedPane {
+            pane_id: id.into(),
+            session: ObservedSession {
+                session_id: session,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        };
+        let publish = async |observer: &azami_client::ConnectedWorker, sequence, panes| {
+            assert_eq!(
+                observer
+                    .report_observations(
+                        sequence,
+                        WorkerObservationReport::Snapshot(Box::new(ObservationSnapshot {
+                            panes,
+                            ..Default::default()
+                        }))
+                    )
+                    .await
+                    .unwrap(),
+                WorkerObservationOutcome::Accepted
+            );
+        };
+        current_pane.set("pane-2");
+        publish(
+            &worker,
+            2,
+            vec![pane(
+                "pane-2",
+                r#"["fixture","codex","session-replacement"]"#.into(),
+            )],
+        )
+        .await;
+        changed_session.store(true, std::sync::atomic::Ordering::Release);
+        missing_status().await; // The same pane now has a different conversation.
+
+        changed_session.store(false, std::sync::atomic::Ordering::Release);
+        let other_observer = other_worker
+            .connect_observing_worker(report())
+            .await
+            .unwrap();
+        publish(&other_observer, 1, vec![pane("pane-2", session(2))]).await;
+        let target = azami_config::CredentialTarget::new(
+            &fixture.origin,
+            azami_config::CredentialScope::Worker,
+        )
+        .unwrap();
+        azami_config::CredentialStore::new(
+            Some(fixture.directory.0.join("data/azami/credentials")),
+            azami_config::OsKeyring,
+        )
+        .save_enrollment(&target, Ok(other_enrollment.credential))
+        .unwrap();
+        missing_status().await; // The pane and session spellings match on a different registered Node.
+        assert_eq!(
+            ledger.read_run_events(&original).await.unwrap(),
+            finalized_events
+        );
         terminal_listener.abort();
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());

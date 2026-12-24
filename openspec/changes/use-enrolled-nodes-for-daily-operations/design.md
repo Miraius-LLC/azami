@@ -156,10 +156,12 @@ inventory lists registrations and enrollment requests. Neither view can
 recover the mapping from a Team name when its source Node is unavailable.
 
 An ended Team is outside the enrolled Node directory and cannot be
-recovered by moving a seat. The existing late Receipt read remains scoped
-to the final verified coordinator. General audit access to an ended Team
-and discovery for recovery of an active Team require separate authority
-decisions.
+recovered by moving a seat. The last coordinator may run
+`team show TEAM-ID` from the same registered Node and conversation to
+verify the closure and view any late Receipts. The Server verifies the
+final placement under the existing read path. General audit access to an
+ended Team and discovery for recovery of an active Team require separate
+authority decisions.
 
 A seated coordinator moves another Member using
 `member move MEMBER PANE --team TEAM` and the destination
