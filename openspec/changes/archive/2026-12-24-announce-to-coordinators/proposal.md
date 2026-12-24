@@ -1,5 +1,10 @@
 # Announce to coordinators
 
+Retired. The current Message command addresses one recipient. This archive
+preserves the final closeout of the former broadcast change. Its delta was
+not applied to the main specs. See the
+[retirement requirements](../../use-enrolled-nodes-for-daily-operations/specs/node-enrollment-administration/spec.md#requirement-retire-cross-team-announcements).
+
 ## Why
 
 An operational update such as a scheduled restart should reach the active
@@ -40,4 +45,4 @@ CLI parsing and diagnostics, Formation entry authority, Message storage
 and receipts, and notice text. Reuse the existing ledger actor fields,
 mailbox, and Delivery for this path.
 
-Depends on [Add Team Messages](../add-team-messages/proposal.md).
+Depends on [Add Team Messages](../../add-team-messages/proposal.md).
