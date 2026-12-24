@@ -1,4 +1,4 @@
-use std::{env, io, path::Path};
+use std::{env, io, path::Path, time::Duration};
 
 use serde_json::Value;
 use tokio::{
@@ -8,8 +8,9 @@ use tokio::{
 
 use crate::{
     Member, Result, World,
-    providers::Provider,
+    providers::{Provider, input_body, task_input_matches},
     team::Conversation,
+    trace::Signal,
     world::{departure::ready_target, formation::SeatedTeam},
 };
 
@@ -152,7 +153,24 @@ async fn exercise(
 
     verifier.invoke(&note, Some(PENDING_MESSAGE)).await?;
     let pending_task = task_id(&lead.invoke(&assignment(PENDING_TASK), None).await?)?;
-    gate.wait_for_queue().await?;
+    let queue = Signal::begin("pre-shutdown Message and Task accepted by the hold gate");
+    let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
+    timeout_at(deadline, async {
+        let first = gate.wait_for_queue().await?;
+        record_held_input(reviewer, &first, &pending_task);
+        let second = gate.wait_for_queue().await?;
+        record_held_input(reviewer, &second, &pending_task);
+        expect_held_inputs(reviewer, &[first, second], &pending_task)
+    })
+    .await
+    .map_err(|_| {
+        io::Error::other(format!(
+            "hold gate did not acknowledge both inputs for Task {pending_task}"
+        ))
+    })
+    .and_then(|result| result.map_err(io::Error::other))
+    .inspect_err(|_| queue.missing())?;
+    queue.seen(&format!("Message and Task {pending_task} queued"));
     assert!(
         !reviewer.has_input_line(PENDING_MESSAGE)?,
         "Pending Message entered before shutdown"
@@ -178,7 +196,10 @@ async fn exercise(
         ready_target(world, reviewer),
         ready_target(world, verifier),
     )?;
-    gate.release().await?;
+    let release = Signal::begin("hold gate released the pre-shutdown Message and Task");
+    let released = gate.release().await.inspect_err(|_| release.missing())?;
+    expect_held_inputs(reviewer, &released, &pending_task).inspect_err(|_| release.missing())?;
+    release.seen(&format!("Message and Task {pending_task} released"));
 
     let messages = verifier
         .invoke(&["message", "list", "--team", &team.id], None)
@@ -304,6 +325,38 @@ async fn check_inputs(
             !other.has_input_line(body)? && !other.has_task_input(task, summary)?,
             "A restart input entered an unrelated conversation"
         );
+    }
+    Ok(())
+}
+
+fn is_pending_message(member: &Member, input: &str) -> bool {
+    input_body(member, input)
+        .lines()
+        .any(|line| line == PENDING_MESSAGE)
+}
+
+fn record_held_input(member: &Member, input: &str, task: &str) {
+    let signal = Signal::begin("pre-shutdown input at the hold gate");
+    if is_pending_message(member, input) {
+        signal.seen("Message accepted");
+    } else if task_input_matches(member, input, task, PENDING_TASK) {
+        signal.seen(&format!("Task {task} accepted"));
+    } else {
+        signal.missing();
+    }
+}
+
+fn expect_held_inputs(member: &Member, inputs: &[String], task: &str) -> Result<()> {
+    let messages = inputs
+        .iter()
+        .filter(|input| is_pending_message(member, input))
+        .count();
+    let tasks = inputs
+        .iter()
+        .filter(|input| task_input_matches(member, input, task, PENDING_TASK))
+        .count();
+    if inputs.len() != 2 || messages != 1 || tasks != 1 {
+        return Err(io::Error::other(format!("hold gate reported {messages} matching Messages and {tasks} matching inputs for Task {task}")).into());
     }
     Ok(())
 }

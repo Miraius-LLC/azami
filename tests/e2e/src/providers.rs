@@ -10,7 +10,7 @@ use std::{
 
 use crate::peer::invalid;
 use tokio::{
-    io::{AsyncBufReadExt as _, BufReader},
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
     time::{Instant, timeout_at},
 };
@@ -34,7 +34,7 @@ type Launch = for<'a> fn(
     Option<&'a str>,
 ) -> LaunchResult<'a>;
 type HostLaunch<'a> = Pin<Box<dyn Future<Output = Result<crate::real::HostConversation>> + 'a>>;
-type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+type ActionResult<'a, T = ()> = Pin<Box<dyn Future<Output = Result<T>> + 'a>>;
 type ResetConversation =
     for<'a> fn(&'a mut Member) -> Pin<Box<dyn Future<Output = Result<String>> + 'a>>;
 type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
@@ -53,8 +53,8 @@ enum QueueReply {
 }
 
 pub trait HeldTurn {
-    fn wait_for_queue(&self) -> ActionResult<'_>;
-    fn release(&self) -> ActionResult<'_>;
+    fn wait_for_queue(&self) -> ActionResult<'_, String>;
+    fn release(&self) -> ActionResult<'_, Vec<String>>;
 }
 
 struct ReceiptGate {
@@ -393,6 +393,10 @@ pub(crate) async fn peer(args: &[OsString]) -> io::Result<()> {
 }
 
 pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Result<bool> {
+    member.has_matching_input(|input| task_input_matches(member, input, task, summary))
+}
+
+pub(crate) fn task_input_matches(member: &Member, input: &str, task: &str, summary: &str) -> bool {
     let prompt = PROVIDERS
         .iter()
         .find(|provider| Some(provider.id) == member.provider())
@@ -402,19 +406,14 @@ pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Resu
         .strip_prefix("task:assign-")
         .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .and_then(|id| id.get(..8));
-    member.has_matching_input(|input| {
-        let input = input_body(member, input);
-        let mut lines = input.lines();
-        let header = lines.next().unwrap_or_default();
-        if Some(header) == prompt.as_deref() {
-            return true;
-        }
-        header
+    let mut lines = input_body(member, input).lines();
+    let header = lines.next().unwrap_or_default();
+    Some(header) == prompt.as_deref()
+        || (header
             .strip_prefix("Task ")
             .and_then(|header| header.split_whitespace().next())
             .is_some_and(|id| id == task || short == Some(id))
-            && lines.any(|line| line == summary)
-    })
+            && lines.any(|line| line == summary))
 }
 
 pub(crate) fn input_body<'a>(member: &Member, input: &'a str) -> &'a str {
@@ -457,8 +456,8 @@ pub(crate) fn stage_real(world: &World) -> Result<()> {
 impl QueueReply {
     fn signal(self) -> &'static str {
         match self {
-            Self::Send => "queued\n",
-            Self::Drop => "queued-reply-dropped\n",
+            Self::Send => "queued",
+            Self::Drop => "queued-reply-dropped",
         }
     }
 }
@@ -495,8 +494,8 @@ impl InputGate {
         Ok(environment)
     }
 
-    async fn wait_for_queue_signal(&self) -> Result<()> {
-        timeout_at(
+    async fn wait_for_queue_signal(&self) -> Result<String> {
+        let [input] = timeout_at(
             self.deadline.min(Instant::now() + Duration::from_secs(8)),
             async {
                 let (socket, _) = self.queued.accept().await?;
@@ -504,39 +503,48 @@ impl InputGate {
             },
         )
         .await
-        .map_err(|_| io::Error::other("the provider did not acknowledge the held input"))??;
-        Ok(())
+        .map_err(|_| io::Error::other("the provider did not acknowledge the held input"))??
+        .try_into()
+        .map_err(|_| io::Error::other("expected one held input per queue acknowledgment"))?;
+        Ok(input)
     }
 
-    async fn release_turn(&self) -> Result<()> {
+    async fn release_turn(&self) -> Result<Vec<String>> {
         timeout_at(self.deadline, async {
             let socket = UnixStream::connect(&self.release_path).await?;
-            read_turn_signal(socket, "released\n").await
+            read_turn_signal(socket, "released").await
         })
-        .await??;
-        Ok(())
+        .await?
+        .map_err(Into::into)
     }
 }
 
 impl HeldTurn for InputGate {
-    fn wait_for_queue(&self) -> ActionResult<'_> {
+    fn wait_for_queue(&self) -> ActionResult<'_, String> {
         Box::pin(self.wait_for_queue_signal())
     }
 
-    fn release(&self) -> ActionResult<'_> {
+    fn release(&self) -> ActionResult<'_, Vec<String>> {
         Box::pin(self.release_turn())
     }
 }
 
-async fn read_turn_signal(socket: UnixStream, expected: &str) -> io::Result<()> {
+async fn write_turn_signal(mut socket: UnixStream, state: &str, inputs: &[&str]) -> io::Result<()> {
+    let mut frame = serde_json::to_vec(&(state, inputs))?;
+    frame.push(b'\n');
+    socket.write_all(&frame).await
+}
+
+async fn read_turn_signal(socket: UnixStream, expected: &str) -> io::Result<Vec<String>> {
     let mut received = String::new();
     BufReader::new(socket).read_line(&mut received).await?;
-    if received != expected {
+    let (state, inputs): (String, Vec<String>) = serde_json::from_str(&received)?;
+    if state != expected {
         return Err(io::Error::other(format!(
             "Expected held input signal {expected:?}"
         )));
     }
-    Ok(())
+    Ok(inputs)
 }
 
 fn holds_input(body: &str) -> bool {

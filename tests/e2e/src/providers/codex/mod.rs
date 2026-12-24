@@ -27,7 +27,7 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use crate::peer::{discards_input, invalid, record_input, record_provider_socket, variable};
 
-use super::{InputGate, PeerResult, Provider, QueueReply, holds_input};
+use super::{InputGate, PeerResult, Provider, QueueReply, holds_input, write_turn_signal};
 
 pub(super) const PROVIDER: Provider = Provider {
     id: "codex",
@@ -114,7 +114,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 clients.spawn(respond(stream, session.clone(), turns.clone(), held.clone(), drop_queue_reply.clone()));
             },
             gate = release.accept() => {
-                let (mut reply, _) = gate?;
+                let (reply, _) = gate?;
                 let queue = std::mem::take(&mut *held.lock().await);
                 if queue.is_empty() {
                     return Err(io::Error::other("No accepted Message held behind this turn"));
@@ -123,7 +123,11 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 for params in &queue {
                     add_turn(&turns, params).await?;
                 }
-                reply.write_all(b"released\n").await?;
+                let inputs: Vec<_> = queue
+                    .iter()
+                    .filter_map(|params| params["input"][0]["text"].as_str())
+                    .collect();
+                write_turn_signal(reply, "released", &inputs).await?;
             },
             Some(result) = clients.join_next() => {
                 result.map_err(io::Error::other)??;
@@ -174,15 +178,14 @@ async fn respond(
             "thread/queue/list" => json!({"data": &*held.lock().await}),
             // A queued item has not entered the conversation while this turn is held.
             "thread/queue/add" if params["input"][0]["text"].as_str().is_some_and(holds_input) => {
+                let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
                 held.lock().await.push(params.clone());
-                let mut signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
+                let signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
                 if drop_queue_reply.swap(false, Ordering::Relaxed) {
                     drop(socket);
-                    return signal.write_all(QueueReply::Drop.signal().as_bytes()).await;
+                    return write_turn_signal(signal, QueueReply::Drop.signal(), &[body]).await;
                 }
-                signal
-                    .write_all(QueueReply::Send.signal().as_bytes())
-                    .await?;
+                write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
                 json!({})
             }
             "thread/queue/add" if busy => json!({}),

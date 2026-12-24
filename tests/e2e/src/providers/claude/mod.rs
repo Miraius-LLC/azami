@@ -16,7 +16,7 @@ use crate::peer::{
     cli_control_with, discards_input, invalid, record_input, record_provider_socket, variable,
 };
 
-use super::{InputGate, PeerResult, Provider, QueueReply, holds_input};
+use super::{InputGate, PeerResult, Provider, QueueReply, holds_input, write_turn_signal};
 
 pub(super) const PROVIDER: Provider = Provider {
     id: "claude-code",
@@ -116,17 +116,20 @@ async fn receive(listener: &UnixListener, current: watch::Receiver<String>) -> i
         let (socket, _) = tokio::select! {
             result = listener.accept() => result?,
             result = async { release.as_ref().ok_or_else(invalid)?.accept().await }, if release.is_some() => {
-                let (mut signal, _) = result?;
+                let (signal, _) = result?;
                 if held.is_empty() {
                     return Err(io::Error::other("No input is held"));
                 }
                 let active = current.borrow().clone();
+                let mut released = Vec::new();
                 for (session, body) in held.drain(..) {
                     if session == active {
                         accept_input(&body, &session).await?;
+                        released.push(body);
                     }
                 }
-                signal.write_all(b"released\n").await?;
+                let inputs: Vec<_> = released.iter().map(String::as_str).collect();
+                write_turn_signal(signal, "released", &inputs).await?;
                 continue;
             }
         };
@@ -145,10 +148,8 @@ async fn receive(listener: &UnixListener, current: watch::Receiver<String>) -> i
         }
         if holds_input(body) {
             held.push((session, body.to_owned()));
-            UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?)
-                .await?
-                .write_all(QueueReply::Send.signal().as_bytes())
-                .await?;
+            let signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
+            write_turn_signal(signal, QueueReply::Send.signal(), &[body]).await?;
             continue;
         }
         accept_input(body, &session).await?;
