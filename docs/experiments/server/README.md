@@ -42,6 +42,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Measure Message input with retained history and pending recovery notices | Declined | With 20,000 Events and 64 pending notices, CLI-to-input p95 rose by 37 ms on SQLite and fell by 40 ms on PostgreSQL 19. Neither reached the preregistered 50 ms regression threshold. | [Record](../server/quick-message-delivery.md#results) |
 | 2026-12-21 | Latency | Eight-offer burst | Declined | The historical proposal moved the shared boundary to the ninth eligible offer. That decision belongs to this trial. The pinned develop uses eight stream slots with later recovery work. | [Record](../server/historical-recovery-and-concurrency.md#eight-offer-burst) |
 | 2026-12-21 | Latency | Message notice overlap | Declined | Immediate notice wake did not qualify under busy-worker overlap in the historical fixture. The Ready wake trial has its own decision. | [Record](../server/historical-recovery-and-concurrency.md#message-notice-overlap) |
 | 2026-12-21 | Diagnosis | Explain the close delay without a delivery subscription | Declined | The existing closure contract gives windows a bounded chance to receive advance notice, and ordinary dispatch loses its recipient seats after Close. | [Record](../server/team-close-notice-wait.md) |
@@ -109,6 +110,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Measure Message input with retained history and pending recovery notices** — Repeat on the same direct Message path with a measured overlapping cold replay or active due Task or cancellation work. Require a regression and a candidate gain of at least 50 ms at p95 beyond A/A variation. ([Record](../server/quick-message-delivery.md#results))
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
