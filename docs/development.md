@@ -202,13 +202,20 @@ mise exec -- cargo deny --locked --config .config/deny.toml check licenses advis
 
 ## Continuous integration
 
-[Develop CI](../.github/workflows/ci-develop.yml) runs on pushes to `develop`
-and on pull requests targeting `develop` or `main`. One job checks
-documentation and scans Git history for secrets. In parallel, the
-[workspace job](../.github/workflows/ci.yml) checks dependency boundaries,
-OpenSpec, formatting, Clippy, workflow syntax, unit and integration tests, and
-documentation tests. It also supplies a disposable PostgreSQL 19 service to
-`cargo xtask check --postgres`. For a local run, set
+Run `mise run check` locally for ordinary changes. The maintainer runs
+the workspace checks on macOS, Windows, and Linux for integration
+candidates. Branch pushes, pull requests, and
+the daily schedule do not start project workflows.
+
+For a release, dispatch [platform check](../.github/workflows/platform-check.yml)
+once for the exact candidate commit. macOS and Windows each run
+`cargo xtask check`. Linux runs `cargo xtask check --postgres` with a
+disposable PostgreSQL 19 service. The Linux job also checks documentation,
+Git history for secrets, dependency advisories, workflow generation and
+syntax, and plugin API compatibility. All three jobs must pass in the same
+run attempt. See [release evidence](release-candidates.md#prepare-before-tagging).
+
+To run the PostgreSQL checks locally, set
 `AZAMI_TEST_POSTGRES_ADMIN_URL` to a maintenance database on a disposable
 cluster and set `AZAMI_TEST_POSTGRES_DISPOSABLE=1`. The URL must use
 `postgres://` or `postgresql://`. Use a cluster configured for SCRAM password
@@ -236,7 +243,6 @@ The four CI slots therefore reserve up to four maintenance connections.
 Tests that restart processes reuse their database for the duration of the
 test. Cleanup errors fail the test. Discard the cluster after the run to
 remove any fixtures left by interrupted test processes.
-Pull requests from forks need no repository secrets.
 
 The Worker connection smoke tests in the Linux workspace job put their
 SQLite fixtures in `/dev/shm` via `AZAMI_TEST_WORKER_SQLITE_DIR`. They use
@@ -257,18 +263,9 @@ For live Formation workflows, use the
 For release criteria and recorded results on SQLite and PostgreSQL 19,
 see the [v0.0.2 release record](release/v0-0-2.md#second-machine-acceptance-status).
 
-Pushes to `main` run the workspace job directly. At 16:40 UTC each day, the
-default branch schedules the same job against `develop`, using that branch's
-pinned Rust toolchain and dependency lockfile. This scheduled run also checks
-for dependency advisories with cargo-deny.
-
-The [platform check](../.github/workflows/platform-check.yml) is a separate
-pre-release check.
-
-The [Renovate configuration](../.github/renovate.json) targets `develop`
-and allows automatic merging of eligible patch and minor updates after
-CI passes. Major updates and Rust toolchain updates require manual approval
-and merging.
+[Renovate](../.github/renovate.json) opens updates against `develop` for
+local verification and manual merge. Major and Rust toolchain updates
+also require dashboard approval.
 
 Run `cargo update` from the workspace root so Cargo reads `.cargo/config.toml`.
 Cargo looks for configuration from the current directory and its parents,

@@ -1,56 +1,95 @@
 name: platform check
 
-# Verify the platforms declared in .config/develop-tools.json before release.
 on:
-  push:
-    branches: [develop]
-    paths:
-      - '.config/develop-tools.json'
-      - '.github/workflows/platform-check.yml'
-      - '.config/release/check-native-keyring.sh'
-      - 'packages/config/src/credentials.rs'
-      - 'packages/config/tests/credentials.rs'
-      - 'packages/plugin/**'
-      - 'xtask/src/release_version.rs'
   workflow_dispatch:
     inputs:
       expected_commit:
         description: Full committed candidate SHA to verify before tagging
         required: true
         type: string
-  workflow_call:
 
 permissions:
   contents: read
 
+env:
+  EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+
 jobs:
-  revision:
+  linux:
+    name: Linux (PostgreSQL 19)
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Verify selected candidate revision
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:19
         env:
-          EXPECTED_COMMIT: ${{ inputs.expected_commit || github.sha }}
-        run: bash .config/release/check-revision.sh
-
-  check:
-    needs: revision
-    uses: fujimogn/develop-tools-action/.github/workflows/platform-check.yml@580673a748158e54d5787b5ca90816434ce84a72 # v0.3.13
-
-  plugin-compatibility:
-    needs: revision
-    name: Plugin API compatibility
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+          POSTGRES_DB: azami_test
+          POSTGRES_USER: azami
+          POSTGRES_PASSWORD: azami-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U azami -d azami_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: sh .config/release/check-revision.sh
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          install: false
-      - run: bash .config/release/check-revision.sh
+      - uses: fujimogn/develop-tools-action@580673a748158e54d5787b5ca90816434ce84a72 # v0.3.13
+      - run: develop-docs-check --tracked
+      - run: mise exec -- gitleaks git . --redact --no-banner --log-opts=--all
+      - run: mise exec -- cargo deny --locked --config .config/deny.toml check advisories
+      - run: mise exec -- actionlint -shellcheck= -pyflakes=
+      - name: Install dist for release workflow verification
+        shell: bash
+        run: "curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh"
+      - name: Verify complete release workflow
+        run: cargo run --quiet --locked --package xtask -- release-workflow
+      - run: mise exec -- bun test ./.config/release/test-candidate.test.ts
       - run: cargo xtask check-plugin-compatibility
+      - name: Run workspace checks with PostgreSQL 19
+        env:
+          AZAMI_TEST_WORKER_SQLITE_DIR: /dev/shm
+          AZAMI_TEST_POSTGRES_DISPOSABLE: "1"
+          AZAMI_TEST_POSTGRES_ADMIN_URL: postgresql://azami:azami-ci@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/azami_test
+        run: mise exec -- cargo xtask check --postgres
+
+  native:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            runner: macos-15
+          - name: Windows MSVC
+            runner: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: sh .config/release/check-revision.sh
+        shell: bash
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - name: Add Git for Windows utilities
+        if: runner.os == 'Windows'
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git).Source)
+          $gitUtilities = Join-Path $gitRoot 'usr\bin'
+          if (!(Test-Path (Join-Path $gitUtilities 'sh.exe'))) {
+            throw "Could not locate Git for Windows utilities at $gitUtilities"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $gitUtilities
+      - name: Check the native macOS Keychain
+        if: runner.os == 'macOS'
+        run: sh .config/release/check-native-keyring.sh
+      - name: Run native workspace checks
+        run: mise exec -- cargo xtask check

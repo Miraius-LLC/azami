@@ -238,9 +238,10 @@ mod unix {
         assert!(
             check.contains("run: cargo run --quiet --locked --package xtask -- release-workflow\n")
         );
-        let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
-        assert!(ci.contains(&check));
-        assert!(ci.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh"));
+        let preflight =
+            fs::read_to_string(root.join(".github/workflows/platform-check.yml")).unwrap();
+        assert!(preflight.contains(&check));
+        assert!(preflight.contains("https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh"));
         let position = workflow.find(&guard).unwrap();
         assert!(position < workflow.find("host --steps=create").unwrap());
         assert!(position < workflow.find("gh release create").unwrap());
@@ -258,6 +259,11 @@ mod unix {
             manifest["workspace"]["metadata"]["dist"]["cargo-dist-version"].as_str(),
             Some("0.34.0")
         );
+        assert_eq!(
+            manifest["workspace"]["metadata"]["dist"]["pr-run-mode"].as_str(),
+            Some("skip")
+        );
+        assert!(!workflow.lines().any(|line| line == "  pull_request:"));
         assert!(workflow.contains("needs.plan.result == 'success'"));
     }
 
