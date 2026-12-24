@@ -25,7 +25,7 @@ pub enum RunPrincipal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunIntent<'a> {
     Status,
-    ReadLateDeliveryReceipts,
+    ReadEndedTeamStatus,
     Inbox { recipient: &'a MemberId },
     CreateTask { assignee: &'a MemberId },
     Report { task: &'a TaskId },
@@ -122,7 +122,7 @@ impl RunPrincipal {
         );
         let authorized = match intent {
             RunIntent::Status => true,
-            RunIntent::ReadLateDeliveryReceipts => coordinator && run.has_late_delivery_receipts(),
+            RunIntent::ReadEndedTeamStatus => coordinator && run.is_ended(),
             RunIntent::Inbox { recipient } => {
                 matches!(&actor, SeatingActor::Member { member, .. } if member == recipient)
             }
@@ -153,15 +153,15 @@ impl RunPrincipal {
             if !matches!(
                 intent,
                 RunIntent::Status
-                    | RunIntent::ReadLateDeliveryReceipts
+                    | RunIntent::ReadEndedTeamStatus
                     | RunIntent::Inbox { .. }
                     | RunIntent::ReadReports { .. }
             ) {
                 return Err(RunAuthorizationError::RunEnded);
             }
-            // Only the final coordinator can retrieve receipts through Run status.
+            // The final coordinator retains only the ended-Team status read.
             if matches!(actor, SeatingActor::Member { .. })
-                && intent != RunIntent::ReadLateDeliveryReceipts
+                && intent != RunIntent::ReadEndedTeamStatus
             {
                 return Err(RunAuthorizationError::Denied);
             }

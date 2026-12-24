@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Work on an Azami Task
 
-Ask to be seated if needed. Never seek Operator credentials or switch to `--operator`.
+Ask the coordinator to seat you if needed. Never seek or share credentials.
 
 Use only Azami Messages and Tasks to reach agents.
 

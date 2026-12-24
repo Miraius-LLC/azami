@@ -300,9 +300,7 @@ cli-error-invalid-configuration = クライアント設定が無効です。
 cli-error-missing-formation-server-origin = server_url に Formation サーバーの接続先を設定してください。
 cli-error-member-preparation-timeout = 結び付きが確認できる前に、Member の席の確認が期限を超えました。現在のエージェントのセッションと Worker の接続を確認し、azami member show を実行してください。
 cli-member-no-pane = この端末には Member の席を確認するための窓情報がなく、観察に進む前に確認が止まりました。すでに席がある場合は、着席済みのエージェントの窓に移ってから実行してください。既存の Team に参加する場合は、コーディネーターに配席を頼んでください。
-cli-read-unseated-operator = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator を指定してください。
-cli-read-unseated-operator-team = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator と Team を明示してください。
-cli-read-unseated-operator-member = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓で実行するか、Operator の資格情報を設定した端末で --operator、Team、self 以外の Member を明示してください。
+cli-read-unseated-window = この端末には、この読み取りに使える確認済みの Member の席がありません。着席しているエージェントの窓から実行してください。
 cli-member-observation-unavailable = 窓とエージェントのセッションの最新の観察がないため、Member の着席確認は観察段階で止まりました。この機械の管理下の Worker は azami node show で、手動で起動した Worker はその出力で確認してください。観測が戻ったら同じコマンドを再実行してください。
 cli-member-observation-missing = Worker の観測では、目的の実行先を確認できませんでした。azami node show で稼働中の Worker を確認し、着席済みのエージェントのセッションから再実行してください。
 cli-member-binding-changed = 確認中に観察された結び付きが変わったため、Member の席の確認が止まりました。その窓でエージェントと一度やり取りしてから、azami member show で席を確認してください。
@@ -338,7 +336,7 @@ cli-error-team-create-seats-without-formation = --seat には --formation を指
 cli-error-team-create-window-seated = この窓にはすでに Team の席があります（{ $seats }）。まだ席のない新しい窓で、下のコマンドを実行してください。
 cli-error-invalid-seating-selection = 配席には現在のペインの一意なラベルを、席を外すには配席済みの Role を指定してください。
 cli-error-member-delete-target-not-found = この Team に { $target } と一致する着席済み Member はいません。下の azami team show で現在の Member ID を選んでください。
-cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。着席済みの窓では azami pane list でラベルを確認できます。席がない場合は、Operator に azami pane list --operator での確認を頼んでください。
+cli-error-invalid-initial-seating-selection = 初回の配席では、各席に現在の一意なペインラベルを指定してください。登録済みの Node で azami pane list を実行するとラベルを確認できます。
 cli-error-run-write-outcome-unknown = サーバーがコマンド { $command } を記録した可能性があります。新たな書き込みの前に、案内された team show コマンドで Team を確認してください。
 cli-error-task-create-reconcile = サーバーがコマンド { $command } を記録した可能性があります。azami task create --command-id に元の ID を渡し、作成用の入力を省くと、Task を作成せずに照合できます。 必要なら azami --json task list --all の command_id で照合してください。next_after があれば --team と --after で次のページを確認できます。
 cli-run-ended = Team { $run } を終了しました（コマンド ID: { $command }）。
@@ -486,7 +484,7 @@ cli-command-create = Member に範囲を決めた Task を割り当てます。
 
 cli-command-member = Team の Member を確認し、配席を管理します。
 cli-command-current = 現在のローカルペインの有効な席を調べます。
-cli-member-current-empty = 有効な席がありません。Operator またはコーディネーターにエージェントの配席を依頼してください。配席されたら、そのエージェントの窓で席を確認してください。Operator の資格情報は Operator が管理します。
+cli-member-current-empty = 稼働中の席が見つかりません。司令塔に着席を頼み、そのエージェントの窓から確かめてください。
 cli-member-current-one = 有効な席が1つあります。後続の操作では席を再検証します。
 cli-member-current-many = 複数の席があります。対象の Team は --team で選び、目的の窓から実行してください。
 cli-error-service-recovery-required = ファイルを { $path } に残しました。安全な削除または復元を完了できませんでした。残したファイルと元の場所を確認してからやり直してください。
@@ -689,7 +687,7 @@ cli-command-task-wait =
     対象を絞るには Task ID を指定します。-p を省くと Result だけを待ちます。同じ席と条件で最後の報告を照合できれば、同じコマンドで続けられます。Task ID の指定にかかわらず、先頭から読むには --after=0 を付けます。
     報告を読み直すときや届いたか分からないときは task read を使ってください。
 
-cli-example-member-add = 窓の label は azami pane list で確認します（席からは --operator を付けません）。identity_pending ならその窓の人に1ターン終えてもらってから見直します。
+cli-example-member-add = 窓のラベルは azami pane list で確かめます。識別待ち（identity_pending）の場合は、その窓で 1 ターン終えてから見直します。
 cli-examples-member-add =
     既存の空き Role に配席
       azami member add review@review-pane
@@ -774,7 +772,7 @@ cli-option-node = 不変の Node ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 対象と権限: --team は稼働中の Team の名前か不変 ID を受け付けます。Member 操作の既定は自分の席です。rename と close には対象の不変 Team ID が必要です。--operator は対応する操作だけで使います。list は閲覧できる Team を機械 ID で絞れます。
+cli-details-team = 対象と権限は、確認済みの席か登録済みの Node の範囲で決まります。rename と close には不変のチーム ID が必要です。list は Node ID で絞れます。
 cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞り、add、delete、move の対象は明示してください。
 cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create の宛先と、close、cancel の Task ID は明示してください。
@@ -783,7 +781,7 @@ cli-details-task =
       azami task list --team TEAM
       azami task read TASK --team TEAM
 cli-details-message = 対象と権限: --team は送受信に使う自分の席を選びます。別の Team への宛先は、その Team のコーディネーターです。read では自分が送信または受信したメッセージを読めます。
-cli-details-pane = 対象と権限: list は自分の席から閲覧できる窓を一覧表示します。--node で Node ID を選べます。管理者として見るには --operator を使います。
+cli-details-pane = 対象と権限は、確認済みの席か登録済みの Node から見える窓を表示します。--node は不変の Node ID で絞ります。
 cli-details-skills = 対象と権限: read は役割を指定してオフラインで読めます。導入、状態確認、削除は手元のファイルを対象にします。azami help setup を参照してください。
 cli-error-hook-ownership-conflict = { $path } にある既存の受領フックを Azami が確認できませんでした。設定を確認し、不要と確かめた項目だけを取り除いてから azami hooks install を再実行してください。
 cli-error-service-executable-unavailable = 保存済みの Worker 実行ファイルを { $path } で利用できません。同じ場所に実行可能なファイルを戻してから azami node add SERVER を再実行してください。登録とプロセスはそのままです。
@@ -815,6 +813,10 @@ cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB
 cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
 cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。
+cli-service-server-node-revoked = Node の資格を失効させました。
+cli-service-server-node-coordinator = 司令塔
+cli-service-server-node-recovery-pending = 失効済み・復旧待ち
+cli-service-server-node-recover-coordinators = 司令塔の席を取り戻すには、同じ Server に登録した Node の新しい窓で、下のコマンドを実行してください。終了済みの Team には不要です。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
 
@@ -957,19 +959,19 @@ cli-message-notice-retrying = 保留中です。Worker が通知を再試行で�
 cli-message-notice-short-binding-changed = 保留（席と不一致）
 cli-message-notice-short-observation-unavailable = 保留（観測なし）
 cli-message-notice-short-retrying = 保留（再試行待ち）
-cli-message-notice-follow-up = 別の手段で連絡するか、相手の Operator に azami team show --operator { $team } で席を確認してもらってください。
+cli-message-notice-follow-up = 別の手段で連絡するか、相手の司令塔に azami team show { $team } で席を確かめてもらってください。
 cli-message-announcement-follow-up = 別の手段で対象の宛先に連絡するか、相手の Operator に席を確認してもらってください。
 cli-message-body-missing = 台帳にメッセージの記録はありますが、保存期限前の本文が見つかりません。Server の管理者に台帳とバックアップの確認を依頼してください。
 cli-message-recorded-output = Server はメッセージを記録しましたが、標準出力に受領結果を書けませんでした。案内の照合コマンドで、再送せずに受領結果を確認してください。
 cli-error-invalid-team-selector = 稼働中の Team の正確な名前か、run: で始まる不変の Team ID を指定してください。
-cli-error-team-create-inspect-owner = 新しい Team に確認済みの席がない場合は、所有する Operator に、本人の端末から同じ Team ID を --operator 付きで確認するよう依頼してください。
+cli-error-team-create-inspect-owner = 作成した Node の確認済みの窓で、元のチーム ID を指定して確かめてください。
 cli-error-team-name-invalid = 名前は小文字の ASCII 英数字で1〜63バイトとし、区切りにはハイフンを1個ずつ使ってください。
-cli-error-team-name-conflict = この Operator の別の稼働中の Team が同じ名前を使用しています。別の名前を選んでください。
+cli-error-team-name-conflict = 同じ範囲の稼働中のチームに同名があります。別の名前を選んでください。
 cli-error-team-name-not-found = この名前に一致する、参照可能な稼働中の Team がありません。azami team list で名前を確認するか、Team ID を選んでください。
 cli-error-team-name-ambiguous = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。
 cli-error-team-name-ambiguous-candidates = 参照可能な Team が複数あります。位置引数か --team を候補の ID に置き換えてください。両方を書く場合は同じ ID にそろえてください。候補: { $candidates }
 cli-error-team-target-id-required = 書き込みは送信されていません。Team を ID で確認してください。以前の試行を調べる場合は、その試行の Team ID と Command ID を使ってください。元の ID が分からなければ記録を確認してください。
-cli-error-team-rename-authority-lost = 元のコーディネーターの席では認可できません。所有する Operator に、ご自身の端末で確認するよう依頼してください。
+cli-error-team-rename-authority-lost = 元の司令塔の席は認可されなくなりました。現在の司令塔の窓から確かめてください。
 cli-error-team-rename-unknown = Command ID { $command } の結果は未確認です。元の Team ID、Command ID、資格の種類、新しい名前で照合してください。現在の名前だけでは確定を判断できません。
 cli-team-name = Team 名: { $name }
 cli-error-operator-create-origin-required = 接続先が設定されていません。この機械の Worker と同じ接続先でよければ、下のコマンドを実行してください。
@@ -1060,13 +1062,9 @@ cli-details-agent = 対象と権限: agent create は今の端末で Claude Code
 cli-command-operator = 設定したサーバーの Operator トークンを手元で管理します。
 cli-command-operator-save = 標準入力からトークンを読み、設定したサーバー用に保存します。端末での入力は表示しません。
 cli-command-operator-forget = 設定したサーバー用に保存したトークンを削除します。
-cli-operator-forgotten = { $origin } の保存済み Operator トークンをキーリングと保護ファイルから削除しました。
-cli-error-operator-token-invalid = 空白や制御文字を含まないトークンを入力してください。
-cli-error-operator-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
-cli-error-operator-credential-save-failed = Operator トークンを保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
-cli-error-operator-keyring-removal-unconfirmed = 保護ファイルは削除済みです。キーリングからの削除は未確認です。キーリングにアクセスできるセッションで azami operator forget を再実行してください。
-cli-error-operator-file-removal-unconfirmed = キーリングは削除済みです。保護ファイルの削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、azami operator forget を再実行してください。
-cli-error-operator-credential-forget-unconfirmed = キーリングと保護ファイルの両方で削除は未確認です。HOME または絶対パスの XDG_DATA_HOME と保存先を確認し、キーリングにアクセスできる状態で azami operator forget を再実行してください。
+cli-error-node-credential-invalid = 空白や制御文字を含まないトークンを入力してください。
+cli-error-node-credential-save-unconfirmed = キーリングへの保存を確認できませんでした。再試行する前にキーリングを確認してください。
+cli-error-node-credential-save-failed = Node の資格情報を保存できませんでした。キーリングへのアクセスと、手元の資格情報の保存先の権限を確認してください。
 
 cli-error-macos-keychain-save =
     Operator トークンを保存できませんでした。{ $stage ->
@@ -1166,7 +1164,6 @@ cli-enrollment-preview =
     サーバー { $origin }
     端末のラベル（未確認） { $label }
     有効期限 { $deadline }
-cli-enrollment-operator-effect = Operator に Team 管理権限を付与します。登録を承認する権限は含まれません。
 cli-enrollment-worker-effect = Worker Node { $node } を登録します。
 cli-enrollment-replace-effect = Node { $node } の Worker 資格情報を置き換えます。
 cli-enrollment-credential-id = 資格情報 { $id }
@@ -1176,11 +1173,10 @@ cli-error-enrollment-terminal-required = この登録コマンドは対話端末
 cli-error-enrollment-origin-mismatch = 有効なサーバーのアドレスを登録先と一致させてから再実行してください。
 cli-error-enrollment-https-required = この機械を登録するには HTTPS の Server URL を指定してください。
 cli-error-enrollment-https-required-windows = { -node-registration-command } SERVER には HTTPS のサーバー URL を指定してください。
-cli-error-enrollment-credential-override = AZAMI_TOKEN を解除してから Operator 資格情報を登録してください。
 cli-error-enrollment-store-unconfirmed = ローカルの資格情報ストアを確認し、同じコマンドで登録を再開してください。
 cli-error-enrollment-worker-credential-save-unconfirmed = 資格情報マネージャーで Worker の資格情報を確認できませんでした。この Windows アカウントでのアクセスを確認し、同じ登録コマンドで再開してください。
 cli-error-enrollment-slot-busy = 同じ保存先を使っている別の登録が終わるまで待ってください。
-cli-error-enrollment-pending-scope = 元のスコープと置き換えオプションで登録を再開してください。
+cli-error-enrollment-pending-scope = 元の置き換えオプションで登録を再開してください。
 cli-error-enrollment-worker-replacement-required = 既存の Worker 登録を確認してください。Node を維持して資格情報を置き換えるには --replace を使います。
 cli-error-enrollment-worker-origin-changed = 保存済みの Worker は別のサーバーに登録されています。登録時の URL に戻すか、URL の上書き設定を解除して保存済みの接続先を使ってください。
 cli-error-enrollment-worker-origin-changed-windows = 保存済みの Worker は別のサーバーに登録されています。接続先を登録時の URL に戻すか、URL の上書き設定を解除して保存済みの接続先を使い、Worker を起動してください。

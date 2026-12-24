@@ -23,7 +23,8 @@ impl WorkerTransport {
                     team_name: None,
                     authorize: None,
                     team: team.as_ref(),
-                    allow_ended_coordinator: pending.request.route == Route::TeamShow,
+                    allow_ended_coordinator: pending.request.route == Route::TeamShow
+                        && team.is_some(),
                     infer_task: false,
                 },
                 (&pending.origin, &pending.worker_digest),

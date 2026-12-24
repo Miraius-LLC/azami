@@ -52,7 +52,6 @@ impl Terminal {
     pub(super) fn effects(&self, attempt: &CodeEnrollmentAttempt) -> Result<()> {
         for effect in &attempt.effects {
             let key = match effect.scope.as_known() {
-                Some(EnrollmentScope::Client) => "cli-enrollment-operator-effect",
                 Some(EnrollmentScope::Worker) if effect.replaces_existing_node => {
                     "cli-enrollment-replace-effect"
                 }

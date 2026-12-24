@@ -111,3 +111,70 @@ impl Drop for FixtureOperator {
         }
     }
 }
+
+/// Recreate a historical Team with no originating Node in a disposable Ledger.
+#[cfg(unix)]
+#[allow(dead_code)]
+pub async fn seed_retained_team(
+    database: &str,
+    request: azami_client::StartRunRequest,
+) -> azami_formation::RunId {
+    use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
+    use azami_formation::{
+        FormationDefinition, MemberId, RoleId, RunId, RunStart, SeatBinding, SeatingActor,
+        SeatingChange, TeamName,
+    };
+    use sha2::{Digest as _, Sha256};
+
+    let storage = azami_storage::Storage::connect(database).await.unwrap();
+    let run = RunId(azami_client::start_run_id(&request.command_id));
+    let start = RunStart {
+        definition: FormationDefinition::from_toml(&request.formation_toml).unwrap(),
+        enrolled_create: None,
+        definition_digest: hex::encode(Sha256::digest(request.formation_toml.as_bytes())),
+        azami_version: env!("CARGO_PKG_VERSION").into(),
+        policy_version: "1".into(),
+    };
+    let seats = request
+        .initial_seats
+        .into_iter()
+        .map(|seat| {
+            let target = seat.target.into_option().unwrap();
+            SeatingChange::Add {
+                role: RoleId(seat.role_id),
+                member: MemberId(seat.member_id),
+                binding: SeatBinding {
+                    node_id: target.node_id,
+                    pane_id: target.pane_id,
+                    session_id: target.session_id,
+                    window_id: target.window_id,
+                },
+            }
+        })
+        .collect();
+    let operator_id = "operator".to_owned();
+    RunLifecycle::new(std::sync::Arc::new(storage))
+        .start_named_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: &request.command_id,
+                occurred_at: 1,
+                actor: &SeatingActor::Operator {
+                    operator_id: operator_id.clone(),
+                },
+            },
+            InitialSeating {
+                start,
+                operator_id,
+                communication_tag: None,
+                source_run: None,
+                seats,
+            },
+            TeamName::parse(&request.team_name).unwrap(),
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    run
+}

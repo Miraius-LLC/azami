@@ -355,23 +355,9 @@ service FormationService {
   // Requires Operator authority. Seated Members use shared Formation entry.
   rpc RenameTeam(RenameTeamRequest) returns (RenameTeamResponse);
 
-  // Create a bounded Assignment and schedule its Message for Delivery.
-  rpc CreateAssignment(CreateAssignmentRequest) returns (CreateAssignmentResponse);
-
-  // Record a progress or result report from the assigned Member.
-  rpc SubmitReport(SubmitReportRequest) returns (SubmitReportResponse);
-
-  // Requires Operator authority. Seated Members use shared Formation entry.
-  rpc CancelAssignment(CancelAssignmentRequest) returns (CancelAssignmentResponse);
-
-  // Apply a confirmed batch of seating changes to an existing Run.
-  rpc ApplySeatingPlan(ApplySeatingPlanRequest) returns (ApplySeatingPlanResponse);
-
   // End a Run once the lifecycle permits closure.
   // Requires Operator authority. Seated Members use shared Formation entry.
   rpc EndRun(EndRunRequest) returns (EndRunResponse);
-
-  // Record an unknown input outcome once the admission has expired.
 
   // Read a Run's committed state visible to the authenticated caller.
   rpc ReadRunStatus(ReadRunStatusRequest) returns (ReadRunStatusResponse);
@@ -1241,15 +1227,14 @@ message CloseAssignmentResponse {
   string assignment_id = 2;
 }
 
-// Cancels open work under the Operator or current coordinator's authority.
+// Cancels open work through a prepared entry for the current coordinator.
 message CancelAssignmentRequest {
   // Caller-chosen command ID. Reuse it when retrying the same operation.
   string command_id = 1;
   string run_id = 2;
   string assignment_id = 3;
   string reason = 4;
-  // Exact active Team name, only available to the owning Operator.
-  optional string team_name = 5;
+  reserved 5;
 }
 
 // Confirms cancellation, including on a matching retry.

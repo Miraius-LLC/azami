@@ -176,6 +176,37 @@ struct EntryPreparation {
 }
 
 #[cfg(all(unix, feature = "bundled-herdr"))]
+pub(super) async fn prepare_picker_addition(
+    selector: &MemberArgs,
+    origin: &MemberConnectionBinding,
+    request: &azami_client::ApplySeatingPlanRequest,
+    lookup: bool,
+) -> Result<PreparedFormationEntry, Failure> {
+    let intent = request.seating_intent.as_deref().ok_or_else(incompatible)?;
+    let mut binding = Some(origin.clone());
+    let proof = prepare_entry(
+        selector,
+        Intent::MemberSeating(intent),
+        Some(&request.command_id),
+        false,
+        &mut binding,
+        deadline().await?,
+        EntryPreparation {
+            pane: Some(origin.pane.clone()),
+            seating_lookup: lookup.then(|| intent.to_vec()),
+            ..Default::default()
+        },
+    )
+    .await?
+    .ok_or_else(incompatible)?;
+    let selected = actor(&proof)?;
+    if selected.run != selector.run || selected.as_member != selector.as_member {
+        return Err(incompatible());
+    }
+    Ok(proof)
+}
+
+#[cfg(all(unix, feature = "bundled-herdr"))]
 pub(super) async fn close_from_picker(
     selector: &MemberArgs,
     origin: &MemberConnectionBinding,
@@ -337,6 +368,16 @@ async fn prepare_entry(
                 "message_audience_empty" => super::team_messages::empty_announcement(candidates),
                 "team_name_not_found" => Failure::TeamNameNotFound { operator: false },
                 "team_name_ambiguous" => ambiguous_team_ids(candidates),
+                "ledger_command_conflict"
+                    if matches!(intent, Intent::MemberSeating(_)) && !actor.run.is_empty() =>
+                {
+                    Failure::RunWrite {
+                        error,
+                        subcommand: "seat",
+                        command_id: command_id.map(str::to_owned),
+                        inspect_command: Some(azami_cli::team_inspection_command(&actor.run)),
+                    }
+                }
                 "member_selection_no_match" => {
                     Failure::MemberSelection(member_selection::SelectionError::NoMatch)
                 }
@@ -1067,7 +1108,7 @@ async fn complete_task(
                 word(&selected.run),
             )
         } else {
-            azami_cli::team_inspection_command(&selected.run, false)
+            azami_cli::team_inspection_command(&selected.run)
         };
         let failure = azami_cli::task_completion_failure(error, subcommand, id, guidance)
             .for_member(&selected);
@@ -1251,11 +1292,11 @@ pub(super) async fn dispatch_team_mutation(
                     inspect: "azami member show".into(),
                 },
                 "member_selection_no_match" if rename => Failure::TeamRenameAuthorityLost {
-                    inspect: azami_cli::team_inspection_command(&selector.run, true),
+                    inspect: azami_cli::team_inspection_command(&selector.run),
                 },
                 "member_selection_no_match" => Failure::ExplicitTeamSeatUnavailable {
                     inspect: format!(
-                        "azami team show --operator {}",
+                        "azami team show {}",
                         azami_cli::quote_shell_word(&selector.run)
                     ),
                 },
@@ -1272,7 +1313,7 @@ pub(super) async fn dispatch_team_mutation(
     }
     let result = if rename {
         prepared.execute(request).await.map_err(|error| {
-            azami_cli::team_rename_failure(error, &selected.run, &id, false).for_member(&selected)
+            azami_cli::team_rename_failure(error, &selected.run, &id).for_member(&selected)
         })?
     } else {
         prepared.execute(request).await.map_err(|error| {
@@ -1285,7 +1326,6 @@ pub(super) async fn dispatch_team_mutation(
             &mut output,
             *result,
             id,
-            false,
             json,
             language,
         )?),
@@ -1308,7 +1348,6 @@ pub(super) async fn dispatch_team_mutation(
 pub(super) async fn dispatch_single_task(
     command: &mut Command,
     binding: &mut Option<MemberConnectionBinding>,
-    saved_input: &mut Option<String>,
     json: bool,
     language: Language,
 ) -> Result<bool, Failure> {
@@ -1339,15 +1378,15 @@ pub(super) async fn dispatch_single_task(
                 &mut output,
                 *result,
                 id,
-                azami_cli::team_inspection_command(&selected.run, false),
+                azami_cli::team_inspection_command(&selected.run),
                 json,
                 language,
             )
             .map_err(|error| error.for_member(&selected))?;
             (selected, Some(recorded))
         }
-        Command::Task(TaskCommand::Cancel(args)) if args.member_actor().is_some() => {
-            let selector = args.member_actor().ok_or(Failure::InvalidArguments)?;
+        Command::Task(TaskCommand::Cancel(args)) => {
+            let selector = args.member_actor();
             let request = args.prepare_request();
             let (selected, id, result) = complete_task(
                 &selector,
@@ -1373,7 +1412,7 @@ pub(super) async fn dispatch_single_task(
                 &mut output,
                 *result,
                 id,
-                azami_cli::team_inspection_command(&selected.run, false),
+                azami_cli::team_inspection_command(&selected.run),
                 json,
                 language,
             )
@@ -1425,7 +1464,7 @@ pub(super) async fn dispatch_single_task(
                 if reconcile_only {
                     return Err(create_outcome_unknown(&request.command_id, selected_team));
                 }
-                return Ok(false);
+                return Err(incompatible());
             };
             let selected = actor(&prepared)?;
             request.run_id.clone_from(&selected.run);
@@ -1512,7 +1551,6 @@ pub(super) async fn dispatch_single_task(
                         .or(configured_origin);
                     preserve_report_retry(error, origin, team, request, retry)
                 };
-            // Read stdin once, keeping the original bytes for confirmed legacy fallback.
             let body = azami_cli::read_report_input(io::stdin().lock())?;
             let bytes = body.len();
             let (mut request, supplied) = args.prepare_request(body);
@@ -1567,11 +1605,7 @@ pub(super) async fn dispatch_single_task(
                 if reconcile_only {
                     return Err(report_outcome_unknown(&request.command_id, &args.actor.run));
                 }
-                if azami_formation::ShortReference::parse(&request.assignment_id).is_some() {
-                    return Err(Failure::task_full_id_required(&args.actor.run));
-                }
-                *saved_input = Some(request.body);
-                return Ok(false);
+                return Err(incompatible());
             };
             let selected = actor(&prepared)?;
             let [target] = prepared.scope.target_ids.as_slice() else {
@@ -2441,7 +2475,7 @@ pub(super) async fn move_member(
             let seat = result.restored.as_option().ok_or_else(incompatible)?;
             let next = format!("azami task list --team {team}");
             let guidance = rebind_message(language, "continue");
-            let inspect = azami_cli::team_inspection_command(&selected.run, false);
+            let inspect = azami_cli::team_inspection_command(&selected.run);
             let registrations = &result.registered_deliveries;
             let mut next_commands = vec![&next];
             if !registrations.is_empty() {

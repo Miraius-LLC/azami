@@ -115,25 +115,17 @@ hyphen-leading token does not make it a value. The diagnostic offers this as a
 possible correction without guessing intent or copying the submitted text.
 A following `--touching` or `--help` is never consumed as acceptance text.
 
-A Member seat does not supply Operator credentials. If an Operator command finds
-no local credential, ask the Operator to perform it from their configured terminal;
-`azami config show` helps inspect local setup. Do not paste credentials into an
-agent conversation. A definitive remote rejection has a separate reason from
-local absence. Both retain `client_authentication_failed`, exit 12 and no retry.
-An unusable local credential is not labeled as a remote rejection.
+Register the machine with `azami node add SERVER`. Use `azami node show`
+to inspect enrollment and `azami member show` to inspect the verified seat.
+Do not paste credentials into an agent conversation.
 
 Unknown Teams, mismatched Members, and unrecognized remote verification reasons
 share the opaque binding rejection, Worker recovery help and exit 15. Verified
 stages include missing pane context, unavailable observation, a changed binding,
 and an elapsed deadline or expired preparation. They retain the connection
 failure code and exit, omit binding and credential values, and point to
-`azami member show` or `azami node show`. For reads that support
-`--operator`, a missing pane context or verified empty seat list instead
-offers the explicit Operator form to a terminal configured for that authority.
-For `team show` and `member list`, give the Team as a positional argument
-when using Operator authority or when several verified Member seats match.
-For `member show` as Operator, also name a Member other than `self`.
-Use a seated pane to inspect your own seat.
+`azami member show` or `azami node show`. A missing verified window context for a read
+points to that command's help. Use a seated pane to inspect your own seat.
 Check a manually started Worker's
 output directly. A response deadline indicates that the client could not
 confirm a reply. When a Report can be retried with its original Command ID,
@@ -176,7 +168,7 @@ Ask these three questions in every review of a failure or refusal path:
 | `ledger_unavailable` | 1 | Depends on `cause` | Check the Ledger settings or retry the supplied server command according to the cause. JSON diagnostics and server logs include the cause without exposing the URL or driver message. |
 | `team_target_id_required` | 2 | No | Inspect the Team by immutable ID. Recover an earlier command using only that attempt's original Team ID and Command ID. |
 | `team_name_conflict` | 5 | No | Choose a name available among this Operator's active Teams. See create or rename help. |
-| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Operator directory with `azami team list --operator`. |
+| `team_name_not_found` | 5 | No | Inspect verified own seats with `azami member show` or the Team directory with `azami team list`. |
 | `team_name_ambiguous` | 5 | No | Replace the existing Team selector with one of the authorized candidate IDs. Make simultaneous target forms agree. |
 | `invalid_arguments` | 2 | No | See the help command supplied with the diagnostic. Team help is available through `azami pane list --help`, `azami team create --help`, `azami member add --help`, and `azami team close --help`. Status uses `azami team show --help`. General and migration help are available through `azami --help` and `azami server start --help`. |
 | `task_id_prefix_required` | 2 | No | Use the complete Task ID returned by the current deployment, such as `task:example`. See the supplied Task command help. |
@@ -262,13 +254,12 @@ write. An active lease advises retrying the same close after expiry. Without a
 current Result, the existing `delivery_input_unresolved` guidance identifies
 the blocking Delivery when available and explains automatic settlement.
 
-The Team Operator or current coordinator can cancel an open Task
-without a Result Report. The Operator runs
-`azami task cancel <TASK> --operator --team <TEAM> [--reason <REASON>] --command-id <COMMAND>`.
-The current coordinator omits `--operator` and uses its verified pane. Cancellation
-records any reason given, preserves existing Reports and Delivery evidence, and
-rejects later Reports. If the command returns `delivery_input_unresolved`, check the Delivery ID in Team status. The coordinator or Operator can cancel
-after the Server settles the input.
+The current coordinator can cancel an open Task without a Result Report
+using `azami task cancel <TASK> --team <TEAM> [--reason <REASON>] --command-id <COMMAND>`
+from the verified coordinator pane. Cancellation records any reason given, preserves
+existing Reports and Delivery evidence, and rejects later Reports. If the
+command returns `delivery_input_unresolved`, check the Delivery ID in Team
+status. The coordinator can cancel after the Server settles the input.
 
 Cancellation also atomically registers one Message and Delivery for the current
 assignee. The command returns their identities without waiting for attention.
@@ -303,9 +294,7 @@ Read from the beginning after changing seats or when you only have a ledger
 sequence.
 `azami team show` shows the latest cancellation visible to the caller, and JSON
 includes the visible count. Use `azami team close` once all Tasks are
-terminal and all admitted Delivery inputs are resolved. After the Team ends,
-the Team Operator can read the latest cancellation and its reason with
-`azami team show --operator <TEAM>`.
+terminal and all admitted Delivery inputs are resolved.
 
 With an observed Herdr session, a Worker can use the Codex session queue
 or, on Linux and macOS, the Claude Code session socket. The Worker defers
@@ -576,8 +565,7 @@ commands have no compatibility redirect or special migration hint.
 
 ### Selectors and authority
 
-The shared selectors are `--team`, `--member`, `--task`, `--node` and
-`--operator`. Team names are available on the v0.0.3 Team surface. Machine names,
+The shared selectors include `--team`, `--member`, `--task` and `--node`. Team names are available on the v0.0.3 Team surface. Machine names,
 Task titles and independent messages have separate changes.
 Existing `run:` Team IDs remain unchanged, including newly created Team IDs.
 
@@ -585,9 +573,8 @@ Member authority is the default. The Worker verifies the acting pane;
 `--member` is the target, never an actor override. Writes require exactly one
 verified seat; use `--team` to disambiguate. Read-only own-context operations
 can return multiple explicitly scoped results; `member show` with no selectors
-returns all verified own seats, including an empty list. `--operator` explicitly
-selects Operator authority only on supported commands; no failure switches
-credentials. Operators have no implicit own Team or Member.
+returns all verified own seats, including an empty list. The Node’s
+registration also supports scoped reads and initial Team creation.
 
 Task create requires an explicit recipient and accepts a Member ID or a Role
 ID. Member show also accepts a Role when that seat is visible to the caller.

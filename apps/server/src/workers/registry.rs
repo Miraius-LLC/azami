@@ -1985,28 +1985,29 @@ impl WorkerConnections {
         old: &SeatBinding,
         replacement: &SeatBinding,
         revision: &str,
+        source_revoked: bool,
     ) -> Result<Option<String>, LedgerError> {
-        let source_ended = self.with_active_projection(&old.node_id, |_, projection| {
-            projection.is_current()
-                && !projection.panes().any(|pane| {
-                    let observed = &pane.observation;
-                    observed
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| session.session_id == old.session_id)
-                        || observed
-                            .owned_codex()
-                            .is_some_and(|launch| launch.session() == old.session_id)
-                        || ((observed.pane_id == old.pane_id
-                            || old
-                                .window_id
-                                .as_ref()
-                                .is_some_and(|window| observed.window_id.as_ref() == Some(window)))
-                            && observed.owned_codex().is_none()
-                            && !observed.can_seat_or_deliver(self.stock_codex_retired()))
-                })
-        });
-        if old == replacement || source_ended != Some(true) {
+        let source_ended = source_revoked
+            || self.with_active_projection(&old.node_id, |_, projection| {
+                projection.is_current()
+                    && !projection.panes().any(|pane| {
+                        let observed = &pane.observation;
+                        observed
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.session_id == old.session_id)
+                            || observed
+                                .owned_codex()
+                                .is_some_and(|launch| launch.session() == old.session_id)
+                            || ((observed.pane_id == old.pane_id
+                                || old.window_id.as_ref().is_some_and(|window| {
+                                    observed.window_id.as_ref() == Some(window)
+                                }))
+                                && observed.owned_codex().is_none()
+                                && !observed.can_seat_or_deliver(self.stock_codex_retired()))
+                    })
+            }) == Some(true);
+        if old == replacement || !source_ended {
             return Err(LedgerError::TargetSessionIneligible);
         }
         self.with_active_projection(&replacement.node_id, |_, projection| {

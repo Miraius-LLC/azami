@@ -18,7 +18,7 @@ mod sqlite;
 #[doc(hidden)]
 pub mod test_fixtures;
 mod workers;
-pub use workers::{NodeInventoryEntry, NodeInventoryPage};
+pub use workers::{CoordinatorTeam, NodeInventoryEntry, NodeInventoryPage};
 mod writer_diagnostics;
 
 pub use ledger::event_registry::{LedgerReaderLease, ReaderRenewalFailure};

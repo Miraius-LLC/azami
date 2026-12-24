@@ -671,7 +671,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -2852,7 +2852,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -3773,7 +3773,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
                 },
                 authority,
                 azami_storage::RebindDelivery::Native,
-                async |_| Ok(((), Ok(Some(window.into())))),
+                async |_, _| Ok(((), Ok(Some(window.into())))),
             )
             .await
             .unwrap();
@@ -3816,7 +3816,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
     // Keep the wake blocked and occupy the other delivery slots. A reader can
     // still obtain and spend a proof through the same production router.
     let mut occupied = Vec::new();
-    while let Ok(slot) = transport.legacy_delivery_slot() {
+    while let Ok(slot) = transport.test_delivery_slot() {
         occupied.push(slot);
     }
     let intent = Intent::TaskRead {
@@ -3998,7 +3998,7 @@ async fn report_handover_with_locked_dispatch(url: &str, changed_window: Option<
             },
             authority,
             azami_storage::RebindDelivery::Native,
-            async |_| Ok(((), Ok(Some("window-successor".into())))),
+            async |_, _| Ok(((), Ok(Some("window-successor".into())))),
         )
         .await
         .unwrap();
@@ -4797,7 +4797,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                         },
                         authority,
                         RebindDelivery::Native,
-                        async |_| Ok(((), Ok(Some(expected_window.into())))),
+                        async |_, _| Ok(((), Ok(Some(expected_window.into())))),
                     )
                     .await
                     .unwrap();

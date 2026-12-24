@@ -84,18 +84,7 @@ pub struct ListArgs {
     /// Select the Team by name or immutable ID.
     #[arg(value_name = "NAME-OR-ID")]
     pub team: Option<String>,
-    #[arg(long)]
-    pub operator: bool,
 }
-impl ListArgs {
-    pub(crate) fn normalize(&mut self) -> Result<(), Failure> {
-        if self.operator && self.team.is_none() {
-            return Err(Failure::InvalidArguments);
-        }
-        Ok(())
-    }
-}
-
 /// A displayed Member target never selects the verified caller.
 #[derive(Args)]
 pub struct ShowArgs {
@@ -106,8 +95,6 @@ pub struct ShowArgs {
     pub positional: Option<String>,
     #[arg(long)]
     pub member: Option<String>,
-    #[arg(long)]
-    pub operator: bool,
     #[arg(skip)]
     pub equivalent: Option<String>,
 }
@@ -127,11 +114,6 @@ impl ShowArgs {
             }
         }
         self.member = self.member.take().or(self.positional.take());
-        if self.operator
-            && (self.team.is_none() || self.member.as_deref().is_none_or(|target| target == "self"))
-        {
-            return Err(Failure::InvalidArguments);
-        }
         Ok(())
     }
 }

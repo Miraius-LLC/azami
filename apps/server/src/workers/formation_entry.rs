@@ -324,6 +324,7 @@ impl FormationPreparations {
         Ok(SecretString::from(token))
     }
 
+    #[cfg(test)]
     fn write_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, EntryError> {
         Arc::clone(&self.write_slots)
             .try_acquire_owned()
@@ -667,7 +668,7 @@ fn operation_authorized(
         Route::TaskList => permits(RunIntent::Inbox {
             recipient: &seat.member,
         }),
-        Route::TeamShow if placement.ended => permits(RunIntent::ReadLateDeliveryReceipts),
+        Route::TeamShow if placement.ended => permits(RunIntent::ReadEndedTeamStatus),
         Route::TeamShow | Route::MemberShow | Route::MemberList | Route::PaneList => {
             permits(RunIntent::Status)
         }
@@ -726,7 +727,8 @@ impl WorkerTransport {
             .await
     }
 
-    pub(crate) fn legacy_delivery_slot(
+    #[cfg(test)]
+    pub(crate) fn test_delivery_slot(
         &self,
     ) -> Result<tokio::sync::OwnedSemaphorePermit, ConnectError> {
         self.formation_preparations
@@ -2709,6 +2711,7 @@ mod tests {
                 .revoke_worker_locally(NAMED_ORIGIN, &binding.node_id, &authority)
                 .await
                 .unwrap()
+                .is_some()
         );
         assert_eq!(storage.read_run_events(&lead).await.unwrap(), before);
         assert_eq!(

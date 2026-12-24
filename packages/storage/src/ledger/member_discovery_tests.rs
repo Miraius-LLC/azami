@@ -630,7 +630,10 @@ async fn committed_history_snapshot_contract(storage: &Storage, origin: &str, di
         ended,
         prepare(&moved, MemberEntryAccess::ReadSnapshot).await
     );
-    assert!(ended.unwrap().0.is_empty());
+    let ended = ended.unwrap().0;
+    assert_eq!(ended.len(), 1);
+    assert!(ended[0].ended);
+    assert_eq!(ended[0].event_id, "snapshot-move-0");
     let full_history = storage.read_run_events(&team).await.unwrap();
     let (closed_run, _, rows) = counted_rows(storage.with_run_history(&team, inspect)).await;
     assert_eq!(closed_run.unwrap(), Some((true, full_history.clone())));

@@ -1733,8 +1733,6 @@ enum ReplayPolicy {
     ReadOnly,
     Mutation,
     IdempotentCommand { has_command_id: bool },
-    Report { has_command_id: bool },
-    UnreconciledReport,
 }
 
 struct PreparedFormationAttempt {
@@ -1748,10 +1746,8 @@ impl ReplayPolicy {
     fn permits_replay(self, wire_version: u32) -> bool {
         match self {
             Self::ReadOnly => true,
-            Self::Mutation | Self::UnreconciledReport => false,
-            Self::IdempotentCommand { has_command_id } | Self::Report { has_command_id } => {
-                wire_version == 1 && has_command_id
-            }
+            Self::Mutation => false,
+            Self::IdempotentCommand { has_command_id } => wire_version == 1 && has_command_id,
         }
     }
 }
@@ -3017,7 +3013,6 @@ impl Client {
         };
         Err(classify_formation_attempt_failure(
             failure,
-            policy,
             replay_safe,
             response_failed.as_deref(),
             possibly_committed,
@@ -3241,13 +3236,8 @@ pub async fn retry_unavailable<T>(
         .await
 }
 
-fn retryable_report_preparation(error: ClientError) -> bool {
-    error.retry_safe()
-}
-
 fn classify_formation_attempt_failure(
     failure: Option<ConnectError>,
-    policy: ReplayPolicy,
     replay_safe: bool,
     response_failed: Option<&AtomicBool>,
     possibly_committed: Option<&mut bool>,
@@ -3272,12 +3262,7 @@ fn classify_formation_attempt_failure(
     } else {
         classify_error(error)
     };
-    if !unsent
-        && !matches!(error, ClientError::RunRejected(_))
-        && (error.retry_safe()
-            || matches!(policy, ReplayPolicy::UnreconciledReport)
-                && error == ClientError::ServerErrorUnknown)
-    {
+    if !unsent && !matches!(error, ClientError::RunRejected(_)) && error.retry_safe() {
         if let Some(possibly_committed) = possibly_committed {
             *possibly_committed = true;
         }
