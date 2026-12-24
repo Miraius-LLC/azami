@@ -39,19 +39,22 @@ struct Team {
     reviewer: String,
     observer: Member,
     observer_id: String,
+    additional: Vec<(String, String, Member)>,
 }
 
 impl Team {
     async fn check(&mut self, lead: &mut Member, reviewer: &mut Member) -> Result<()> {
-        assert_team_alive(
-            TeamCheck::new(&self.id),
-            [
-                Seat::new("lead", "lead", lead),
-                Seat::new(&self.reviewer, "reviewer", reviewer),
-                Seat::new(&self.observer_id, "verifier", &mut self.observer),
-            ],
-        )
-        .await
+        let mut seats = vec![
+            Seat::new("lead", "lead", lead),
+            Seat::new(&self.reviewer, "reviewer", reviewer),
+            Seat::new(&self.observer_id, "verifier", &mut self.observer),
+        ];
+        seats.extend(
+            self.additional
+                .iter_mut()
+                .map(|(id, role, window)| Seat::new(id, role, window)),
+        );
+        assert_team_alive(TeamCheck::new(&self.id), seats).await
     }
 
     fn recipient(&self) -> String {
@@ -68,12 +71,33 @@ async fn seat(
     use crate::world::formation::SeatedTeam;
 
     let mut observer = provider.start(world, "observer").await?;
-    let seated = SeatedTeam::seat(world, [lead, reviewer, &mut observer], "task-suite").await?;
+    let members = match std::env::var("AZAMI_E2E_MEMBERS") {
+        Ok(value) => value.parse::<usize>()?,
+        Err(std::env::VarError::NotPresent) => crate::counts::MEMBER_WINDOWS,
+        Err(error) => return Err(error.into()),
+    };
+    let mut windows = Vec::new();
+    for index in crate::counts::MEMBER_WINDOWS..members {
+        windows.push(provider.start(world, &format!("extra-{index}")).await?);
+    }
+    let (seated, additional) = SeatedTeam::seat_with_members(
+        world,
+        [lead, reviewer, &mut observer],
+        &mut windows,
+        "task-suite",
+    )
+    .await?;
+    let additional = additional
+        .into_iter()
+        .zip(windows)
+        .map(|((id, role), window)| (id, role, window))
+        .collect();
     Ok(Team {
         id: seated.id,
         reviewer: seated.reviewer_id,
         observer,
         observer_id: seated.verifier_id,
+        additional,
     })
 }
 

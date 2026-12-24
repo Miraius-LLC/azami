@@ -16,9 +16,12 @@ Run the suite when changing window identity, seating, delivery, receipts,
 restart or replacement. Use `cargo xtask e2e --list` to list scenarios,
 `cargo xtask e2e team` to
 select a command family, or `cargo xtask e2e team/create` to select one action.
-A plugin provides an `e2e` example that takes the Azami executable followed
-by `--list` or a scenario name. The example prints a reason and exits 77
-when it cannot run the selected scenario.
+Use `--agents codex` for a single-agent Team or `--agents claude,codex`
+for a mixed Team. Use `--real` or `--substitute` to restrict the execution
+mode. With no filters, the runner selects the available Teams, modes and
+Ledgers. It reports agent versions and gives a reason for each unexecuted
+scene. See [E2E conventions](conventions/e2e.md#run-it) for the plan and
+filters.
 
 ## First scenario
 
@@ -30,8 +33,7 @@ b.conversation_shows_once(BODY).await?;
 reads(b, &message, BODY).await?;
 ```
 
-The scenario sends distinct bodies in both directions between the registered
-Claude and Codex peers. Keep setup and
+The scenario sends distinct bodies in both directions between the assigned peers. Keep setup and
 transport in the harness. Put the expected outcomes next to the user actions.
 Wait for readiness, a provider event, or command completion against an
 absolute deadline. The delivery assertion reads the receiving conversation

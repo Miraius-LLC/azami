@@ -26,8 +26,22 @@ fn main() -> ExitCode {
     let binary = args.next();
     let selection = args.next();
     if selection.as_deref().is_some_and(|value| value == "--list") {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        azami_e2e::providers::list();
         for scenario in SCENARIOS {
             print!("{scenario}");
+            if scenario.starts_with("task/") {
+                print!("\t@members");
+            }
+            if scenario.starts_with("member/")
+                || scenario.starts_with("worker/")
+                || *scenario == "team/close"
+            {
+                print!("\t@substitute");
+            }
+            if *scenario == "member/move" {
+                print!("\t@distinct");
+            }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             for event in match *scenario {
                 "message/write" => azami_e2e::scenarios::message::write::EVENTS.as_slice(),
@@ -70,18 +84,12 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                 let peer = runner.with_file_name("azami-e2e-peer");
                 let mode = AgentMode::selected()?;
                 let available = providers::available(mode)?;
-                if available.len() < 2 {
-                    println!("SKIP {selection}: requires two registered {mode:?} agents.");
-                    return Ok(ExitCode::from(77));
-                }
                 if matches!(selection, "worker/start" | "worker/restart") {
-                    if mode != AgentMode::Substitute {
-                        println!("SKIP {selection}: this scenario uses substitute agents.");
-                        return Ok(ExitCode::from(77));
-                    }
                     if selection == "worker/start" {
                         let mut world = World::start(binary, &peer).await?;
-                        let outcome = worker::start::after_window(&mut world, available[0], available[1]).await;
+                        let outcome =
+                            worker::start::after_window(&mut world, available[0], available[1])
+                                .await;
                         let finish = world.finish().await;
                         outcome.and(finish)?;
                     } else {
@@ -90,11 +98,10 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     return Ok(ExitCode::SUCCESS);
                 }
                 if selection.starts_with("message/") {
-                    if mode != AgentMode::Substitute {
-                        println!("SKIP {selection}: the scenario requires controlled turn and Receipt signals.");
-                        return Ok(ExitCode::from(77));
-                    }
-                    let mut world = World::start(binary, &peer).await?;
+                    let mut world = match mode {
+                        AgentMode::Substitute => World::start(binary, &peer).await?,
+                        AgentMode::Real => World::start_real(binary, &peer).await?,
+                    };
                     message::run(selection, &mut world).await?;
                     world.finish().await?;
                     return Ok(ExitCode::SUCCESS);
@@ -107,7 +114,9 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         println!("RUN first Task: {} to {}", coordinator.name, recipient.name);
                         let mut world = World::start_real(binary, &peer).await?;
                         world.start_worker().await?;
-                        if let Err(error) = task::create::first_task(&world, coordinator, recipient).await {
+                        if let Err(error) =
+                            task::create::first_task(&world, coordinator, recipient).await
+                        {
                             failed = true;
                             eprintln!("FAIL first Task ({}): {error}", recipient.name);
                         }
@@ -121,7 +130,8 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                             provider_a.name, provider_b.name
                         );
                         if selection.starts_with("member/") || selection == "team/close" {
-                            let result = departures(selection, binary, &peer, provider_b, provider_a).await;
+                            let result =
+                                departures(selection, binary, &peer, provider_b, provider_a).await;
                             if selection == "member/move" {
                                 moves = moves.and(result);
                             } else {
@@ -147,7 +157,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     }
                 }
                 moves?;
-                Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+                Ok(if failed {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                })
             })
         });
     match result {
@@ -161,6 +175,6 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn run(_: Option<&std::path::Path>, selection: &str) -> ExitCode {
-    println!("SKIP {selection}: the scenario runner has no Windows launch path yet.");
-    ExitCode::from(77)
+    eprintln!("{selection}: the scenario runner requires Unix controlling terminals.");
+    ExitCode::FAILURE
 }

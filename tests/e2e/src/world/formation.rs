@@ -40,14 +40,29 @@ impl SeatedTeam {
 
     pub(crate) async fn seat(
         world: &World,
-        [lead, reviewer, verifier]: [&mut Member; crate::counts::TEAM_WINDOWS],
+        base: [&mut Member; crate::counts::TEAM_WINDOWS],
         name: &str,
     ) -> Result<Self> {
+        let (team, _) = Self::seat_with_members(world, base, &mut [], name).await?;
+        Ok(team)
+    }
+
+    pub(crate) async fn seat_with_members(
+        world: &World,
+        [lead, reviewer, verifier]: [&mut Member; crate::counts::TEAM_WINDOWS],
+        additional: &mut [Member],
+        name: &str,
+    ) -> Result<(Self, Vec<(String, String)>)> {
         ready_seating_target(world, lead).await?;
         let reviewer_target = ready_seating_target(world, reviewer).await?;
         let verifier_target = ready_seating_target(world, verifier).await?;
+        let mut targets = Vec::new();
+        for (index, window) in additional.iter_mut().enumerate() {
+            let role = format!("member-{}", index + crate::counts::MEMBER_WINDOWS + 1);
+            targets.push((role, ready_seating_target(world, window).await?));
+        }
         let id = starts_team(lead, name).await?;
-        Self::add_members(lead, id, &reviewer_target, &verifier_target).await
+        Self::add_with_targets(lead, id, &reviewer_target, &verifier_target, targets).await
     }
 
     pub(crate) async fn add_members(
@@ -56,24 +71,43 @@ impl SeatedTeam {
         reviewer_target: &str,
         verifier_target: &str,
     ) -> Result<Self> {
-        let reviewer_entry = format!("reviewer@{reviewer_target}");
-        let verifier_entry = format!("verifier@{verifier_target}");
-        let response = lead
-            .invoke(
-                &[
-                    "member",
-                    "add",
-                    "--team",
-                    &id,
-                    "--new-role",
-                    &reviewer_entry,
-                    "--new-role",
-                    &verifier_entry,
-                ],
-                None,
-            )
-            .await?;
-        Self::from_additions(id, &response)
+        let (team, _) =
+            Self::add_with_targets(lead, id, reviewer_target, verifier_target, Vec::new()).await?;
+        Ok(team)
+    }
+
+    async fn add_with_targets(
+        lead: &mut Member,
+        id: String,
+        reviewer_target: &str,
+        verifier_target: &str,
+        targets: Vec<(String, String)>,
+    ) -> Result<(Self, Vec<(String, String)>)> {
+        let entries = [
+            format!("reviewer@{reviewer_target}"),
+            format!("verifier@{verifier_target}"),
+        ]
+        .into_iter()
+        .chain(
+            targets
+                .iter()
+                .map(|(role, target)| format!("{role}@{target}")),
+        )
+        .collect::<Vec<_>>();
+        let mut args = vec!["member", "add", "--team", &id];
+        for entry in &entries {
+            args.extend(["--new-role", entry.as_str()]);
+        }
+        let response = lead.invoke(&args, None).await?;
+        let team = Self::from_additions(id, &response)?;
+        let additional = targets
+            .into_iter()
+            .map(|(role, _)| {
+                let id = addition(&response, &role)?;
+                Ok((id, role))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((team, additional))
     }
 
     pub(crate) fn from_additions(id: String, response: &Value) -> Result<Self> {

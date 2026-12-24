@@ -105,12 +105,50 @@ fn window_has_no_input(member: &Member, body: &str) -> Result<()> {
 pub async fn run(action: &str, world: &mut World) -> Result<()> {
     // A hosted agent needs the Worker's active terminal endpoint at launch.
     world.start_worker().await?;
+    let controlled = std::env::var_os("AZAMI_E2E_CONTROLLED").is_some_and(|value| value == "1");
     match action {
-        "message/write" => write::run(world).await,
+        "message/write" if controlled => write::run(world).await,
+        "message/list" if controlled => list::run(world).await,
         "message/read" => read::run(world).await,
-        "message/list" => list::run(world).await,
+        "message/write" | "message/list" => basic(action, world).await,
         _ => Err(io::Error::other(format!("Unknown Message scene: {action}")).into()),
     }
+}
+
+async fn basic(action: &str, world: &mut World) -> Result<()> {
+    let team = providers::available(world.agents())?;
+    let [sender, recipient] = team.as_slice() else {
+        return Err(io::Error::other("Runner did not assign the Message seats").into());
+    };
+    let mut lead = sender.start(world, "lead").await?;
+    let mut reviewer = recipient.start(world, "reviewer").await?;
+    let mut author = recipient.start(world, "author").await?;
+    let seats = seat_team(world, &mut lead, &mut reviewer, &mut author).await?;
+    let source = write::Seat {
+        team: &seats.team,
+        member: &seats.lead_id,
+    };
+    let id = write::received_once(
+        &mut lead,
+        &mut reviewer,
+        &mut [&mut author],
+        &source,
+        &seats.reviewer_id,
+        write::Destination::Member(&seats.reviewer_id),
+        "Review the next delivery.",
+    )
+    .await?;
+    if action == "message/list" {
+        list::delivered_batch(&mut lead, &seats.team, &[&id]).await?;
+    }
+    check_team(
+        &source,
+        &mut lead,
+        (&seats.reviewer_id, &mut reviewer),
+        (&seats.author_id, &mut author),
+        TeamCheck::new(&seats.team),
+    )
+    .await
 }
 
 fn receipt_provider<'a>(available: &[&'a Provider]) -> Result<&'a Provider> {

@@ -27,6 +27,7 @@ pub(super) const PROVIDER: Provider = Provider {
     },
     real: Some(ordinary::launch),
     real_executable_override: "AZAMI_TEST_CLAUDE",
+    install: "Install Claude Code from https://code.claude.com/docs/en/setup and put its CLI on PATH.",
     stage_real: None,
     host: |world, directory, direct| Box::pin(ordinary::prepare_host(world, directory, direct)),
     real_unprompted: ordinary::launch_unprompted,

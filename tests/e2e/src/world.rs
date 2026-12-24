@@ -622,30 +622,10 @@ fn stage(source: &Path, destination: PathBuf) -> io::Result<PathBuf> {
 }
 
 async fn start_postgres(root: &Path, deadline: Instant) -> Result<(String, Child)> {
-    let bindir = if let Some(path) = std::env::var_os("AZAMI_E2E_POSTGRES_BIN") {
-        PathBuf::from(path).canonicalize()?
-    } else {
-        let output =
-            timeout_at(deadline, Command::new("pg_config").arg("--bindir").output()).await??;
-        if !output.status.success() {
-            return Err(io::Error::other("pg_config could not locate PostgreSQL 19").into());
-        }
-        PathBuf::from(String::from_utf8(output.stdout)?.trim())
-    };
+    let bindir = std::env::var_os("AZAMI_E2E_POSTGRES_BIN")
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("runner did not resolve PostgreSQL 19"))?;
     let postgres = bindir.join("postgres");
-    let version = timeout_at(deadline, Command::new(&postgres).arg("--version").output())
-        .await?
-        .map_err(|error| {
-            io::Error::other(format!(
-                "PostgreSQL 19 is required (set AZAMI_E2E_POSTGRES_BIN): {error}"
-            ))
-        })?;
-    let version = String::from_utf8(version.stdout)?;
-    if !version.starts_with("postgres (PostgreSQL) 19.") {
-        return Err(
-            io::Error::other(format!("PostgreSQL 19 required, found {}", version.trim())).into(),
-        );
-    }
     let data = root.join("pg-data");
     let socket = root.join("pg-socket");
     fs::create_dir(&socket)?;
