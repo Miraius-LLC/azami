@@ -29,7 +29,7 @@ pub async fn run(
     ];
     let created = lead.invoke(&args, None).await?;
     let id = string(&created["result"]["task_id"])?;
-    reviewer.await_input_line(summary).await?;
+    reviewer.await_task_input(id, summary).await?;
     let replay = lead.invoke(&args, None).await?;
     team.check(lead, reviewer).await?;
     assert_eq!(replay["result"]["task_id"], id, "{replay}");
@@ -65,7 +65,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
     let team = starts_team(&mut lead, "first-task").await?;
     let before = lead.invoke(&["pane", "list"], None).await?;
     let known = target_rows(&before)?;
-    let reviewer = recipient.start_unprompted(world, "reviewer").await?;
+    let mut reviewer = recipient.start_unprompted(world, "reviewer").await?;
     let mut last_inventory = before.clone();
     let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
     let target = timeout_at(deadline, async {
@@ -95,12 +95,7 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
         "First Task advertised after {} ms: {task}",
         began.elapsed().as_millis()
     );
-    let received = reviewer
-        .await_input(
-            || crate::providers::has_task_input(&reviewer, &task, body),
-            body,
-        )
-        .await;
+    let received = reviewer.await_task_input(&task, body).await;
     println!(
         "First Task transcript after {} ms: {received:?}",
         began.elapsed().as_millis()
@@ -111,6 +106,13 @@ pub async fn first_task(world: &World, coordinator: &Provider, recipient: &Provi
         println!("First Task sender state: {row}");
     }
     received?;
+    let assignments = list::get(&mut reviewer, false).await?;
+    let match_row = list::entry(&assignments, &task)?;
+    assert_eq!(match_row["summary"], body, "{match_row}");
+    assert_eq!(
+        match_row["assignee_member_id"], seated.reviewer_id,
+        "{match_row}"
+    );
     let mut windows = [lead, reviewer, verifier];
     seated.check_alive(&mut windows, &[], &[], &[], &[]).await?;
     for window in windows {

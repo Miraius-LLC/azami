@@ -1110,6 +1110,14 @@ impl Member {
         self.await_input(|| self.has_input_line(body), body).await
     }
 
+    pub(crate) async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
+        self.await_input(
+            || crate::providers::has_task_input(self, task, summary),
+            summary,
+        )
+        .await
+    }
+
     pub(crate) async fn await_input(
         &self,
         matches: impl Fn() -> Result<bool>,

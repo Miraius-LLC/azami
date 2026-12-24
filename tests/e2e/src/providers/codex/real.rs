@@ -103,11 +103,15 @@ pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
             if entry["type"] == "event_msg" && payload["type"] == "task_started" {
                 turn = payload["turn_id"].as_str().map(str::to_owned);
             }
-            if entry["type"] == "response_item" && payload["role"] == "user" {
+            if entry["type"] == "response_item"
+                && payload["type"] == "message"
+                && payload["role"] == "user"
+            {
                 let text = payload["content"]
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .filter(|item| item["type"] == "input_text")
                     .filter_map(|item| item["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -138,7 +142,10 @@ pub fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
                     _ => {}
                 }
             }
-            if entry["type"] == "response_item" && payload["role"] == "user" {
+            if entry["type"] == "response_item"
+                && payload["type"] == "message"
+                && payload["role"] == "user"
+            {
                 turn_contains_marker |= payload["content"]
                     .as_array()
                     .into_iter()

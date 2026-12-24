@@ -152,10 +152,18 @@ fn defer_receipts(prefix: &str) -> (&str, &str) {
     ("AZAMI_E2E_DEFER_RECEIPTS", prefix)
 }
 
-fn input_body(input: &str) -> &str {
+fn cross_session_body(input: &str) -> Option<&str> {
+    if let Some(notice) = input.strip_prefix("Another Claude session sent a message:\n") {
+        let (frame, _) = notice
+            .rsplit_once("\n</cross-session-message>\n\nThis came from another Claude session")?;
+        return frame.strip_prefix("<cross-session-message from-mode=\"default\">\n");
+    }
     input
         .split_once('\n')
         .filter(|(opening, _)| opening.starts_with("<cross-session-message "))
         .and_then(|(_, body)| body.strip_suffix("\n</cross-session-message>"))
-        .unwrap_or(input)
+}
+
+fn input_body(input: &str) -> &str {
+    cross_session_body(input).unwrap_or(input)
 }
