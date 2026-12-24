@@ -5214,7 +5214,7 @@ async fn committed_closure_replies_do_not_wait_for_an_unrelated_gate() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_committed_closure_replies_do_not_wait_for_an_unrelated_gate() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    verify_committed_closure_replies(&database.url()).await;
+    verify_committed_closure_replies(database.url()).await;
 }
 
 async fn verify_committed_closure_replies(url: &str) {
@@ -5338,7 +5338,7 @@ async fn committed_seating_cleanup_respects_the_placement_after_restart() {
 #[ignore = "requires the disposable PostgreSQL service supplied by CI"]
 async fn postgres_committed_seating_cleanup_respects_the_placement_after_restart() {
     let database = azami_storage::PostgresDatabase::create().await.unwrap();
-    verify_committed_seating_cleanup(&database.url()).await;
+    verify_committed_seating_cleanup(database.url()).await;
 }
 
 async fn verify_committed_seating_cleanup(url: &str) {
