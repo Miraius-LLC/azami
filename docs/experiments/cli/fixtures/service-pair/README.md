@@ -52,3 +52,15 @@ Node delete on the running service after the restart. It restores the
 same fixture enrollment, installs and waits for a new Ready Worker
 outside the timed window, then measures Worker stop and checks for a
 stopped job without a PID. The final unmeasured deletion removes that job.
+
+For the Server executable-preflight follow-up, build the merged
+release without the overlay. Use that executable in both arms.
+The first pair is warm-up and the five remaining pairs yield ten
+restart samples. Select the `server-restart` sample and complete
+rows. The complete rows require a new Ready instance.
+
+```sh
+run-heavy-check -- env AZAMI_PAIR_SERVER_ONLY=1 sh "$fixture/run.sh" \
+    "$RESULTS/merged" "$RESULTS/merged" "$probe" "$DOCKER_CONTEXT" \
+    "$RESULTS/server-preflight" 5 aa
+```

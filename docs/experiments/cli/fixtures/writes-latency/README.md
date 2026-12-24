@@ -112,3 +112,16 @@ in collection order. The assembler uses each elapsed interval once,
 numbers accepted invocations per command, and records eligibility
 separately from elapsed times. Verify the required sample count after
 filtering.
+
+To measure the private PTY becoming input-ready with simulated Claude,
+use the clean release and the `claude` cohort. In that cohort the
+second binary argument is unused. Use `agent` for a Codex fixture
+control on the same release. Compare `ready_ns` after excluding index
+zero. The `ns` column runs through the scripted exit.
+
+```sh
+run-heavy-check -- bun "$fixture/local.ts" "$release" "$release" \
+    "$RESULTS/claude-ready" claude > "$RESULTS/claude-ready.tsv"
+run-heavy-check -- bun "$fixture/local.ts" "$release" "$release" \
+    "$RESULTS/codex-ready" agent > "$RESULTS/codex-ready.tsv"
+```

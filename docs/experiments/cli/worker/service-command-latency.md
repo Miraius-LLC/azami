@@ -285,3 +285,53 @@ See the [summary](../fixtures/service-pair/evidence/stop-summary.tsv),
 [A/A samples](../fixtures/service-pair/evidence/stop-aa.tsv),
 [A/B samples](../fixtures/service-pair/evidence/stop-ab.tsv),
 and [release fingerprints](../fixtures/service-pair/evidence/stop-binaries.txt).
+
+## Server restart executable preflight and Claude terminal readiness
+
+Remeasure at merged revision `9f71651b3` on macOS arm64. Run the
+Server fixture on disposable PostgreSQL 19 with the same release
+in both arms, one warm-up pair and five timed pairs. Retain the ten
+restart samples for CLI acceptance and a changed instance marker
+with a successful readiness response. Compare the historical rows
+by boundary and treat different cohorts as descriptive.
+
+For Claude readiness, use the same clean release and PTY runner as
+the Codex fixture. The isolated shell substitute for Claude sends
+the launch-scoped SessionStart hook and announces that it can read
+the foreground PTY. Measure invocation to that announcement. Send
+one input line and require the substitute to acknowledge the read
+and Azami to verify startup. Finish the waiting launcher with
+Ctrl+C. Record ten samples after the first invocation. Compare the
+readiness column with the original simulated Codex readiness
+column. Report whole-command time separately. Neither the fixture
+nor the samples cover real provider startup, login or model time.
+
+All ten warm invocations succeeded in each cohort. The Server
+one-minute load was 7.29–7.75. Server fixture readiness is polled
+every 15 ms and requires both a new enrollment instance marker and
+a successful local readiness response. The preflight runs the target
+executable with `--version` before the acceptance response.
+
+| Boundary | Warm n | Minimum (ms) | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Server restart, CLI acceptance | 10 | 12.94 | 13.11 | 13.40 |
+| Server restart, new Ready | 10 | 54.49 | 55.31 | 56.23 |
+| Claude, scripted foreground PTY ready | 10 | 25.67 | 26.15 | 26.91 |
+| Codex, scripted PTY ready at the same revision | 10 | 25.42 | 27.13 | 30.39 |
+| Codex, scripted PTY ready in the earlier baseline | 10 | 21.05 | 22.39 | 24.05 |
+
+The Claude one-minute load was 6.24. The current Codex control ran
+at 5.14. Both used isolated profiles and sequential cohorts. The
+historical Codex 82.82 / 87.68 ms p50 / p95 measures the entire
+command including scripted exit. The corresponding ready boundary
+uses the historical fixture's `ready_ns` column. Claude's complete
+fixture command took 26.92 / 27.72 ms, including the scripted
+termination of the waiting launcher. The two simulated providers
+exercise different startup contracts. These measurements describe
+the local launcher and its fixture, with real Claude and Codex
+startup outside the measurement.
+
+See the [Server samples](../fixtures/service-pair/evidence/server-preflight.tsv),
+[Claude samples](../fixtures/service-pair/evidence/claude-ready.tsv),
+[current Codex samples](../fixtures/service-pair/evidence/codex-ready-control.tsv),
+and [release fingerprint](../fixtures/service-pair/evidence/server-preflight-binary.txt).
