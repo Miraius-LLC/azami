@@ -6,6 +6,7 @@ use std::{
     num::NonZeroU64,
     os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use azami_plugin::{
@@ -19,6 +20,8 @@ use sha2::{Digest as _, Sha256};
 use super::terminal::TerminalWindow;
 
 const RECORD: &str = "launch.json";
+const STARTUP_THREAD_PROBE: (u32, Duration, Duration) =
+    (42, Duration::from_millis(15), Duration::from_millis(250));
 
 fn uid() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -122,7 +125,12 @@ pub(super) async fn publish(
             },
         };
         tokio::time::timeout_at(deadline, async {
-            loop {
+            let (attempts, mut interval, maximum_interval) = STARTUP_THREAD_PROBE;
+            for attempt in 0..attempts {
+                if attempt != 0 {
+                    tokio::time::sleep(interval).await;
+                    interval = (interval * 2).min(maximum_interval);
+                }
                 if stamp(tui)? != tui_start || stamp(server)? != server_start {
                     return Err(io::Error::from(io::ErrorKind::NotFound));
                 }
@@ -133,8 +141,8 @@ pub(super) async fn publish(
                     }
                     return Err(io::Error::from(io::ErrorKind::NotFound));
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
             }
+            Err(io::Error::from(io::ErrorKind::TimedOut))
         })
         .await??
     } else if let Some(thread) = resumed_thread(tui) {
