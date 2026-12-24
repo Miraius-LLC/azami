@@ -1,11 +1,22 @@
 +++
+[[trials]]
 date = "2026-12-24"
 topic = "server"
 trial_kind = "latency"
 title = "Survey PostgreSQL statements and Server and Worker lifecycle costs"
 status = "On hold"
-reason = "Consecutive Worker cuts reached 2,008.9 ms p95 because retry wait reached 2,000 ms. Qualified SQL plans stayed below 2 ms p95."
-revisit_when = "Replay the first-cut and consecutive-cut PostgreSQL fixtures with a bounded early-probe candidate, verify attempt counts under unavailable Servers, and run the affected write forms with their transaction prerequisites."
+reason = "Qualified SQL plans stayed below 2 ms p95. The consecutive reconnect result has a separate decision."
+revisit_when = "Repeat the SQL comparison on a larger, skewed restored Ledger if the related workflow reaches 100 ms p95. Qualify write forms with their transaction prerequisites."
+
+[[trials]]
+date = "2026-12-24"
+topic = "server"
+trial_kind = "latency"
+title = "Shorten Worker reconnect after consecutive cuts before renewal"
+status = "Declined"
+reason = "The measured 2 s wait followed repeated cuts before renewal. Probing sooner could send more reconnect attempts to a struggling Server."
+revisit_when = "Reopen when real incident logs show repeated cuts before renewal and a user-visible recovery delay. Reproduce the consecutive-cut cohort and compare recovery latency and retry counts under an unavailable Server."
+anchor = "consecutive-reconnect-decision"
 +++
 
 # PostgreSQL statements and Server and Worker lifecycle
@@ -208,30 +219,24 @@ one 66-second window.
 
 ## Decision
 
-**Required latency follow-up.** Consecutive cuts on a Worker that
-has not renewed again exceed 500 ms. The scheduled exponential delay
-dominates; Server subscription handling contributes approximately
-5 ms on this fixture. In `apps/worker/src/connection.rs:700–724,751–782`
-the delay resets on heartbeat renewal and the early probe is also
-restricted to a renewed connection. A series of successful short
-subscriptions that end before renewal retains the escalating delay
-until it reaches the 2 s maximum. This does not establish a 2 s
-latency for an isolated cut after an established heartbeat.
+### Consecutive reconnect decision
 
-**Candidate at 100 ms.** The first cut of a newly subscribed
-Worker exceeds 100 ms p95. The same scheduling policy contributes
-196 ms at p95, while the attempt-to-subscription p95 is 4.226 ms.
-The smallest candidate to compare is to reuse the
-[existing bounded early probe](../worker/established-reconnect-first-probe.md)
-after a subscription that reached the serving loop, even if its
-first renewal had not happened. Cap that probe's initial wait at the
-configured initial delay. Retain the original ordinary retry
-deadline, exponential schedule on failure, and heartbeat-based reset.
-A new successful subscription can justify one early probe. An
-unreachable or rejecting Server without a successful subscription
-must not acquire repeated early attempts. Keep generation and
-delivery fences and the existing uncertain-input rules. This is a
-candidate, and no retry policy has changed.
+On 2026-12-24, the maintainer declined to shorten this backoff. In the
+isolated loopback fixture, the first cut after subscription recovered in
+150.289 ms median (201.509 ms p95). Consecutive cuts before heartbeat
+renewal took 2,007.681 ms median (2,008.931 ms p95). All 20 samples in
+each cohort recovered. For consecutive cuts the Worker scheduled a
+2,000 ms wait, and the attempt-to-subscription interval was 5.197 ms
+median, including transport, Handshake, and Server subscription handling.
+The timing distributions are specific to this fixture.
+
+The Worker resets the delay only after heartbeat renewal. If the connection
+keeps dropping before then, each retry advances the delay up to its 2 s
+limit. The [existing early probe](../worker/established-reconnect-first-probe.md)
+applies after renewal. Extending it to short-lived subscriptions could send
+more reconnect attempts to a struggling Server. The decision keeps the
+existing schedule. No shorter-wait candidate was measured.
+[Retry loop](../../../apps/worker/src/connection.rs#L702)
 
 There is no additional SQL latency candidate on the qualified
 snapshot. Leave the excluded reoffer and Node directory work with
@@ -240,13 +245,13 @@ an index or scheduling change, or for removing maintenance.
 
 ## Revisit conditions
 
-Run the same two Worker cohorts against the bounded-probe candidate.
-Require **both** a consecutive-cut p95 below 500 ms and a first-cut
-p95 below 100 ms in a matched quiet window. Keep the 20 successful
-samples per cohort. Include a stalled early Handshake, a prolonged
-outage, and a live seat and pending delivery in a disposable
-fixture. Verify that the regular deadline and attempt rate remain
-bounded and recovery reaches the correct generation exactly once.
+Reopen the reconnect decision when real incident logs show repeated cuts
+before renewal and a user-visible recovery delay. Then repeat both
+Worker cohorts with 20 observations per cohort. Compare
+disconnect-to-recovery p95 and the connection-attempt count during
+a stalled Handshake and sustained outage. Require a consecutive-cut
+p95 below 500 ms and a bounded attempt rate. Verify that one correct
+generation resumes delivery in a disposable fixture.
 For unqualified write forms, replay their transaction prerequisites
 before making latency claims. Repeat the SQL comparison with a
 larger and skewed restored Ledger if the relevant end-to-end
