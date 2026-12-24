@@ -255,6 +255,7 @@ fn closure_without_a_fresh_notice_result_explains_why() {
         write_run_end_notice_result(
             &mut output,
             &response,
+            None,
             "end-fixture",
             false,
             Language::Japanese,
@@ -265,6 +266,7 @@ fn closure_without_a_fresh_notice_result_explains_why() {
         write_run_end_notice_result(
             &mut output,
             &response,
+            None,
             "end-fixture",
             true,
             Language::Japanese,
@@ -279,7 +281,7 @@ fn closure_without_a_fresh_notice_result_explains_why() {
 #[test]
 fn close_result_distinguishes_pending_notices_from_unavailable_notices() {
     let reply = azami_client::EndRunResponse {
-        run_id: "run:fixture".into(),
+        run_id: "run:start-abcdabcd0123456789abcdef01234567".into(),
         closure_notices_reported: Some(true),
         unconfirmed_notice_roles: vec!["pending".into()],
         notice_roles_without_window: vec!["no-window".into()],
@@ -287,7 +289,7 @@ fn close_result_distinguishes_pending_notices_from_unavailable_notices() {
         ..Default::default()
     };
     let mut output = Vec::new();
-    write_run_end_notice_result(&mut output, &reply, "end", true, Language::English).unwrap();
+    write_run_end_notice_result(&mut output, &reply, None, "end", true, Language::English).unwrap();
     let result: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(
         result["result"]["unconfirmed_notice_roles"],
@@ -302,8 +304,17 @@ fn close_result_distinguishes_pending_notices_from_unavailable_notices() {
         serde_json::json!(["capacity"])
     );
     output.clear();
-    write_run_end_notice_result(&mut output, &reply, "end", false, Language::Japanese).unwrap();
+    write_run_end_notice_result(
+        &mut output,
+        &reply,
+        Some("example"),
+        "end",
+        false,
+        Language::Japanese,
+    )
+    .unwrap();
     let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("Team example (abcdabcd) を終了しました"));
     assert!(output.contains("お知らせの配送待ち（受領未確認）の席 pending"));
     assert!(output.contains("窓を確認できず、お知らせを届けられない席 no-window"));
     assert!(output.contains("保存容量が足りず、お知らせを記録できなかった席 capacity"));

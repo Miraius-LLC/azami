@@ -6066,7 +6066,7 @@ mod worker_connection {
         assert_eq!(close.status.code(), Some(2), "{close:?}");
         let diagnostic: serde_json::Value = serde_json::from_slice(&close.stderr).unwrap();
         assert_eq!(diagnostic["code"], "team_target_id_required");
-        assert_eq!(diagnostic["next_commands"][0], inspection);
+        assert_eq!(diagnostic["next_commands"][0], "azami member show");
         let conflict = invoke(&[
             "team",
             "rename",
@@ -6181,10 +6181,7 @@ mod worker_connection {
             let diagnostic: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
             assert_eq!(diagnostic["code"], "team_target_id_required");
             assert_eq!(diagnostic["retry_safe"], false);
-            assert_eq!(
-                diagnostic["next_commands"][0],
-                "azami team show 'run:replacement-fixture'"
-            );
+            assert_eq!(diagnostic["next_commands"][0], "azami member show");
         }
         assert_eq!(before_a, ledger.read_run_events(&original).await.unwrap());
         assert_eq!(
@@ -14709,7 +14706,7 @@ fn team_selectors_explain_invalid_input_and_reject_old_flags() {
         ("show", "NAME-OR-ID"),
         ("create", "NAME-OR-ID"),
         ("close", "NAME-OR-ID"),
-        ("rename", "TEAM-ID"),
+        ("rename", "NAME-OR-ID"),
     ] {
         let output = fixture
             .azami()

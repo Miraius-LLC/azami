@@ -177,6 +177,7 @@ pub fn write_run_end_result(
 pub fn write_run_end_notice_result(
     mut output: impl Write,
     result: &azami_client::EndRunResponse,
+    team_name: Option<&str>,
     command_id: &str,
     json: bool,
     language: Language,
@@ -203,9 +204,6 @@ pub fn write_run_end_notice_result(
         Some(false) => Some(("replayed", "cli-team-close-notice-replayed")),
         None => Some(("unsupported", "cli-team-close-notice-unsupported")),
     };
-    if roles.iter().all(|(_, _, roles)| roles.is_empty()) && notice_message.is_none() {
-        return write_run_end_result(output, &result.run_id, command_id, json, language);
-    }
     if json {
         let mut body = serde_json::json!({"command_id": command_id, "team_id": result.run_id});
         if let Some((status, _)) = notice_message {
@@ -220,7 +218,13 @@ pub fn write_run_end_notice_result(
         return write_json(output, &serde_json::json!({"result": body}))
             .map_err(Failure::OutputFailed);
     }
-    write_run_end_result(&mut output, &result.run_id, command_id, false, language)?;
+    let reference = azami_formation::ShortReference::from_team_id(&result.run_id)
+        .map_or_else(|| result.run_id.clone(), |short| short.to_string());
+    let team = match team_name {
+        Some(name) => format!("{name} ({reference})"),
+        None => reference,
+    };
+    write_run_end_result(&mut output, &team, command_id, false, language)?;
     if let Some((_, key)) = notice_message
         && let Some(message) = render_run_message(language, key, &[])
     {
@@ -3076,10 +3080,10 @@ pub enum RunSubcommand {
         #[arg(long)]
         command_id: Option<String>,
     },
-    /// Rename a Team by its immutable ID.
+    /// Rename a Team.
     Rename {
-        /// Supply the immutable Team ID.
-        #[arg(value_name = "TEAM-ID")]
+        /// Select a Team by name, eight-digit reference, or ID.
+        #[arg(value_name = "NAME-OR-ID")]
         run: Option<String>,
         #[arg(skip)]
         as_member: Option<String>,
@@ -3122,7 +3126,7 @@ pub enum RunSubcommand {
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
-        /// Select a Team by name or immutable ID.
+        /// Select a Team by name, eight-digit reference, or ID.
         #[arg(value_name = "NAME-OR-ID", required = true)]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
@@ -3369,15 +3373,6 @@ impl RunSubcommand {
         )
         .map_err(|error| recorded.output_failure(error))?;
         Ok(Some(recorded))
-    }
-
-    /// Identify a Team write whose target first needs read-only inspection.
-    pub fn unconfirmed_target(&self) -> Option<&str> {
-        let target = match self {
-            Self::Rename { run: Some(run), .. } | Self::End { run: Some(run), .. } => run,
-            _ => return None,
-        };
-        (!target.starts_with("run:")).then_some(target)
     }
 
     /// Start a follow-on Team through its verified coordinator.

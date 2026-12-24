@@ -141,12 +141,10 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
         if !valid_target_count
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
-            || (route == Route::TeamRename
-                && (request.team_name.is_some()
-                    || (!request.team_id.is_empty() && !request.team_id.starts_with("run:"))))
-                | (route == Route::TeamClose
-                    && !request.team_id.starts_with("run:")
-                    && request.team_name.is_none())
+            || ((route == Route::TeamClose
+                || (route == Route::TeamRename && !request.team_id.is_empty()))
+                && !request.team_id.starts_with("run:")
+                && request.team_name.is_none())
             || (request.team_name.is_some() && !request.team_id.is_empty())
             || (matches!(route, Route::TeamList | Route::PaneList)
                 && (request.team_name.is_some() || !request.team_id.is_empty()))

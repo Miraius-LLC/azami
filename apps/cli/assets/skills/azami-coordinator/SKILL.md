@@ -16,7 +16,7 @@ Verify your seat with `azami member show` and the Formation. Select the intended
 
 ## Define bounded work
 
-Read `azami team show` and `azami task list`. Rename with `azami team rename --name NAME`. Close with `azami team close TEAM-ID` using the full ID. Success confirms commit. Old offers can arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
+Read `azami team show` and `azami task list`. Rename with `azami team rename --name NAME`. Close with `azami team close TEAM` by name or eight-digit reference. Success confirms commit. Old offers can arrive until withdrawn. Set scope, paths and acceptance. Split concurrent edits. Require requested independent review. Name one supported strength.
 
 ```sh
 azami --json task create '[ROLE OR MEMBER ID]' --summary 'Review without edits. Cite defects and evidence, or report none.'

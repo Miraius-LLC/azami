@@ -908,6 +908,7 @@ const PREPARE_ENTRY: &str = "WorkerService/PrepareFormationEntry";
 const EXECUTE_ENTRY: &str = "WorkerService/ExecuteFormationEntry";
 const BASELINE_TEAM_MESSAGE: &str = "WorkerService/TeamMessage";
 const APPLY_SEATING_PLAN: &str = "FormationService/ApplySeatingPlan";
+#[cfg(feature = "bundled-herdr")]
 const DISCOVER_SEATS: &str = "WorkerService/DiscoverMemberSeats";
 
 #[derive(Clone, Copy)]
@@ -4442,24 +4443,35 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     .await;
     let replacement = created["result"]["team_id"].as_str().unwrap();
     assert_ne!(replacement, TEAM);
-    for command in [command, "unrecorded-team-close"] {
-        trace.take_all();
-        let (status, refusal) = fixture
-            .invoke_from(
-                binary,
-                PANE,
-                &["team", "close", "entry-compat", "--command-id", command],
-                None,
-                false,
-            )
-            .await;
-        assert!(!status.success(), "{refusal}");
-        assert_eq!(refusal["code"], "team_target_id_required");
-        assert_eq!(
-            trace.take_all(),
-            ["HandshakeService/Handshake", DISCOVER_SEATS]
-        );
-    }
+    trace.take_all();
+    let replay = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["team", "close", "entry-compat", "--command-id", command],
+        None,
+    )
+    .await;
+    assert_eq!(replay["result"]["team_id"], TEAM);
+    trace.take_all();
+    let (status, refusal) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "team",
+                "close",
+                "entry-compat",
+                "--command-id",
+                "unrecorded-team-close",
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(status.code(), Some(2), "{refusal}");
+    assert_eq!(refusal["code"], "team_target_id_required");
+    assert_eq!(trace.take_all(), [PREPARE_ENTRY]);
     let closed = successful_member(
         &fixture,
         binary,
@@ -4470,6 +4482,198 @@ async fn check_shorter_write_targets(database: Option<&str>) {
     .await;
     assert_eq!(closed["result"]["team_id"], replacement);
 
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn team_writes_resolve_references() {
+    check_team_write_references(None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_team_writes_resolve_references() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_team_write_references(Some(database.url())).await;
+}
+
+async fn check_team_write_references(database: Option<&str>) {
+    use azami_application::{InitialSeating, RunLifecycle, SeatingCommand};
+    use azami_formation::{MemberId, RunId, RunStart, SeatingActor, SeatingChange, TeamName};
+
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    let command = "start-abcdabcd0123456789abcdef01234567";
+    let team = format!("run:{command}");
+    let colliding = "abcdabcd";
+    let created = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "create", "named", "--command-id", command],
+        None,
+    )
+    .await;
+    assert_eq!(created["result"]["team_id"], team);
+    let original_id = RunId(team.clone());
+    let duplicate_id = RunId("run:colliding-team-name".into());
+    let storage = std::sync::Arc::new(storage);
+    let lifecycle = RunLifecycle::new(std::sync::Arc::clone(&storage));
+    let original = lifecycle.load_run(&original_id).await.unwrap().unwrap();
+    let lead = original.start_facts().definition.coordinator.clone();
+    let binding = original
+        .seat_binding(original.occupant(&lead).unwrap())
+        .unwrap();
+    let operator = SeatingActor::Operator {
+        operator_id: "fixture".into(),
+    };
+    lifecycle
+        .start_named_with_seating(
+            &SeatingCommand {
+                run: &duplicate_id,
+                command_id: "colliding-team-name",
+                occurred_at: 1,
+                actor: &operator,
+            },
+            InitialSeating {
+                start: RunStart {
+                    definition: original.start_facts().definition.clone(),
+                    definition_digest: "fixture".into(),
+                    azami_version: "0.0.3".into(),
+                    policy_version: "1".into(),
+                    enrolled_create: None,
+                },
+                operator_id: "fixture".into(),
+                communication_tag: None,
+                source_run: None,
+                seats: vec![SeatingChange::Add {
+                    role: lead,
+                    member: MemberId("lead".into()),
+                    binding: binding.clone(),
+                }],
+            },
+            TeamName::parse(colliding).unwrap(),
+            None,
+            |_| true,
+        )
+        .await
+        .unwrap();
+    let duplicate = duplicate_id.0.as_str();
+    let original_before = storage.read_run_events(&original_id).await.unwrap();
+    let duplicate_before = storage.read_run_events(&duplicate_id).await.unwrap();
+    for (selector, code) in [
+        ("absent-team", "team_name_not_found"),
+        (colliding, "team_name_ambiguous"),
+    ] {
+        for args in [
+            vec!["team", "close", selector],
+            vec!["team", "rename", selector, "--name", "never-written"],
+        ] {
+            trace.take_all();
+            let (status, refusal) = fixture
+                .invoke_from(binary, SUCCESSOR_PANE, &args, None, false)
+                .await;
+            assert_eq!(status.code(), Some(5), "{refusal}");
+            assert_eq!(refusal["code"], code);
+            assert_eq!(
+                refusal["next_commands"],
+                serde_json::json!(["azami member show"])
+            );
+            assert_eq!(trace.take_all(), [PREPARE_ENTRY]);
+        }
+    }
+    assert_eq!(
+        storage.read_run_events(&original_id).await.unwrap(),
+        original_before
+    );
+    assert_eq!(
+        storage.read_run_events(&duplicate_id).await.unwrap(),
+        duplicate_before
+    );
+
+    successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "close", duplicate],
+        None,
+    )
+    .await;
+    for (selector, name) in [
+        ("named", "by-name"),
+        ("ABCDABCD", "by-short"),
+        (&team, "by-id"),
+    ] {
+        let result = successful_member(
+            &fixture,
+            binary,
+            SUCCESSOR_PANE,
+            &["team", "rename", selector, "--name", name],
+            None,
+        )
+        .await;
+        assert_eq!(result["result"]["team_id"], team);
+        assert_eq!(result["result"]["team_name"], name);
+    }
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 0);
+    let (status, lost) = fixture
+        .invoke_from(
+            binary,
+            SUCCESSOR_PANE,
+            &["team", "close", "by-id"],
+            None,
+            false,
+        )
+        .await;
+    assert!(!status.success(), "{lost}");
+    assert_eq!(lost["code"], "client_outcome_unknown");
+    let retry = lost["retry_same_command"].as_str().unwrap();
+    let command_id = retry
+        .rsplit_once("--command-id='")
+        .unwrap()
+        .1
+        .strip_suffix("'")
+        .unwrap();
+    let closed_events = storage.read_run_events(&original_id).await.unwrap();
+    let result = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "close", "ABCDABCD", "--command-id", command_id],
+        None,
+    )
+    .await;
+    assert_eq!(result["result"]["team_id"], team);
+    assert_eq!(
+        storage.read_run_events(&original_id).await.unwrap(),
+        closed_events
+    );
+
+    let second = "start-dcbaabcd0123456789abcdef01234567";
+    successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "create", "close-by-short", "--command-id", second],
+        None,
+    )
+    .await;
+    let closed = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "close", "DCBAABCD"],
+        None,
+    )
+    .await;
+    assert_eq!(closed["result"]["team_id"], format!("run:{second}"));
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();
@@ -4678,21 +4882,15 @@ async fn message_destination_guidance_and_short_team_address() {
         None,
     )
     .await;
-    let (status, refusal) = fixture
-        .invoke_from(
-            binary,
-            SUCCESSOR_PANE,
-            &["team", "close", &uppercase],
-            None,
-            false,
-        )
-        .await;
-    assert_eq!(status.code(), Some(2), "{refusal}");
-    assert_eq!(refusal["code"], "team_target_id_required");
-    assert_eq!(
-        refusal["next_commands"],
-        serde_json::json!([format!("azami team show '{target}'")])
-    );
+    let closed = successful_member(
+        &fixture,
+        binary,
+        SUCCESSOR_PANE,
+        &["team", "close", &uppercase],
+        None,
+    )
+    .await;
+    assert_eq!(closed["result"]["team_id"], target);
 
     stop(&mut worker).await;
     stop(&mut fixture.server).await;

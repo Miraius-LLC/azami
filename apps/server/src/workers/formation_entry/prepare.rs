@@ -468,16 +468,6 @@ impl WorkerTransport {
                             }
                             _ => return Ok(Err(unknown_command_outcome())),
                         };
-                        if short_team
-                            && team_name.as_ref().is_some_and(|name| {
-                                !name.matches_selector(
-                                    &placement.seat.run,
-                                    placement.seat.team_name.as_ref(),
-                                )
-                            })
-                        {
-                            return Ok(Err(unknown_command_outcome()));
-                        }
                         let mut scope = scope;
                         scope.team = Some(placement.seat.run.0.clone());
                         if let RecordedMemberCommand::Report { task, .. }
