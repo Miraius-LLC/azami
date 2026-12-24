@@ -11714,9 +11714,11 @@ mod worker_connection {
         assert!(terminal_status.status.success(), "{terminal_status:?}");
         let terminal_status = String::from_utf8(terminal_status.stdout).unwrap();
         assert!(
-            terminal_status.contains(
-                "Task task:assign-cancel-fixture canceled. Reason: No further work is needed"
-            ),
+            terminal_status.contains("Cancellation notice for task:assign-cancel-fixture:"),
+            "{terminal_status}"
+        );
+        assert!(
+            !terminal_status.contains("No further work is needed"),
             "{terminal_status}"
         );
         let inbox_args = ["task", "list", "--team", run, "--all", "--after", cursor];

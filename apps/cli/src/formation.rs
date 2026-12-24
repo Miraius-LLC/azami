@@ -1196,6 +1196,10 @@ fn render_status(
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
     if let Some(notice) = status.latest_pending_delivery
+        && !status
+            .cancellation_notices
+            .iter()
+            .any(|cancel| cancel.delivery_id == notice.delivery_id)
         && !status.delivery_recovery.iter().any(|recovery| {
             recovery.current_delivery_id == notice.delivery_id
                 && !matches!(recovery.state, "recovered" | "stopped")
