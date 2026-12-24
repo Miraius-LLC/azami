@@ -1648,6 +1648,66 @@ async fn start_worker_after(
     .await
 }
 
+fn fixture_worker_client(fixture: &Fixture) -> Client {
+    let target =
+        azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
+            .unwrap();
+    let credential = azami_config::CredentialStore::new(
+        Some(fixture.directory.path().join("data/azami/credentials")),
+        azami_config::OsKeyring,
+    )
+    .resolve(&target)
+    .unwrap()
+    .unwrap();
+    with_fixture_ca(
+        fixture,
+        Client::new(
+            &fixture.origin,
+            4_000,
+            Credential::Worker(credential.secret),
+        )
+        .unwrap(),
+    )
+}
+
+async fn fixture_seating_view(fixture: &Fixture) -> Option<azami_client::ReadPickerViewResponse> {
+    use azami_client::formation_entry::{Intent, PrepareFormationEntryRequest};
+
+    let client = fixture_worker_client(fixture);
+    let leader = std::fs::read_to_string(fixture.socket.with_file_name("fixture-leader-session"))
+        .unwrap_or_else(|_| "fixture-session".into());
+    let session = serde_json::json!(["fixture", "codex", leader]).to_string();
+    let intent = Intent::MemberSeating(br#"[2,[],[],[]]"#);
+    let prepared = client
+        .clone()
+        .prepare_formation_entry(PrepareFormationEntryRequest {
+            version: 1,
+            route: i32::from(intent.route() as u8).into(),
+            team_id: TEAM.into(),
+            pane_id: PANE.into(),
+            session_id: session.clone(),
+            command_id: "fixture-read-seating".into(),
+            payload_digest: intent.payload_digest().to_vec(),
+            ..Default::default()
+        })
+        .await;
+    match prepared {
+        Ok(Some(prepared)) => {
+            let view = prepared.scope.seating_view.into_option().unwrap();
+            Some(view)
+        }
+        Ok(None) | Err(ClientError::MemberCredentialRejected) => {
+            let launch =
+                azami_cli::enrolled_create_source((PANE, &session), &"entry-compat").unwrap();
+            fixture_enrolled_view(&client, &launch).await
+        }
+        Err(ClientError::MemberBinding(
+            azami_client::MemberBindingFailure::ObservationUnavailable(_),
+        )) => None,
+        Err(error) => panic!("reading fixture seating: {error:?}"),
+    }
+}
+
 async fn start_worker_with_observation(
     fixture: &Fixture,
     binary: &Path,
@@ -1655,7 +1715,11 @@ async fn start_worker_with_observation(
     accepts: impl Fn(&azami_client::PickerPaneObservation) -> bool,
 ) -> (Child, Vec<SeatAdd>) {
     start_worker_with_view(fixture, binary, accepts, async || {
-        Some(operator.read_picker_view(Default::default()).await.unwrap())
+        if binary == Path::new(CURRENT) {
+            fixture_seating_view(fixture).await
+        } else {
+            Some(operator.read_picker_view(Default::default()).await.unwrap())
+        }
     })
     .await
 }
@@ -5427,15 +5491,18 @@ async fn wait_for_paused_seated_command(
 }
 
 #[cfg(feature = "bundled-herdr")]
-async fn wait_for_worker_observation_gap(operator: &Client, pane: &str) {
+async fn wait_for_worker_observation_gap(fixture: &Fixture, pane: &str) {
+    // The caller's command is paused. Isolate these setup probes from its RPC trace.
+    let paths = &fixture.trace.as_ref().unwrap().paths;
+    let command_paths = paths.lock().unwrap().len();
     timeout(Duration::from_secs(5), async {
         loop {
-            let picker = operator.read_picker_view(Default::default()).await.unwrap();
-            if !picker
-                .panes
-                .iter()
-                .any(|entry| entry.pane.pane_id == pane && entry.binding_revision.is_some())
-            {
+            if fixture_seating_view(fixture).await.is_none_or(|picker| {
+                !picker
+                    .panes
+                    .iter()
+                    .any(|entry| entry.pane.pane_id == pane && entry.binding_revision.is_some())
+            }) {
                 break;
             }
             sleep(Duration::from_millis(50)).await;
@@ -5443,6 +5510,13 @@ async fn wait_for_worker_observation_gap(operator: &Client, pane: &str) {
     })
     .await
     .expect("Server still has the old Worker's observation");
+    let probes = paths.lock().unwrap().split_off(command_paths);
+    assert!(
+        probes
+            .iter()
+            .all(|path| [HANDSHAKE, PREPARE_ENTRY].contains(path)),
+        "{probes:?}"
+    );
 }
 
 #[tokio::test]
@@ -5470,7 +5544,7 @@ async fn prepared_message_reads_and_lookup_finish_while_the_worker_is_disconnect
         let (arrived, resume) = trace.pause_execute();
         let output = wait_for_paused_seated_command(&fixture, pane, args, arrived).await;
         stop(&mut worker).await;
-        wait_for_worker_observation_gap(&operator, pane).await;
+        wait_for_worker_observation_gap(&fixture, pane).await;
         resume.send(()).unwrap();
         let output = timeout(Duration::from_secs(10), output)
             .await
@@ -5514,7 +5588,7 @@ async fn unauthorized_prepared_operations_are_refused_during_worker_replacement(
         let (arrived, resume) = trace.pause_request_after(EXECUTE_ENTRY, before);
         let output = wait_for_paused_seated_command(&fixture, REVIEW_PANE, args, arrived).await;
         stop(&mut worker).await;
-        wait_for_worker_observation_gap(&operator, REVIEW_PANE).await;
+        wait_for_worker_observation_gap(&fixture, REVIEW_PANE).await;
         resume.send(()).unwrap();
         let output = timeout(Duration::from_secs(3), output)
             .await
@@ -5691,7 +5765,7 @@ async fn move_rejects_an_unseated_target_during_worker_replacement() {
     )
     .await;
     stop(&mut worker).await;
-    wait_for_worker_observation_gap(&operator, PANE).await;
+    wait_for_worker_observation_gap(&fixture, PANE).await;
     resume.send(()).unwrap();
     let output = timeout(Duration::from_secs(3), output)
         .await
@@ -11324,7 +11398,7 @@ async fn prepared_report_reads_finish_while_the_worker_is_disconnected() {
         }
         stop(&mut worker).await;
         let local_worker = fixture.publish_local_terminal();
-        wait_for_worker_observation_gap(&operator, PANE).await;
+        wait_for_worker_observation_gap(&fixture, PANE).await;
         resume.send(()).unwrap();
         let (status, result) = operation.await;
         assert!(status.success(), "{args:?}: {status}: {result}");
@@ -11406,7 +11480,7 @@ async fn verified_members_can_correspond_after_server_restart_without_worker_obs
     .unwrap();
     stop(&mut worker).await;
     let _local_worker = fixture.publish_local_terminal();
-    wait_for_worker_observation_gap(&operator, PANE).await;
+    wait_for_worker_observation_gap(&fixture, PANE).await;
     fixture.restart(binary).await;
     let trace = fixture.trace.as_ref().unwrap();
     trace.take();
