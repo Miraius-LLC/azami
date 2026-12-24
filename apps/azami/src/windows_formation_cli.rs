@@ -86,6 +86,11 @@ async fn signal(child: &mut Child) {
 async fn verified_windows_caller_writes_and_closes_a_task_and_team() {
     timeout(Duration::from_secs(35), async {
         match std::env::var("AZAMI_WINDOWS_CLI_FIXTURE").as_deref() {
+            Ok("setup") => {
+                let path = azami_config::worker_origin_path(None, None).unwrap();
+                let origin = std::env::var("AZAMI_SERVER_URL").unwrap();
+                azami_config::save_worker_origin(&path, &origin).unwrap();
+            }
             Ok("owner") => owner().await,
             Ok("provider") => provider().await,
             Ok("tool") => {
@@ -264,7 +269,16 @@ async fn exercise() {
     CredentialStore::new(Some(worker_directory.join("credentials")), OsKeyring)
         .save_enrollment(&worker_target, Ok(bearer.into()))
         .unwrap();
-    azami_config::save_worker_origin(&worker_directory.join("worker-origin"), &origin).unwrap();
+    assert!(
+        child("setup")
+            .env("LOCALAPPDATA", root.path())
+            .env("AZAMI_SERVER_URL", &origin)
+            .stdout(Stdio::inherit())
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
 
     let worker = Client::new(&origin, 2_000, Credential::Worker(bearer.into())).unwrap();
     let operator = Client::new(
