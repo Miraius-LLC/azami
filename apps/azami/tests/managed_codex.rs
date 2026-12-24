@@ -31,7 +31,7 @@ fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
     for stop in ["group", "cooperative", "tui"] {
         let directory = tempfile::tempdir().unwrap();
         let mut terminal = pairing_terminal::Terminal::new();
-        let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", stop);
+        let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", stop, "en");
         terminal.wait_output(&mut supervisor, "Fixture launcher resumed");
         terminal.send(b"x");
         terminal.wait_output(&mut supervisor, "Fixture launcher exited");
@@ -49,6 +49,21 @@ fn dedicated_codex_restores_foreground_and_termios_after_suspend() {
 
 #[test]
 fn dedicated_codex_reports_app_server_failure_after_restoring_the_terminal() {
+    check_app_server_failure(
+        "en",
+        "exit status: 43",
+        "Check the Codex configuration, then run the launch command again.",
+        "Diagnostic: ",
+    );
+    check_app_server_failure(
+        "ja",
+        "終了コード 43",
+        "Codex の設定を確認してから、起動コマンドを再実行してください。",
+        "診断ファイル: ",
+    );
+}
+
+fn check_app_server_failure(language: &str, status: &str, next: &str, diagnostic_label: &str) {
     let directory = tempfile::tempdir().unwrap();
     let uid = nix::unistd::geteuid().as_raw();
     let expected = directory
@@ -56,18 +71,39 @@ fn dedicated_codex_reports_app_server_failure_after_restoring_the_terminal() {
         .join(format!("azami-codex-{uid}-last.stderr.log"));
     for failure in ["fresh", "resume"] {
         let mut terminal = pairing_terminal::Terminal::new();
-        let mut supervisor = start_fixture(directory.path(), &terminal, "FIXTURE_FAILURE", failure);
+        let mut supervisor = start_fixture(
+            directory.path(),
+            &terminal,
+            "FIXTURE_FAILURE",
+            failure,
+            language,
+        );
         if failure == "resume" {
             let before = terminal.wait_output(&mut supervisor, "Fixture failing TUI ready");
             assert!(!before.contains(FIXTURE_SECRET), "{before}");
             fs::write(directory.path().join("fail"), []).unwrap();
         }
         let output = terminal.wait_output(&mut supervisor, "Fixture launcher failed and restored");
-        assert!(output.contains("exit status: 43"), "{output}");
+        let phase = match (language, failure) {
+            ("ja", "fresh") => "Codex App Server の起動に失敗しました",
+            ("ja", _) => "Codex の実行中に App Server が停止しました",
+            (_, "fresh") => "Codex App Server failed during startup",
+            _ => "Codex App Server failed while Codex was running",
+        };
+        assert!(output.contains(phase), "{output}");
+        assert!(output.contains(status), "{output}");
         assert!(!output.contains(FIXTURE_SECRET), "{output}");
-        assert!(output.contains("Check the Codex configuration"), "{output}");
+        assert!(output.contains(next), "{output}");
+        if language == "ja" {
+            assert!(!output.contains("The managed agent launch"), "{output}");
+        } else {
+            let previous_english = format!(
+                "agent_launch_failed: Azami could not run the managed agent. The managed agent launch or terminal operation failed: {phase} ({status}). {next} Diagnostic: {expected:?}"
+            );
+            assert!(output.contains(&previous_english), "{output}");
+        }
         let diagnostic = output
-            .split_once("Diagnostic: \"")
+            .split_once(&format!("{diagnostic_label}\""))
             .and_then(|(_, tail)| tail.split_once('"'))
             .map(|(file, _)| Path::new(file))
             .unwrap_or_else(|| panic!("missing diagnostic path: {output}"));
@@ -109,7 +145,13 @@ fn failed_diagnostic_archive_does_not_block_the_next_launch() {
     .unwrap();
 
     let mut terminal = pairing_terminal::Terminal::new();
-    let mut first = start_fixture(directory.path(), &terminal, "FIXTURE_FAILURE", "resume");
+    let mut first = start_fixture(
+        directory.path(),
+        &terminal,
+        "FIXTURE_FAILURE",
+        "resume",
+        "en",
+    );
     terminal.wait_output(&mut first, "Fixture failing TUI ready");
     // The previous launcher archives alongside this directory. Leaving the
     // parent unwritable until it exits also covers interrupted cleanup.
@@ -122,7 +164,7 @@ fn failed_diagnostic_archive_does_not_block_the_next_launch() {
     fs::remove_file(directory.path().join("ready")).unwrap();
 
     let mut terminal = pairing_terminal::Terminal::new();
-    let mut next = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", "group");
+    let mut next = start_fixture(directory.path(), &terminal, "FIXTURE_STOP", "group", "en");
     terminal.wait_output(&mut next, "Fixture launcher resumed");
     terminal.send(b"x");
     terminal.wait_output(&mut next, "Fixture launcher exited");
@@ -140,6 +182,7 @@ fn start_fixture(
     terminal: &pairing_terminal::Terminal,
     mode: &str,
     value: &str,
+    language: &str,
 ) -> Child {
     executable_fixture::write_executable(
         directory.join("codex"),
@@ -157,6 +200,7 @@ exec "$FIXTURE_TEST" --exact codex_fixture_process --nocapture
         .env("FIXTURE_TEST", &executable)
         .env("FIXTURE_AZAMI", env!("CARGO_BIN_EXE_azami"))
         .env(mode, value)
+        .env("FIXTURE_LANG", language)
         .env("HOME", directory)
         .env("TMPDIR", directory)
         .env("PATH", directory)
@@ -177,13 +221,13 @@ async fn codex_fixture_supervisor() {
     let same_launch = fs::read_to_string("same-launch").ok();
     let invocation = match (same_launch.is_some(), failure.as_deref()) {
         (true, _) => {
-            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --azami-codex-owner "$FIXTURE_LAUNCH" en fixture"#
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --azami-codex-owner "$FIXTURE_LAUNCH" "$FIXTURE_LANG" fixture"#
         }
         (false, Some("fresh")) => {
-            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang en agent create codex"#
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex"#
         }
         (false, Some("resume")) => {
-            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang en agent create codex -- resume 12345678-1234-4234-8234-123456789abc"#
+            r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" --lang "$FIXTURE_LANG" agent create codex -- resume 12345678-1234-4234-8234-123456789abc"#
         }
         _ => r#"kill -STOP "$$"; exec "$FIXTURE_AZAMI" agent create codex -- fixture"#,
     };
@@ -223,7 +267,7 @@ async fn codex_fixture_supervisor() {
             }));
             println!("Fixture failing TUI ready");
         }
-        assert!(!job.exit_status().success());
+        assert_eq!(job.exit_status().code(), Some(1));
         assert_eq!(modes(), original);
         if let Some(pid) = job.descendant {
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid.as_raw_nonzero().get()), None)

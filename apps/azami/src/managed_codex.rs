@@ -19,6 +19,7 @@ use std::{
 
 use std::time::Duration;
 
+use azami_i18n::{CatalogError, Language, MessageValue};
 use azami_plugin::{
     claude_process::{process_arguments, process_ids},
     unix_process::process_info,
@@ -98,7 +99,11 @@ fn local_directory(arguments: &[OsString]) -> io::Result<PathBuf> {
     Ok(directory.join(format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())))
 }
 
-fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError> {
+fn launch(
+    arguments: Vec<OsString>,
+    directory: &Path,
+    language: Language,
+) -> Result<(), LaunchError> {
     let terminal = Terminal::foreground()?;
     let input = rustix::termios::ttyname(io::stdin(), Vec::new())?;
     let (mut owner, guardian_control) = UnixStream::pair()?;
@@ -149,19 +154,9 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
     let status = status?;
     if !status.success() || diagnostic.is_some() {
         restore_tui_modes();
-        let message = match diagnostic {
-            Some((stage, path)) => {
-                let mut message = format!(
-                    "Codex App Server failed {stage} ({status}). Check the Codex configuration, then run the launch command again."
-                );
-                if let Some(path) = path {
-                    message.push_str(&format!(" Diagnostic: {path:?}"));
-                }
-                message
-            }
-            None => format!("The dedicated Codex launch exited with {status}"),
-        };
-        return Err(io::Error::other(message).into());
+        return Err(LaunchError::CodexDiagnostic(launch_diagnostic(
+            language, status, diagnostic,
+        )));
     }
     Ok(())
 }
@@ -240,7 +235,7 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
         else {
             return Some(ExitCode::FAILURE);
         };
-        return Some(match launch(args.collect(), &directory) {
+        return Some(match launch(args.collect(), &directory, language) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => ExitCode::from(crate::report_failure(
                 azami_cli::Failure::AgentLaunch {
@@ -411,8 +406,8 @@ fn app_server_exit(
 
 fn retain_diagnostic(directory: &Path) -> Option<(&'static str, Option<PathBuf>)> {
     [
-        (STARTUP_LOG, "during startup"),
-        (RUNNING_LOG, "while Codex was running"),
+        (STARTUP_LOG, "cli-error-codex-app-server-startup"),
+        (RUNNING_LOG, "cli-error-codex-app-server-running"),
     ]
     .into_iter()
     .find_map(|(name, stage)| {
@@ -424,6 +419,42 @@ fn retain_diagnostic(directory: &Path) -> Option<(&'static str, Option<PathBuf>)
         let saved = std::env::temp_dir().join(format!("azami-codex-{uid}-last.stderr.log"));
         Some((stage, std::fs::rename(path, &saved).ok().map(|()| saved)))
     })
+}
+
+fn launch_diagnostic(
+    language: Language,
+    status: ExitStatus,
+    diagnostic: Option<(&str, Option<PathBuf>)>,
+) -> String {
+    let (key, path) = diagnostic.unwrap_or(("cli-error-codex-launch-exited", None));
+    let render = |language| -> Result<String, CatalogError> {
+        let catalog = azami_cli::product_catalog(language)?;
+        let status = match (status.code(), status.signal(), language) {
+            (Some(code), _, _) => catalog.render(
+                "cli-codex-launch-exit-code",
+                &[("code", MessageValue::Number(f64::from(code)))],
+            )?,
+            (_, _, Language::English) => status.to_string(),
+            (_, Some(signal), _) => catalog.render(
+                "cli-codex-launch-exit-signal",
+                &[("signal", MessageValue::Number(f64::from(signal)))],
+            )?,
+            _ => catalog.render("cli-codex-launch-exit-unknown", &[])?,
+        };
+        let mut message = catalog.render(key, &[("status", MessageValue::Text(&status))])?;
+        if let Some(path) = &path {
+            let path = format!("{path:?}");
+            message.push(' ');
+            message.push_str(&catalog.render(
+                "cli-codex-launch-diagnostic-path",
+                &[("path", MessageValue::Text(&path))],
+            )?);
+        }
+        Ok(message)
+    };
+    render(language)
+        .or_else(|_| render(Language::English))
+        .unwrap_or_else(|_| status.to_string())
 }
 
 fn remove_launch(directory: &Path) {

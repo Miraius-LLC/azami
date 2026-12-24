@@ -48,6 +48,8 @@ pub enum LaunchError {
     Io(#[from] io::Error),
     #[error("The managed agent terminal operation failed: {0}")]
     Terminal(#[from] rustix::io::Errno),
+    #[error("{0}")]
+    CodexDiagnostic(String),
 }
 
 pub fn internal_invocation() -> Option<std::process::ExitCode> {
