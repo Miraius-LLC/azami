@@ -31,7 +31,11 @@ pub(super) const PROVIDER: Provider = Provider {
     stage_real: Some(ordinary::stage_codex),
     real_unprompted: ordinary::launch,
     peer,
-    task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
+    task_prompt: Some(|task| {
+        format!(
+            "Read your assigned Task {task} with task_list and submit its Result with task_result."
+        )
+    }),
     held_launch: Some(|world, name, prefix| {
         Box::pin(async move {
             let turn = HeldTurn::new(world, name)?;

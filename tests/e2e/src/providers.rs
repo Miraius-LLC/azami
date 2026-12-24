@@ -233,7 +233,7 @@ pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Resu
     else {
         return Ok(saw_summary);
     };
-    let saw_prompt = member.check_input_count(&prompt(task))?;
+    let saw_prompt = member.has_input_line(&prompt(task))?;
     if saw_summary && saw_prompt {
         return Err(io::Error::other("a conversation received two Task inputs").into());
     }

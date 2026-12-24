@@ -19,6 +19,14 @@ pub trait Conversation {
 
     fn has_input_line(&self, body: &str) -> Result<bool>;
 
+    fn await_input_line(&self, body: &str) -> impl Future<Output = Result<()>> {
+        self.shows_once(body)
+    }
+
+    fn await_task_input(&self, _task: &str, summary: &str) -> impl Future<Output = Result<()>> {
+        self.await_input_line(summary)
+    }
+
     fn has_task_input(&self, _task: &str, summary: &str) -> Result<bool> {
         self.has_input_line(summary)
     }
@@ -36,6 +44,14 @@ impl Conversation for Member {
 
     fn has_input_line(&self, body: &str) -> Result<bool> {
         self.has_input_line(body)
+    }
+
+    async fn await_input_line(&self, body: &str) -> Result<()> {
+        self.await_input_line(body).await
+    }
+
+    async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
+        self.await_task_input(task, summary).await
     }
 
     fn has_task_input(&self, task: &str, summary: &str) -> Result<bool> {
@@ -236,7 +252,7 @@ async fn send(
         )
         .await?;
     let id = field(&output["result"], "message_id")?;
-    to.conversation.shows_once(marker).await?;
+    to.conversation.await_input_line(marker).await?;
     let read = to
         .conversation
         .invoke(&["message", "read", id, "--team", team], None)
@@ -291,7 +307,7 @@ async fn task(
         )
         .await?;
     let id = field(&create["result"], "task_id")?;
-    assignee.conversation.shows_once(id).await?;
+    assignee.conversation.await_task_input(id, &summary).await?;
     let read = assignee
         .conversation
         .invoke(&["task", "read", id, "--team", team], None)
@@ -319,7 +335,7 @@ async fn task(
             )
             .await?;
         let report = field(&write["result"], "report_id")?;
-        coordinator.conversation.shows_once(body).await?;
+        coordinator.conversation.await_input_line(body).await?;
         let history = coordinator
             .conversation
             .invoke(&["task", "read", id, "--history", "--team", team], None)

@@ -125,13 +125,15 @@ pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
     for path in rollout_files(&profile.join("projects"))? {
         for entry in completed_lines(&fs::read_to_string(&path)?) {
             let entry = entry?;
-            if entry["type"] == "user" && entry["isMeta"] != true {
+            if entry["type"] == "user" {
                 let text = text(&entry["message"]["content"]).join("\n");
-                if !text.is_empty() {
+                let body = super::cross_session_body(&text)
+                    .or_else(|| (entry["isMeta"] != true).then_some(text.as_str()));
+                if let Some(body) = body.filter(|text| !text.is_empty()) {
                     inputs.push(ConversationInput {
                         conversation: path.clone(),
                         turn: None,
-                        text,
+                        text: body.to_owned(),
                     });
                 }
             }
@@ -204,4 +206,36 @@ pub(super) fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_peer_input_survives_without_counting_tool_output_or_unrelated_metadata()
+    -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let directory = profile.path().join("projects");
+        fs::create_dir(&directory)?;
+        let body = "A short note.\n\n[azami-delivery:v3 00000002]";
+        let native = format!(
+            "Another Claude session sent a message:\n<cross-session-message from-mode=\"default\">\n{body}\n</cross-session-message>\n\nThis came from another Claude session — fixture notice."
+        );
+        let lines = [
+            json!({"type":"user","isMeta":true,"message":{"content":body}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","content":body}]}}),
+            json!({"type":"user","isMeta":true,"message":{"content":native}}),
+        ];
+        let transcript = lines.map(|line| line.to_string()).join("\n");
+        // The last line is invisible until it is complete.
+        let path = directory.join("conversation.jsonl");
+        fs::write(&path, &transcript)?;
+        assert!(inputs(profile.path())?.is_empty());
+        fs::write(path, format!("{transcript}\n"))?;
+        let recorded = inputs(profile.path())?;
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].text, body);
+        Ok(())
+    }
 }
