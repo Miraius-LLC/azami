@@ -195,15 +195,7 @@ impl Storage {
                         .filter(|run| run.id() == &placement.seat.run)
                         .ok_or(LedgerError::TaskFullIdRequired)?;
                     let resolved =
-                        match resolve_task_targets(transaction, &placement.seat.run, targets).await
-                        {
-                            Err(LedgerError::TaskReferenceAmbiguous(candidates))
-                                if !authorized(run, placement, Some(&candidates)) =>
-                            {
-                                return Err(LedgerError::TaskFullIdRequired);
-                            }
-                            result => result?,
-                        };
+                        resolve_task_targets(transaction, &placement.seat.run, targets).await?;
                     if !authorized(run, placement, Some(&resolved.abbreviated)) {
                         return Err(LedgerError::TaskFullIdRequired);
                     }
@@ -245,11 +237,6 @@ async fn resolve_task_targets(
     for target in targets {
         let target = if let Some(reference) = azami_formation::ShortReference::parse(target) {
             let candidates = task_reference_candidates(transaction, reference).await?;
-            if candidates.len() > 1 && candidates.iter().all(|(_, run)| run == &team.0) {
-                return Err(LedgerError::TaskReferenceAmbiguous(
-                    candidates.into_iter().map(|(id, _)| id).collect(),
-                ));
-            }
             let [(id, run)] = candidates.as_slice() else {
                 return Err(LedgerError::TaskFullIdRequired);
             };

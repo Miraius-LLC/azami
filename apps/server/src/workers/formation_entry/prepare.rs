@@ -605,16 +605,7 @@ impl WorkerTransport {
                 fresh
             }
         }
-        .map_err(|error| match error {
-            LedgerError::TaskReferenceAmbiguous(candidates)
-                if matches!(route, Route::TaskClose | Route::TaskCancel)
-                    && self.entry_observation(route, &binding).is_ok_and(|observation| observation.is_some()) =>
-            {
-                read_selection_ambiguous("task_selection_ambiguous", candidates)
-            }
-            LedgerError::TaskReferenceAmbiguous(_) => preparation_storage_error(LedgerError::TaskFullIdRequired),
-            error => preparation_storage_error(error),
-        })?;
+        .map_err(preparation_storage_error)?;
         if let (Ok(response), Some(intent)) = (&mut result, request.seating_lookup) {
             if Intent::MemberSeating(&intent).payload_digest() != scope_payload_digest {
                 return Err(EntryError::Rejected.rpc_error());

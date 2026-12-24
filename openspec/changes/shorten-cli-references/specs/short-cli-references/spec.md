@@ -153,21 +153,15 @@ SHALL remain accepted.
 
 ### Requirement: Complete Tasks using a short reference
 
-Seated Task close and cancel SHALL resolve unique eight-digit Task references through the existing preparation path. Preparation SHALL pin the canonical Team and Task before execution. An ambiguous reference SHALL leave the Ledger unchanged.
+Seated Task close and cancel SHALL resolve unique eight-digit Task references through the existing preparation path. Preparation SHALL pin the canonical Team and Task before execution.
 
 #### Scenario: Complete a Task from its short reference
 
 - **WHEN** the verified coordinator supplies a unique eight-digit Task reference to close or cancel
 - **THEN** execution uses the prepared full Task ID
 - **AND** the corresponding JSON receipt includes the full Task ID
-
-#### Scenario: Two Tasks share a reference
-
-- **WHEN** a short Task reference matches multiple retained Task IDs
-- **THEN** close and cancel reject it without appending an Event
-- **AND** a caller can disambiguate using an authorized full Task ID
-
 - **AND** an uncertain write is recovered with the original canonical Team, Task and Command ID
+
 
 ### Requirement: Keep routine human references short
 

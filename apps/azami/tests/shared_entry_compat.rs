@@ -11912,31 +11912,6 @@ async fn exercise_short_task_completion(database: Option<&str>) {
     .await;
     assert_eq!(canceled["result"]["task_id"], format!("task:{cancel_id}"));
 
-    let left = format!("assign-3456abcd{}", "a".repeat(24));
-    let right = format!("assign-3456abcd{}", "b".repeat(24));
-    create(&left).await;
-    create(&right).await;
-    let storage = azami_storage::Storage::connect(&fixture.database_url)
-        .await
-        .unwrap();
-    let team = azami_formation::RunId(TEAM.into());
-    let before = history_after(&storage, "fixture Delivery deferrals", |events| {
-        [&left, &right].into_iter().all(|command| {
-            let expected = format!("worker-delivery-deferral:delivery:{command}");
-            events.iter().any(|row| row.entry.event_id == expected)
-        })
-    })
-    .await;
-    for action in ["close", "cancel"] {
-        let (status, failure) = fixture
-            .invoke_from(binary, PANE, &["task", action, "3456abcd"], None, false)
-            .await;
-        assert!(!status.success(), "{failure}");
-        assert_eq!(failure["code"], "task_selection_ambiguous", "{failure}");
-        assert!(failure.to_string().contains(&left), "{failure}");
-        assert!(failure.to_string().contains(&right), "{failure}");
-    }
-    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
     stop(&mut worker).await;
     stop(&mut fixture.server).await;
     herdr.abort();

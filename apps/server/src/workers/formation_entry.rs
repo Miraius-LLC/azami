@@ -1116,9 +1116,6 @@ fn member_selection_no_match() -> ConnectError {
 fn preparation_storage_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::TaskFullIdRequired => ConnectError::failed_precondition(error.code()),
-        LedgerError::TaskReferenceAmbiguous(candidates) => {
-            read_selection_ambiguous("task_selection_ambiguous", candidates)
-        }
         LedgerError::Read
         | LedgerError::InvalidEvent
         | LedgerError::UnsupportedSchemaVersion(_) => {
