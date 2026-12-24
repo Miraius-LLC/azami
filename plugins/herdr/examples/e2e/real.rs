@@ -213,6 +213,10 @@ impl Session {
     }
 
     pub(super) async fn launch(&self, pane: &str, command: Command) -> Result<()> {
+        self.launch_in_shell(pane, command, false).await
+    }
+
+    async fn launch_in_shell(&self, pane: &str, command: Command, replace: bool) -> Result<()> {
         let command = command.as_std();
         // The host joins pane-run arguments into shell text. Put the command
         // in a fixture file so the shell sees one quoted word per argument.
@@ -244,7 +248,11 @@ impl Session {
         }
         writeln!(launcher)?;
         let (_, script) = launcher.keep()?;
-        let mut launch = b"/bin/sh".to_vec();
+        let mut launch = if replace {
+            b"exec /bin/sh".to_vec()
+        } else {
+            b"/bin/sh".to_vec()
+        };
         write_shell_word(&mut launch, script.as_os_str())?;
         let launch = String::from_utf8(launch)?;
         let output = timeout_at(
@@ -510,7 +518,7 @@ impl Session {
         let directory = world.root().canonicalize()?.join(name);
         fs::create_dir(&directory)?;
         let launch = provider.prepare_host(world, &directory, direct).await?;
-        self.launch(pane, launch.command).await?;
+        self.launch_in_shell(pane, launch.command, true).await?;
         let screen = timeout_at(self.deadline, async {
             loop {
                 let output = self
@@ -579,22 +587,19 @@ async fn send_prompt(
     text: &str,
     deadline: Instant,
 ) -> Result<()> {
-    for arguments in [
-        ["pane", "send-text", pane, text],
-        ["pane", "send-keys", pane, "Enter"],
-    ] {
-        let output = timeout_at(
-            deadline,
-            command_at(root, executable).args(arguments).output(),
-        )
-        .await??;
-        if !output.status.success() {
-            return Err(io::Error::other(format!(
-                "Herdr input failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ))
-            .into());
-        }
+    let output = timeout_at(
+        deadline,
+        command_at(root, executable)
+            .args(["pane", "run", pane, text])
+            .output(),
+    )
+    .await??;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "Herdr input failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+        .into());
     }
     Ok(())
 }

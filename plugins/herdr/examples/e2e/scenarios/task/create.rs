@@ -118,8 +118,22 @@ async fn real_trial(
     preparation.seen("opened the real recipient without a fixture prompt");
 
     let readiness = Signal::begin("unprompted recipient in the public window inventory");
-    let cold_ready = main.lead.member.await_target_labels(&[&recipient]).await;
+    main.lead.member.await_target_labels(&[&recipient]).await?;
     let inventory = main.lead.member.invoke(&["pane", "list"], None).await?;
+    let target = inventory["result"]["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|target| target["label"] == recipient)
+        .ok_or_else(|| io::Error::other("the public inventory omitted the cold pane"))?;
+    let seating = &target["seating"];
+    let cold_ready = target["freshness"] == "current" && seating["status"] == "ready";
+    let has_guidance = seating["guidance"]
+        .as_str()
+        .is_some_and(|guidance| !guidance.is_empty())
+        && seating["next_commands"]
+            .as_array()
+            .is_some_and(|commands| !commands.is_empty());
     println!("Cold pane inventory: {inventory}");
     println!(
         "Cold Herdr pane: {}",
@@ -129,17 +143,18 @@ async fn real_trial(
     let mut team = None;
     let mut first_task = None;
     let mut cold_error = None;
-    if cold_ready.is_ok() {
+    if cold_ready {
         readiness.seen("recipient was published as selectable before human input");
         match main.form("first-task").await {
             Ok(formed) => {
                 let summary = "First Task for the new pane.";
                 let id = issue(&mut main, &formed, summary).await?;
                 let evidence = Signal::begin("first Task in the unprompted conversation");
-                match observe_task(&mut main, &formed, &id, summary).await {
+                match main.members[0].member.await_task_input(&id, summary).await {
                     Ok(()) => {
-                        evidence
-                            .seen("observed the input and exact Task summary from the assignee");
+                        evidence.seen("the Task appeared in the unprompted conversation");
+                        read_task(&mut main, &formed, &id, summary).await?;
+                        println!("Cold first Task {id} was read in the original window");
                     }
                     Err(error) => {
                         evidence.missing();
@@ -160,8 +175,12 @@ async fn real_trial(
             }
         }
     } else {
-        readiness.missing();
-        println!("The cold pane was not offered by the inventory");
+        if has_guidance {
+            readiness.seen("published as not ready with guidance and a next command");
+        } else {
+            readiness.product_failed("not ready, with no guidance or no next command");
+            cold_error = Some("the cold pane did not explain how to become ready".to_owned());
+        }
     }
 
     const HUMAN: &str = "Fixture human control turn.";
@@ -195,7 +214,15 @@ async fn real_trial(
             (issue(&mut main, &team, summary).await?, summary)
         }
     };
-    match observe_task(&mut main, &team, &id, summary).await {
+    match main.members[0].member.await_task_input(&id, summary).await {
+        Ok(()) => warm.seen("the Task appeared after the control turn"),
+        Err(error) => {
+            warm.missing();
+            task_status(&mut main, &team, &id).await;
+            return Err(error);
+        }
+    }
+    match read_task(&mut main, &team, &id, summary).await {
         Ok(()) => println!("Warm control read Task {id} in the original window"),
         Err(error) => {
             task_status(&mut main, &team, &id).await;
@@ -206,10 +233,8 @@ async fn real_trial(
         }
     }
     if let Some(error) = cold_error {
-        return Err(io::Error::other(format!(
-            "cold Task was invisible until the control turn: {error}"
-        ))
-        .into());
+        readiness.product_failed(&error);
+        return Err(io::Error::other(error).into());
     }
     Ok(())
 }
@@ -243,14 +268,13 @@ async fn issue(
     Ok(id.to_owned())
 }
 
-async fn observe_task(
+async fn read_task(
     windows: &mut TeamPanes,
     team: &crate::formation::FormedTeam,
     id: &str,
     summary: &str,
 ) -> Result<()> {
     let receiver = &mut windows.members[0].member;
-    receiver.await_task_input(id, summary).await?;
     let list = receiver
         .invoke(&["task", "list", "--team", &team.id], None)
         .await?;
