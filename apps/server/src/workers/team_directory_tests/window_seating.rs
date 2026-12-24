@@ -658,7 +658,7 @@ async fn exercise_reseat_inflight(url: &str) {
             }
             // The original reference can still settle the uncertain outcome
             // when genuine evidence from that conversation finally arrives.
-            let original_reference = old_offer.direct_offer_reference.as_deref().unwrap();
+            let original_reference = &old_offer.short_reference;
             let recorded = storage
                 .record_direct_start(
                     &digest(original_reference),
