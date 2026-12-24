@@ -9,7 +9,7 @@ use azami_cli::Failure;
 use azami_client::{Client, ClientError, Credential};
 use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, Environment, Invocation,
-    Origin, load_worker_origin, resolve, save_worker_origin, user_config_path,
+    Origin, ResolveInputs, load_worker_origin, resolve, save_worker_origin, user_config_path,
 };
 use secrecy::ExposeSecret as _;
 
@@ -65,33 +65,7 @@ impl Paths {
             .ok_or(LocalError::Origin)?;
         let local =
             azami_cli::LocalConfig::load(Some(xdg), None).map_err(|_| LocalError::Origin)?;
-        let configured = resolve(local.inputs(), &self.environment, &Invocation::default())
-            .map_err(|_| LocalError::Origin)?;
-        let saved = resolve(
-            local.inputs(),
-            &Environment::default(),
-            &Invocation::default(),
-        )
-        .map_err(|_| LocalError::Origin)?
-        .server_url
-        .map(|url| url.value.origin().ascii_serialization());
-        let mut sources = Vec::new();
-        if let Some(url) = configured.server_url
-            && let Origin::Environment(variable) = url.origin
-            && url.value.origin().ascii_serialization() != origin
-        {
-            sources.push(variable.to_owned());
-        }
-        if saved.as_deref().is_some_and(|bound| bound != origin) {
-            sources.push(format!("server_url ({})", self.config.display()));
-        }
-        if !sources.is_empty() {
-            return Err(LocalError::ConfiguredOrigin {
-                sources: sources.join(", "),
-            }
-            .into());
-        }
-        Ok(saved)
+        check_scope_origin(local.inputs(), &self.environment, origin)
     }
 
     fn check_worker_origin(&self, origin: &str) -> Result<()> {
@@ -102,6 +76,40 @@ impl Paths {
             Err(_) => Err(LocalError::Store.into()),
         }
     }
+}
+
+fn check_scope_origin(
+    inputs: ResolveInputs<'_>,
+    environment: &Environment,
+    origin: &str,
+) -> Result<Option<String>> {
+    let configured =
+        resolve(inputs, environment, &Invocation::default()).map_err(|_| LocalError::Origin)?;
+    let saved = resolve(inputs, &Environment::default(), &Invocation::default())
+        .map_err(|_| LocalError::Origin)?
+        .server_url;
+    let saved_origin = saved
+        .as_ref()
+        .map(|url| url.value.origin().ascii_serialization());
+    let mut sources = Vec::new();
+    if let Some(url) = configured.server_url
+        && let Origin::Environment(variable) = url.origin
+        && url.value.origin().ascii_serialization() != origin
+    {
+        sources.push(variable.to_owned());
+    }
+    if saved_origin.as_deref().is_some_and(|bound| bound != origin)
+        && let Some(Origin::File(_, path)) = saved.map(|url| url.origin)
+    {
+        sources.push(format!("server_url ({})", path.display()));
+    }
+    if !sources.is_empty() {
+        return Err(LocalError::ConfiguredOrigin {
+            sources: sources.join(", "),
+        }
+        .into());
+    }
+    Ok(saved_origin)
 }
 
 pub(super) struct LocalStores<'a, K> {
@@ -286,4 +294,38 @@ pub(super) async fn verify_credential(
         return Err(LocalError::WorkerIdentity.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_conflict_names_the_system_config_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("system.toml");
+        std::fs::write(
+            &path,
+            "version = 1\nserver_url = 'https://previous.example'\n",
+        )
+        .unwrap();
+        let system = azami_config::load_system_config(&path).unwrap().unwrap();
+        let error = check_scope_origin(
+            ResolveInputs {
+                system: Some(&system),
+                ..ResolveInputs::default()
+            },
+            &Environment::default(),
+            "https://requested.example",
+        )
+        .unwrap_err();
+        let failure = error.failure("azami node add https://requested.example".into());
+        let report = failure.report();
+        assert_eq!(report.code, "enrollment_origin_mismatch");
+        assert!(
+            report
+                .message
+                .contains(&format!("server_url ({})", path.display()))
+        );
+    }
 }
