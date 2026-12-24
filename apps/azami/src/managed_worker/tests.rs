@@ -832,7 +832,7 @@ async fn incompatible_image_is_refused_before_preparing_the_current_child() {
     std::fs::set_permissions(candidate, std::fs::Permissions::from_mode(0o700)).unwrap();
     crate::executable_fixture::write_executable(
         candidate,
-        "#!/bin/sh\nprintf 'azami-managed-worker:8\\n'\n",
+        "#!/bin/sh\nprintf 'azami-managed-worker:9\\n'\n",
         0o700,
     );
     let request = Install {

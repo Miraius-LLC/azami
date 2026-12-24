@@ -41,7 +41,7 @@
 
 - **Deliver Messages to a coordinator running in an owned Codex window.** Messages sent to a coordinator opened with `azami agent create codex` now reach the conversation instead of staying in the waiting state.
 
-- **Use the same verified window in the CLI and Picker.** When the Worker confirms that native and adapter observations describe the same foreground conversation, both surfaces use the same seat target and keep the adapter’s window label. The Picker explains when it cannot verify its source window.
+- **Use the same verified window in the CLI and Picker.** When the Worker confirms that native and adapter observations describe the same foreground conversation, both surfaces use the same seat target and keep the adapter’s window label. The Picker explains when it cannot verify its source window. After replacing the executable, use `azami worker restart` to restart both managed Worker processes. Claude Code keeps running during the restart. An existing `agent create claude` launcher needs a new launch before it can accept a later `member move --fresh` request.
 - **Create Tasks without acceptance criteria and cancel without a reason.** Add either detail when it helps the Member.
 - **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages.
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.

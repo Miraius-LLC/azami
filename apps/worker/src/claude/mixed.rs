@@ -316,16 +316,19 @@ impl Windows {
             let Some(terminal) = pane
                 .process
                 .and_then(|process| choices.native_pins.get(&process))
+                .cloned()
             else {
                 continue;
             };
-            if !native.contains_key(terminal) {
+            if !native.contains_key(&terminal) {
+                current.remove(&pane.observation.target);
+                choices.hidden.insert(pane.observation.target.clone());
                 let mut pending = (*pane).clone();
                 pending.observation.target = terminal.clone();
                 pending.observation.kind = azami_plugin::worker::TargetKind::NativeTerminal;
                 pending.observation.window_id = Some(terminal.0.clone());
                 pending.observation.session = None;
-                current.insert(terminal.clone(), pending);
+                current.insert(terminal, pending);
             }
         }
         for (target, local) in native {
@@ -559,6 +562,15 @@ impl Windows {
                     choices
                         .fallback
                         .insert(canonical.target.clone(), target.clone());
+                    if let Some(other) = counterpart
+                        && fresh_alias.is_some()
+                    {
+                        local.observation.label.clone_from(&other.observation.label);
+                        resolved.insert(
+                            other.observation.target.clone(),
+                            resolution(&other.observation, &local.observation),
+                        );
+                    }
                 } else {
                     local.observation.session = None;
                 }
@@ -848,12 +860,14 @@ mod tests {
                     replacement.pins.as_deref(),
                     evidence,
                 );
-                assert_eq!(partial.len(), 2);
+                assert_eq!(partial.len(), 1);
+                assert!(!partial.contains_key(&TargetId("pane".into())));
                 assert!(
-                    partial[&TargetId("pane".into())]
-                        .observation
-                        .session
-                        .is_some()
+                    replacement
+                        .resolve(&Request {
+                            sources: vec!["pane".into()]
+                        })
+                        .is_empty()
                 );
                 assert_eq!(
                     partial[&target].observation.window_id,
@@ -1005,6 +1019,55 @@ mod tests {
             adapter,
         );
         assert_eq!(fresh.resolve(&request)[0].target, "pane");
+    }
+
+    #[test]
+    fn resolves_a_restarted_adapter_to_the_original_published_window() {
+        let native = Panes::from([pane("tty:plain", "tty:plain", SYNTHETIC_PID)]);
+        let adapter = Panes::from([pane("original", "window-before", SYNTHETIC_PID)]);
+        let evidence = |_: &TargetId| {
+            Some((
+                Leader(SYNTHETIC_PID, NonZeroU64::MIN),
+                ProcessConversation {
+                    pid: SYNTHETIC_PID,
+                    generation: NonZeroU64::MIN,
+                    session_id: "conversation".into(),
+                },
+            ))
+        };
+        for source in ["original", "replacement"] {
+            let windows = Windows::default();
+            assert_eq!(windows.merge(&native, &adapter, None, evidence), adapter);
+            let (target, mut pane) = pane(source, "window-after", SYNTHETIC_PID);
+            pane.observation.label = Some("Updated label".into());
+            let mut restarted = Panes::from([(target.clone(), pane)]);
+            let view = windows.merge(&native, &restarted, None, evidence);
+            let request = Request {
+                sources: vec![source.into()],
+            };
+            assert_eq!(view.len(), 1);
+            assert_eq!(
+                windows.resolve(&request),
+                [Target {
+                    source: source.into(),
+                    source_session: Some(format!("session-{SYNTHETIC_PID}")),
+                    source_window: Some("window-after".into()),
+                    target: "original".into(),
+                    session: Some(format!("session-{SYNTHETIC_PID}")),
+                    window: Some("window-before".into()),
+                }]
+            );
+            assert_eq!(
+                view[&TargetId("original".into())]
+                    .observation
+                    .label
+                    .as_deref(),
+                Some("Updated label")
+            );
+            restarted.get_mut(&target).unwrap().conversation = Some("different".into());
+            windows.merge(&native, &restarted, None, evidence);
+            assert!(windows.resolve(&request).is_empty());
+        }
     }
 
     #[test]
