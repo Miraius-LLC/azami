@@ -651,7 +651,7 @@ tool=$!
             targets) set -- pane list ;;
             create)
                 IFS= read -r target < target
-                set -- team create relay-fixture --formation formation.toml --seat "lead=leader@$target"
+                set -- team create relay-fixture --command-id relay-fixture --formation formation.toml --seat "lead=leader@$target"
                 ;;
             before-loss|after-loss)
                 IFS= read -r team < team
@@ -704,12 +704,13 @@ done
         .open(root.join("operations"))
         .unwrap();
     let log = fs::File::create(root.join("owner.log")).unwrap();
+    // Select the Team this fixture will create to use the interactive owned launcher.
     let mut owner = Command::new("/usr/bin/script")
         .args([
             "-q",
             "-e",
             "-c",
-            r#"exec "$FIXTURE_AZAMI" --lang en agent create codex"#,
+            r#"exec "$FIXTURE_AZAMI" --lang en agent create codex --team run:relay-fixture"#,
             "/dev/null",
         ])
         .current_dir(root)
