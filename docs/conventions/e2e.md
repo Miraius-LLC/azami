@@ -126,6 +126,14 @@ Do not recreate machine load such as CPU contention. For a defect first
 seen under load, use a signal to reproduce the order of events that causes
 the defect.
 
+### First Task through a dedicated listener
+
+Run `cargo xtask e2e task/create --agents codex,codex --substitute --ledger sqlite`
+to check the original Delivery's submission and start Receipt. Run the same
+command with `AZAMI_E2E_FIRST_TASK_WITHOUT_LISTENER=1` to park the disposable
+recipient listener after seating. The negative control must record the Task
+and fail at the dedicated submission check for that Delivery.
+
 ## Define each agent once
 
 More agents will be added. Adding one must not touch a scene.

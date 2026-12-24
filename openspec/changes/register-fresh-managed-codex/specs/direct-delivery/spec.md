@@ -27,3 +27,8 @@ dedicated listener peer and the unique selectable conversation.
 
 - **WHEN** the App Server writes to standard error
 - **THEN** Azami SHALL write the diagnostics to the private launch directory without writing them to the terminal display
+
+#### Scenario: The dedicated App Server fails
+
+- **WHEN** the dedicated App Server fails during startup or while the Codex interface is running
+- **THEN** Azami SHALL restore the terminal before reporting the failure, a short diagnostic when available, and a next step

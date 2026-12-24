@@ -3722,6 +3722,19 @@ pub mod native_input {
         let written = connection
             .send_input(&queue, request.deadline, input_deadline)
             .await;
+        if written == InputWriteOutcome::Sent
+            && client_message_id.is_none()
+            && endpoint.window.is_some()
+        {
+            let event = serde_json::json!({
+                "event": "codex_dedicated_input",
+                "delivery_id": delivery_id,
+            });
+            crate::diagnostics::emit(
+                crate::diagnostics::Priority::Routine,
+                format_args!("{event}"),
+            );
+        }
         let reply = match written {
             InputWriteOutcome::Sent => until(request.deadline, connection.reply(2)).await.flatten(),
             InputWriteOutcome::ExpiredBeforeInput => return Err(before_input().into()),

@@ -127,9 +127,11 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                             AgentMode::Substitute => World::start(binary, &peer).await?,
                             AgentMode::Real => World::start_real(binary, &peer).await?,
                         };
-                        world.start_worker().await?;
+                        let worker_log = world.root().join("first-task-worker.log");
+                        world.start_worker_recording(&worker_log).await?;
                         if let Err(error) =
-                            task::create::first_task(&world, coordinator, recipient).await
+                            task::create::first_task(&world, coordinator, recipient, &worker_log)
+                                .await
                         {
                             failed = true;
                             eprintln!("FAIL first Task ({}): {error}", recipient.name);

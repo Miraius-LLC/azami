@@ -32,6 +32,9 @@ use super::{InputGate, PeerResult, Provider, QueueReply, holds_input};
 pub(super) const PROVIDER: Provider = Provider {
     id: "codex",
     name: "Codex",
+    first_task_route: Some(|event, delivery| {
+        event["event"] == "codex_dedicated_input" && event["delivery_id"] == delivery
+    }),
     substitute: "codex",
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))

@@ -67,6 +67,7 @@ type PeerResult<'a> = Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>;
 pub struct Provider {
     id: &'static str,
     pub name: &'static str,
+    pub(crate) first_task_route: Option<fn(&serde_json::Value, &str) -> bool>,
     substitute: &'static str,
     launch: Launch,
     real: Option<Launch>,

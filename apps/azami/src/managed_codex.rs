@@ -3,7 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::{DirBuilder, File},
-    io::{self, Write as _},
+    io::{self, Read as _, Seek as _, SeekFrom, Write as _},
     os::{
         fd::OwnedFd,
         unix::{
@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpgrp, kill_process_group, waitid};
 use tokio::{
-    io::AsyncReadExt as _,
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
     process::Command,
     signal::unix::{SignalKind, signal},
     time::{Instant, timeout_at},
@@ -33,6 +33,7 @@ const OWNER: &str = "--azami-codex-owner";
 const GUARDIAN: &str = "--azami-codex-guardian";
 const PREFIX: &str = "azami-codex-";
 const SERVER_LOG: &str = "app-server.stderr.log";
+const DIAGNOSTIC_BYTES: u64 = 4096;
 
 pub(crate) async fn run(
     arguments: Vec<OsString>,
@@ -131,6 +132,10 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
     })();
     let _ = kill_process_group(group, Signal::KILL);
     let status = guardian.wait();
+    let mut diagnostic = String::new();
+    if status.as_ref().is_ok_and(|status| !status.success()) {
+        let _ = owner.take(DIAGNOSTIC_BYTES).read_to_string(&mut diagnostic);
+    }
     if owns_directory {
         remove_listener(directory);
     }
@@ -140,9 +145,10 @@ fn launch(arguments: Vec<OsString>, directory: &Path) -> Result<(), LaunchError>
     let status = status?;
     if !status.success() {
         restore_tui_modes();
-        return Err(
-            io::Error::other(format!("The dedicated Codex launch exited with {status}")).into(),
-        );
+        if diagnostic.is_empty() {
+            diagnostic = format!("The dedicated Codex launch exited with {status}");
+        }
+        return Err(io::Error::other(diagnostic).into());
     }
     Ok(())
 }
@@ -195,10 +201,7 @@ pub(crate) fn internal_invocation() -> Option<ExitCode> {
         .and_then(|runtime| runtime.block_on(guard(&directory, &input, args)));
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("Could not run dedicated Codex: {error}");
-            ExitCode::FAILURE
-        }
+        Err(_) => ExitCode::FAILURE,
     })
 }
 
@@ -252,26 +255,25 @@ async fn guard(
                 .stdout(Stdio::null())
                 .stderr(diagnostics)
                 .kill_on_drop(true)
-                .spawn()?,
+                .spawn()
+                .map_err(|error| {
+                    app_server_failure(directory, format!("could not start: {error}"))
+                })?,
         );
         timeout_at(deadline, async {
             while !socket.exists() {
                 if let Some(status) = child.try_wait()? {
-                    return Err(io::Error::other(format!(
-                        "Codex App Server exited with {status}"
-                    )));
+                    return Err(app_server_failure(
+                        directory,
+                        format!("exited with {status}"),
+                    ));
                 }
                 tokio::time::sleep(Duration::from_millis(15)).await;
             }
             Ok(())
         })
         .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "Codex App Server did not publish its listener",
-            )
-        })??;
+        .map_err(|_| app_server_failure(directory, "did not publish its listener"))??;
         let display = tui.insert(
             Command::new("codex")
                 .args(["--remote", &address])
@@ -293,8 +295,9 @@ async fn guard(
             .ok_or_else(|| io::Error::other("The Codex terminal process is unavailable"))?;
         loop {
             tokio::select! {
+                biased;
+                status = child.wait() => return Err(app_server_failure(directory, format!("exited with {}", status?))),
                 status = display.wait() => return status?.success().then_some(()).ok_or_else(|| io::Error::other("The Codex terminal exited unsuccessfully")),
-                status = child.wait() => return Err(io::Error::other(format!("Codex App Server exited with {}", status?))),
                 _ = child_changed.recv() => {
                     let status = rustix::io::retry_on_intr(|| {
                         waitid(WaitId::Pid(display_pid), WaitIdOptions::STOPPED | WaitIdOptions::NOHANG)
@@ -334,8 +337,42 @@ async fn guard(
         // Only the private launch group is affected. The outer command may
         // already be gone, so the guardian also handles remaining descendants.
         let _ = kill_process_group(getpgrp(), Signal::KILL);
+    } else if let Err(error) = &result {
+        // Only the owner prints the diagnostic, after reclaiming the terminal.
+        let _ = owner.write_all(error.to_string().as_bytes()).await;
     }
     result
+}
+
+fn app_server_failure(directory: &Path, status: impl std::fmt::Display) -> io::Error {
+    let mut message = format!("Codex App Server {status}.");
+    if let Ok(detail) = app_server_detail(directory)
+        && !detail.is_empty()
+    {
+        message.push(' ');
+        message.push_str(&detail);
+    }
+    message.push_str(" Check the Codex configuration, then run the launch command again.");
+    io::Error::other(message)
+}
+
+fn app_server_detail(directory: &Path) -> io::Result<String> {
+    let mut log = File::open(directory.join(SERVER_LOG))?;
+    let offset = log.metadata()?.len().saturating_sub(DIAGNOSTIC_BYTES);
+    log.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    log.take(DIAGNOSTIC_BYTES).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(240)
+        .collect())
 }
 
 fn restore_tui_modes() {
