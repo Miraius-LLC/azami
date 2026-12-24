@@ -81,6 +81,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                     world.finish().await?;
                     return Ok(ExitCode::SUCCESS);
                 }
+                let mut moves = Ok(());
                 for (index, provider_a) in available.iter().enumerate() {
                     for provider_b in &available[index + 1..] {
                         println!(
@@ -89,7 +90,12 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         );
                         let peer = runner.with_file_name("azami-e2e-peer");
                         if selection.starts_with("member/") || selection == "team/close" {
-                            departures(selection, binary, &peer, provider_b, provider_a).await?;
+                            let result = departures(selection, binary, &peer, provider_b, provider_a).await;
+                            if selection == "member/move" {
+                                moves = moves.and(result);
+                            } else {
+                                result?;
+                            }
                             continue;
                         }
                         let mut world = match mode {
@@ -110,7 +116,7 @@ fn run(binary: Option<&std::path::Path>, selection: &str) -> ExitCode {
                         world.finish().await?;
                     }
                 }
-                Ok(ExitCode::SUCCESS)
+                moves.map(|()| ExitCode::SUCCESS)
             })
         });
     match result {

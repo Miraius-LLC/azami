@@ -58,3 +58,276 @@ pub(crate) async fn run(
     let team_check = neighbor.verify(world, [a, next, c], active, &[]).await;
     outcome.and(team_check)
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Incident {
+    Live,
+    ExitWithPending,
+    SendWhileAbsent,
+    Accepted,
+}
+
+pub(crate) async fn replace_agents(
+    binary: &Path,
+    peer: &Path,
+    source: &Provider,
+    destination: &Provider,
+) -> Result<()> {
+    let mut clean = true;
+    for incident in [
+        Incident::Live,
+        Incident::ExitWithPending,
+        Incident::SendWhileAbsent,
+        Incident::Accepted,
+    ] {
+        let case = format!(
+            "agent replacement {:?} {} -> {}",
+            incident, source.name, destination.name
+        );
+        println!("RUN {case}");
+        match replace_agent(binary, peer, source, destination, incident).await {
+            Ok(()) => println!("PASS {case}"),
+            Err(error) => {
+                clean = false;
+                eprintln!("FAIL {case}: {error}");
+            }
+        }
+    }
+    require(
+        clean,
+        "agent replacement did not meet the expected behavior",
+    )
+}
+
+async fn replace_agent(
+    binary: &Path,
+    peer: &Path,
+    source: &Provider,
+    destination: &Provider,
+    incident: Incident,
+) -> Result<()> {
+    use crate::scenarios::task::{create, list, write};
+    use crate::{World, providers::has_task_input};
+
+    const ACTIVE: &str = "Replacement fixture: Task already underway.";
+    const WAITING: &str = "Replacement fixture: Task awaiting first input.";
+    const MESSAGE: &str = "Replacement fixture: Message awaiting first input.";
+    const PROGRESS: &str = "Replacement fixture: original agent started work.";
+    const REPORT: &str = "Replacement fixture: replacement finished the same Task.";
+
+    let mut world = World::start(binary, peer).await?;
+    world.start_worker().await?;
+    let accepted = matches!(incident, Incident::Accepted);
+    let (old, held) = if accepted && source.holds_turn() {
+        let (old, turn) = source.start_with_held_turn(&world, "old", MESSAGE).await?;
+        (old, Some(turn))
+    } else {
+        (source.start(&world, "old").await?, None)
+    };
+    let mut windows = [
+        destination.start(&world, "lead").await?,
+        old,
+        destination.start(&world, "observer").await?,
+    ];
+    let team = SeatedTeam::create(&world, &mut windows, "replacement").await?;
+    let [mut lead, mut old, observer] = windows;
+    let id = &team.id;
+    let member = &team.reviewer_id;
+    let recipient = format!("id={member}");
+    let old_target = own_pane(&mut old, id, member).await?;
+    let active = if held.is_none() {
+        let task = create::issue(&mut lead, &recipient, ACTIVE).await?;
+        old.await_input(|| has_task_input(&old, &task, ACTIVE), ACTIVE)
+            .await?;
+        write::report(&mut old, &task, "progress", PROGRESS).await?;
+        println!("EVIDENCE original Task entered and Progress recorded");
+        Some(task)
+    } else {
+        None
+    };
+
+    if matches!(incident, Incident::SendWhileAbsent) {
+        old.end_conversation().await?;
+        wait_for_departure(&world, &mut lead, &old_target).await?;
+    }
+    // Park the endpoint without ending the conversation so pending input is
+    // distinct from the Task already started by the original agent.
+    let paused = if matches!(incident, Incident::SendWhileAbsent | Incident::Accepted) {
+        None
+    } else {
+        Some(old.pause_delivery()?)
+    };
+    let message = send(&mut lead, id, member, MESSAGE).await?;
+    if let Some(turn) = &held {
+        turn.wait_for_queue().await?;
+        require(
+            !old.has_input_line(MESSAGE)?,
+            "queued Message entered the held turn",
+        )?;
+        println!("EVIDENCE old provider accepted the Message into its queue");
+    } else if accepted {
+        old.await_input_line(MESSAGE).await?;
+        confirm_delivery(&mut lead, id, member, &message).await?;
+        println!("EVIDENCE old provider accepted the Message and entered it once");
+    }
+    if accepted {
+        old.end_conversation().await?;
+        wait_for_departure(&world, &mut lead, &old_target).await?;
+    }
+    let waiting_task = create::issue(&mut lead, &recipient, WAITING).await?;
+    if matches!(incident, Incident::ExitWithPending) {
+        old.end_conversation().await?;
+        wait_for_departure(&world, &mut lead, &old_target).await?;
+    }
+    let view = team_status(&mut lead, id).await?;
+    let original_seat = member_rows(&view).find(|row| row["member_id"] == *member);
+    require(
+        original_seat.is_some_and(|row| row["seat"]["pane_id"] == old_target),
+        "original Member and seat disappeared before move",
+    )?;
+    let observed = original_seat.and_then(|row| row.get("observation"));
+    println!("EVIDENCE sender observation {observed:?}");
+    let sent = message_receipt(&mut lead, id, member, &message).await?;
+    let tasks = list::get(&mut lead, false).await?;
+    let waiting_task_row = list::entry(&tasks, &waiting_task)?;
+    println!("EVIDENCE waiting Message {sent}; waiting Task {waiting_task_row}");
+
+    let mut next = destination.start(&world, "next").await?;
+    let next_target = ready_target(&world, &mut next).await?;
+    assert_unseated(&mut next).await?;
+    let moved = lead
+        .invoke(
+            &["member", "move", member, &next_target, "--team", id],
+            None,
+        )
+        .await;
+    let mut final_windows = [lead, next, observer];
+    let [lead, next, ..] = &mut final_windows;
+    let outcome = async {
+        moved?;
+        require(
+            own_pane(next, id, member).await? == next_target,
+            "move did not preserve the seat",
+        )?;
+        if let (Incident::Live, Some(paused)) = (incident, paused) {
+            paused.resume()?;
+        }
+
+        let listed = list::get(next, false).await?;
+        for task in active.iter().chain([&waiting_task]) {
+            require(
+                list::entry(&listed, task)?["assignee_member_id"] == *member,
+                "replacement cannot read the original Task under the same Member",
+            )?;
+        }
+        println!("EVIDENCE replacement listed the original assigned Tasks");
+        let message_input = if accepted {
+            require(
+                !next.has_input_line(MESSAGE)?,
+                "accepted Message re-entered the new conversation",
+            )
+        } else {
+            next.await_input_line(MESSAGE).await
+        };
+        let task_input = next
+            .await_input(|| has_task_input(next, &waiting_task, WAITING), WAITING)
+            .await;
+        println!("EVIDENCE pending Message {message_input:?}; pending Task {task_input:?}");
+        message_input.and(task_input)?;
+        write::report(
+            next,
+            active.as_ref().unwrap_or(&waiting_task),
+            "result",
+            REPORT,
+        )
+        .await?;
+        println!("EVIDENCE replacement recorded Result under the original Member");
+        if accepted {
+            Ok(())
+        } else {
+            confirm_delivery(lead, id, member, &message).await
+        }
+    }
+    .await;
+
+    let common = team
+        .check_alive(&mut final_windows, &[], &[], &[], &[])
+        .await;
+    if let Err(error) = &common {
+        eprintln!("EVIDENCE common Team check: {error}");
+    }
+    let [lead, next, _] = &mut final_windows;
+    let isolated = async {
+        require(
+            old.has_input_line(MESSAGE)? == (accepted && held.is_none())
+                && !has_task_input(&old, &waiting_task, WAITING)?,
+            "original conversation input counts differ from the acceptance evidence",
+        )?;
+        println!(
+            "EVIDENCE original Message inputs: {}; original pending Task inputs: 0",
+            usize::from(accepted && held.is_none())
+        );
+        if let Some(active) = &active {
+            require(
+                !has_task_input(next, active, ACTIVE)?,
+                "already-started Task was entered again",
+            )?;
+        }
+        if outcome.is_ok() {
+            require(
+                next.has_input_line(MESSAGE)? != accepted
+                    && has_task_input(next, &waiting_task, WAITING)?,
+                "pending payload counts changed after the Team check",
+            )?;
+        }
+        if !matches!(incident, Incident::Live) {
+            require(
+                observed.is_some_and(|view| view["availability"] == "unavailable"),
+                "sender did not see the original agent as unavailable",
+            )?;
+            if !accepted {
+                require(
+                    sent["reason"]
+                        .as_str()
+                        .is_some_and(|reason| !reason.is_empty()),
+                    "sender did not see a reason why the Message was waiting",
+                )?;
+            }
+        }
+        if accepted {
+            let settled = message_receipt(lead, id, member, &message).await?;
+            println!("EVIDENCE accepted Message sender view after move: {settled}");
+            let stage = settled["delivery_stage"].as_str();
+            require(
+                matches!(stage, Some("handed_off" | "started"))
+                    || (held.is_some()
+                        && matches!(stage, Some("waiting" | "awaiting_confirmation"))
+                        && settled["reason"] == "codex_queued"),
+                "sender lost the original acceptance evidence after the seat moved",
+            )?;
+        } else {
+            require(
+                sent["delivery_stage"] == "waiting",
+                "sender did not see the pending Message waiting",
+            )?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = &isolated {
+        eprintln!("EVIDENCE input isolation or waiting state: {error}");
+    }
+    for window in final_windows.into_iter().chain([old]) {
+        window.stop().await?;
+    }
+    world.finish().await?;
+    outcome.and(common).and(isolated)
+}
+
+fn require(condition: bool, failure: &str) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(failure).into())
+    }
+}
