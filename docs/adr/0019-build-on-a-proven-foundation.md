@@ -42,6 +42,30 @@ This section describes the foundation that Azami commits to reach.
    one registration. An unsupported action is declared with its reason and
    reported as skipped.
 
+### Define a working Team
+
+A Team works when all of the following hold. A correct listing alone is not
+enough.
+
+1. **Membership.** Every current Member appears once, in the same seat and
+   conversation. No unused seat or half-created Team remains.
+2. **Messages.** The coordinator and a Member can write to each other, and so
+   can two Members. Each body enters the intended conversation exactly once
+   and no other conversation.
+3. **Tasks.** The coordinator creates a Task, the Member receives it once and
+   reports progress and a result, the coordinator receives both, and closing
+   the Task removes it from the open list.
+4. **Clear outcome.** The sender sees the outcome of each delivery. Nothing
+   stays unknown or waiting after the recipient has read it.
+5. **Separation.** Nothing addressed to another Team or to an earlier Team in
+   the same window enters the conversation. Records of a closed Team stay
+   readable.
+
+The suite implements this definition once, and every scene calls it. A Team
+must work after it starts, after a refused command, after a restart or
+replacement, and after a Team is closed and another starts in the same shell
+or host window. A neighboring Team must keep working throughout.
+
 ### Define each agent once
 
 1. One standalone package, `packages/agent-runtime`, owns every agent
