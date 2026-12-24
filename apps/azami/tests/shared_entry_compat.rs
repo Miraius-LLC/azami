@@ -9243,14 +9243,17 @@ async fn worker_started_before_herdr_can_seat_and_deliver() {
                 .is_empty()
         );
     };
-    let start = start_worker(&fixture, binary, &operator);
-    tokio::pin!(start);
-    tokio::select! {
-        _ = &mut start => panic!("Worker observed Herdr seats before the socket opened"),
-        () = worker_ready => {}
-    }
-    let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
-    let (mut worker, seats) = start.await;
+    let (mut worker, seats, herdr) = {
+        let start = start_worker(&fixture, binary, &operator);
+        tokio::pin!(start);
+        tokio::select! {
+            _ = &mut start => panic!("Worker observed Herdr seats before the socket opened"),
+            () = worker_ready => {}
+        }
+        let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
+        let (worker, seats) = start.await;
+        (worker, seats, herdr)
+    };
     start_fixture_team(&operator, seats).await;
     successful_member(
         &fixture,
