@@ -323,18 +323,6 @@ impl RunLifecycle {
         .then_some((run, events)))
     }
 
-    /// Resolve a short Task selector in an already authorized Team.
-    ///
-    /// # Errors
-    /// Returns a reference ambiguity or Ledger read failure.
-    pub async fn resolve_task_reference(
-        &self,
-        run: &RunId,
-        task: String,
-    ) -> Result<String, LedgerError> {
-        self.storage.resolve_task_reference(run, task).await
-    }
-
     /// Rename using the original authenticated Team and placement.
     ///
     /// # Errors
