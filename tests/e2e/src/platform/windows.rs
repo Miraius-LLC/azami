@@ -243,21 +243,34 @@ mod tests {
     async fn private_terminal_runs_commands_in_the_disposable_home() -> io::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let root = private_root(deadline).await?;
-        let mut environment = fixture_environment(root.path(), root.path())?;
+        if let Err(error) = check_private_terminal(root.path(), deadline).await {
+            // This smoke test uses no enrollment or credentials. Retain the
+            // private transcript and launcher log together on failure.
+            let evidence = root.keep();
+            return Err(io::Error::other(format!(
+                "Private terminal check failed: {error}; evidence: {}",
+                evidence.display()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn check_private_terminal(root: &Path, deadline: Instant) -> io::Result<()> {
+        let mut environment = fixture_environment(root, root)?;
         environment.push((
             "AZAMI_E2E_EXPECTED".into(),
             "isolated-terminal-command".into(),
         ));
         let cmd = system_root()?.join("System32").join("cmd.exe");
         let mut terminal =
-            Terminal::spawn(root.path(), &cmd, &["/d", "/q"], &environment, deadline).await?;
+            Terminal::spawn(root, &cmd, &["/d", "/q"], &environment, deadline).await?;
         terminal.send("echo %AZAMI_E2E_EXPECTED%", deadline).await?;
         terminal
             .until_output("isolated-terminal-command", deadline)
             .await?;
         terminal.send("echo %LOCALAPPDATA%", deadline).await?;
         terminal
-            .until_output(&root.path().join("local").display().to_string(), deadline)
+            .until_output(&root.join("local").display().to_string(), deadline)
             .await?;
         let pid = terminal.pid;
         terminal.stop(deadline).await?;
@@ -275,16 +288,17 @@ mod tests {
                         $rules[0].IdentityReference -ne $identity -or $rules[0].IsInherited -or
                         (Get-Process -Id $env:AZAMI_E2E_PID -ErrorAction SilentlyContinue)) { exit 1 }
                 "])
-                .env("AZAMI_E2E_ROOT", root.path())
+                .env("AZAMI_E2E_ROOT", root)
                 .env("AZAMI_E2E_PID", pid.to_string())
                 .status(),
         )
         .await
         .map_err(|_| io::Error::other("Timed out checking that the terminal child exited"))??;
-        assert!(
-            status.success(),
-            "the private ACL or terminal process cleanup check failed"
-        );
+        if !status.success() {
+            return Err(io::Error::other(
+                "the private ACL or terminal process cleanup check failed",
+            ));
+        }
         Ok(())
     }
 }
