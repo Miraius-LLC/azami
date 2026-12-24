@@ -1607,7 +1607,7 @@ async fn a_claude_provider_id_without_foreground_evidence_cannot_authorize_membe
     herdr.abort();
 }
 
-async fn register_worker(fixture: &Fixture, _operator: &Client) {
+async fn register_worker(fixture: &Fixture, _operator: &Client) -> enrolled_worker::EnrolledWorker {
     let enrollment = enrolled_worker::seed(&fixture.database_url, &fixture.origin).await;
     let target =
         azami_config::CredentialTarget::new(&fixture.origin, azami_config::CredentialScope::Worker)
@@ -1617,10 +1617,11 @@ async fn register_worker(fixture: &Fixture, _operator: &Client) {
         Some(path.join("data/azami/credentials")),
         azami_config::OsKeyring,
     )
-    .save_enrollment(&target, Ok(enrollment.credential))
+    .save_enrollment(&target, Ok(enrollment.credential.clone()))
     .unwrap();
     azami_config::save_worker_origin(&path.join("config/azami/worker-origin"), &fixture.origin)
         .unwrap();
+    enrollment
 }
 
 async fn start_worker(
