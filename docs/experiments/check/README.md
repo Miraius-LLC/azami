@@ -49,7 +49,6 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-24 | Wall | Schedule independent E2E scenes concurrently | On hold | The measurement requires an idle machine and a clean checkout of the fixed workload. | [Record](../check/e2e-scene-parallelism.md) |
 | 2026-12-24 | Diagnosis | Count loopback connections in the Message read fixture | On hold | Both serial runs used 39 client and 39 proxy upstream connections. Only three client connections read the Picker view after a Worker notification. | [Record](../check/message-read-fixture-connections.md) |
 | 2026-12-21 | Wall | Run the CLI tests without the bundled terminal plugin | On hold | The follow-up added 35.22 s over the faster check. Its 12.11 s baseline spread also exceeded the registered limit. | [Record](../check/herdr-off-test-execution.md) |
 | 2026-12-21 | CI time | SQLx facade and migration macros | On hold | The derive-only variant could not expand embedded migrations. The direct macro variant compiled both backends without clearing the timing threshold. | [Record](../check/historical-build-and-release-cost.md#sqlx-facade-and-migration-macros) |
@@ -72,12 +71,13 @@ Cross-workspace checks, CI, and build and test costs.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Wall | Schedule independent E2E scenes concurrently | Stopped | The shared host was released after one cold run whose product revision predates the ordinary-terminal fix. | [Record](../check/e2e-scene-parallelism.md) |
 | 2026-12-14 | Diagnosis | Defer the stage profile for a quiet interval | Stopped | The reserved quiet interval prevented the first attempt from collecting a baseline. | [Record](../check/workspace-check-stage-profile.md#quiet-window-deferral) |
 | Unknown | Wall | Initial Apple Silicon workspace check | Stopped | Nextest stopped after two failures, leaving 252 tests unrun. | [Record](../check/apple-silicon-macos-workspace-check.md#results) |
 
 ## Revisit conditions
 
-- **Schedule independent E2E scenes concurrently** — Run the quick stage at jobs 1, 2, 4, 8, and 16 with equivalent scene results under the conditions below. ([Record](../check/e2e-scene-parallelism.md))
+- **Schedule independent E2E scenes concurrently** — Supply the approved current product executable, then establish a fresh warm baseline and repeat the quick stage at jobs 1, 2, 4, 8, and 16. ([Record](../check/e2e-scene-parallelism.md))
 - **Count loopback connections in the Message read fixture** — If a fixture or product change proposes eliminating connections, repeat the exact serial case with route counts and verify the original authority and replacement assertions. ([Record](../check/message-read-fixture-connections.md))
 - **Run the CLI tests without the bundled terminal plugin** — Not recorded ([Record](../check/herdr-off-test-execution.md))
 - **SQLx facade and migration macros** — Recheck if the upstream feature gates change. For a generic code trial, isolate one emitted family and compare matched builds. ([Record](../check/historical-build-and-release-cost.md#sqlx-facade-and-migration-macros))
