@@ -49,10 +49,23 @@ impl Control {
     }
 
     pub async fn accept(&self, deadline: Instant) -> io::Result<BufReader<UnixStream>> {
-        let (stream, _) = timeout_at(deadline, self.socket.accept())
-            .await
-            .map_err(|_| io::Error::other("the provider did not open its CLI"))??;
-        Ok(BufReader::new(stream))
+        let signal = crate::trace::Signal::begin("real-agent fixture CLI connection");
+        match timeout_at(deadline, self.socket.accept()).await {
+            Ok(Ok((stream, _))) => {
+                signal.seen("fixture control connected");
+                Ok(BufReader::new(stream))
+            }
+            Ok(Err(error)) => {
+                signal.tool_failed("the fixture listener failed before Azami CLI invocation");
+                Err(error)
+            }
+            Err(_) => {
+                signal.tool_failed(
+                    "the model-driven fixture tool never connected to invoke Azami CLI",
+                );
+                Err(io::Error::other("the provider did not open its CLI"))
+            }
+        }
     }
 
     pub async fn invoke(

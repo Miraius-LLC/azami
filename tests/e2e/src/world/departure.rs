@@ -191,10 +191,11 @@ pub(crate) async fn ready_seating_target(world: &World, member: &mut Member) -> 
 }
 
 pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
+    let publication = crate::trace::Signal::begin("window publication");
     let external = member.external_label().map(str::to_owned);
     let process_label = format!(" ({})", member.provider_pid()?);
     let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
-    timeout_at(deadline, async {
+    let target = timeout_at(deadline, async {
         loop {
             if let Ok(view) = member.invoke(&["pane", "list"], None).await
                 && let Some(row) = target_rows(&view)?.iter().find(|row| {
@@ -213,7 +214,12 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
         }
     })
     .await
-    .map_err(|_| io::Error::other(format!("terminal {process_label} did not become ready")))?
+    .map_err(|_| io::Error::other(format!("terminal {process_label} did not become ready")));
+    match &target {
+        Ok(Ok(_)) => publication.seen("requested target is visible"),
+        Ok(Err(_)) | Err(_) => publication.missing(),
+    }
+    target?
 }
 
 pub(crate) async fn wait_for_departure(world: &World, sender: &mut Member, id: &str) -> Result<()> {
