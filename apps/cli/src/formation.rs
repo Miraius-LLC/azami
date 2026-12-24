@@ -3275,13 +3275,10 @@ fn write_observed_panes(
                 Some(ObservationFreshness::Stale) => "stale",
                 _ => "unavailable",
             };
-            let mut seating = Seating::from_observation(
+            let seating = Seating::from_observation(
                 observation,
                 if json { Language::English } else { language },
             );
-            for command in &mut seating.next_commands {
-                command.push_str(" --operator");
-            }
             Ok(Pane {
                 node_id: &observation.node_id,
                 pane_id: &pane.pane_id,
@@ -4787,7 +4784,7 @@ mod tests {
                 if status == "ready" {
                     serde_json::json!([])
                 } else {
-                    serde_json::json!([format!("{} --operator", pane_list_command(false, false))])
+                    serde_json::json!([pane_list_command(false, false)])
                 }
             );
         }
