@@ -47,9 +47,7 @@ pub async fn adds(a: &mut Member, b: &mut Member, team: &str) -> Result<String> 
         .as_str()
         .ok_or_else(|| io::Error::other(format!("Missing new Member ID: {response}")))?;
     for member in [a, b] {
-        let listed = member
-            .invoke(&["member", "list", "--team", team], None)
-            .await?;
+        let listed = member.invoke(&["member", "list", team], None).await?;
         assert!(listed.to_string().contains(id), "{listed}");
     }
     Ok(id.into())
