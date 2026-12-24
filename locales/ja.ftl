@@ -806,6 +806,9 @@ cli-error-worker-input-too-long = Worker 入力の最初の行が上限の 4 KiB
 cli-error-worker-pairing-terminal = Worker のペアリングでは、一度だけ使う秘密の値を表示するため、標準出力に端末が必要です。端末で標準出力をリダイレクトせず、--json を外して実行してください。
 cli-worker-enrolled = Worker Node { $node } を { $origin } に登録しました。
 cli-node-deleted = 手元の Node 資格と Worker の自動起動を削除しました。
+cli-service-server-node-revoked = Node の資格を失効させました。
+cli-service-server-node-coordinator = 司令塔
+cli-service-server-node-recover-coordinators = 司令塔の席を取り戻すには、登録済みの Node の新しい窓で、下のコマンドを実行してください。
 cli-hook-settings-updated = { $path } に受領フックを設定しました。
 cli-hook-settings-current = { $path } の受領フックは設定済みです。
 

@@ -2042,7 +2042,9 @@ pub fn write_task_reports(
     Ok(())
 }
 
-pub(super) fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
+/// Escape terminal controls while preserving printable text and shell quotes.
+#[must_use]
+pub fn escape_terminal_text(text: &str, preserve_layout: bool) -> String {
     let mut escaped = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {

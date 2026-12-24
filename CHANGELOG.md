@@ -28,6 +28,10 @@
 
 ### Improvements
 
+- **Find coordinator seats after losing a Node.** Local `server node list` shows saved Node display names and active coordinator seats. After revocation, `server node delete` prints a recovery command for each affected Team.
+- **Recover a coordinator from the destination window.** The former remote Operator operation that moved another window into a coordinator seat is removed.
+- **Inspect windows from verified seats.** The former Operator view of windows across all Nodes is removed.
+
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.
 - **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.
 - **Stop or restart a local Server.** On Linux and macOS, use `server stop` or `server restart` with the running Server’s deployment configuration and local enrollment socket. Startup applies supported Ledger migrations. See [Server operations](docs/operations/server.md#stop-or-restart-a-local-server).

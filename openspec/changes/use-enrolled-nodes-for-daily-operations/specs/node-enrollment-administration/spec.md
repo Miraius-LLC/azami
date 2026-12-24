@@ -55,8 +55,16 @@ selected Node credential in one invocation.
 
 The `server node` commands SHALL use the protected local Server
 administration entry point. The list command SHALL expose only active
-Node metadata and open approval metadata. Public requester operations
+Node metadata, their current coordinator seats on active Teams, and open approval metadata. Public requester operations
 SHALL keep their requester-only proof and origin checks.
+
+#### Scenario: Find and recover a coordinator after losing its Node
+
+- **WHEN** the administrator lists Nodes through the local management endpoint
+- **THEN** the response shows each Node's saved display name when available and the Team name, immutable run ID, and Member ID for each current coordinator seat on it
+- **WHEN** the administrator deletes one Node
+- **THEN** the successful response lists the affected coordinator seats and the exact `azami member move MEMBER --team RUN-ID` commands to run from a new enrolled window
+- **AND** deleted credentials, closed Teams, and ordinary Member seats grant no additional display or recovery authority
 
 #### Scenario: Use the local administrator
 

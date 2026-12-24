@@ -6841,7 +6841,7 @@ async fn prepared_write_and_revocation(storage: Storage) {
     .await
     .unwrap();
     write_result.unwrap().unwrap();
-    assert!(revoke_result.unwrap().unwrap());
+    assert!(revoke_result.unwrap().unwrap().is_some());
     assert!(
         transport
             .storage

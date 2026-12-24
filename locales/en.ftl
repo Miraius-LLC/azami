@@ -806,6 +806,9 @@ cli-error-worker-input-too-long = The first line of Worker input exceeds the 4 K
 cli-error-worker-pairing-terminal = Worker pairing needs terminal standard output to display the one-time secret. In a terminal, repeat the command without redirecting standard output and without --json.
 cli-worker-enrolled = Enrolled Worker Node { $node } for { $origin }.
 cli-node-deleted = Removed the local Node credential and Worker login service.
+cli-service-server-node-revoked = Revoked the Node credential.
+cli-service-server-node-coordinator = Coordinator
+cli-service-server-node-recover-coordinators = Run each command from a new window on an enrolled Node to recover its coordinator seat.
 cli-hook-settings-updated = Installed the receipt hook in { $path }.
 cli-hook-settings-current = The receipt hook is already configured in { $path }.
 

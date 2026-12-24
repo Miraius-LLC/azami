@@ -666,10 +666,12 @@ administration command inside that container. Publish only the regular
 HTTPS API. The Server fails before Ready if the private endpoint cannot
 be established.
 
-Use `azami server node list --config server.toml` to inspect active Nodes
-and open registration requests, `azami server node cancel ATTEMPT_ID --config server.toml`
-to cancel a registration request, and `azami server node delete NODE --config server.toml`
-to revoke a Node.
+Use `azami server node list --config server.toml` to inspect active Nodes,
+their saved display names and active coordinator seats, and open registration
+requests. Use `azami server node cancel ATTEMPT_ID --config server.toml` to
+cancel a registration request. Use `azami server node delete NODE --config server.toml`
+to revoke a Node. Run the printed `azami member move` commands from new windows
+on enrolled Nodes to recover the affected coordinator seats.
 
 ### Enrollment after Server replacement or restore
 

@@ -46,7 +46,7 @@ pub(crate) async fn run(
             .map_err(approval_failure);
         }
         ServerNodeCommand::List => {
-            return list_nodes(&config, origin, json, output).await;
+            return list_nodes(&config, origin, json, language, output).await;
         }
         ServerNodeCommand::Delete {
             node: Some(node_id),
@@ -62,6 +62,10 @@ pub(crate) async fn run(
     let response = call(&config, request)
         .await
         .map_err(|error| error.failure(HELP.into()))?;
+    if let Response::NodeRevoked(teams) = response {
+        return write_revocation(output, json, language, origin, &teams)
+            .map_err(Failure::OutputFailed);
+    }
     if !matches!(response, Response::Changed | Response::Attempt(_)) {
         return Err(Failure::OperatorConnection(
             ClientError::ProtocolIncompatible,
@@ -78,6 +82,76 @@ pub(crate) async fn run(
         writeln!(output, "{origin} confirmed")
     }
     .map_err(Failure::OutputFailed)
+}
+
+fn write_revocation(
+    mut output: impl io::Write,
+    json: bool,
+    language: Language,
+    origin: &str,
+    teams: &[azami_storage::CoordinatorTeam],
+) -> io::Result<()> {
+    let next_commands = teams
+        .iter()
+        .map(|team| {
+            format!(
+                "azami member move {} --team {}",
+                azami_cli::quote_shell_word(&team.member_id),
+                azami_cli::quote_shell_word(&team.run_id),
+            )
+        })
+        .collect::<Vec<_>>();
+    if json {
+        return write_json(
+            output,
+            &serde_json::json!({
+                "result": { "origin": origin, "status": "confirmed", "coordinator_teams": teams },
+                "next_commands": next_commands,
+            }),
+        );
+    }
+    writeln!(
+        output,
+        "{}",
+        azami_cli::service_message(language, "server-node-revoked"),
+    )?;
+    if !teams.is_empty() {
+        writeln!(
+            output,
+            "{}",
+            azami_cli::service_message(language, "server-node-recover-coordinators"),
+        )?;
+        for (team, command) in teams.iter().zip(next_commands) {
+            write_coordinator(&mut output, language, team)?;
+            writeln!(
+                output,
+                "    {}",
+                azami_cli::escape_terminal_text(&command, false)
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn write_coordinator(
+    mut output: impl io::Write,
+    language: Language,
+    team: &azami_storage::CoordinatorTeam,
+) -> io::Result<()> {
+    write!(
+        output,
+        "  {} ",
+        azami_cli::service_message(language, "server-node-coordinator"),
+    )?;
+    if let Some(name) = &team.team_name {
+        write!(output, "{} ", name.escape_debug())?;
+    }
+    writeln!(
+        output,
+        "{} / {}",
+        team.run_id.escape_debug(),
+        team.member_id.escape_debug()
+    )
 }
 
 pub(crate) async fn control_process(
@@ -121,6 +195,7 @@ async fn list_nodes(
     config: &Config,
     origin: &str,
     json: bool,
+    language: Language,
     mut output: impl io::Write,
 ) -> std::result::Result<(), Failure> {
     let selected = SelectedEndpoint::select(config).map_err(configuration)?;
@@ -153,10 +228,17 @@ async fn list_nodes(
                     entry.state
                 )
                 .map_err(Failure::OutputFailed)?;
+                if let Some(name) = entry.display_name {
+                    write!(output, " {}", name.escape_debug()).map_err(Failure::OutputFailed)?;
+                }
                 if let Some(expiry) = entry.expires_at_ms.and_then(azami_cli::format_unix_millis) {
                     write!(output, " {expiry}").map_err(Failure::OutputFailed)?;
                 }
                 writeln!(output).map_err(Failure::OutputFailed)?;
+                for team in &entry.coordinator_teams {
+                    write_coordinator(&mut output, language, team)
+                        .map_err(Failure::OutputFailed)?;
+                }
             }
         }
         let Some(next) = page.next else {
@@ -306,5 +388,49 @@ fn projection(response: Response) -> Result<CodeEnrollmentAttempt> {
     match response {
         Response::Attempt(attempt) => Ok(enrollment_admin::approval_attempt(attempt)),
         _ => Err(ClientError::ProtocolIncompatible.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_revocation_output_gives_the_same_recovery_commands_in_both_languages_and_json() {
+        let team = azami_storage::CoordinatorTeam {
+            team_name: Some("field-notes".into()),
+            run_id: "run:notes".into(),
+            member_id: "lead-member".into(),
+        };
+        let teams = [team];
+        let command = "azami member move 'lead-member' --team 'run:notes'";
+        let origin = "https://server.example";
+        for (language, guidance) in [
+            (Language::English, "from a new window on an enrolled Node"),
+            (Language::Japanese, "登録済みの Node の新しい窓"),
+        ] {
+            let mut output = Vec::new();
+            write_revocation(&mut output, false, language, origin, &teams).unwrap();
+            let human = String::from_utf8(output).unwrap();
+            assert!(human.contains(guidance), "{human}");
+            assert!(human.contains("field-notes"), "{human}");
+            assert!(human.contains(command), "{human}");
+        }
+        let mut output = Vec::new();
+        write_revocation(&mut output, true, Language::Japanese, origin, &teams).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["next_commands"], serde_json::json!([command]));
+        assert_eq!(
+            json["result"]["coordinator_teams"][0]["team_name"],
+            "field-notes"
+        );
+        assert_eq!(
+            json["result"]["coordinator_teams"][0]["run_id"],
+            "run:notes"
+        );
+        assert_eq!(
+            json["result"]["coordinator_teams"][0]["member_id"],
+            "lead-member"
+        );
     }
 }

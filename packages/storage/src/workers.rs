@@ -115,12 +115,96 @@ pub struct NodeInventoryEntry {
     pub id: String,
     pub state: String,
     pub expires_at_ms: Option<i64>,
+    pub display_name: Option<String>,
+    #[sqlx(skip)]
+    pub coordinator_teams: Vec<CoordinatorTeam>,
+}
+
+/// An active Team with a current coordinator seat on a Node.
+#[derive(serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+pub struct CoordinatorTeam {
+    pub team_name: Option<String>,
+    pub run_id: String,
+    pub member_id: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct NodeCoordinatorTeam {
+    node_id: String,
+    #[sqlx(flatten)]
+    team: CoordinatorTeam,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct NodeInventoryPage {
     pub entries: Vec<NodeInventoryEntry>,
     pub next: Option<String>,
+}
+
+async fn coordinator_teams(
+    connection: LedgerConnection<'_>,
+    nodes: &[&str],
+) -> Result<Vec<NodeCoordinatorTeam>, LedgerError> {
+    if nodes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let nodes = serde_json::to_string(nodes).map_err(|_| LedgerError::InvalidCommand)?;
+    // The seat projection drops closed Teams. A rebind keeps its Role, so
+    // follow its recorded placement back to the Event that assigned the Role.
+    macro_rules! sql {
+        ($nodes:literal, $payload:literal, $start:literal) => {
+            concat!(
+                "WITH RECURSIVE placement(node_id, team_id, member_id, event_id) AS (
+                    SELECT node_id, team_id, member_id, placement_event_id
+                    FROM azami_delivery_seats WHERE node_id IN (", $nodes, ")
+                    UNION
+                    SELECT p.node_id, p.team_id, p.member_id,
+                           ", $payload, " -> 'member_rebound' ->> 'previous_placement'
+                    FROM placement p JOIN azami_ledger_events e
+                      ON e.run_id = p.team_id AND e.event_id = p.event_id
+                    WHERE e.event_type = 'member_rebound'
+                )
+                SELECT p.node_id, names.name AS team_name, p.team_id AS run_id, p.member_id
+                FROM placement p
+                JOIN azami_ledger_events e ON e.run_id = p.team_id AND e.event_id = p.event_id
+                JOIN azami_ledger_events started ON started.run_id = p.team_id
+                  AND started.event_type IN ('run_started', 'run_started_with_communication', 'run_started_with_name')
+                LEFT JOIN azami_active_team_names names ON names.run_id = p.team_id
+                WHERE CASE e.event_type
+                    WHEN 'member_seated_with_actor' THEN ", $payload, " -> 'member_seated_with_actor' ->> 'role'
+                    WHEN 'member_reseated' THEN ", $payload, " -> 'member_reseated' ->> 'destination'
+                    WHEN 'member_transferred' THEN ", $payload, " -> 'member_transferred' ->> 'role'
+                END = COALESCE(
+                    ", $start, " -> 'run_started_with_communication' -> 'start',
+                    ", $start, " -> 'start'
+                ) -> 'definition' ->> 'coordinator'
+                ORDER BY p.node_id, names.name, p.team_id"
+            )
+        };
+    }
+    match connection {
+        LedgerConnection::Sqlite(connection) => {
+            sqlx::query_as(sql!(
+                "SELECT value FROM json_each($1)",
+                "e.transition",
+                "started.transition"
+            ))
+            .bind(nodes)
+            .fetch_all(connection)
+            .await
+        }
+        LedgerConnection::Postgres(connection) => {
+            sqlx::query_as(sql!(
+                "SELECT value FROM jsonb_array_elements_text(CAST($1 AS jsonb))",
+                "CAST(e.transition AS jsonb)",
+                "CAST(started.transition AS jsonb)"
+            ))
+            .bind(nodes)
+            .fetch_all(connection)
+            .await
+        }
+    }
+    .map_err(|_| LedgerError::Read)
 }
 
 impl std::fmt::Display for WorkerRegistryError {
@@ -142,22 +226,22 @@ macro_rules! query_worker_registry {
 }
 
 impl Storage {
-    /// List active Node IDs and unexpired approval requests for one Server origin.
+    /// List active Nodes, their coordinator seats, and open approval requests.
     pub async fn node_inventory(
         &self,
         origin: &str,
         after: &str,
     ) -> Result<NodeInventoryPage, LedgerError> {
         const PAGE_SIZE: usize = 24;
-        const SQL: &str = "SELECT kind, id, state, expires_at_ms FROM (
+        const SQL: &str = "SELECT kind, id, state, expires_at_ms, display_name FROM (
             SELECT 'node' AS kind, node_id AS id, 'active' AS state,
-                   CAST(NULL AS BIGINT) AS expires_at_ms
+                   CAST(NULL AS BIGINT) AS expires_at_ms, display_name
             FROM azami_worker_registrations
             WHERE origin = $1 AND worker_digest IS NOT NULL AND NOT revoked
             UNION ALL
             SELECT 'request' AS kind, id,
                    CASE state WHEN 1 THEN 'pending' ELSE 'approved' END,
-                   expires_at_ms
+                   expires_at_ms, CAST(NULL AS TEXT) AS display_name
             FROM azami_enrollment_attempts
             WHERE origin = $1 AND state IN (1, 2) AND expires_at_ms > $3
         ) inventory
@@ -181,6 +265,16 @@ impl Storage {
                 let last = &entries[PAGE_SIZE - 1];
                 format!("{}{}", last.kind, last.id)
             });
+            let nodes = entries
+                .iter()
+                .filter(|entry| entry.kind == "node")
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>();
+            for row in coordinator_teams(tx.connection(), &nodes).await? {
+                if let Some(entry) = entries.iter_mut().find(|entry| entry.id == row.node_id) {
+                    entry.coordinator_teams.push(row.team);
+                }
+            }
             Ok(NodeInventoryPage { entries, next })
         }
         .await;
@@ -268,16 +362,17 @@ impl Storage {
     ) -> Result<bool, WorkerRegistryError> {
         self.revoke_worker(node_id, None, None)
             .await
+            .map(|changed| changed.is_some())
             .map_err(|_| WorkerRegistryError)
     }
 
-    /// Revoke a Worker at the deployment origin under local bootstrap authority.
+    /// Revoke a Node and return the Teams whose coordinator seats it held.
     pub async fn revoke_worker_as_bootstrap(
         &self,
         node_id: &str,
         origin: &str,
         authority: &[u8; 32],
-    ) -> Result<bool, LedgerError> {
+    ) -> Result<Option<Vec<CoordinatorTeam>>, LedgerError> {
         self.revoke_worker(node_id, Some(origin), Some(authority))
             .await
     }
@@ -287,7 +382,7 @@ impl Storage {
         node_id: &str,
         origin: Option<&str>,
         bootstrap: Option<&[u8; 32]>,
-    ) -> Result<bool, LedgerError> {
+    ) -> Result<Option<Vec<CoordinatorTeam>>, LedgerError> {
         let mut transaction = crate::ledger::ledger_write!(self).await?;
         let result = async {
             if let Some(authority) = bootstrap {
@@ -319,11 +414,21 @@ impl Storage {
             })
             .map(|node| node.is_some())
             .map_err(|_| LedgerError::Write)?;
-            if changed {
-                crate::code_enrollment::db::cancel_worker_replacements(&mut transaction, node_id)
-                    .await?;
+            if !changed {
+                return Ok(None);
             }
-            Ok(changed)
+            crate::code_enrollment::db::cancel_worker_replacements(&mut transaction, node_id)
+                .await?;
+            let teams = if bootstrap.is_some() {
+                coordinator_teams(transaction.connection(), &[node_id])
+                    .await?
+                    .into_iter()
+                    .map(|row| row.team)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Ok(Some(teams))
         }
         .await;
         transaction.finish(result).await
