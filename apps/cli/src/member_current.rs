@@ -287,5 +287,5 @@ pub fn write_overview(
         crate::formation::member_display_id(own_member.unwrap_or("Operator")).escape_debug()
     )
     .map_err(Failure::OutputFailed)?;
-    crate::run_member_status::write(&value, &context, output, language, 100)
+    crate::run_member_status::write(&value, Some(&context), output, language, 100)
 }

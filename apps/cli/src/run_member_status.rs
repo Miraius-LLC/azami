@@ -114,7 +114,7 @@ fn line(output: &mut impl Write, value: &str, width: usize) -> Result<(), Failur
 
 pub(super) fn write(
     value: &Value,
-    context: &Context<'_>,
+    detailed: Option<&Context<'_>>,
     mut output: impl Write,
     language: Language,
     width: usize,
@@ -146,11 +146,20 @@ pub(super) fn write(
             width,
         )?;
         let seat = &row["seat"];
-        let node = text(&seat["node_id"]);
-        let pane = text(&seat["pane_id"]);
-        let window = match seat["node_display_name"].as_str() {
-            Some(name) => format!("{name} ({node}) / {pane}"),
-            None => format!("{node} / {pane}"),
+        let window = if detailed.is_some() {
+            let node = text(&seat["node_id"]);
+            let pane = text(&seat["pane_id"]);
+            seat["node_display_name"].as_str().map_or_else(
+                || format!("{node} / {pane}"),
+                |name| format!("{name} ({node}) / {pane}"),
+            )
+        } else if seat.is_null() {
+            "—".to_owned()
+        } else {
+            let node = seat["node_display_name"]
+                .as_str()
+                .map_or_else(|| message(language, "unnamed-node"), str::to_owned);
+            format!("{node} / {}", text(&seat["pane_id"]))
         };
         line(
             &mut output,
@@ -191,35 +200,50 @@ pub(super) fn write(
             )?;
         }
         let report = &row["latest_report"];
-        let detail = if report.is_null() {
-            "—".into()
-        } else {
-            format!(
-                "{} [{}] {}",
-                text(&report["kind"]),
-                message(
-                    language,
-                    if report["task_state"] == "open" {
-                        "state-open"
-                    } else {
-                        text(&report["task_state"])
-                    }
-                ),
-                crate::formation::task_display_id(text(&report["task_id"]))
-            )
-        };
-        line(
-            &mut output,
-            &format!("  {} {detail}", message(language, "report")),
-            width,
-        )?;
-        if !row["latest_cancellation"].is_null() {
+        if detailed.is_some() {
+            let detail = if report.is_null() {
+                "—".into()
+            } else {
+                format!(
+                    "{} [{}] {}",
+                    text(&report["kind"]),
+                    message(
+                        language,
+                        if report["task_state"] == "open" {
+                            "state-open"
+                        } else {
+                            text(&report["task_state"])
+                        }
+                    ),
+                    crate::formation::task_display_id(text(&report["task_id"]))
+                )
+            };
+            line(
+                &mut output,
+                &format!("  {} {detail}", message(language, "report")),
+                width,
+            )?;
+            if !row["latest_cancellation"].is_null() {
+                line(
+                    &mut output,
+                    &format!(
+                        "  {} {}",
+                        message(language, "cancellation"),
+                        crate::formation::task_display_id(text(
+                            &row["latest_cancellation"]["task_id"]
+                        ))
+                    ),
+                    width,
+                )?;
+            }
+        } else if report["task_state"] == "open" {
             line(
                 &mut output,
                 &format!(
-                    "  {} {}",
-                    message(language, "cancellation"),
-                    crate::formation::task_display_id(text(&row["latest_cancellation"]["task_id"]))
+                    "  {} {} {}",
+                    message(language, "report"),
+                    text(&report["kind"]),
+                    crate::formation::task_display_id(text(&report["task_id"])),
                 ),
                 width,
             )?;
@@ -259,6 +283,10 @@ pub(super) fn write(
             )?;
         }
     }
+    let Some(context) = detailed else {
+        line(&mut output, &message(language, "compact-guidance"), width)?;
+        return line(&mut output, &message(language, "compact-history"), width);
+    };
     line(&mut output, &message(language, "guidance"), width)?;
     if context.member.is_some() {
         line(&mut output, &message(language, "template"), width)?;
@@ -373,7 +401,7 @@ mod tests {
         for language in [Language::English, Language::Japanese] {
             for width in [80, 120] {
                 let mut output = Vec::new();
-                write(&json, &context, &mut output, language, width).unwrap();
+                write(&json, None, &mut output, language, width).unwrap();
                 let text = String::from_utf8(output).unwrap();
                 assert!(text.lines().all(|line| line.width() <= width), "{text}");
                 for i in 1..=8 {
@@ -381,9 +409,8 @@ mod tests {
                 }
                 assert!(text.contains("task:a07e6d2fe4198b70981d0ac3e9c155e6"));
                 assert!(text.contains("task:4bfb5930ba1f7cea1296bbcd4f85d67d"));
-                assert!(text.contains("task:00000000000000000000000000000002"));
-                assert!(text.contains("task:00000000000000000000000000000003"));
-                assert!(!text.contains("stopped"));
+                assert!(!text.contains("task:00000000000000000000000000000002"));
+                assert!(!text.contains("task:00000000000000000000000000000003"));
                 assert!(text.contains(match language {
                     Language::English => "Delivery deferred.",
                     Language::Japanese => "配送を保留しました。",
@@ -409,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn window_keeps_name_node_and_pane_on_one_line() {
+    fn window_shows_label_and_pane_without_the_full_node_id() {
         let context = Context {
             run: "run:seat-display",
             member: Some("member-1"),
@@ -432,12 +459,12 @@ mod tests {
 
         for (language, label) in [(Language::English, "Window"), (Language::Japanese, "窓")] {
             let expected = [
-                format!("  {label} build-box ({node_id}) / w1:p1"),
-                format!("  {label} {node_id} / w1:p2"),
+                format!("  {label} build-box / w1:p1"),
+                format!("  {label} {} / w1:p2", message(language, "unnamed-node")),
             ];
             for width in [72, 80, 120] {
                 let mut output = Vec::new();
-                write(&json, &context, &mut output, language, width).unwrap();
+                write(&json, None, &mut output, language, width).unwrap();
                 let text = String::from_utf8(output).unwrap();
                 let seat_lines = text
                     .lines()
@@ -461,7 +488,7 @@ mod tests {
         for language in [Language::English, Language::Japanese] {
             for width in [80, 120] {
                 let mut output = Vec::new();
-                write(&json, &context, &mut output, language, width).unwrap();
+                write(&json, Some(&context), &mut output, language, width).unwrap();
                 let text = String::from_utf8(output).unwrap();
                 let commands = &text[text.find("AZAMI_SERVER_URL=").unwrap()..];
                 // A shell function captures argv; no real CLI or service is invoked.
@@ -509,7 +536,7 @@ mod tests {
         let json = overview(Some(&fixture), &context);
         for language in [Language::English, Language::Japanese] {
             let mut output = Vec::new();
-            write(&json, &context, &mut output, language, 80).unwrap();
+            write(&json, None, &mut output, language, 80).unwrap();
             let text = String::from_utf8(output).unwrap();
             assert!(text.contains(&message(language, "self")));
             assert!(!text.contains("member-2"));

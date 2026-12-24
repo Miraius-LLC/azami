@@ -1,0 +1,11 @@
+## MODIFIED Requirements
+
+### Requirement: Distinguish past deferral from current recovery
+
+Terminal Team status SHALL show unresolved delivery issues, including deferred deliveries and undelivered cancellation notices, without displaying settled delivery history. It SHALL distinguish awaiting input confirmation from an unknown input outcome. Team status JSON SHALL retain its existing meanings.
+
+#### Scenario: A deferred attempt recovered
+
+- **WHEN** one attempt has a recorded Receipt and another still needs confirmation or recovery
+- **THEN** Team status shows the unresolved attempt and omits the recovered history from text
+- **AND** authorized Team status JSON still contains the delivery evidence

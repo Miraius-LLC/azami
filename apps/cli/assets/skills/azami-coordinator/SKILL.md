@@ -32,8 +32,8 @@ If Reports arrive automatically, end your turn while waiting.
 Elsewhere or in scripts, use `azami --json task wait -p`.
 Use `azami task read TASK` to reread or check uncertain delivery.
 
-Use `azami message list --json` (`messages`, `delivery_stage`) for sent Messages
-and `azami team show` for Task Delivery. Inspect before sending again.
+Sent Messages: `azami message list --json`. Use `azami team show`
+for current Task delivery and JSON for Receipts. Inspect before resending.
 
 Inspect uncertain Message writes with original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. In PowerShell, use an empty pipeline (@() | azami ...). Omit the destination.
 

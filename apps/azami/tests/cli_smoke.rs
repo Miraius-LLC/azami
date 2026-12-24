@@ -10153,7 +10153,7 @@ mod worker_connection {
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(text.contains("azami pane list --json"), "{text}");
             assert!(text.contains(hint), "{text}");
-            assert!(text.contains(history), "{text}");
+            assert!(!text.contains(history), "{text}");
         }
 
         for args in [vec!["task", "list"], vec!["task", "list", "--team", run]] {
@@ -11114,10 +11114,14 @@ mod worker_connection {
         let pending_en = read(pending_en);
         let pending_ja = read(pending_ja);
         assert!(
-            pending_en.contains("If the target is a Claude Code pane"),
+            pending_en.contains("Awaiting input confirmation"),
             "{pending_en}"
         );
         assert!(pending_ja.contains("元のメッセージ1件"), "{pending_ja}");
+        assert!(
+            !pending_en.contains("delivery:assign-input-fixture"),
+            "{pending_en}"
+        );
         let recovery_guidance = [
             "5 minutes by default",
             "Wait for confirmation before resending",
@@ -11127,9 +11131,6 @@ mod worker_connection {
             "azami task list",
             "azami task write",
         ];
-        for fragment in recovery_guidance {
-            assert!(pending_en.contains(fragment), "{pending_en}");
-        }
         for fragment in [
             "既定は5分",
             "確認を待ってください",

@@ -832,13 +832,33 @@ impl RecoveryOutput<'_> {
         self.task_id == notice.task_id && self.reason_code == notice.reason_code
     }
 
-    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+    fn write(
+        &self,
+        mut output: impl Write,
+        language: Language,
+        detailed: bool,
+    ) -> Result<(), Failure> {
         let task = escape_terminal_text(&task_display_id(self.task_id), false);
         let delivery = escape_terminal_text(self.current_delivery_id, false);
         let state = escape_terminal_text(self.state, false);
         let reason_code = self.waiting_detail.unwrap_or(self.reason_code);
         let reason = escape_terminal_text(reason_code, false);
-        let attempt = self.attempt_count.to_string();
+        let attempt = if detailed {
+            render_run_message(
+                language,
+                "cli-delivery-recovery-attempt",
+                &[
+                    ("delivery", MessageValue::Text(&delivery)),
+                    (
+                        "attempt",
+                        MessageValue::Text(&self.attempt_count.to_string()),
+                    ),
+                ],
+            )
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let time = self
             .next_retry_at_unix_ms
             .map_or_else(|| "—".into(), |time| time.to_string());
@@ -857,7 +877,6 @@ impl RecoveryOutput<'_> {
         .unwrap_or(time);
         let values = [
             ("task", MessageValue::Text(&task)),
-            ("delivery", MessageValue::Text(&delivery)),
             ("attempt", MessageValue::Text(&attempt)),
             ("state", MessageValue::Text(&state)),
             ("reason", MessageValue::Text(&reason)),
@@ -905,7 +924,12 @@ impl<'a> From<&'a azami_client::CancellationNotice> for NoticeOutput<'a> {
 }
 
 impl NoticeOutput<'_> {
-    fn write(&self, mut output: impl Write, language: Language) -> Result<(), Failure> {
+    fn write(
+        &self,
+        mut output: impl Write,
+        language: Language,
+        detailed: bool,
+    ) -> Result<(), Failure> {
         let task = escape_terminal_text(&task_display_id(self.task_id), false);
         let delivery = escape_terminal_text(self.delivery_id, false);
         let state = escape_terminal_text(self.state, false);
@@ -914,8 +938,13 @@ impl NoticeOutput<'_> {
             ("delivery", MessageValue::Text(&delivery)),
             ("state", MessageValue::Text(&state)),
         ];
-        let text = render_run_message(language, "cli-cancellation-notice", &values)
-            .unwrap_or_else(|| format!("Cancellation notice {delivery} for {task}: {state}. This does not confirm stopped work."));
+        let key = if detailed {
+            "cli-cancellation-notice"
+        } else {
+            "cli-team-cancellation-undelivered"
+        };
+        let text = render_run_message(language, key, &values)
+            .unwrap_or_else(|| format!("Cancellation notice for {task}: {state}."));
         writeln!(output, "{text}").map_err(Failure::OutputFailed)
     }
 }
@@ -1166,46 +1195,49 @@ fn render_status(
         .unwrap_or_else(|| format!("Vacant Roles: {roles}"));
         writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
-    if let Some(notice) = status.latest_pending_delivery {
-        notice.write(&mut output, language)?;
+    if let Some(notice) = status.latest_pending_delivery
+        && !status.delivery_recovery.iter().any(|recovery| {
+            recovery.current_delivery_id == notice.delivery_id
+                && !matches!(recovery.state, "recovered" | "stopped")
+        })
+    {
+        let task = task_display_id(notice.task_id);
+        let task = escape_terminal_text(&task, false);
+        let message = render_run_message(
+            language,
+            "cli-team-awaiting-handoff",
+            &[("task", MessageValue::Text(&task))],
+        )
+        .unwrap_or(task);
+        writeln!(output, "{message}").map_err(Failure::OutputFailed)?;
     }
-    if let Some(notice) = status.latest_delivery_deferral {
-        notice.write_summary(&mut output, language, "cli-delivery-deferral-history")?;
-        if let Some(guidance) = deferral_specific_guidance(notice.reason_code)
-            && !status
-                .delivery_recovery
-                .iter()
-                .any(|recovery| recovery.matches_deferral(&notice))
-        {
-            guidance.write(&mut output, language)?;
-        }
-    }
-    if let Some(notice) = status.latest_delivery_abandonment {
-        notice.write(&mut output, language)?;
-    }
-    if let Some(cancellation) = &status.latest_task_cancellation {
-        cancellation.write(&mut output, language)?;
-    }
-    for notice in &status.window_loss_notices {
+    for notice in status
+        .window_loss_notices
+        .iter()
+        .filter(|notice| !matches!(notice.state, "handed_off" | "team_ended"))
+    {
         let label = render_run_message(
             language,
             "cli-window-loss-notice",
-            &[
-                ("id", MessageValue::Text(notice.notice_id)),
-                ("state", MessageValue::Text(notice.state)),
-            ],
+            &[("state", MessageValue::Text(notice.state))],
         );
         if let Some(label) = label {
             writeln!(output, "{label}").map_err(Failure::OutputFailed)?;
         }
         if let (Some(member), Some(count)) = (notice.member_id, notice.task_count) {
             let count = count.to_string();
-            let tasks = notice.task_ids.join(", ");
+            let member = member_display_id(member);
+            let tasks = notice
+                .task_ids
+                .iter()
+                .map(|id| task_display_id(id))
+                .collect::<Vec<_>>()
+                .join(", ");
             if let Some(detail) = render_run_message(
                 language,
                 "cli-window-loss-pending-work",
                 &[
-                    ("member", MessageValue::Text(member)),
+                    ("member", MessageValue::Text(&member)),
                     ("count", MessageValue::Text(&count)),
                     ("tasks", MessageValue::Text(&tasks)),
                 ],
@@ -1214,11 +1246,20 @@ fn render_status(
             }
         }
     }
-    for notice in &status.cancellation_notices {
-        notice.write(&mut output, language)?;
+    for notice in status.cancellation_notices.iter().filter(|notice| {
+        !matches!(
+            notice.state,
+            "received" | "turn_started" | "run_ended_not_sent"
+        )
+    }) {
+        notice.write(&mut output, language, false)?;
     }
-    for recovery in &status.delivery_recovery {
-        recovery.write(&mut output, language)?;
+    for recovery in status
+        .delivery_recovery
+        .iter()
+        .filter(|recovery| !matches!(recovery.state, "recovered" | "stopped"))
+    {
+        recovery.write(&mut output, language, false)?;
         if recovery.reason_code == "payload_too_large" {
             PAYLOAD_SIZE_GUIDANCE.write(&mut output, language)?;
         }
@@ -1226,7 +1267,7 @@ fn render_status(
     if status.recovery_details_in_task_list {
         let command = format!(
             "azami task list --team={} --all",
-            quote_shell_word(context.run)
+            quote_shell_word(identity)
         );
         let message = render_run_message(
             language,
@@ -1241,16 +1282,7 @@ fn render_status(
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|v| *v >= 2)
         .unwrap_or(80);
-    crate::run_member_status::write(
-        &status.member_overview,
-        context,
-        &mut output,
-        language,
-        width,
-    )?;
-    for receipt in &status.delivery_receipts {
-        receipt.write(&mut output, language)?;
-    }
+    crate::run_member_status::write(&status.member_overview, None, &mut output, language, width)?;
     Ok(())
 }
 
@@ -1820,7 +1852,7 @@ impl CancelArgs {
         )
         .and_then(|()| {
             if let Some(notice) = result.notice.as_option() {
-                NoticeOutput::from(notice).write(&mut output, language)?;
+                NoticeOutput::from(notice).write(&mut output, language, true)?;
             }
             Ok(())
         })
@@ -2298,17 +2330,17 @@ impl InboxArgs {
                 if !all {
                     for recovery in &entry.delivery_recovery {
                         if recovery.state != "recovered" {
-                            RecoveryOutput::from(recovery).write(&mut output, language)?;
+                            RecoveryOutput::from(recovery).write(&mut output, language, true)?;
                         }
                     }
                     continue;
                 }
             }
             for notice in &entry.cancellation_notices {
-                NoticeOutput::from(notice).write(&mut output, language)?;
+                NoticeOutput::from(notice).write(&mut output, language, true)?;
             }
             for recovery in &entry.delivery_recovery {
-                RecoveryOutput::from(recovery).write(&mut output, language)?;
+                RecoveryOutput::from(recovery).write(&mut output, language, true)?;
             }
             let cancellation = entry.assignment_cancellation.as_option();
             if entry.kind.as_known() == Some(InboxEntryKind::AssignmentCanceled)
@@ -4056,7 +4088,7 @@ mod tests {
                 };
                 let mut output = Vec::new();
                 super::RecoveryOutput::from(&summary)
-                    .write(&mut output, language)
+                    .write(&mut output, language, true)
                     .unwrap();
                 let text = String::from_utf8(output).unwrap();
                 assert!(text.contains(expected), "{text}");
@@ -4356,7 +4388,7 @@ mod tests {
         for language in [Language::English, Language::Japanese] {
             let mut text = Vec::new();
             RecoveryOutput::from(&notice)
-                .write(&mut text, language)
+                .write(&mut text, language, true)
                 .unwrap();
             let text = String::from_utf8(text).unwrap();
             assert!(text.contains("task:example"));
@@ -4390,7 +4422,7 @@ mod tests {
             let render = |summary: &azami_client::DeliveryRecoverySummary| {
                 let mut text = Vec::new();
                 RecoveryOutput::from(summary)
-                    .write(&mut text, language)
+                    .write(&mut text, language, true)
                     .unwrap();
                 String::from_utf8(text).unwrap()
             };
@@ -4436,7 +4468,7 @@ mod tests {
             ),
         ] {
             let mut text = Vec::new();
-            detailed.write(&mut text, language).unwrap();
+            detailed.write(&mut text, language, true).unwrap();
             assert!(String::from_utf8(text).unwrap().contains(reason));
         }
     }
@@ -5158,129 +5190,122 @@ mod tests {
 mod team_status_rendering {
     use super::*;
     #[test]
-    fn team_show_labels_deferral_history_and_guides_current_waits() {
-        let response = azami_client::ReadRunStatusResponse {
-            run_id: "run:fixture".into(),
-            deferred_deliveries: 2,
-            latest_delivery_deferral: Some(DeliveryDeferralNotice {
-                delivery_id: "delivery:old".into(),
-                assignment_id: "task:fixture".into(),
-                reason: DeliveryDeferralReason::WorkerAtCapacity.into(),
-                ..Default::default()
-            })
-            .into(),
-            delivery_recovery: vec![azami_client::DeliveryRecoverySummary {
-                task_id: "task:fixture".into(),
-                root_delivery_id: "delivery:old".into(),
-                current_delivery_id: "delivery:current".into(),
-                attempt_count: 2,
-                state: "recovered".into(),
-                reason_code: "receipt_recorded".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let context = crate::run_member_status::Context {
-            run: "run:fixture",
-            member: None,
-            origin: "http://127.0.0.1:7420",
-        };
-        for (language, history, wait) in [
-            (Language::English, "Past deferral", "capacity returns"),
-            (Language::Japanese, "過去の延期記録", "空きができ"),
-        ] {
-            let mut recovered = Vec::new();
-            render_status(response.clone(), &context, &mut recovered, false, language).unwrap();
-            let recovered = String::from_utf8(recovered).unwrap();
-            assert!(recovered.contains(history), "{recovered}");
-            assert!(recovered.contains("delivery:old"), "{recovered}");
-            assert!(recovered.contains("delivery:current"), "{recovered}");
-            assert!(!recovered.contains(wait), "{recovered}");
-            let mut baseline = Vec::new();
-            DeliveryNoticeOutput::from(response.latest_delivery_deferral.as_option().unwrap())
-                .write(&mut baseline, language)
-                .unwrap();
-            println!(
-                "Before: {}",
-                String::from_utf8(baseline).unwrap().trim_end()
-            );
-            println!(
-                "After: {}",
-                recovered
-                    .lines()
-                    .find(|line| line.contains(history))
-                    .unwrap()
-            );
-
-            let mut waiting = response.clone();
-            waiting.waiting_recoveries = 1;
-            waiting.delivery_recovery[0].state = "waiting".into();
-            waiting.delivery_recovery[0].reason_code = "worker_at_capacity".into();
-            let mut output = Vec::new();
-            render_status(waiting, &context, &mut output, false, language).unwrap();
-            let output = String::from_utf8(output).unwrap();
-            assert!(output.contains(history), "{output}");
-            assert_eq!(output.matches(wait).count(), 1, "{output}");
-        }
-
-        let mut json = Vec::new();
-        render_status(response, &context, &mut json, true, Language::English).unwrap();
-        let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
-        assert_eq!(report["result"]["deferred_deliveries"], 2);
-        assert_eq!(report["result"]["waiting_recoveries"], 0);
-        assert_eq!(
-            report["result"]["latest_delivery_deferral"]["reason_code"],
-            "worker_at_capacity"
-        );
-        assert_eq!(
-            report["result"]["delivery_recovery"][0]["state"],
-            "recovered"
-        );
-    }
-
-    #[test]
-    fn terminal_team_status_places_seats_before_receipt_history() {
+    fn team_show_keeps_current_issues_and_hides_completed_history() {
         let response = azami_client::ReadRunStatusResponse {
             run_id: "run:fixture".into(),
             member_overview: Some(azami_client::RunMemberOverview {
                 scope: "run".into(),
                 members: vec![azami_client::RunMemberStatus {
                     member_id: "member-fixture".into(),
-                    seat: Some(azami_client::MemberStatusSeat {
-                        node_id: "fixture-node".into(),
-                        pane_id: "fixture-pane".into(),
-                        ..Default::default()
-                    })
-                    .into(),
                     ..Default::default()
                 }],
                 ..Default::default()
             })
             .into(),
-            delivery_receipts: ["event:first-receipt", "event:last-receipt"]
-                .into_iter()
-                .map(|id| DeliveryReceipt {
-                    event_id: id.into(),
-                    delivery_id: "delivery:fixture".into(),
-                    stage: ReceiptStage::Received.into(),
-                    source: ReceiptSource::Worker.into(),
+            delivery_recovery: [
+                ("retired-delivery", "recovered", "receipt_recorded"),
+                ("deferred-delivery", "waiting", "worker_at_capacity"),
+                (
+                    "confirming-delivery",
+                    "confirming_input",
+                    "awaiting_input_confirmation",
+                ),
+                ("uncertain-delivery", "uncertain", "input_outcome_unknown"),
+            ]
+            .into_iter()
+            .map(
+                |(task, state, reason)| azami_client::DeliveryRecoverySummary {
+                    task_id: task.into(),
+                    current_delivery_id: format!("delivery:{task}"),
+                    state: state.into(),
+                    reason_code: reason.into(),
                     ..Default::default()
-                })
-                .collect(),
+                },
+            )
+            .collect(),
+            cancellation_notices: [
+                ("deferred-cancel", "deferred"),
+                ("confirmed-cancel", "turn_started"),
+            ]
+            .into_iter()
+            .map(|(task, state)| azami_client::CancellationNotice {
+                task_id: task.into(),
+                delivery_id: format!("delivery:{task}"),
+                state: state.into(),
+                ..Default::default()
+            })
+            .collect(),
+            delivery_receipts: vec![DeliveryReceipt {
+                event_id: "event:receipt".into(),
+                delivery_id: "delivery:retired-delivery".into(),
+                stage: ReceiptStage::Received.into(),
+                source: ReceiptSource::Worker.into(),
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let context = crate::run_member_status::Context {
             run: "run:fixture",
-            member: None,
-            origin: "http://127.0.0.1:9999",
+            member: Some("member-fixture"),
+            origin: "http://127.0.0.1:7420",
         };
-        let mut output = Vec::new();
-        render_status(response, &context, &mut output, false, Language::English).unwrap();
-        let output = String::from_utf8(output).unwrap();
-        let seat = output.find("fixture-node / fixture-pane").unwrap();
-        let first = output.find("event:first-receipt").unwrap();
-        let last = output.find("event:last-receipt").unwrap();
-        assert!(seat < first && first < last, "{output}");
+        for (language, wait, unknown) in [
+            (
+                Language::English,
+                "Awaiting input confirmation",
+                "Input outcome unknown",
+            ),
+            (Language::Japanese, "入力の確認待ち", "入力結果が不明"),
+        ] {
+            let mut output = Vec::new();
+            render_status(response.clone(), &context, &mut output, false, language).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains("member-fixture"), "{output}");
+            assert!(
+                output
+                    .lines()
+                    .any(|line| line.contains("confirming-delivery") && line.contains(wait)),
+                "{output}"
+            );
+            assert!(
+                output
+                    .lines()
+                    .any(|line| line.contains("uncertain-delivery") && line.contains(unknown)),
+                "{output}"
+            );
+            for current in [
+                "deferred-delivery",
+                "worker_at_capacity",
+                "deferred-cancel",
+                "deferred",
+            ] {
+                assert!(output.contains(current), "{output}");
+            }
+            for history in [
+                "retired-delivery",
+                "confirmed-cancel",
+                "event:receipt",
+                "delivery:deferred-delivery",
+            ] {
+                assert!(!output.contains(history), "{output}");
+            }
+        }
+
+        let mut json = Vec::new();
+        render_status(response, &context, &mut json, true, Language::English).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(
+            report["result"]["delivery_recovery"][0]["state"],
+            "recovered"
+        );
+        assert_eq!(
+            report["result"]["cancellation_notices"][1]["state"],
+            "turn_started"
+        );
+        assert_eq!(
+            report["result"]["delivery_receipts"][0]["event_id"],
+            "event:receipt"
+        );
     }
 
     #[test]
@@ -5407,20 +5432,7 @@ mod team_status_rendering {
                 },
                 origin: "http://127.0.0.1:9999",
             };
-            for (language, deferral, abandonment, late_receipt) in [
-                (
-                    Language::English,
-                    "Past deferral",
-                    "was abandoned",
-                    "recorded after Team end",
-                ),
-                (
-                    Language::Japanese,
-                    "過去の延期記録",
-                    "入力は放棄されました",
-                    "Team 終了後に記録されました",
-                ),
-            ] {
+            for language in [Language::English, Language::Japanese] {
                 let mut terminal = Vec::new();
                 render_status(response.clone(), &context, &mut terminal, false, language).unwrap();
                 let terminal = String::from_utf8(terminal).unwrap();
@@ -5430,47 +5442,18 @@ mod team_status_rendering {
                         "{terminal}"
                     );
                 }
-                if matches!(name, "populated-delivery" | "ended-receipt") {
-                    for text in [
-                        deferral,
-                        abandonment,
-                        "delivery:deferred",
-                        "assignment:deferred-task",
-                        "delivery:abandoned",
-                        "assignment:abandoned-task",
-                        "Input outcome could not be confirmed.",
-                    ] {
-                        assert!(terminal.contains(text), "{name}: {terminal}");
-                    }
+                for history in [
+                    "delivery:deferred",
+                    "delivery:abandoned",
+                    "event:late-receipt",
+                ] {
+                    assert!(!terminal.contains(history), "{name}: {terminal}");
                 }
-                if matches!(name, "ended-receipt" | "ended-coordinator") {
-                    assert!(terminal.contains(late_receipt), "{name}: {terminal}");
-                    assert!(
-                        terminal.contains("event:late-receipt"),
-                        "{name}: {terminal}"
-                    );
-                }
-                if name == "coordinator" {
-                    assert!(terminal.contains("member-other"), "{name}: {terminal}");
-                }
-                if name == "member" {
-                    assert!(!terminal.contains(late_receipt), "{name}: {terminal}");
-                    assert!(
-                        !terminal.contains("event:late-receipt"),
-                        "{name}: {terminal}"
-                    );
-                }
-                if matches!(name, "member" | "ended-coordinator") {
-                    for text in [
-                        deferral,
-                        abandonment,
-                        "delivery:deferred",
-                        "delivery:abandoned",
-                        "member-other",
-                    ] {
-                        assert!(!terminal.contains(text), "{name}: {terminal}");
-                    }
-                }
+                assert_eq!(
+                    terminal.contains("member-other"),
+                    name == "coordinator",
+                    "{terminal}"
+                );
             }
             render_status(response, &context, &mut output, true, Language::English).unwrap();
             let actual: serde_json::Value = serde_json::from_slice(&output).unwrap();

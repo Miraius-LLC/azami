@@ -592,12 +592,10 @@ cli-run-members-self = Below: your own details only (summary scope is unchanged)
 cli-run-members-all = Below: all seated Members in this Team
 cli-run-members-unavailable = Member overview unavailable
 cli-run-members-role = Role
+cli-run-members-unnamed-node = unnamed Node
 cli-run-members-window = Window
 cli-run-members-open = Open Task
-cli-run-members-closed = closed
-cli-run-members-canceled = canceled
 cli-run-members-report = Last authored report
-cli-run-members-cancellation = Last canceled
 cli-run-members-observation = Observation
 cli-run-members-codex-thread-missing = Delivery deferred. Check that the pane and Worker use the same Codex store.
 cli-run-members-current = continuous
@@ -605,10 +603,16 @@ cli-run-members-stale = stale
 cli-run-members-unknown = unknown
 cli-run-members-no-observation = no observation
 cli-run-members-received = receipt age
+cli-run-members-compact-guidance = Observation does not prove work progressed or stopped.
+cli-run-members-compact-history = History: azami task list --all / azami team show --json.
+cli-run-members-closed = closed
+cli-run-members-canceled = canceled
+cli-run-members-cancellation = Last canceled
 cli-run-members-guidance = Observations do not establish Task progress or stopping. Receipt age is not sample age. No report does not mean no question. Inspect the named window if reports do not explain it.
 cli-run-members-template = Report template: replace TASK_ID with a complete ID above.
 cli-run-members-state-open = open
-cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attempt }: { $state ->
+cli-delivery-recovery-attempt = : Delivery { $delivery }, attempt { $attempt }
+cli-delivery-recovery = Task { $task }{ $attempt }: { $state ->
     [pending] delivery is still unconfirmed
     [waiting] waiting for automatic recovery
     [retrying] retrying; handoff remains unconfirmed
@@ -619,7 +623,8 @@ cli-delivery-recovery = Task { $task }: Delivery { $delivery }, attempt { $attem
     }. Reason: { cli-delivery-reason } ({ $reason }). { $next }
 cli-delivery-recovery-next = Next check (Unix ms; — means unscheduled): { $time }.
 cli-delivery-recovery-capacity = Queued for automatic recovery.
-cli-task-list-reported-input-unconfirmed = Task { $task }: Delivery { $delivery }, attempt { $attempt }: Report recorded (automatic input unconfirmed). Do not resend or enter the Task again.
+cli-task-list-reported-input-unconfirmed = Task { $task }{ $attempt }: Report recorded (automatic input unconfirmed). Do not resend or enter the Task again.
+cli-team-awaiting-handoff = Task { $task }: Awaiting handoff
 cli-task-input-awaiting-confirmation = Task { $task }: Awaiting input confirmation
 cli-task-input-outcome-unknown = Task { $task }: Input outcome unknown. Do not resend.
 cli-recovery-more-in-task-list = See { $command } and follow its pagination cursor for more recovery details.
@@ -628,6 +633,7 @@ worker-task-cancellation = Canceled Task { $task }{ $scope }
     This Task is canceled. No further work or Report is requested for it. Authorized replacement work is unaffected. Read cancellation history: { $task_list } --all
     This notice does not stop running tools or roll back their effects. Reason:
 
+cli-team-cancellation-undelivered = Cancellation notice for { $task }: { $state }. Check whether work stopped.
 cli-cancellation-notice = Cancellation notice { $delivery } for { $task }: { $state }. This does not confirm that prior work stopped.
 
 cli-cancellation-worker-unsupported = This Worker does not support cancellation notices. Update the Worker for future notices. This deferred notice will not be resent automatically. Check azami task list --all.
@@ -1009,7 +1015,6 @@ cli-error-task-close-input-unresolved =
     The input outcome is unresolved. Use the suggested team show command to check the Receipt.
     When the Receipt arrives or the Server records an unknown outcome after the reservation and grace period, repeat the task close shown below with the original Command ID. If a Result will not follow, cancel the Task instead.
 cli-error-task-close-input-active = The Result is recorded. After the input reservation and grace period expire, run the suggested task close command with its original Command ID.
-cli-delivery-deferral-history = Past deferral for Task { $assignment }, Delivery { $delivery }: { cli-delivery-reason }.
 cli-service-install-unchanged = The Worker is already running the selected executable.
 cli-service-install-switched = Switched the Worker to the selected executable.
 cli-service-install-unconfirmed = Could not confirm the Worker switch. Check azami node show.
@@ -1377,7 +1382,7 @@ cli-error-reconnect-cannot-confirm = The result could not be confirmed. Inspect 
 
 cli-error-reconnect-no-response = The Worker closed the connection without a reply. Check the Worker, then inspect the original Command ID before attempting another move.
 
-cli-window-loss-notice = Window loss notice { $id } — { $state ->
+cli-window-loss-notice = Window loss notice: { $state ->
     [waiting_for_coordinator] waiting for a coordinator
     [waiting_for_placement] waiting for the coordinator's seat
     [waiting_for_route] waiting for a verified delivery route

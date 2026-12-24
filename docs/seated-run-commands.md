@@ -89,9 +89,9 @@ can arrive and start work unexpectedly.
   your Tasks. After a switch, the seat shown can still reflect
   the previous conversation. `member show` cannot independently verify which
   conversation Claude Code has selected.
-- **For Team-wide Delivery and Receipts**, run `azami team show TEAM`
-  from the coordinator's seat. The owning Operator can use
-  `azami team show TEAM`. Input may have arrived even if
+- **For current Team delivery issues**, run `azami team show TEAM`.
+  The coordinator or owning Operator can add `--json` for Team-wide
+  Receipt history. Input may have arrived even if
   there is no Receipt. Check the original Task's state with the coordinator.
   While acceptance is uncertain, avoid resending input or repeating work.
 
