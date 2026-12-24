@@ -202,6 +202,15 @@ impl Storage {
                             window,
                         )
                         .await?;
+                        outcome.notices.extend(
+                            messages::direct::record_restored_window_notices(
+                                &mut tx,
+                                &RunId(seat.team_id),
+                                &MemberId(seat.member_id),
+                                window,
+                            )
+                            .await?,
+                        );
                         restored_window = true;
                     }
                     continue;
