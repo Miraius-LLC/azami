@@ -5,6 +5,52 @@ inside a host plugin. The suite exists to show that a Team works for the
 people and agents using it. [ADR 0019](../adr/0019-build-on-a-proven-foundation.md)
 explains the decision and defines a working Team.
 
+## What the suite protects
+
+People and coding agents rely on Azami to form a Team and to reach each
+other. The suite protects them from five harms:
+
+| Harm | Who it hurts | What catches it |
+| --- | --- | --- |
+| A Team cannot start, or starts half made | The person starting it | Membership |
+| A Message or Task never arrives, or arrives twice | The recipient, who misses or repeats work | Messages, Tasks |
+| Text enters another conversation or an earlier Team's | Both Teams | Separation |
+| The sender cannot tell what happened | The sender, who resends or waits | Clear outcome |
+| A restart, replacement or refused command breaks a working Team | Everyone in it | The whole check, after the event |
+
+The right column names the parts of a working Team in
+[ADR 0019](../adr/0019-build-on-a-proven-foundation.md#define-a-working-team).
+Every scene protects against at least one of these harms. If it protects
+against none, it does not belong here.
+
+The suite does not cover internal functions, every option, message wording
+or speed. Faster tests beside the code and the experiment records own those.
+
+## How the suite is built
+
+```text
+cargo xtask e2e            picks scenes, prints what was real, counts results
+  └─ scene                 one event for one command
+       ├─ world            temporary home, Ledger, Server, Worker, terminals
+       ├─ provider         starts and reads one agent, substitute or real
+       └─ team             the one check that the Team works
+```
+
+Everything below the scene is shared. A scene drives real processes in
+terminals through the world, starts its agents through a provider, and hands
+the seated windows to the Team check:
+
+```text
+terminal A (coordinator) ─┐              ┌─ Worker ─┐
+terminal B (Member)       ├─ azami CLI ──┤          ├─ Server ── Ledger
+terminal C (Member)      ─┘              └──────────┘
+        ▲                                                │
+        └──────── the text that entered a conversation ──┘
+```
+
+A host plugin replaces only the terminals. The scene, provider and check
+stay the same.
+
 ## Judge from the outside
 
 - Run the real Server, Worker and CLI as separate processes. The harness
@@ -54,6 +100,27 @@ Every scene has the same shape:
   depends on order, cover the orders together.
 - Name the event and the failed part in the failure message, so a reader
   knows what broke without opening the code.
+
+## Do not add needless guards
+
+A check costs time on every run and has to be maintained. This applies to
+scenes and to the product changes they lead to.
+
+- Before adding a check, complete this sentence: "Without it, *someone*
+  suffers *this harm*." If you cannot, leave it out.
+- Check each fact once, in the place that owns it. The Team check already
+  covers the five parts, so a scene does not repeat them.
+- Do not add a scene for a case an existing scene already breaks on. Add
+  the event to that scene, or replace it.
+- Do not assert incidental details, such as the order of unrelated lines,
+  generated IDs or exact wording that no one depends on.
+- Do not test that a guard exists. Test that the harm does not happen, so
+  the guard can be removed or replaced without touching the scene.
+- A failing scene is not a reason to add a condition to the product. Find
+  the place that made the wrong decision and correct it. Prefer a fix that
+  removes code.
+- Delete an older test once a scene covers the same harm with the same
+  events. Keep the faster test when it covers many orders a scene cannot.
 
 ## Define each agent once
 
