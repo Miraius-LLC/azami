@@ -184,24 +184,19 @@ pub(crate) async fn own_pane(member: &mut Member, team: &str, id: &str) -> Resul
 
 pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
     let process_label = format!(" ({})", member.provider_pid()?);
-    let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
-    timeout_at(deadline, async {
-        loop {
-            if let Ok(view) = member.invoke(&["pane", "list"], None).await
-                && let Some(row) = target_rows(&view)?.iter().find(|row| {
+    member
+        .await_inventory(world.deadline, |targets| {
+            targets
+                .iter()
+                .find(|row| {
                     row["is_self"] == true
                         || row["label"]
                             .as_str()
                             .is_some_and(|label| label.ends_with(&process_label))
                 })
-            {
-                return field(row, "target_id");
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("terminal {process_label} did not become ready")))?
+                .map(|row| field(row, "target_id"))
+        })
+        .await?
 }
 
 pub(crate) async fn wait_for_departure(world: &World, sender: &mut Member, id: &str) -> Result<()> {
