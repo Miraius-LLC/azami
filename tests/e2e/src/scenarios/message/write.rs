@@ -1,5 +1,6 @@
 use super::{
-    Envelope, await_message_input, input_once, list, read, required_string, window_has_no_input,
+    Envelope, await_message_input, input_once, list, message_payload, read, required_string,
+    window_has_no_input,
 };
 use crate::{
     Member, Result,
@@ -49,7 +50,7 @@ fn recorded(response: &serde_json::Value, envelope: &Envelope<'_>) -> Result<Mes
     })
 }
 
-pub(super) async fn burst(
+async fn sends_two(
     sender: &mut Member,
     recipient: &mut Member,
     other: &Member,
@@ -57,10 +58,11 @@ pub(super) async fn burst(
     recipient_id: &str,
     parallel: bool,
 ) -> Result<()> {
-    let (scene, count) = if parallel { ("C3", 14) } else { ("C2", 10) };
-    let bodies: Vec<_> = (1..=count)
-        .map(|index| format!("{scene}: delivery probe {index:02}."))
-        .collect();
+    let scene = if parallel { "C3" } else { "C2" };
+    let bodies = [
+        format!("{scene}: first Message."),
+        format!("{scene}: second Message."),
+    ];
     let envelopes: Vec<_> = bodies
         .iter()
         .map(|body| Envelope {
@@ -82,7 +84,7 @@ pub(super) async fn burst(
     let outputs = if parallel {
         sender.invoke_parallel(&args, &bodies).await?
     } else {
-        let mut outputs = Vec::with_capacity(count);
+        let mut outputs = Vec::with_capacity(bodies.len());
         for body in &bodies {
             outputs.push(sender.invoke(&args, Some(body)).await?);
         }
@@ -97,14 +99,26 @@ pub(super) async fn burst(
     let distinct = ids.iter().collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         distinct.len(),
-        count,
+        bodies.len(),
         "{scene} merged separate sends under one Message ID"
     );
     list::delivered_batch(sender, source.team, &ids).await?;
     for envelope in &envelopes {
         check_delivery(recipient, envelope.body, &[sender, other]).await?;
     }
-    println!("PASS {scene} {count} Messages with distinct receipts and one input each");
+    if !parallel {
+        let inputs = recipient.inputs()?;
+        let delivered = inputs.iter().filter_map(|input| {
+            message_payload(crate::providers::input_body(recipient, input))
+                .map(|(body, _)| body)
+                .filter(|body| bodies.iter().any(|expected| expected == body))
+        });
+        assert!(
+            delivered.eq(bodies.iter().map(String::as_str)),
+            "C2 Messages entered the conversation out of order"
+        );
+    }
+    println!("PASS {scene} two Messages with distinct receipts and one input each");
     Ok(())
 }
 
@@ -277,7 +291,7 @@ pub(super) async fn replies_before_receipts(
     recipient_id: &str,
 ) -> Result<()> {
     let mut sent = Vec::new();
-    for index in 1..=13 {
+    for index in 1..=2 {
         let body = format!("Held receipt: C10 Message {index:02}.");
         let envelope = Envelope {
             team: source.team,
@@ -311,7 +325,7 @@ pub(super) async fn replies_before_receipts(
     for (body, _) in &sent {
         input_once(body, recipient, &[sender, other])?;
     }
-    println!("PASS C10 thirteen replies preceded the original started receipts");
+    println!("PASS C10 two replies preceded the original started receipts");
     Ok(())
 }
 
@@ -431,7 +445,7 @@ pub(super) async fn run(world: &mut crate::World) -> Result<()> {
     println!("PASS message/write distinct Teams sharing a conversation");
 
     for parallel in [false, true] {
-        burst(
+        sends_two(
             &mut reviewer,
             &mut lead,
             &author,

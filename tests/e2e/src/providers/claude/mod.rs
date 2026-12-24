@@ -65,10 +65,10 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
         if input["session_id"] != session {
             return Err(invalid());
         }
-        if discards_input() {
+        let body = input["message"]["content"].as_str().ok_or_else(invalid)?;
+        if discards_input(body) {
             continue;
         }
-        let body = input["message"]["content"].as_str().ok_or_else(invalid)?;
         record_input(body).await?;
         if let Ok(prefix) = env::var("AZAMI_E2E_DEFER_RECEIPTS")
             && body.lines().any(|line| line.starts_with(&prefix))

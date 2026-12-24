@@ -154,7 +154,8 @@ async fn respond(
             }
             "thread/queue/add" if busy => json!({}),
             "thread/queue/add" => {
-                if !discards_input() {
+                let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                if !discards_input(body) {
                     queued = Some(params.clone());
                 }
                 json!({})
@@ -171,8 +172,8 @@ async fn respond(
                 continue;
             }
             "turn/steer" if busy && params["expectedTurnId"] == ACTIVE_TURN => {
-                if !discards_input() {
-                    let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                if !discards_input(body) {
                     turns.lock().await[0]["items"]
                         .as_array_mut()
                         .ok_or_else(invalid)?
