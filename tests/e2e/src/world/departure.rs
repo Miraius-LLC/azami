@@ -185,17 +185,21 @@ pub(crate) async fn own_pane(member: &mut Member, team: &str, id: &str) -> Resul
 pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
     let process_label = format!(" ({})", member.provider_pid()?);
     member
-        .await_inventory(world.deadline, |targets| {
-            targets
-                .iter()
-                .find(|row| {
-                    row["is_self"] == true
-                        || row["label"]
-                            .as_str()
-                            .is_some_and(|label| label.ends_with(&process_label))
-                })
-                .map(|row| field(row, "target_id"))
-        })
+        .await_inventory(
+            world.deadline,
+            |report| report["code"] == "team_actor_required",
+            |targets| {
+                targets
+                    .iter()
+                    .find(|row| {
+                        row["is_self"] == true
+                            || row["label"]
+                                .as_str()
+                                .is_some_and(|label| label.ends_with(&process_label))
+                    })
+                    .map(|row| field(row, "target_id"))
+            },
+        )
         .await?
 }
 

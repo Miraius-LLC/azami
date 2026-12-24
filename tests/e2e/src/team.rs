@@ -194,26 +194,40 @@ async fn membership<C: Conversation>(
             placements.insert((node, pane)),
             "two Members share one seat",
         )?;
-        let identity = seat
-            .conversation
-            .invoke(&["member", "show", "--team", team], None)
-            .await?;
-        let context = scoped_context(&identity, team)?;
-        let current = one(
-            self::rows(&context["result"]["member_overview"]["members"])?,
-            "member_id",
-            seat.id,
-        )?;
         check(
-            context["actor"]["member_id"] == seat.id
-                && row["role_id"] == seat.role
-                && current["role_id"] == seat.role
-                && current["seat"]["node_id"] == node
-                && current["seat"]["pane_id"] == pane,
-            "the expected Member and Role were not verified in their conversation",
+            row["role_id"] == seat.role,
+            "unexpected recorded Member Role",
         )?;
+        verify_seated_conversation(seat.conversation, team, seat.id, seat.role, node, pane).await?;
     }
     Ok(())
+}
+
+/// Use the conversation itself to prove that the expected seat is usable.
+pub async fn verify_seated_conversation(
+    conversation: &mut impl Conversation,
+    team: &str,
+    member: &str,
+    role: &str,
+    node: &str,
+    pane: &str,
+) -> Result<()> {
+    let identity = conversation
+        .invoke(&["member", "show", "--team", team], None)
+        .await?;
+    let context = scoped_context(&identity, team)?;
+    let current = one(
+        rows(&context["result"]["member_overview"]["members"])?,
+        "member_id",
+        member,
+    )?;
+    check(
+        context["actor"]["member_id"] == member
+            && current["role_id"] == role
+            && current["seat"]["node_id"] == node
+            && current["seat"]["pane_id"] == pane,
+        "the expected Member and Role were not verified in their conversation",
+    )
 }
 
 struct Message {
@@ -525,6 +539,23 @@ fn check(condition: bool, detail: &str) -> Result<()> {
 
 fn step<T>(stage: &str, result: Result<T>) -> Result<T> {
     result.map_err(|error| io::Error::other(format!("Team liveness / {stage}: {error}")).into())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) async fn wait_for_conversation_input(
+    deadline: Instant,
+    observed: impl Fn() -> Result<bool>,
+    mut changed: impl AsyncFnMut() -> Result<()>,
+    missing: impl FnOnce() -> io::Error,
+) -> Result<()> {
+    timeout_at(deadline, async {
+        while !observed()? {
+            changed().await?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| missing())?
 }
 
 pub(crate) fn one_input(count: usize) -> Result<bool> {

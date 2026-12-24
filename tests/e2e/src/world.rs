@@ -913,26 +913,33 @@ impl Member {
 
     /// Wait for readiness reported by the public window inventory.
     pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
-        self.await_inventory(self.deadline, |targets| {
-            (targets.len() >= expected).then_some(())
-        })
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| (targets.len() >= expected).then_some(()),
+        )
         .await
     }
 
     /// Wait for specific fixture windows, even if unrelated windows are already listed.
     pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
-        self.await_inventory(self.deadline, |targets| {
-            labels
-                .iter()
-                .all(|label| targets.iter().any(|target| target["label"] == *label))
-                .then_some(())
-        })
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| {
+                labels
+                    .iter()
+                    .all(|label| targets.iter().any(|target| target["label"] == *label))
+                    .then_some(())
+            },
+        )
         .await
     }
 
     async fn await_inventory<T>(
         &mut self,
         deadline: Instant,
+        pending: impl Fn(&Value) -> bool,
         ready: impl Fn(&[Value]) -> Option<T>,
     ) -> Result<T> {
         let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
@@ -957,6 +964,7 @@ impl Member {
                 }
             } else if report["code"] != "client_unavailable"
                 && report["diagnostic"]["reason"] != "member_observation_unavailable"
+                && !pending(&report)
             {
                 return Err(io::Error::other(format!("window inventory failed: {report}")).into());
             }
@@ -1060,16 +1068,16 @@ impl Member {
         body: &str,
     ) -> Result<()> {
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
-        timeout_at(deadline, async {
-            loop {
-                if matches()? {
-                    return Ok(());
-                }
+        crate::team::wait_for_conversation_input(
+            deadline,
+            matches,
+            async || {
                 self.input.accept().await?;
-            }
-        })
+                Ok(())
+            },
+            || io::Error::other(format!("input {body:?} did not reach the conversation")),
+        )
         .await
-        .map_err(|_| io::Error::other(format!("input {body:?} did not reach the conversation")))?
     }
 
     pub(crate) fn has_matching_input(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
