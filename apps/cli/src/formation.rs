@@ -5300,6 +5300,18 @@ mod team_status_rendering {
                     .replace("azami report", "azami task write");
                 expected["result"]["latest_pending_delivery"]["guidance"] = guidance.into();
             }
+            if let Some(members) = expected["result"]["member_overview"]["members"].as_array_mut() {
+                for member in members {
+                    for command in member["next_commands"].as_array_mut().unwrap() {
+                        if let Some(current) = command
+                            .as_str()
+                            .and_then(|value| value.strip_suffix("pane list --operator"))
+                        {
+                            *command = format!("{current}pane list").into();
+                        }
+                    }
+                }
+            }
             assert_eq!(actual, expected, "{name}");
         }
     }

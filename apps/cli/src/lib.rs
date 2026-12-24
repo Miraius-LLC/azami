@@ -1158,14 +1158,15 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
-        for (args, member_mode) in [(vec!["azami", "team", "show", "run:a"], true)] {
-            let Command::Run { action } =
-                validate_command(Cli::try_parse_from(args).unwrap().command).unwrap()
-            else {
-                panic!("team command expected")
-            };
-            assert_eq!(action.member_actor().is_some(), member_mode);
-        }
+        let Command::Run { action } = validate_command(
+            Cli::try_parse_from(["azami", "team", "show", "run:a"])
+                .unwrap()
+                .command,
+        )
+        .unwrap() else {
+            panic!("team command expected");
+        };
+        assert!(action.member_actor().is_some());
     }
 
     #[test]

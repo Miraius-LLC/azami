@@ -3617,6 +3617,10 @@ async fn formation_reader_gate_notice_respects_the_terminal_and_json() {
 mod worker_connection {
     // Status is still read-only, but elapsed observation age advances between reads.
     // Compare every ledger field and all other overview evidence unchanged.
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     fn status_without_receipt_age(bytes: impl AsRef<[u8]>) -> serde_json::Value {
         let mut status: serde_json::Value = serde_json::from_slice(bytes.as_ref()).unwrap();
         let status_context = &mut status["result"];
@@ -3653,6 +3657,10 @@ mod worker_connection {
     use std::{net::TcpListener, path::PathBuf, time::Duration};
 
     use azami_client::{Client, ClientError, Credential, WorkerHandshake, WorkerResources};
+    #[cfg(all(
+        feature = "bundled-herdr",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     use secrecy::SecretString;
     use tokio::{task::JoinHandle, time::timeout};
 

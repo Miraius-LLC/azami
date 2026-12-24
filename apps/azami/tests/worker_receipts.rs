@@ -1314,8 +1314,6 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
     let server = listeners.start(&config).await;
 
     let enrollment = seed_receipt_worker(&database_url, &origin).await;
-    fixture_operator::FixtureOperator::register(&database_url, &origin, "test-operator").await;
-    let _saved = fixture_operator::FixtureOperator::save(root.path(), &origin, "test-operator");
     let run = RunId(format!("run:oversized-payload:{}", enrollment.node_id));
     let storage = Arc::new(Storage::connect(&database_url).await.unwrap());
     let lifecycle = RunLifecycle::new(Arc::clone(&storage));
@@ -1410,7 +1408,7 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             .await
             .unwrap();
         let credential = exchange
-            .exchange_member_credential(binding, prepared)
+            .exchange_member_credential(binding.clone(), prepared)
             .await
             .unwrap();
         let member = Client::new(&origin, RPC_DEADLINE_MS, credential).unwrap();
@@ -1432,26 +1430,73 @@ async fn verify_oversized_codex_payload(database_url: Option<&str>) {
             })
         }));
 
-        for (options, expected) in [
-            (&["--lang", "en"][..], "Shorten the body"),
-            (&["--lang", "ja"][..], "本文を短くしてください"),
-            (&["--json"][..], r#""reason_code":"payload_too_large""#),
+        use azami_client::formation_entry::{
+            Intent, PrepareFormationEntryRequest, execute_formation_entry_response::Result,
+        };
+
+        let intent = Intent::TeamShow;
+        let prepared = client
+            .clone()
+            .prepare_formation_entry(PrepareFormationEntryRequest {
+                version: 1,
+                route: i32::from(intent.route() as u8).into(),
+                team_id: run.0.clone(),
+                pane_id: binding.pane_id,
+                session_id: binding.session_id,
+                payload_digest: intent.payload_digest().to_vec(),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let response = prepared
+            .execute(
+                azami_client::ReadRunStatusRequest {
+                    run_id: run.0.clone(),
+                    ..Default::default()
+                }
+                .into(),
+            )
+            .await
+            .unwrap();
+        let Result::Statuses(statuses) = response else {
+            panic!("expected the verified coordinator's Team status: {response:?}");
+        };
+        let [status] = statuses.contexts.try_into().unwrap();
+        let actor = azami_cli::MemberArgs {
+            run: run.0.clone(),
+            as_member: "member".into(),
+        };
+
+        for (language, json, expected) in [
+            (azami_cli::Language::English, false, "Shorten the body"),
+            (
+                azami_cli::Language::Japanese,
+                false,
+                "本文を短くしてください",
+            ),
+            (
+                azami_cli::Language::English,
+                true,
+                r#""reason_code":"payload_too_large""#,
+            ),
         ] {
-            let output = tokio::process::Command::new(receipt_server_binary())
-                .args(options)
-                .args(["team", "show", "--operator", &run.0])
-                .env("AZAMI_SERVER_URL", &origin)
-                .env("XDG_DATA_HOME", root.path().join("data"))
-                .output()
-                .await
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let text = String::from_utf8(output.stdout).unwrap();
+            let mut output = Vec::new();
+            azami_cli::write_prepared_member_status(
+                &origin,
+                &actor,
+                status.clone(),
+                &mut output,
+                json,
+                language,
+            )
+            .unwrap();
+            let text = String::from_utf8(output).unwrap();
             assert!(text.contains(expected), "{text}");
             assert!(text.contains("azami task list --help"), "{text}");
             // The deferral recommends Task list. The independent Member
             // overview may offer pane inventory inspection.
-            let deferral = if options.contains(&"--json") {
+            let deferral = if json {
                 let output: serde_json::Value = serde_json::from_str(&text).unwrap();
                 output["result"]["latest_delivery_deferral"].to_string()
             } else {
