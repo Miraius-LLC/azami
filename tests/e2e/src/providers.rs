@@ -35,6 +35,8 @@ type Launch = for<'a> fn(
     Option<&'a str>,
 ) -> LaunchResult<'a>;
 type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
+type ResetConversation =
+    for<'a> fn(&'a mut Member) -> Pin<Box<dyn Future<Output = Result<String>> + 'a>>;
 type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
 type HeldLaunch = for<'a> fn(
     &'a World,
@@ -71,6 +73,8 @@ pub struct Provider {
     real_executable_override: &'static str,
     stage_real: Option<fn(&World, &Path) -> Result<()>>,
     real_unprompted: Launch,
+    reset_substitute: Option<ResetConversation>,
+    reset_real: Option<ResetConversation>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
     held_launch: Option<HeldLaunch>,
@@ -80,6 +84,37 @@ pub struct Provider {
 }
 
 impl Provider {
+    /// Whether this agent can reset a conversation in the chosen fixture mode.
+    pub fn supports_conversation_reset(&self, mode: AgentMode) -> bool {
+        self.conversation_reset(mode).is_some()
+    }
+
+    /// Reset the conversation in the same running agent and window.
+    /// Returns the new conversation ID after the provider has observed the change.
+    pub async fn reset_conversation(&self, member: &mut Member) -> Result<String> {
+        if member.provider() != Some(self.id) {
+            return Err(io::Error::other("conversation belongs to a different provider").into());
+        }
+        let reset = self
+            .conversation_reset(member.agent_mode())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "provider cannot reset in this mode",
+                )
+            })?;
+        let session = reset(member).await?;
+        member.record_conversation_reset(session.clone())?;
+        Ok(session)
+    }
+
+    fn conversation_reset(&self, mode: AgentMode) -> Option<ResetConversation> {
+        match mode {
+            AgentMode::Substitute => self.reset_substitute,
+            AgentMode::Real => self.reset_real,
+        }
+    }
+
     pub(crate) fn holds_turn(&self) -> bool {
         self.held_launch.is_some()
     }
