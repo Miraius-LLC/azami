@@ -3553,13 +3553,57 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let actor = SeatingActor::Operator {
         operator_id: "operator".into(),
     };
-    transport.lifecycle.start_with_seating(
-            &SeatingCommand { run: &run, command_id: "start", occurred_at: 1, actor: &actor },
+    let automatic_expiry = matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry);
+    let mut definition =
+        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n"
+            .to_owned();
+    let sender = MemberId("original-sender".into());
+    let successor = MemberId("new-coordinator".into());
+    let successor_role = RoleId("replacement".into());
+    let seat = |pane: &str| SeatBinding {
+        pane_id: pane.into(),
+        session_id: format!("{pane}-session"),
+        ..binding.clone()
+    };
+    let sender_seat = seat("sender-pane");
+    let successor_seat = seat("successor-pane");
+    let mut seats = vec![SeatingChange::Add {
+        role: role.clone(),
+        member: member.clone(),
+        binding: binding.clone(),
+    }];
+    if automatic_expiry {
+        definition.push_str("[[roles]]\nid = 'assignee'\n[[roles]]\nid = 'replacement'\n");
+        seats = vec![
+            SeatingChange::Add {
+                role: role.clone(),
+                member: sender.clone(),
+                binding: sender_seat.clone(),
+            },
+            SeatingChange::Add {
+                role: RoleId("assignee".into()),
+                member: member.clone(),
+                binding: binding.clone(),
+            },
+            SeatingChange::Add {
+                role: successor_role.clone(),
+                member: successor.clone(),
+                binding: successor_seat.clone(),
+            },
+        ];
+    }
+    transport
+        .lifecycle
+        .start_with_seating(
+            &SeatingCommand {
+                run: &run,
+                command_id: "start",
+                occurred_at: 1,
+                actor: &actor,
+            },
             InitialSeating {
                 start: RunStart {
-                    definition: FormationDefinition::from_toml(
-                        "version = 1\nid = 'team'\ncoordinator = 'coordinator'\n[[roles]]\nid = 'coordinator'\n",
-                    ).unwrap(),
+                    definition: FormationDefinition::from_toml(&definition).unwrap(),
                     definition_digest: "fixture-digest".into(),
                     azami_version: "0.0.2".into(),
                     policy_version: "1".into(),
@@ -3568,12 +3612,12 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
                 operator_id: "operator".into(),
                 communication_tag: None,
                 source_run: None,
-                seats: vec![SeatingChange::Add {
-                    role: role.clone(), member: member.clone(), binding: binding.clone(),
-                }],
+                seats,
             },
             |_| true,
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
     let task = TaskId("assignment".into());
     let task_time = if matches!(case, DeliveryWorkerRpcCase::AutomaticExpiry) {
         crate::unix_epoch_milliseconds(std::time::SystemTime::now()).unwrap()
@@ -3583,9 +3627,17 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
     let coordinator = RunPrincipal::Member {
         placement_event: None,
         run: run.clone(),
-        member: member.clone(),
-        role,
-        binding: binding.clone(),
+        member: if automatic_expiry {
+            sender.clone()
+        } else {
+            member.clone()
+        },
+        role: role.clone(),
+        binding: if automatic_expiry {
+            sender_seat.clone()
+        } else {
+            binding.clone()
+        },
     };
     transport
         .lifecycle
@@ -3763,6 +3815,41 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .await
             .unwrap()
             .unwrap();
+        // Leave the assignment with its assignee and swap the coordinator Role
+        // after the original sender issued it and input was admitted.
+        let swap = [
+            SeatingChange::Reseat {
+                source: role.clone(),
+                destination: successor_role.clone(),
+                member: sender.clone(),
+                binding: sender_seat.clone(),
+            },
+            SeatingChange::Reseat {
+                source: successor_role.clone(),
+                destination: role.clone(),
+                member: successor.clone(),
+                binding: successor_seat.clone(),
+            },
+        ];
+        let before = transport.lifecycle.load_run(&run).await.unwrap().unwrap();
+        let changed = transport
+            .lifecycle
+            .seat(
+                &RunCommand {
+                    run: &run,
+                    command_id: "coordinator-swap",
+                    occurred_at: task_time,
+                },
+                &coordinator,
+                &before.seating_revision(&swap),
+                &swap,
+                None,
+                |_| true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed.projection.occupant(&role), Some(&successor));
+
         let reopened = Arc::new(Storage::connect(url).await.unwrap());
         let restarted = WorkerTransport::new(
             Arc::clone(&reopened),
@@ -3800,7 +3887,7 @@ async fn delivery_worker_rpc(case: DeliveryWorkerRpcCase, url: &str) {
             .unwrap();
         assert!(messages.malformed.is_empty());
         assert_eq!(messages.ready.len(), 1);
-        assert_eq!(messages.ready[0].recipient.member, member);
+        assert_eq!(messages.ready[0].recipient.member, sender);
         assert!(
             messages.ready[0]
                 .body
