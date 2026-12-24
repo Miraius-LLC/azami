@@ -34,6 +34,8 @@
 - **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.
 - **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.
 - **See what to do when work cannot close.** Team and Member refusals point to open Tasks, and Task close explains when to cancel or how to repeat the same command after the input settles.
+- **Close a Team without waiting for notice receipt.** The Ledger records closure and its notices together. Azami then delivers the notices to the windows that held the seats when the Team closed.
+- **Use coordinator commands from owned Codex in Herdr.** A verified coordinator can create, cancel, and close Tasks and rename or close a Team from that window through the CLI.
 - **Resume delivery after a machine restarts.** When the same conversation returns in the same pane and the old window is gone, Azami restores delivery to the seat automatically. If a previous Message may have reached the old window, Azami tells the sender that the outcome is unknown and keeps the original offer for reconciliation.
 - **Recover seats when Herdr starts after a managed Worker.** On macOS and Linux, the Worker keeps retrying its saved, approved socket and resumes terminal observation and delivery when Herdr becomes available there.
 - **Stop or restart a local Server.** On Linux and macOS, use `server stop` or `server restart` with the running Server’s deployment configuration and local enrollment socket. Startup applies supported Ledger migrations. See [Server operations](docs/operations/server.md#stop-or-restart-a-local-server).

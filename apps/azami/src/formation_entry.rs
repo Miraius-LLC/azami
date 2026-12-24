@@ -183,7 +183,7 @@ pub(super) async fn close_from_picker(
     language: Language,
 ) -> Result<azami_client::EndRunResponse, Failure> {
     let mut binding = Some(origin.clone());
-    let deadline = deadline().await? + azami_client::TEAM_CLOSE_NOTICE_WAIT;
+    let deadline = deadline().await?;
     let proof = prepare_entry(
         selector,
         Intent::TeamClose,

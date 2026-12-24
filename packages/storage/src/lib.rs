@@ -41,7 +41,7 @@ pub use ledger::{
     LedgerActor, LedgerCommandResult, LedgerError, LedgerEvent, MessageNoticeOffer, NewLedgerEvent,
     SeatingCommand, TaskOfferChecks, seating_entries, seating_event_id,
 };
-pub use ledger::{ClosureRecipient, FormationNotice, messages};
+pub use ledger::{ClosingNotice, FormationNotice, messages};
 pub use ledger::{DeliveryRouteCheck, ObservedCreateSource};
 pub use ledger::{continuation, managed_restart, reconnect};
 #[doc(hidden)]

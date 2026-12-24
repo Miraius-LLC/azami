@@ -844,7 +844,6 @@ async fn exercise_reseat_inflight(url: &str, reconnect: bool) {
                     "recipient",
                     (&fixture.origin, &credential),
                     |_| None,
-                    |_| {},
                 )
                 .await
                 .unwrap();

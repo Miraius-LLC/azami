@@ -7,7 +7,6 @@ pub mod team_messages;
 
 pub use azami_protocol::SeatingIntentVersion;
 
-pub use azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
 pub use azami_protocol::azami::v1::MoveCoordinatorRequest;
 
 use std::{
@@ -2524,12 +2523,8 @@ impl Client {
         &self,
         request: EndRunRequest,
     ) -> Result<EndRunResponse, TeamCloseError> {
-        let mut client = self.clone();
-        if request.closure_notice_language.is_some() {
-            client.unary_budget += azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
-        }
         let corrections = Mutex::new(Vec::new());
-        let result = client
+        let result = self
             .formation_unary(
                 ReplayPolicy::Mutation,
                 None,

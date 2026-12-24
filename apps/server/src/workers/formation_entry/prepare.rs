@@ -81,8 +81,8 @@ impl WorkerTransport {
             request.version = 1;
         }
         let mut scope = RequestedEntry::try_from(&request).map_err(EntryError::rpc_error)?;
-        // The tool channel supplies its restricted actor. The Message CLI
-        // can also prove a process-owned launch inside a terminal host.
+        // The tool channel supplies its restricted actor. A verified CLI caller
+        // uses the ordinary Member authorization for its current placement.
         scope.cli_owned = request.owned_actor.as_option().is_none()
             && ExternalSession::classify(&request.session_id).is_owned_codex()
             && !request.owned_generation.is_empty();
@@ -108,21 +108,18 @@ impl WorkerTransport {
             pane_id: request.pane_id,
             session_id: request.session_id,
         };
-        if scope.cli_owned
-            && !self
-                .connections
-                .owned_observation(&binding)
-                .is_some_and(|(generation, _, kind)| {
-                    generation == request.owned_generation
-                        && (matches!(
-                            scope.route,
-                            Route::MessageWrite | Route::MessageRead | Route::MemberSeating
-                        ) || kind
-                            == azami_protocol::azami::v1::ObservedTargetKind::NativeTerminal)
-                })
-        {
-            return Err(EntryError::Rejected.rpc_error());
-        }
+        let expected_generation = scope.cli_owned.then_some(request.owned_generation.as_str());
+        let observe = |route| {
+            if let Some(expected) = expected_generation {
+                return self
+                    .connections
+                    .owned_revision(&binding)
+                    .filter(|(generation, _)| generation == expected)
+                    .map(Some)
+                    .ok_or_else(|| EntryError::Rejected.rpc_error());
+            }
+            self.entry_observation(route, &binding)
+        };
         let selected_team = scope.team.as_ref().map(|value| RunId(value.clone()));
         if scope.route == Route::MessageSent {
             let mut placements = self
@@ -134,7 +131,7 @@ impl WorkerTransport {
             if let Some(name) = &team_name {
                 scope.team = Some(select_named_team(name, &mut placements, false)?);
             }
-            let observation = self.formation_observation(&binding)?.ok_or_else(|| {
+            let observation = observe(scope.route)?.ok_or_else(|| {
                 ConnectError::unavailable(azami_protocol::MEMBER_OBSERVATION_UNAVAILABLE)
             })?;
             return self.prepare_observed_scope(
@@ -270,7 +267,7 @@ impl WorkerTransport {
                                 "message_source_seat_required",
                             ));
                         };
-                        self.entry_observation(scope.route, &binding)?;
+                        observe(scope.route)?;
                         Ok((placement.clone(), ()))
                     },
                     |placement, (), command_id, announcement| {
@@ -288,7 +285,7 @@ impl WorkerTransport {
                         {
                             update(&self.connections);
                         }
-                        let observation = self.entry_observation(scope.route, &binding)?;
+                        let observation = observe(scope.route)?;
                         let mut scope = scope.clone();
                         scope.team = Some(placement.seat.run.0.clone());
                         scope.command_id = Some(command_id.clone());
@@ -316,7 +313,7 @@ impl WorkerTransport {
                      mut placements: Vec<MemberPlacement>,
                      unseated,
                      authorized| {
-            let observation = match self.entry_observation(scope.route, &binding) {
+            let observation = match observe(scope.route) {
                 Ok(observation) => observation,
                 Err(error) => return Ok(Err(error)),
             };
@@ -432,7 +429,7 @@ impl WorkerTransport {
                         let Some((placement, record)) = record else {
                             return Ok(Err(unknown_command_outcome()));
                         };
-                        let observation = match self.entry_observation(scope.route, &binding) {
+                        let observation = match observe(scope.route) {
                             Ok(observation)
                                 if observation.is_some()
                                     || permits_observation_gap(scope.route) =>

@@ -277,7 +277,7 @@ pub fn write_run_end_notice_result(
         return writeln!(output, "{message}").map_err(Failure::OutputFailed);
     }
     let label = render_run_message(language, "cli-team-close-unconfirmed", &[])
-        .unwrap_or_else(|| "Notice handoff unconfirmed for these seats".to_owned());
+        .unwrap_or_else(|| "Notice handoff not confirmed at closure for".to_owned());
     for role in missing {
         writeln!(output, "{label} {}", role.escape_debug()).map_err(Failure::OutputFailed)?;
     }

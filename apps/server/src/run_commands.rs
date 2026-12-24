@@ -58,7 +58,6 @@ pub enum FormationNoticeCopy<'a> {
     },
     Closure {
         team: &'a str,
-        canceled: bool,
     },
 }
 
@@ -2113,74 +2112,40 @@ pub(crate) async fn end_run_with_authority(
         command_id: &request.command_id,
         occurred_at: now()?,
     };
-    let mut unconfirmed_notice_roles = Vec::new();
-    let mut closure_notices_reported = None;
-    let outcome = if let (Some(transport), Some(language)) =
-        (transport, request.closure_notice_language.as_deref())
-        && let Some(renderer) = transport.formation_notice_renderer
-    {
-        let recipients = lifecycle
-            .register_end_notices(
-                &command,
-                principal,
-                request.confirmed_seating_revision,
-                |team| render_end_notice(renderer, team, language, false),
-                admission.clone(),
-            )
-            .await
-            .map_err(command_error)?;
-        closure_notices_reported = Some(recipients.is_some());
-        let deadline = tokio::time::Instant::now() + azami_protocol::TEAM_CLOSE_NOTICE_WAIT;
-        if let Some(recipients) = &recipients {
-            unconfirmed_notice_roles = transport
-                .announce_closure(&run, &request.command_id, recipients.clone(), deadline)
-                .await;
-        }
-        let closing = RunCommand {
-            occurred_at: now()?,
-            ..command
-        };
-        match lifecycle
-            .end_with_entry(&closing, principal, admission, recipients.as_deref())
-            .await
-        {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                if let Some(recipients) = recipients.filter(|seats| !seats.is_empty())
-                    && !matches!(
-                        &error,
-                        RunCommandError::Ledger(LedgerError::CommitUnknown | LedgerError::Write)
-                    )
-                {
-                    let unconfirmed_correction_roles = transport
-                        .cancel_closure_notices(
-                            &run,
-                            command.command_id,
-                            &recipients,
-                            deadline,
-                            |team| render_end_notice(renderer, team, language, true),
-                        )
-                        .await;
-                    return Err(command_error(error).with_detail(ErrorDetail::from_message(
-                        "azami.v1.ClosureNoticeRefusal",
-                        &azami_protocol::azami::v1::ClosureNoticeRefusal {
-                            unconfirmed_correction_roles,
-                            ..Default::default()
-                        },
-                    )));
-                }
-                return Err(command_error(error));
-            }
-        }
-    } else {
-        lifecycle
-            .end_with_entry(&command, principal, admission, None)
-            .await
-            .map_err(command_error)?
+    let renderer = transport
+        .and_then(|transport| transport.formation_notice_renderer)
+        .zip(request.closure_notice_language.as_deref());
+    let render = |team: &azami_formation::Run| {
+        renderer.and_then(|(renderer, language)| render_end_notice(renderer, team, language))
     };
+    let notice = renderer.map(|_| azami_storage::ClosingNotice {
+        confirmed_seating_revision: request.confirmed_seating_revision,
+        render: &render,
+    });
+    let reported = notice.is_some();
+    let outcome = lifecycle
+        .end_with_entry(&command, principal, admission, notice)
+        .await
+        .map_err(command_error)?;
+    let mut unconfirmed_notice_roles = Vec::new();
     if let Some(transport) = transport {
         transport.wake_committed_seating(outcome.sequences.first());
     }
+    if let Some(transport) = transport.filter(|_| reported) {
+        let mut nodes = std::collections::HashSet::new();
+        for role in outcome.projection.effective_roles() {
+            let Some(member) = outcome.projection.occupant(&role.id) else {
+                continue;
+            };
+            unconfirmed_notice_roles.push(role.id.0.clone());
+            if let Some(binding) = outcome.projection.seat_binding(member) {
+                nodes.insert(binding.node_id.clone());
+            }
+        }
+        unconfirmed_notice_roles.sort();
+        transport.wake_committed_close_notices(nodes);
+    }
+    let closure_notices_reported = reported.then_some(true);
     Ok(Response::new(EndRunResponse {
         run_id: run.0,
         unconfirmed_notice_roles,
@@ -2193,13 +2158,11 @@ fn render_end_notice(
     render: FormationNoticeRenderer,
     run: &azami_formation::Run,
     actor_language: &str,
-    canceled: bool,
 ) -> Option<String> {
     render(
         run.communication_tag().unwrap_or(actor_language),
         FormationNoticeCopy::Closure {
             team: run.name().map_or("", |name| name.as_str()),
-            canceled,
         },
     )
 }
