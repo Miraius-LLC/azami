@@ -400,6 +400,15 @@ impl Fixture {
     // Keep local terminal discovery separate from observations sent to the Server.
     #[cfg(feature = "bundled-herdr")]
     fn publish_local_terminal(&self) -> receipt_socket::FixtureTargets {
+        receipt_socket::serve_fixture_targets(self.bind_local_terminal(), &self.socket)
+    }
+
+    #[cfg(not(feature = "bundled-herdr"))]
+    fn publish_local_terminal(&self) -> azami_worker::hook_receipts::Listener {
+        self.bind_local_terminal()
+    }
+
+    fn bind_local_terminal(&self) -> azami_worker::hook_receipts::Listener {
         let runtime = self
             .member_runtime
             .clone()
@@ -407,7 +416,7 @@ impl Fixture {
         let receipt = azami_worker::hook_receipts::socket_path_for_runtime(Some(&runtime)).unwrap();
         let worker = azami_worker::hook_receipts::Listener::bind(&receipt).unwrap();
         worker.publish_provider_socket(&self.socket).unwrap();
-        receipt_socket::serve_fixture_targets(worker, &self.socket)
+        worker
     }
 
     async fn invoke_from(
