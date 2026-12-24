@@ -69,6 +69,7 @@ impl SeatedTeam {
         Self::add_with_targets(lead, id, &reviewer_target, &verifier_target, targets).await
     }
 
+    #[cfg(not(windows))]
     pub(crate) async fn add_members(
         lead: &mut Member,
         id: String,
