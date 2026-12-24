@@ -20,7 +20,7 @@ use tokio::{
     io::AsyncWriteExt as _,
     net::{UnixListener, UnixStream},
     process::Command,
-    sync::Mutex,
+    sync::{Mutex, OnceCell},
     task::JoinSet,
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -94,6 +94,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let path = address.strip_prefix("unix://").ok_or_else(invalid)?;
     let listener = UnixListener::bind(path)?;
     record_provider_socket(std::path::Path::new(path))?;
+    let first_input = Arc::new(OnceCell::new());
     let turns = Arc::new(Mutex::new(Vec::new()));
     let held = Arc::new(Mutex::new(Some(Vec::new())));
     let release =
@@ -111,7 +112,7 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
         tokio::select! {
             result = listener.accept() => {
                 let (stream, _) = result?;
-                clients.spawn(respond(stream, session.clone(), turns.clone(), held.clone(), drop_queue_reply.clone()));
+                clients.spawn(respond(stream, session.clone(), turns.clone(), held.clone(), drop_queue_reply.clone(), first_input.clone()));
             },
             gate = release.accept() => {
                 let (reply, _) = gate?;
@@ -123,10 +124,11 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
                 turns.lock().await[0]["status"] = json!("completed");
                 let session = session.clone();
                 let turns = turns.clone();
+                let first_input = first_input.clone();
                 // Receipt validation can connect back to the same app-server.
                 clients.spawn(async move {
                     for params in &queue {
-                        start_queued_input(&session, &turns, params).await?;
+                        start_queued_input(&session, &turns, params, &first_input).await?;
                     }
                     let inputs: Vec<_> = queue
                         .iter()
@@ -149,6 +151,7 @@ async fn respond(
     turns: Arc<Mutex<Vec<Value>>>,
     held: Arc<Mutex<Option<Vec<Value>>>>,
     drop_queue_reply: Arc<AtomicBool>,
+    first_input: Arc<OnceCell<()>>,
 ) -> io::Result<()> {
     let Ok(mut socket) = accept_async(stream).await else {
         return Ok(());
@@ -227,6 +230,7 @@ async fn respond(
             "turn/steer" if busy && params["expectedTurnId"] == ACTIVE_TURN => {
                 let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
                 if !discards_input(body) {
+                    run_first_input_hook(&first_input, &session).await?;
                     turns.lock().await[0]["items"]
                         .as_array_mut()
                         .ok_or_else(invalid)?
@@ -254,11 +258,11 @@ async fn respond(
             .await
             .map_err(io::Error::other)?;
         if let Some(params) = accepted {
-            start_queued_input(&session, &turns, &params).await?;
+            start_queued_input(&session, &turns, &params, &first_input).await?;
         }
     }
     if let Some(params) = queued {
-        start_queued_input(&session, &turns, &params).await?;
+        start_queued_input(&session, &turns, &params, &first_input).await?;
     }
     Ok(())
 }
@@ -269,8 +273,10 @@ async fn start_queued_input(
     session: &str,
     turns: &Mutex<Vec<Value>>,
     params: &Value,
+    first_input: &OnceCell<()>,
 ) -> io::Result<()> {
     let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+    run_first_input_hook(first_input, session).await?;
     let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
         .arg("hook-receipt")
         .stdin(Stdio::piped())
@@ -328,4 +334,27 @@ pub(super) async fn start(
         )
         .await
         .map(|member| member.with_identity("codex", session))
+}
+
+async fn run_first_input_hook(first_input: &OnceCell<()>, session: &str) -> io::Result<()> {
+    first_input
+        .get_or_try_init(|| async {
+            let Some(hook) = env::var_os("AZAMI_E2E_CODEX_FIRST_INPUT_HOOK") else {
+                return Ok(());
+            };
+            let status = Command::new("/bin/sh")
+                .arg(hook)
+                .arg(session)
+                .kill_on_drop(true)
+                .status()
+                .await?;
+            if !status.success() {
+                return Err(io::Error::other(format!(
+                    "Codex first-input hook exited {status}"
+                )));
+            }
+            Ok(())
+        })
+        .await
+        .map(|_| ())
 }

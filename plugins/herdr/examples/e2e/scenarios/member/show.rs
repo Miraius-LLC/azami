@@ -76,7 +76,6 @@ async fn resume(
                 let reopened = host
                     .resume_member(&world, second, &label, &pane, &session)
                     .await?;
-                host.report_conversation(second, &pane, &reopened).await?;
                 host.invoke(&["pane", "rename", &pane, &label]).await?;
                 main.lead.member.await_target_labels(&[&label]).await?;
                 println!("Published resumed pane {pane} (previous label {old_label})");

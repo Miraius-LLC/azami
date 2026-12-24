@@ -293,9 +293,7 @@ impl Window {
             host.start_real_member(world, provider, name, pane, direct)
                 .await?
         } else {
-            let member = host.start_member(world, provider, name, pane).await?;
-            host.report_conversation(provider, pane, &member).await?;
-            member
+            host.start_member(world, provider, name, pane).await?
         };
         Ok(Self {
             pane: pane.into(),
@@ -351,7 +349,6 @@ impl Window {
                 session,
             )
             .await?;
-        host.report_conversation(provider, pane, &member).await?;
         Ok(Self {
             pane: pane.to_owned(),
             label: self.label,
