@@ -1,0 +1,6 @@
+{"platform": "Linux", "trial": 1, "baseline": true, "worker_processes": 2, "spool_evidence_after_restart": 0, "rss_kib": [22148, 22592], "pss_kib": [13532, 20204]}
+{"platform": "Linux", "trial": 2, "baseline": true, "worker_processes": 2, "spool_evidence_after_restart": 0, "rss_kib": [21852, 22512], "pss_kib": [13577, 20080]}
+{"platform": "Linux", "trial": 3, "baseline": true, "worker_processes": 2, "spool_evidence_after_restart": 0, "rss_kib": [21644, 22520], "pss_kib": [13351, 20130]}
+{"platform": "Linux", "trial": 4, "baseline": false, "worker_processes": 1, "spool_evidence_after_restart": 1, "rss_kib": [23448], "pss_kib": [14696]}
+{"platform": "Linux", "trial": 5, "baseline": false, "worker_processes": 1, "spool_evidence_after_restart": 1, "rss_kib": [23608], "pss_kib": [14868]}
+{"platform": "Linux", "trial": 6, "baseline": true, "worker_processes": 2, "spool_evidence_after_restart": 0, "rss_kib": [21572, 22636], "pss_kib": [13027, 20211]}

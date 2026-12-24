@@ -1,0 +1,84 @@
+layout
+print-type-size type: `ledger::LedgerEvent`: 768 bytes, alignment: 8 bytes
+print-type-size type: `ledger::NewLedgerEvent`: 616 bytes, alignment: 8 bytes
+print-type-size type: `azami_formation::RunTransition`: 376 bytes, alignment: 8 bytes
+print-type-size     variant `StartWithSeating`: 376 bytes
+print-type-size     variant `Start`: 280 bytes
+print-type-size     variant `ChangeSeat`: 200 bytes
+print-type-size     variant `MemberRebound`: 200 bytes
+print-type-size     variant `RegisterCancellationNotice`: 176 bytes
+print-type-size     variant `RebindMessageNotice`: 176 bytes
+print-type-size     variant `RolesAdded`: 160 bytes
+print-type-size     variant `IssueTask`: 152 bytes
+print-type-size     variant `RegisterMessageNotice`: 152 bytes
+print-type-size     variant `RegisterDelivery`: 152 bytes
+print-type-size     variant `RegisterReboundDelivery`: 152 bytes
+print-type-size     variant `RecordDeliveryReceipt`: 144 bytes
+print-type-size     variant `BindDeliverySession`: 112 bytes
+print-type-size     variant `AdmitDeliveryInput`: 112 bytes
+print-type-size     variant `TeamRenamed`: 104 bytes
+print-type-size     variant `RecordReport`: 88 bytes
+print-type-size     variant `ConfirmDeliveryNoInput`: 82 bytes
+print-type-size     variant `MemberSessionAttached`: 80 bytes
+print-type-size     variant `SeatingHandover`: 80 bytes
+print-type-size     variant `HandoverTask`: 80 bytes
+print-type-size     variant `ReserveFencedDeliveryOffer`: 80 bytes
+print-type-size     variant `RetryMessageNotice`: 69 bytes
+print-type-size     variant `AbandonDeliveryInput`: 64 bytes
+print-type-size     variant `DeferDelivery`: 57 bytes
+print-type-size     variant `SeatMember`: 56 bytes
+print-type-size     variant `AcknowledgeTask`: 56 bytes
+print-type-size     variant `RegisterDeliverySuccessor`: 56 bytes
+print-type-size     variant `ReserveDeliveryOffer`: 56 bytes
+print-type-size     variant `CancelTask`: 56 bytes
+print-type-size     variant `CloseTask`: 56 bytes
+print-type-size     variant `RecordDeliveryRecovery`: 33 bytes
+print-type-size     variant `RecordMessage`: 32 bytes
+print-type-size     variant `RecordOperatorMessage`: 32 bytes
+print-type-size     variant `SeatingPlanApplied`: 16 bytes
+print-type-size     variant `End`: 0 bytes
+print-type-size type: `azami_formation::RunStart`: 272 bytes, alignment: 8 bytes
+print-type-size type: `azami_formation::SeatingChange`: 192 bytes, alignment: 8 bytes
+print-type-size type: `azami_formation::Task`: 120 bytes, alignment: 8 bytes
+layout-candidate
+print-type-size type: `ledger::LedgerEvent`: 592 bytes, alignment: 8 bytes
+print-type-size type: `ledger::NewLedgerEvent`: 440 bytes, alignment: 8 bytes
+print-type-size type: `azami_formation::RunStart`: 272 bytes, alignment: 8 bytes
+print-type-size type: `azami_formation::RunTransition`: 200 bytes, alignment: 8 bytes
+print-type-size     variant `ChangeSeat`: 199 bytes
+print-type-size     variant `MemberRebound`: 199 bytes
+print-type-size     variant `RegisterCancellationNotice`: 175 bytes
+print-type-size     variant `RebindMessageNotice`: 175 bytes
+print-type-size     variant `RolesAdded`: 159 bytes
+print-type-size     variant `IssueTask`: 151 bytes
+print-type-size     variant `RegisterMessageNotice`: 151 bytes
+print-type-size     variant `RegisterDelivery`: 151 bytes
+print-type-size     variant `RegisterReboundDelivery`: 151 bytes
+print-type-size     variant `RecordDeliveryReceipt`: 143 bytes
+print-type-size     variant `StartWithSeating`: 119 bytes
+print-type-size     variant `BindDeliverySession`: 111 bytes
+print-type-size     variant `AdmitDeliveryInput`: 111 bytes
+print-type-size     variant `TeamRenamed`: 103 bytes
+print-type-size     variant `RecordReport`: 87 bytes
+print-type-size     variant `MemberSessionAttached`: 79 bytes
+print-type-size     variant `SeatingHandover`: 79 bytes
+print-type-size     variant `HandoverTask`: 79 bytes
+print-type-size     variant `ReserveFencedDeliveryOffer`: 79 bytes
+print-type-size     variant `ConfirmDeliveryNoInput`: 79 bytes
+print-type-size     variant `RetryMessageNotice`: 63 bytes
+print-type-size     variant `AbandonDeliveryInput`: 63 bytes
+print-type-size     variant `SeatMember`: 55 bytes
+print-type-size     variant `AcknowledgeTask`: 55 bytes
+print-type-size     variant `RegisterDeliverySuccessor`: 55 bytes
+print-type-size     variant `ReserveDeliveryOffer`: 55 bytes
+print-type-size     variant `DeferDelivery`: 55 bytes
+print-type-size     variant `CancelTask`: 55 bytes
+print-type-size     variant `CloseTask`: 55 bytes
+print-type-size     variant `RecordDeliveryRecovery`: 31 bytes
+print-type-size     variant `RecordMessage`: 31 bytes
+print-type-size     variant `RecordOperatorMessage`: 31 bytes
+print-type-size     variant `Start`: 15 bytes
+print-type-size     variant `SeatingPlanApplied`: 15 bytes
+print-type-size     variant `End`: 0 bytes
+print-type-size type: `azami_formation::SeatingChange`: 192 bytes, alignment: 8 bytes
+print-type-size type: `azami_formation::Task`: 120 bytes, alignment: 8 bytes

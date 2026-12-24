@@ -27,7 +27,7 @@ reference. Record the state and whether any reinput occurred.
 This is a correctness rehearsal with an injected outage. Hook wall time
 includes subprocess overhead. A/A and A/B performance comparisons are
 outside this rehearsal. The candidate revision also records a matched
-startup RSS comparison in `docs/experiments/worker/stage-one-restoration-rss.md`.
+[historical startup RSS comparison](historical-worker-memory-and-replacement.md#single-process-startup-footprint).
 
 ## Conditions
 

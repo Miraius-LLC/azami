@@ -27,6 +27,7 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-23 | Diagnosis | Separate Ledger reader renewal writer and commit time | Adopted | Unchanged SQLite renewals omit one activation statement. Four-reader median hold fell from 0.989 to 0.426 ms in the confirmation, with one sync per renewal on both revisions. | [Record](../storage/ledger-reader-renewal-writer.md) |
 | 2026-12-21 | Latency | Share committed Ledger Events across reads and writes | Adopted | Sharing committed chunks eliminated 37,700 writer-held Event copies while preserving the wait snapshot and the one-row history query. | [Record](../storage/committed-history-reads.md#shared-reader-writer-follow-up) |
 | 2026-12-21 | Diagnosis | Reuse committed history for routine Member reads | Adopted | Five warmed commands decoded zero unchanged Events. With one Event appended per command, each decoded one Event. | [Record](../storage/committed-history-reads.md#routine-member-read-follow-up) |
+| 2026-12-21 | Memory | Shrink Ledger Event slots on a mixed Team history | Adopted | Boxing rare Start facts reduced slot size from 768 to 592 bytes and saved 14.84 to 15.12 MiB in the mixed PostgreSQL fixture. | [Record](../storage/ledger-event-slot-real-mix.md) |
 | 2026-12-21 | Latency | Measure history reads for Member listing | Adopted | The enrolled Member list stopped rereading complete warm histories on both backends, with equivalent responses. | [Record](../storage/member-list-history-reads.md#results) |
 | 2026-12-21 | Diagnosis | Count complete history reads at seated command entry | Adopted | A retained Team now serves Member show and waited Reports without a full history read, with the same authority checks. | [Record](../storage/member-show-and-entry-history-reads.md) |
 | 2026-12-21 | Diagnosis | Exclude unavailable Reports from coordinator handovers | Adopted | The same fixture returned one deliverable Report instead of three waiting rows on both backends, and left the two unavailable rows untouched. | [Record](../storage/report-retarget-rows.md) |
@@ -66,6 +67,7 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-21 | Latency | Explicit recipient on a cold history | Declined | The historical borrowed-projection candidate was rejected for explicit recipients because a cache miss could add a second complete history read. | [Record](../storage/historical-ledger-read-and-writer-trials.md#explicit-recipient-on-a-cold-history) |
 | 2026-12-16 | Latency | Compare PostgreSQL 19 TOAST codecs on ordered Ledger reads | Declined | The bundled LZ4 default cut warm synthetic history execution from 28.745 to 17.547 ms. Keep the upstream default without adding a codec override or rewriting stored Events. | [Record](../storage/postgresql-19-fit.md#ordered-history) |
 | 2026-12-07 | Latency | Enable SQLite WAL with full synchronization | Declined | Keep the current journal settings for v0.0.1. The 100-event result falls short of the adoption criterion. Revisit under quieter matched conditions with a fresh A/A baseline, full synchronization, and recovery verification. | [Record](../decisions/sqlite-wal-full.md) |
 
@@ -73,9 +75,13 @@ Experiments for the storage adapter in `packages/storage`.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-23 | Diagnosis | Writer tail under pressure | On hold | The controlled stalls distinguished callback pauses after acquisition from BEGIN waiting before acquisition. The original long holds were not attributed to either. | [Record](../storage/historical-ledger-read-and-writer-trials.md#writer-tail-under-pressure) |
 | 2026-12-21 | Diagnosis | Count chunk visits in a tail-only Team history read | On hold | At 41,798 Events the warm cursor checked 69 cached chunks, partitioned once, and decoded no Events from SQL. | [Record](../storage/committed-history-reads.md#tail-traversal-follow-up) |
+| 2026-12-21 | Latency | Current rows and open Task projections | On hold | The projections reduced decoded history. PostgreSQL seat-read p95 missed its target and the draft open Task migration did not ship. | [Record](../storage/historical-ledger-read-and-writer-trials.md#current-rows-and-open-task-projections) |
+| 2026-12-21 | Memory | Live state sizing and representation | On hold | The survey estimated storage savings, but the deployed RSS remained unattributed. The memory-only stage was conditional and never tested. | [Record](../storage/historical-ledger-read-and-writer-trials.md#live-state-sizing-and-representation) |
 | 2026-12-21 | Latency | Measure the Team status window notice read | On hold | Team status added one PostgreSQL statement with a p95 of 0.053–0.063 ms. CLI latency stayed inside A/A variation on both synthetic Teams. | [Record](../storage/team-show-window-notice-cost.md) |
 | 2026-12-20 | Diagnosis | Limit cancellation notice discovery to matching Events | On hold | Full-sweep scans dropped from about 65,000 ledger rows to at most 40 matching rows. Integration and migration rehearsal are pending. | [Record](../storage/cancellation-notice-index.md) |
+| 2026-12-20 | CPU | Server CPU after writer reuse | On hold | Repeated reads were a candidate for the next change. No read-path fix was timed in this trial. | [Record](../storage/historical-ledger-read-and-writer-trials.md#server-cpu-after-writer-reuse) |
 | 2026-12-20 | Diagnosis | Identify long PostgreSQL Ledger writer holders | On hold | Live-notice reconciliation held the writer longest in all four synthetic cohorts. Production holder attribution remains open. | [Record](../storage/ledger-writer-holders.md) |
 | 2026-12-20 | Diagnosis | Attribute concurrent Message write deadlines | On hold | The quiet baseline completed 81 sends and isolated writer queue growth. The proposed reduction in Prepare work is untested. | [Record](../storage/message-write-burst.md#concurrent-message-write-deadlines) |
 | 2026-12-20 | Diagnosis | Resume the four-peer Message comparison | On hold | The resumed comparison recorded all 96 Messages. A heavier tail appeared across four peer Teams, but the fixture did not reproduce the reported unknown outcome. | [Record](../storage/message-write-burst.md#resumed-four-team-measurement) |
@@ -90,12 +96,6 @@ Experiments for the storage adapter in `packages/storage`.
 | 2026-12-12 | Latency | Auxiliary SQLite Member credential fallback baseline | On hold | One pair per condition preserved outputs and stayed below the 20 ms threshold, with no estimate of timing variation. | [Record](../storage/member-credential-writer-fallback.md#trial-records) |
 | 2026-12-11 | Diagnosis | Index the report-body retention query | On hold | The batch already bounds deletions. Before adding a migration and write amplification, measure the query against the current two-second budget and include the cost to ledger writes. Revisit if scans approach the budget or expired content regularly remains after cleanup. | [Record](../decisions/index-report-body-retention.md) |
 | 2026-12-07 | Latency | Use SQLite WAL with synchronous=NORMAL | On hold | Revisit after measuring again with one transaction per command. | [Record](../decisions/sqlite-wal-and-normal-synchronous.md) |
-
-## In progress
-
-| Date | Category | Title | Decision | Reason | Details |
-| --- | --- | --- | --- | --- | --- |
-| 2026-12-21 | Memory | Shrink Ledger Event slots on a mixed Team history | In progress | Compare variant layout and isolated Linux memory under the observed mix of legacy delivery, Message and Task Events. | [Record](../storage/ledger-event-slot-real-mix.md) |
 
 ## Stopped
 
@@ -118,13 +118,18 @@ Experiments for the storage adapter in `packages/storage`.
 
 ## Revisit conditions
 
+- **Writer tail under pressure** — Capture connection or callback wakeups and synchronized file I/O on the same naturally slow sample before changing the writer. ([Record](../storage/historical-ledger-read-and-writer-trials.md#writer-tail-under-pressure))
 - **Count chunk visits in a tail-only Team history read** — If production CPU points to chunk traversal, compare tail cursor work under the same append trace and a representative long-lived cache. ([Record](../storage/committed-history-reads.md#tail-traversal-follow-up))
+- **Explicit recipient on a cold history** — Revisit if explicit-recipient reads can use the same verified projection even when the prepared snapshot is too large to retain. ([Record](../storage/historical-ledger-read-and-writer-trials.md#explicit-recipient-on-a-cold-history))
+- **Current rows and open Task projections** — Measure caller-specific current reads against the existing scoped read. Include projection write, backfill and rollback costs. ([Record](../storage/historical-ledger-read-and-writer-trials.md#current-rows-and-open-task-projections))
+- **Live state sizing and representation** — Measure indexed database reads first. Only test a resident view if the measured database work still misses the target. ([Record](../storage/historical-ledger-read-and-writer-trials.md#live-state-sizing-and-representation))
 - **Member listing with a changing observation timestamp** — Compare the same enrolled Prepare and Execute responses after excluding the two volatile observation fields. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
 - **Member listing with a short fixture Worker lease** — Repeat the same 12 warm requests per command with a lease longer than the timed cohort. ([Record](../storage/member-list-history-reads.md#stopped-attempts))
 - **Measure the Team status window notice read** — Repeat authorized Team status with retained notices and representative database latency if the query or its data distribution changes. ([Record](../storage/team-show-window-notice-cost.md))
 - **Check for ended Teams for every candidate Event** — Rerun the 29-Team prepared directory trial only with a plan that checks once per candidate Team. ([Record](../storage/active-team-directory.md#stopped-attempts))
 - **Limit cancellation notice discovery to matching Events** — Run the same bound query on a representative Ledger. Before deployment, time the combined index build with writers stopped. ([Record](../storage/cancellation-notice-index.md))
 - **Validate the cancellation index probe** — Repeat the same bound query with recursive plan inspection and separate matching and returned row counts. ([Record](../storage/cancellation-notice-index.md#stopped-index-probes))
+- **Server CPU after writer reuse** — Repeat the same held Task and recovery workload with matched outcomes and capture CPU by entry point. ([Record](../storage/historical-ledger-read-and-writer-trials.md#server-cpu-after-writer-reuse))
 - **Capture conditions for Message notice replay samples** — Keep environment capture independent of localized CPU headings and repeat the same 60-call replay fixture. ([Record](../storage/idle-message-notice-replays.md#stopped-environment-capture))
 - **Identify long PostgreSQL Ledger writer holders** — Use a tagged writer-hold event to identify the live holder. If it is notice reconciliation, compare Team-bounded sweeps against the same eight-Team PostgreSQL 19 workload and verify notice progress and outcomes. ([Record](../storage/ledger-writer-holders.md))
 - **Attribute concurrent Message write deadlines** — Repeat the seated PostgreSQL burst with a larger Team history and require paired reductions in writer hold and 14-send p95 beyond A/A spread, with equivalent authorization and durable outcomes. ([Record](../storage/message-write-burst.md#concurrent-message-write-deadlines))
