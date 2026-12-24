@@ -1367,6 +1367,7 @@ const WRITE: &[&str] = &[
     "--command-id",
     "matrix-report",
 ];
+#[cfg(feature = "bundled-herdr")]
 const READ: &[&str] = &[
     "task",
     "read",
