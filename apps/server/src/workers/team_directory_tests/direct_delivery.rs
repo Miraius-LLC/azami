@@ -2899,12 +2899,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         Some("suppressed"),
     );
 
-    let message = send("run:c", "The hook arrives after Worker replacement").await;
-    let offered = next(&mut unrelated).await;
-    assert_eq!(offered.message.message_id, message);
-    drop(unrelated);
-    let mut restarted = connect("restarted");
-    let hook = async |offer: &Delivery, session: &str| {
+    let hook = async |generation: &str, offer: &Delivery, session: &str| {
         let reference = &offer.short_reference;
         let digest = Sha256::digest(reference.as_bytes());
         fixture
@@ -2912,7 +2907,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .body(
                 encode_proto(&RecordDeliveryReceiptRequest {
                     command_id: format!("hook-turn-started:{reference}"),
-                    connection_generation: Some("restarted".into()),
+                    connection_generation: Some(generation.into()),
                     receipt: azami_protocol::azami::v1::DeliveryReceipt {
                         delivery_id: reference.clone(),
                         stage: azami_protocol::azami::v1::ReceiptStage::TurnStarted.into(),
@@ -2935,6 +2930,35 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .await
             .unwrap()
     };
+    let message = send("run:c", "Native input succeeds before the hook arrives").await;
+    let offered = next(&mut unrelated).await;
+    assert_eq!(offered.message.message_id, message);
+    report(
+        "unrelated",
+        &offered.delivery_id,
+        "independent-window",
+        DirectDeliveryOutcome::HandedOff,
+        "",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    let response = hook("unrelated", &offered, "run:c")
+        .await
+        .error_for_status()
+        .unwrap();
+    let response: azami_protocol::azami::v1::RecordDeliveryReceiptResponse =
+        decode_proto(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        response.event_id,
+        format!("direct-started:{}", offered.delivery_id)
+    );
+
+    let message = send("run:c", "The hook arrives after Worker replacement").await;
+    let offered = next(&mut unrelated).await;
+    assert_eq!(offered.message.message_id, message);
+    drop(unrelated);
+    let mut restarted = connect("restarted");
     let mut rejections = crate::workers::tests::ReceiptRejectionLog::capture();
     let reference_digest = Sha256::digest(offered.short_reference.as_bytes()).into();
     let storage = &fixture.transport.storage;
@@ -2961,13 +2985,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     drop(rejections);
 
     assert!(
-        !hook(&offered, "another-session")
+        !hook("restarted", &offered, "another-session")
             .await
             .status()
             .is_success()
     );
     for _ in 0..2 {
-        hook(&offered, "run:c").await.error_for_status().unwrap();
+        hook("restarted", &offered, "run:c").await.error_for_status().unwrap();
     }
     assert!(
         fixture
@@ -2996,13 +3020,13 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     )
     .await;
     // The same window can start input in a new conversation without reseating.
-    hook(&offered, "cleared-independent")
+    hook("restarted", &offered, "cleared-independent")
         .await
         .error_for_status()
         .unwrap();
     // Another observed conversation on the same Node is still unrelated.
     assert!(
-        !hook(&offered, "cleared-conversation")
+        !hook("restarted", &offered, "cleared-conversation")
             .await
             .status()
             .is_success()
@@ -3132,7 +3156,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     .await
     .error_for_status()
     .unwrap();
-    hook(&previous, "run:move")
+    hook("restarted", &previous, "run:move")
         .await
         .error_for_status()
         .unwrap();
@@ -3190,7 +3214,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         "recipient-window",
     )
     .await;
-    hook(&previous, "run:move")
+    hook("restarted", &previous, "run:move")
         .await
         .error_for_status()
         .unwrap();
