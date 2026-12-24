@@ -11,6 +11,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - [Idle Delivery recovery cost](idle-delivery-recovery-cost.md)
 - [PostgreSQL CLI smoke timeout during input abandonment](postgresql-cli-smoke-input-abandonment-timeout.md)
 - [Report recovery across Server replacement](report-recovery-deadline.md)
+- [Server and storage latency census](server-storage-latency.md)
 - [Server replacement drain](server-replacement-drain.md)
 - [SQLite server startup baseline](sqlite-startup-baseline.md)
 - [SQLite startup deadline under contention](sqlite-startup-deadline-under-contention.md)
@@ -57,6 +58,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Survey PostgreSQL statements and Server and Worker lifecycle costs | On hold | Consecutive Worker cuts reached 2,008.9 ms p95 because retry wait reached 2,000 ms. Qualified SQL plans stayed below 2 ms p95. | [Record](../server/server-storage-latency.md) |
 | 2026-12-21 | Wall | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
 | 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
 | 2026-12-21 | Memory | Measure exact Event vector capacity in the Linux Server | On hold | Warm RSS fell 22.77–24.44 MiB in both Linux pairs, beyond the 1.43 MiB baseline width. Recommend integration. | [Record](../server/exact-history-capacity.md#memory) |
@@ -124,6 +126,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 - **Measure unpaused reoffer history on PostgreSQL 19** — Reopen when cancellation or deadline processing on a real Ledger waits at least 100 ms behind this read. ([Record](../server/current-recovery-contention.md#unpaused-reoffer))
 - **Check related PostgreSQL statements for generic-plan regressions** — Measure the enrolled directory separately if its latency is observed in normal Node-scoped reads. ([Record](../server/current-recovery-contention.md#related-plans))
 - **Measure Message input with retained history and pending recovery notices** — Repeat on the same direct Message path with a measured overlapping cold replay or active due Task or cancellation work. Require a regression and a candidate gain of at least 50 ms at p95 beyond A/A variation. ([Record](../server/quick-message-delivery.md#results))
+- **Survey PostgreSQL statements and Server and Worker lifecycle costs** — Replay the first-cut and consecutive-cut PostgreSQL fixtures with a bounded early-probe candidate, verify attempt counts under unavailable Servers, and run the affected write forms with their transaction prerequisites. ([Record](../server/server-storage-latency.md))
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
 - **Measure exact Event vector capacity in the Linux Server** — Repeat the paired fixture on a representative Event mix if effects are within baseline variation. ([Record](../server/exact-history-capacity.md#memory))
