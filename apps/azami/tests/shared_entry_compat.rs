@@ -5060,6 +5060,29 @@ fn seated_json_command(fixture: &Fixture, pane: &str, args: &[&str]) -> Command 
     command
 }
 
+#[test]
+#[cfg(feature = "bundled-herdr")]
+fn herdr_registration_replacement_leaves_open_readers_intact() {
+    use std::fs;
+
+    let config = tempfile::tempdir().unwrap();
+    let registry = config.path().join("herdr/plugins.json");
+    fs::create_dir(registry.parent().unwrap()).unwrap();
+    fs::write(&registry, "[]").unwrap();
+    let prior = fs::File::open(&registry).unwrap();
+
+    herdr_registration::register(config.path());
+
+    assert_eq!(
+        serde_json::from_reader::<_, serde_json::Value>(prior).unwrap(),
+        serde_json::json!([])
+    );
+    let published: serde_json::Value =
+        serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+    assert_eq!(published[0]["plugin_id"], "azami");
+    assert_eq!(published[0]["enabled"], true);
+}
+
 async fn check_message_reads(database: Option<&str>) {
     use azami_formation::RunTransition;
 
