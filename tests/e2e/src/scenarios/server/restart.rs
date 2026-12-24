@@ -178,21 +178,12 @@ async fn exercise(
         ready_target(world, verifier),
     )?;
     gate.release().await?;
-    check_inputs(
-        lead,
-        reviewer,
-        verifier,
-        PENDING_MESSAGE,
-        &pending_task,
-        PENDING_TASK,
-    )
-    .await?;
 
     let messages = verifier
         .invoke(&["message", "list", "--team", &team.id], None)
         .await?;
     let messages = messages
-        .pointer("/result/messages")
+        .get("messages")
         .and_then(Value::as_array)
         .ok_or_else(|| io::Error::other("Message list has no message rows"))?;
     assert!(
@@ -203,7 +194,7 @@ async fn exercise(
         .invoke(&["task", "list", "--team", &team.id, "--all"], None)
         .await?;
     let tasks = tasks
-        .pointer("/result/entries")
+        .pointer("/result/contexts/0/result/entries")
         .and_then(Value::as_array)
         .ok_or_else(|| io::Error::other("Task list has no task rows"))?;
     assert!(
@@ -226,7 +217,21 @@ async fn exercise(
         OUTAGE_TASK,
     )
     .await?;
-    team.check_alive(&mut windows, &[], &[], &[], &[]).await
+    println!("PASS refused inputs stayed absent until manually submitted");
+    let pending = check_inputs(
+        lead,
+        reviewer,
+        verifier,
+        PENDING_MESSAGE,
+        &pending_task,
+        PENDING_TASK,
+    )
+    .await;
+    if pending.is_ok() {
+        println!("PASS pre-shutdown inputs entered once after restart");
+    }
+    let alive = team.check_alive(&mut windows, &[], &[], &[], &[]).await;
+    pending.and(alive)
 }
 
 fn task_id(response: &Value) -> Result<String> {
