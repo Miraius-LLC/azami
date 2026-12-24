@@ -189,7 +189,12 @@ impl InboxPage {
     }
 }
 
-fn inbox_cursor_scope(id: &RunId, recipient: &MemberId, events: HistoryEvents<'_>) -> String {
+fn inbox_cursor_scope(
+    id: &RunId,
+    recipient: &MemberId,
+    events: HistoryEvents<'_>,
+    open_only: bool,
+) -> String {
     let placement = events
         .iter()
         .rev()
@@ -212,6 +217,7 @@ fn inbox_cursor_scope(id: &RunId, recipient: &MemberId, events: HistoryEvents<'_
     // An authorized active recipient has a placement in this same snapshot.
     // The sequence is stable through unrelated writes and changes on reseating.
     hash.update(placement.map_or(0, |event| event.sequence).to_le_bytes());
+    hash.update([u8::from(open_only)]);
     hex::encode(hash.finalize())
 }
 
@@ -600,7 +606,7 @@ impl RunLifecycle {
         cursor: Option<&str>,
         open_only: bool,
     ) -> Result<InboxPage, ReadRunError> {
-        let cursor_scope = inbox_cursor_scope(run.id(), recipient, events);
+        let cursor_scope = inbox_cursor_scope(run.id(), recipient, events, open_only);
         let after = inbox_cursor_sequence(cursor, &cursor_scope)?;
         let coordinator =
             run.occupant(&run.start_facts().definition.coordinator) == Some(recipient);
