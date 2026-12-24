@@ -18,7 +18,6 @@ use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, OsKeyring,
 };
 use azami_plugin::{TargetId, windows_process::Process, worker::WindowsForeground};
-use clap::FromArgMatches as _;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpListener,
@@ -51,6 +50,21 @@ fn child(mode: &str) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
+    command
+}
+
+fn cli() -> Command {
+    // The product binary has the native Windows entry stack configured by build.rs.
+    let executable = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("azami.exe");
+    assert!(executable.is_file(), "build azami before running this test");
+    let mut command = Command::new(executable);
+    command.arg("--json").kill_on_drop(true);
     command
 }
 
@@ -101,7 +115,6 @@ async fn verified_windows_caller_writes_and_closes_a_task_and_team() {
                 owned_mcp::acknowledged(&mut stream).await.unwrap();
                 std::future::pending::<()>().await;
             }
-            Ok("command") => execute().await,
             _ => tokio::task::LocalSet::new().run_until(exercise()).await,
         }
     })
@@ -175,11 +188,10 @@ async fn provider() {
         (vec!["task", "close", TASK, "--team", TEAM], ""),
         (vec!["team", "close", TEAM], ""),
     ] {
-        let mut invocation = child("command")
-            .env(
-                "AZAMI_WINDOWS_CLI_ARGUMENTS",
-                serde_json::to_string(&arguments).unwrap(),
-            )
+        let mut invocation = cli()
+            .args(&arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -194,24 +206,6 @@ async fn provider() {
             String::from_utf8_lossy(&result.stderr)
         );
     }
-}
-
-async fn execute() {
-    let args: Vec<String> =
-        serde_json::from_str(&std::env::var("AZAMI_WINDOWS_CLI_ARGUMENTS").unwrap()).unwrap();
-    let matches = azami_cli::command_definition()
-        .try_get_matches_from(["azami".to_owned()].into_iter().chain(args))
-        .unwrap();
-    let command = azami_cli::Command::from_arg_matches(&matches).unwrap();
-    Box::pin(crate::run(
-        command,
-        true,
-        azami_cli::Language::English,
-        None,
-        &mut Default::default(),
-    ))
-    .await
-    .unwrap_or_else(|error| panic!("{:?}", error.report()));
 }
 
 async fn loopback(parent: &Path, jobs: &mut JoinSet<()>) -> (String, String) {
@@ -386,6 +380,15 @@ async fn exercise() {
         ..Default::default()
     }).await.unwrap();
     assert_eq!(team.run_id, TEAM);
+    let outside = cli()
+        .args(["team", "close", TEAM])
+        .env("LOCALAPPDATA", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("AZAMI_SERVER_URL", &origin)
+        .output()
+        .await
+        .unwrap();
+    assert!(!outside.status.success(), "the shell cannot close the Team");
     signal(&mut owner).await;
     assert!(owner.wait().await.unwrap().success());
     let run = azami_application::RunLifecycle::new(Arc::new(storage))
