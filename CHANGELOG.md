@@ -28,6 +28,7 @@
 
 ### Improvements
 
+- **Address Tasks by exact Member ID.** Use `id=MEMBER_ID` as the recipient, as with Messages. Task creation explains when `--acceptance` is required.
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
 - **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.
 - **Review Picker additions by window identity.** Distinct windows may share a display label. The review shows the machine and pane beside each seat.

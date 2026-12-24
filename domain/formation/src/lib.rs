@@ -37,6 +37,14 @@ pub struct FormationId(pub String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MemberId(pub String);
 
+/// Split a Member selector into its text and whether only an exact ID may match.
+#[must_use]
+pub fn split_member_selector(selector: &str) -> (&str, bool) {
+    selector
+        .strip_prefix("id=")
+        .map_or((selector, false), |id| (id, true))
+}
+
 /// Select an exact Member ID, falling back to one unambiguous Role ID.
 #[must_use]
 pub fn select_member<'a, T>(

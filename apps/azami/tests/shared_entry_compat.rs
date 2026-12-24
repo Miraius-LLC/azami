@@ -2773,6 +2773,10 @@ async fn check_recipient_roles(database: Option<&str>) {
     assert_eq!(recovered["result"]["task_id"], task["result"]["task_id"]);
     let retried = successful_member(&fixture, binary, PANE, &scoped, None).await;
     assert_eq!(retried["result"]["task_id"], task["result"]["task_id"]);
+    let mut exact = scoped;
+    exact[2] = "id=reviewer";
+    let retried = successful_member(&fixture, binary, PANE, &exact, None).await;
+    assert_eq!(retried["result"]["task_id"], task["result"]["task_id"]);
     let store = azami_storage::Storage::connect(&fixture.database_url)
         .await
         .unwrap();
@@ -3865,10 +3869,24 @@ async fn task_create_uses_input_not_team_selection_to_choose_lookup() {
     assert_eq!(history(&storage).await.len(), before.len());
 
     let no_team: Vec<_> = CREATE[..2].iter().chain(&CREATE[4..]).copied().collect();
-    let created = successful_member(&fixture, binary, PANE, &no_team, None).await;
+    let mut exact = no_team.clone();
+    exact[2] = "id=reviewer";
+    exact.extend(["--team", "entry-compat"]);
+    let mut role_as_id = exact.clone();
+    role_as_id[2] = "id=review";
+    let (rc, error) = fixture
+        .invoke_from(binary, PANE, &role_as_id, None, false)
+        .await;
+    assert_eq!(rc.code(), Some(5), "{error}");
+    assert_eq!(error["code"], "message_destination_unavailable", "{error}");
+    assert_eq!(history(&storage).await.len(), before.len());
+
+    let created = successful_member(&fixture, binary, PANE, &exact, None).await;
     assert_eq!(created["result"]["task_id"], "task:matrix-task");
-    let replay = successful_member(&fixture, binary, PANE, CREATE, None).await;
-    assert_eq!(replay["result"]["task_id"], created["result"]["task_id"]);
+    for args in [&exact, &no_team] {
+        let replay = successful_member(&fixture, binary, PANE, args, None).await;
+        assert_eq!(replay["result"]["task_id"], created["result"]["task_id"]);
+    }
 
     for team in [None, Some(TEAM), Some("entry-compat")] {
         let mut args = lookup.to_vec();

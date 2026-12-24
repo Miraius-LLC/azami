@@ -270,6 +270,7 @@ fn localize(mut command: Command, catalog: &Catalog, parent: Option<&str>) -> Co
             _ if parent == Some("team") && name == "rename" && id == "name" => "team-rename-name",
             Some("NAME-OR-ID" | "TEAM") => "team",
             Some("TEAM-ID") => "run",
+            Some("MEMBER") if parent == Some("task") && name == "create" => "message-member",
             Some("MEMBER") => "member",
             Some("TASK")
                 if parent == Some("task") && matches!(name.as_str(), "read" | "write" | "wait") =>

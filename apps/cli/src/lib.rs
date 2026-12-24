@@ -1642,6 +1642,53 @@ mod tests {
     }
 
     #[test]
+    fn task_create_explains_required_acceptance_in_both_languages() {
+        for (language, message) in [
+            (
+                Language::English,
+                "Provide at least one nonempty --acceptance for a new Task.",
+            ),
+            (
+                Language::Japanese,
+                "新しい Task には、完了条件を --acceptance で 1 つ以上指定してください。",
+            ),
+        ] {
+            let mut root = crate::help::command(language);
+            let help = root
+                .find_subcommand_mut("task")
+                .unwrap()
+                .find_subcommand_mut("create")
+                .unwrap()
+                .render_long_help()
+                .to_string();
+            assert!(help.contains("id=MEMBER_ID"), "{help}");
+            assert!(
+                help.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains(message),
+                "{help}"
+            );
+            for options in [&[][..], &["-c", "original"][..], &["--acceptance", " "][..]] {
+                let parsed = parse_invocation(
+                    ["azami", "task", "create", "reviewer", "--summary", "Review"]
+                        .into_iter()
+                        .chain(options.iter().copied())
+                        .map(OsString::from)
+                        .collect(),
+                );
+                let Err(error) = parsed.command else {
+                    panic!("expected missing completion criteria to be refused");
+                };
+                let report = error.terminal_report(language);
+                assert_eq!(report.code, "invalid_arguments");
+                assert!(report.message.starts_with(message), "{}", report.message);
+                assert_eq!(report.next_commands, ["azami task create --help"]);
+            }
+        }
+    }
+
+    #[test]
     fn assignment_creation_group_covers_every_creation_argument() {
         use std::collections::BTreeSet;
 

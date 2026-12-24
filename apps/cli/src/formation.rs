@@ -1312,7 +1312,7 @@ impl MemberArgs {
 pub struct CreateTaskArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Member who will receive the Task.
+    /// Select a recipient by Role or Member ID. Use id=MEMBER_ID for an exact Member ID.
     #[arg(
         value_name = "MEMBER",
         default_value = "",
@@ -1326,8 +1326,8 @@ pub struct CreateTaskArgs {
     /// Allow edits to this repository-relative path. Repeat to add paths.
     #[arg(long)]
     touching: Vec<String>,
-    /// State what must be true before accepting the result. Repeat for each condition.
-    #[arg(long, required_unless_present = "command_id")]
+    /// State at least one completion condition for a new Task. Repeat for each condition.
+    #[arg(long)]
     acceptance: Vec<String>,
     /// Supply only this ID (and an optional Team) to look up a prior write.
     #[arg(long, short = 'c')]
@@ -1374,8 +1374,13 @@ impl CreateTaskArgs {
             Some("MEMBER")
         } else if self.summary.is_none() {
             Some("--summary")
-        } else if self.acceptance.is_empty() {
-            Some("--acceptance")
+        } else if self.acceptance.is_empty()
+            || self
+                .acceptance
+                .iter()
+                .any(|condition| condition.trim().is_empty())
+        {
+            return Err(Failure::TaskAcceptanceRequired);
         } else {
             None
         };

@@ -67,6 +67,9 @@ impl Failure {
             }
             Self::HookSettings { .. } => unreachable!("handled above"),
             Self::MissingTarget { help, .. } => ("missing_target", false, help.as_str(), 2),
+            Self::TaskAcceptanceRequired => {
+                ("invalid_arguments", false, "azami task create --help", 2)
+            }
             Self::InvalidTeamSelector { help } => ("invalid_arguments", false, help.as_str(), 2),
             Self::ConflictingTarget { help, .. } => ("conflicting_target", false, help.as_str(), 2),
             Self::TaskIdPrefixRequired { help } => {

@@ -67,7 +67,7 @@ cli-option-as-member = Select the Member context verified by the local Worker.
 cli-option-member = Select the target Member, not the acting seat.
 cli-option-summary = Describe the work the receiving Member should do.
 cli-option-touching = Allow edits to this repository-relative path. Repeat to add paths.
-cli-option-acceptance = State what must be true before accepting the result. Repeat --acceptance for each condition.
+cli-option-acceptance = { cli-error-task-acceptance-required } Repeat --acceptance for each condition.
 cli-option-task = Select the Task by its ID.
 cli-option-task-reference = Select the Task by its full ID or eight hexadecimal digits.
 cli-option-kind = Select progress or result. The report text is read from standard input.
@@ -756,6 +756,7 @@ cli-error-missing-target = Provide a nonempty target using { $flag }.
 
 cli-error-conflicting-target = The targets specified by position and { $flag } disagree.
 
+cli-error-task-acceptance-required = Provide at least one nonempty --acceptance for a new Task. Omit it when looking up a prior Task using only its Command ID.
 cli-error-task-create-stdin-not-supported = Put Task details in --summary and leave standard input empty.
 
 cli-option-team-create-name = A unique active Team name within its owner’s Teams.

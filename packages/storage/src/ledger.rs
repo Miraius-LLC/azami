@@ -5378,16 +5378,18 @@ async fn replay_result(
         ) && requested.id.0 == format!("task:{command}")
         {
             requested.id = original.id.clone();
-            if requested.member != original.member {
-                let original_seats =
-                    Run::replay(&events[..batch]).map_err(|_| LedgerError::InvalidEvent)?;
-                if original_seats.select_seated_member(&requested.member.0)
-                    != Some(&original.member)
-                {
+            let (selector, exact) = azami_formation::split_member_selector(&requested.member.0);
+            if selector != original.member.0 {
+                if exact {
                     return Err(LedgerError::CommandConflict);
                 }
-                requested.member = original.member.clone();
+                let original_seats =
+                    Run::replay(&events[..batch]).map_err(|_| LedgerError::InvalidEvent)?;
+                if original_seats.select_seated_member(selector) != Some(&original.member) {
+                    return Err(LedgerError::CommandConflict);
+                }
             }
+            requested.member = original.member.clone();
         }
         if !matching_entry(&recorded[0], &candidate) {
             return Err(LedgerError::CommandConflict);

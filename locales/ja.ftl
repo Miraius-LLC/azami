@@ -67,7 +67,7 @@ cli-option-as-member = ローカルの Worker が検証する Member を指定�
 cli-option-member = 対象の Member を選びます。実行する席の指定ではありません。
 cli-option-summary = 依頼を受け取る Member が行う作業を説明します。
 cli-option-touching = 編集を許可するリポジトリ相対パスです。複数回指定できます。
-cli-option-acceptance = 結果を受け入れるための条件を示します。条件ごとに --acceptance を指定します。
+cli-option-acceptance = { cli-error-task-acceptance-required } 条件ごとに --acceptance を指定します。
 cli-option-task = Task を ID で指定します。
 cli-option-task-reference = 完全な Task ID または16進8桁で Task を指定します。
 cli-option-kind = 進捗または結果を選びます。本文は標準入力から読み取ります。
@@ -756,6 +756,7 @@ cli-error-missing-target = { $flag } に空でない対象を指定してくだ�
 
 cli-error-conflicting-target = 位置引数と { $flag } の対象が一致していません。
 
+cli-error-task-acceptance-required = 新しい Task には、完了条件を --acceptance で 1 つ以上指定してください。元の Command ID だけで照合する場合は省略できます。
 cli-error-task-create-stdin-not-supported = Task の詳細は --summary に書き、標準入力は空にしてください。
 
 cli-option-team-create-name = 所有者の稼働中の Team と重複しない名前です。

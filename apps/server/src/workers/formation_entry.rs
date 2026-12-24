@@ -987,9 +987,11 @@ fn validate_recorded_intent(
                         acceptance: &task.acceptance,
                     }
                     .payload_digest();
+                    let (selector, exact) = azami_formation::split_member_selector(recipient);
                     scope.payload_digest == digest
-                        && (recipient == &task.member.0
-                            || role_alias.as_ref().is_some_and(|role| &role.0 == recipient))
+                        && (selector == task.member.0
+                            || (!exact
+                                && role_alias.as_ref().is_some_and(|role| role.0 == selector)))
                 }
                 _ => false,
             };
