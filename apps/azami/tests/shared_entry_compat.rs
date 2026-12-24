@@ -77,7 +77,13 @@ impl Drop for FixtureDirectory {
 
         const TAIL_BYTES: u64 = 32 * 1024;
         let mut stderr = std::io::stderr().lock();
-        for name in ["server-startup.log", "native-delivery-server.log"] {
+        for name in [
+            "server-startup.log",
+            "native-delivery-server.log",
+            "server.stderr.log",
+            "worker.log",
+            "worker.stderr.log",
+        ] {
             let Ok(mut file) = std::fs::File::open(self.path().join(name)) else {
                 continue;
             };
@@ -96,6 +102,61 @@ impl Drop for FixtureDirectory {
                 );
             }
         }
+    }
+}
+
+fn fixture_log(path: &Path, name: &str) -> Stdio {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path.join(name))
+        .unwrap()
+        .into()
+}
+
+#[test]
+fn fixture_logs_are_printed_only_on_failure() {
+    const PROBE: &str = "AZAMI_TEST_FIXTURE_LOG_PROBE";
+    const MARKER: &str = "worker output from the fixture";
+    if let Ok(mode) = std::env::var(PROBE) {
+        let directory = FixtureDirectory(tempfile::tempdir().unwrap());
+        let status = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s\n' \"$1\"; printf '%s\n' \"$1\" >&2",
+                "fixture",
+                MARKER,
+            ])
+            .stdout(fixture_log(directory.path(), "worker.log"))
+            .stderr(fixture_log(directory.path(), "worker.stderr.log"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_ne!(mode, "fail", "fixture log probe panicked");
+        return;
+    }
+
+    for mode in ["pass", "fail"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fixture_logs_are_printed_only_on_failure",
+                "--nocapture",
+            ])
+            .env(PROBE, mode)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), mode == "pass");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for name in ["worker.log", "worker.stderr.log"] {
+            assert_eq!(stderr.contains(name), mode == "fail", "{stderr}");
+        }
+        assert_eq!(
+            stderr.matches(MARKER).count(),
+            if mode == "fail" { 2 } else { 0 }
+        );
+        assert!(!stdout.contains(MARKER), "{stdout}");
     }
 }
 
@@ -280,24 +341,19 @@ impl Fixture {
                 (command, None)
             }
         };
-        let log = path.join("native-delivery-server.log");
+        let native_log = "native-delivery-server.log";
         let lost_outcome = path.join("lose-direct-outcome-ack");
         if lost_outcome.exists() {
             command.env("AZAMI_TEST_LOSE_DIRECT_OUTCOME_ACK", lost_outcome);
         }
-        let log = if log.exists() {
-            log
+        let log = if path.join(native_log).exists() {
+            native_log
         } else {
-            path.join("server-startup.log")
+            "server-startup.log"
         };
-        let output = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-            .unwrap();
         let mut server = command
-            .stdout(Stdio::from(output))
-            .stderr(Stdio::inherit())
+            .stdout(fixture_log(path, log))
+            .stderr(fixture_log(path, "server.stderr.log"))
             .kill_on_drop(true)
             .spawn()
             .unwrap();
@@ -1363,6 +1419,7 @@ fn start_fake_herdr_with_reviewer_and_process(
     let listener = UnixListener::bind(socket).unwrap();
     let destination_session = socket.with_file_name("fixture-review-session");
     let reviewer_hidden = socket.with_file_name("fixture-review-hidden");
+    let observe_reviewer = socket.with_file_name("fixture-observe-review-process");
     let leader_session = socket.with_file_name("fixture-leader-session");
     let terminal_ids = socket.with_file_name("native-delivery-windows").exists();
     let codex_process = socket.with_file_name("fixture-review-codex-pid");
@@ -1371,6 +1428,7 @@ fn start_fake_herdr_with_reviewer_and_process(
             let mut foreground = foreground.clone();
             let destination_session = destination_session.clone();
             let reviewer_hidden = reviewer_hidden.clone();
+            let observe_reviewer = observe_reviewer.clone();
             let leader_session = leader_session.clone();
             let codex_process = codex_process.clone();
             tokio::spawn(async move {
@@ -1463,6 +1521,13 @@ fn start_fake_herdr_with_reviewer_and_process(
                     serde_json::json!({"id":request["id"],"result":response})
                 );
                 if stream.get_mut().write_all(reply.as_bytes()).await.is_ok() {
+                    if request["method"] == "pane.process_info"
+                        && request["params"]["pane_id"] == REVIEW_PANE
+                        && foreground.is_some()
+                        && observe_reviewer.exists()
+                    {
+                        let _ = std::fs::remove_file(&observe_reviewer);
+                    }
                     if request["method"] == "events.subscribe"
                         && let Some(process) = &mut foreground
                     {
@@ -1610,8 +1675,8 @@ async fn start_worker_with_observation(
         .env(azami_config::WORKER_PROVIDER_SOCKET_ENV, &fixture.socket)
         .args(["--json", "worker", "start"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
+        .stdout(fixture_log(fixture.directory.path(), "worker.log"))
+        .stderr(fixture_log(fixture.directory.path(), "worker.stderr.log"))
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -3029,6 +3094,86 @@ async fn writes_keep_the_local_observation_error_before_execute() {
         stop(&mut fixture.server).await;
         herdr.abort();
     }
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+async fn message_write_lost_repeat_reply_returns_unknown_without_final_lookup() {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, None, None).await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let trace = fixture.trace.as_ref().unwrap();
+    let before = history(&storage).await.len();
+    trace.take();
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::Interrupted, false, 0);
+    trace.refuse_after(EXECUTE_ENTRY, RpcFault::LostCommittedReply, false, 1);
+    let (exit, outcome) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &["message", "write", "member", "reviewer", "--team", TEAM],
+            Some("Fixture repeat committed before its response was lost"),
+            false,
+        )
+        .await;
+    assert_eq!(exit.code(), Some(9), "{outcome}");
+    assert_eq!(outcome["code"], "client_outcome_unknown");
+    assert_eq!(
+        trace.take(),
+        [
+            PREPARE_ENTRY,
+            EXECUTE_ENTRY,
+            PREPARE_ENTRY,
+            EXECUTE_ENTRY,
+            PREPARE_ENTRY,
+            EXECUTE_ENTRY,
+        ],
+    );
+    let original = history(&storage).await[before..]
+        .iter()
+        .find(|entry| {
+            matches!(
+                entry.entry.event.transition,
+                azami_formation::RunTransition::RecordMessage { .. }
+            )
+        })
+        .and_then(|entry| entry.entry.command_id.clone())
+        .unwrap();
+    let (exit, receipt) = fixture
+        .invoke_from(
+            binary,
+            PANE,
+            &[
+                "message",
+                "write",
+                "--team",
+                TEAM,
+                "--command-id",
+                &original,
+            ],
+            None,
+            false,
+        )
+        .await;
+    assert!(exit.success(), "{receipt}");
+    assert_eq!(receipt["result"]["command_id"], original);
+    assert_eq!(trace.take(), [PREPARE_ENTRY, EXECUTE_ENTRY]);
+    let entries = history(&storage).await;
+    assert_eq!(
+        entries[before..]
+            .iter()
+            .filter(|entry| matches!(
+                entry.entry.event.transition,
+                azami_formation::RunTransition::RecordMessage { .. }
+            ))
+            .count(),
+        1,
+    );
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
 }
 
 async fn check_message_send(database: Option<&str>) {
@@ -4600,7 +4745,7 @@ mod fixture_terminal;
 #[path = "fixtures/stock_claude.rs"]
 mod stock_claude;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "bundled-herdr"))]
 #[path = "shared_entry_compat/native_seat_acceptance.rs"]
 mod native_seat_acceptance;
 

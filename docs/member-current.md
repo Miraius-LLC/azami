@@ -31,8 +31,10 @@ union of authorized contexts, optionally filtered by immutable `--node` ID.
 
 Only `task write` and `task read` can infer a Task: it must be the one open Task
 currently assigned to the actor in one unambiguous context. Coordinator-authored
-Tasks assigned to colleagues do not count. `task wait`, `task close` and
-`task cancel` require explicit Task IDs; `team close` requires a Team ID.
+Tasks assigned to colleagues do not count. A coordinator can
+[wait for all open Tasks](task-wait.md) without naming them.
+`task close` and `task cancel` require explicit Task IDs. `team close`
+requires a Team ID.
 Use explicit IDs for continuing work because the set of active seats can change.
 
 Operator-capable operations require explicit `--operator` to use Operator

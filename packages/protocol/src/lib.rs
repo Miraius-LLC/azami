@@ -138,6 +138,28 @@ pub const ENROLLED_TEAM_CREATE_CAPABILITY: &str = "formation.enrolled-team-creat
 /// Atomic Role and seat additions using version 3 seating intents.
 pub const ROLE_ADDITION_CAPABILITY: &str = "formation.role-addition";
 
+/// Versions of the canonical add-only seating intent carried as opaque bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SeatingIntentVersion {
+    Legacy = 1,
+    ExistingRoles = 2,
+    NewRoles = 3,
+}
+
+impl SeatingIntentVersion {
+    /// Read the established canonical prefix without rewriting the intent bytes.
+    #[must_use]
+    pub fn from_bytes(intent: &[u8]) -> Option<Self> {
+        match intent {
+            [b'[', b'1', b',', ..] => Some(Self::Legacy),
+            [b'[', b'2', b',', ..] => Some(Self::ExistingRoles),
+            [b'[', b'3', b',', ..] => Some(Self::NewRoles),
+            _ => None,
+        }
+    }
+}
+
 // Sensitive response header carrying a Member credential issued to a Worker.
 pub const MEMBER_CREDENTIAL_HEADER: &str = "azami-member-credential";
 
