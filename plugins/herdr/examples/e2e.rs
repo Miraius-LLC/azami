@@ -21,6 +21,9 @@ mod member_move;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/member/show.rs"]
 mod member_show;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "e2e/scenarios/picker/add.rs"]
+mod picker_add;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "e2e/scenarios/message/mod.rs"]
@@ -55,6 +58,7 @@ const MEMBER_ADD: &str = "member/add";
 const MEMBER_DELETE: &str = "member/delete";
 const MEMBER_MOVE: &str = "member/move";
 const MEMBER_SHOW: &str = "member/show";
+const PICKER_ADD: &str = "picker/add";
 const SERVER_RESTART: &str = "server/restart";
 const TASK_CREATE: &str = "task/create";
 const WORKER_RESTART: &str = "worker/restart";
@@ -96,6 +100,7 @@ async fn main() -> azami_e2e::Result<()> {
                     | MEMBER_DELETE
                     | MEMBER_MOVE
                     | MEMBER_SHOW
+                    | PICKER_ADD
                     | SERVER_RESTART
                     | WORKER_RESTART
                     | WORKER_START
@@ -119,6 +124,7 @@ async fn main() -> azami_e2e::Result<()> {
                 MEMBER_DELETE => member_delete::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_MOVE => member_move::run(binary, &peer, &herdr, &providers).await,
                 MEMBER_SHOW => member_show::run(binary, &peer, &herdr, &providers).await,
+                PICKER_ADD => picker_add::run(binary, &peer, &herdr, &providers).await,
                 SERVER_RESTART => server_restart::run(binary, &peer, &herdr, &providers).await,
                 WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
                 WORKER_START => {
@@ -165,6 +171,7 @@ fn list_scenarios() {
     println!("{MEMBER_DELETE}\t@substitute");
     println!("{MEMBER_MOVE}\t@substitute\t@distinct");
     println!("{MEMBER_SHOW}\t@substitute");
+    println!("{PICKER_ADD}\t@substitute");
     println!("{SERVER_RESTART}");
     println!("{TEAM_CREATE}");
     println!("{WORKER_RESTART}");

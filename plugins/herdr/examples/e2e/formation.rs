@@ -98,6 +98,18 @@ impl TeamPanes {
         direct_first: bool,
     ) -> Result<Self> {
         let lead = host.workspace_pane(world.root()).await?;
+        Self::start_from_pane(world, host, prefix, first, second, direct_first, lead).await
+    }
+
+    pub(super) async fn start_from_pane(
+        world: &World,
+        host: &Session,
+        prefix: &str,
+        first: &Provider,
+        second: &Provider,
+        direct_first: bool,
+        lead: String,
+    ) -> Result<Self> {
         let first_member = split(host, &lead).await?;
         let second_member = split(host, &first_member).await?;
         let lead = Window::start(world, host, first, &format!("{prefix}-a"), &lead).await?;
