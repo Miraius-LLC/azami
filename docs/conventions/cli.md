@@ -544,7 +544,7 @@ older development builds may still report `0.0.3-dev` but accept different synta
 
 | Object | Operations |
 | --- | --- |
-| `team` | create, show, close, list; coordinator or Operator abandon-input |
+| `team` | create, show, close, list |
 | `member` | show, list, add, delete, move |
 | `task` | list, create, write, read, wait, close, cancel |
 | `pane` | list |
