@@ -4,6 +4,8 @@ use crate::{Result, providers::Provider};
 
 mod member;
 pub use member::delete::delete_from_fixture;
+pub use member::r#move::replace_live_agent;
+pub use member::show::verify_reopened_member;
 pub mod message;
 pub mod task;
 pub mod team;
@@ -34,7 +36,12 @@ pub async fn departures(
     match selection {
         "member/add" => run!("reject an occupied Role", member::add::run),
         "member/delete" => run!("E18 member delete", member::delete::run),
-        "member/move" => run!("E19 member move", member::r#move::run),
+        "member/move" => {
+            let existing = run!("E19 member move", member::r#move::run);
+            let forward = member::r#move::replace_agents(binary, peer, sender, receiver).await;
+            let reverse = member::r#move::replace_agents(binary, peer, receiver, sender).await;
+            existing.and(forward).and(reverse)
+        }
         "member/show" => {
             let window = run!("E20 close the terminal", member::show::close_window);
             let agent = run!("E21 end the agent", member::show::end_agent);

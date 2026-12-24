@@ -144,6 +144,26 @@ impl TeamPanes {
         previous: &[&str],
         foreign_inputs: &[&str],
     ) -> Result<()> {
+        self.check_roles(
+            team,
+            other,
+            other_team,
+            previous,
+            foreign_inputs,
+            MEMBER_ROLES,
+        )
+        .await
+    }
+
+    pub(super) async fn check_roles(
+        &mut self,
+        team: &FormedTeam,
+        other: &Self,
+        other_team: Option<&FormedTeam>,
+        previous: &[&str],
+        foreign_inputs: &[&str],
+        roles: [&str; MEMBER_WINDOWS],
+    ) -> Result<()> {
         let [first, second] = &mut self.members;
         let other_windows = [
             &other.lead.member,
@@ -163,8 +183,8 @@ impl TeamPanes {
             check,
             [
                 Seat::new("lead", "lead", &mut self.lead.member),
-                Seat::new(&team.members[0], MEMBER_ROLES[0], &mut first.member),
-                Seat::new(&team.members[1], MEMBER_ROLES[1], &mut second.member),
+                Seat::new(&team.members[0], roles[0], &mut first.member),
+                Seat::new(&team.members[1], roles[1], &mut second.member),
             ],
         )
         .await

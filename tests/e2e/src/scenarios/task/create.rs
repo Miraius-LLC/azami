@@ -2,7 +2,11 @@ use crate::{Member, Result, World, providers::Provider};
 
 use super::{list, seat, string};
 
-pub(super) async fn issue(lead: &mut Member, recipient: &str, summary: &str) -> Result<String> {
+pub(in crate::scenarios) async fn issue(
+    lead: &mut Member,
+    recipient: &str,
+    summary: &str,
+) -> Result<String> {
     let created = lead
         .invoke(&["task", "create", recipient, "--summary", summary], None)
         .await?;
