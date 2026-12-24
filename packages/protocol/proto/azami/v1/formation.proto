@@ -1341,16 +1341,17 @@ message EndRunResponse {
   // The ended Run.
   string run_id = 1;
 
-  // Role names for which the closure notice did not reach a window before Close.
+  // Roles with a recorded closure notice awaiting delivery.
   repeated string unconfirmed_notice_roles = 2;
 
   // True for a fresh notice result, false when replayed, absent without notice support.
   optional bool closure_notices_reported = 3;
-}
 
-message ClosureNoticeRefusal {
-  // Seats whose correction was not confirmed at the time of the refusal.
-  repeated string unconfirmed_correction_roles = 1;
+  // Roles without a verified window at Close.
+  repeated string notice_roles_without_window = 4;
+
+  // Roles whose notice could not be recorded because storage capacity was exhausted.
+  repeated string notice_roles_over_capacity = 5;
 }
 
 // Identifies one unresolved input preventing a Run or Assignment from closing.

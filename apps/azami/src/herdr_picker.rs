@@ -286,8 +286,8 @@ struct Popup {
 enum Closure {
     Review(Box<seats::ClosureReview>),
     Unavailable,
-    Finished(Option<bool>, Vec<String>),
-    Refused(&'static str, Vec<String>),
+    Finished(Box<azami_client::EndRunResponse>),
+    Refused(&'static str),
     Unknown(String),
 }
 
@@ -519,10 +519,7 @@ impl Popup {
         }
         self.review_scroll = 0;
         self.closure = Some(match team.close(review, self.language).await {
-            Ok(reply) => Closure::Finished(
-                reply.closure_notices_reported,
-                reply.unconfirmed_notice_roles,
-            ),
+            Ok(reply) => Closure::Finished(Box::new(reply)),
             Err(error) if error.report().code == "client_outcome_unknown" => {
                 Closure::Unknown(format!(
                     "azami team close {} --command-id={}",
@@ -532,28 +529,21 @@ impl Popup {
             }
             Err(error) => {
                 let failure = error.report();
-                let roles = failure
-                    .unconfirmed_correction_roles
-                    .unwrap_or_default()
-                    .to_vec();
                 if failure.code == "closure_seats_changed" {
                     if let Some(enrolled) = &self.enrolled
                         && let Some(mut fresh) = team.review_closure(enrolled).await
                     {
-                        fresh.previous_correction = Some(roles);
+                        fresh.seats_changed = true;
                         Closure::Review(Box::new(fresh))
                     } else {
-                        Closure::Refused("herdr-picker-close-seats-changed", roles)
+                        Closure::Refused("herdr-picker-close-seats-changed")
                     }
                 } else {
-                    Closure::Refused(
-                        match failure.code {
-                            "team_has_open_tasks" => "herdr-picker-close-new-tasks",
-                            "delivery_input_unresolved" => "herdr-picker-close-input",
-                            _ => "herdr-picker-close-refused",
-                        },
-                        roles,
-                    )
+                    Closure::Refused(match failure.code {
+                        "team_has_open_tasks" => "herdr-picker-close-new-tasks",
+                        "delivery_input_unresolved" => "herdr-picker-close-input",
+                        _ => "herdr-picker-close-refused",
+                    })
                 }
             }
         });

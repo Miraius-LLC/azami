@@ -1922,10 +1922,18 @@ pub(super) async fn try_closing_notices(
     command: &str,
     run: &Run,
     body: &str,
-) -> Result<(), LedgerError> {
+) -> Result<super::ClosingNoticeDetails, LedgerError> {
+    let mut details = super::ClosingNoticeDetails::default();
     let (Some(owner), Some(name)) = (run.operator_id(), run.name()) else {
-        return Ok(());
+        return Ok(details);
     };
+    let mut roles = run
+        .effective_roles()
+        .filter_map(|role| {
+            run.occupant(&role.id)
+                .map(|member| (member.clone(), role.id.0.clone()))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
     for seat in super::enrolled_seats::current_team_seats(&mut tx.0, run.id()).await? {
         let binding = seat.binding();
         let window = seat.window_id.filter(|window| {
@@ -1944,7 +1952,10 @@ pub(super) async fn try_closing_notices(
             member: MemberId(seat.member_id),
         };
         let command = closing_notice_command(command, &endpoint.member);
-        try_formation_notice(
+        let role = roles
+            .remove(&endpoint.member)
+            .ok_or(LedgerError::InvalidEvent)?;
+        let registered = try_formation_notice(
             tx,
             &command,
             (owner, name),
@@ -1953,8 +1964,19 @@ pub(super) async fn try_closing_notices(
             Some(&intent),
         )
         .await?;
+        if !registered {
+            details.capacity.push(role);
+        } else if target.window_id.is_none() {
+            details.no_window.push(role);
+        } else {
+            details.pending.push(role);
+        }
     }
-    Ok(())
+    details.no_window.extend(roles.into_values());
+    details.pending.sort();
+    details.no_window.sort();
+    details.capacity.sort();
+    Ok(details)
 }
 
 async fn try_formation_notice(
@@ -1964,11 +1986,11 @@ async fn try_formation_notice(
     (endpoint, binding): (&MessageEndpoint, &SeatBinding),
     body: &str,
     closing_destination: Option<&str>,
-) -> Result<(), LedgerError> {
+) -> Result<bool, LedgerError> {
     message_savepoint(tx, "SAVEPOINT formation_notice")
         .await
         .map_err(|_| LedgerError::Write)?;
-    if let Err(error) = write_formation_notice(
+    let outcome = write_formation_notice(
         tx,
         command,
         (owner, team_name),
@@ -1976,8 +1998,9 @@ async fn try_formation_notice(
         body,
         closing_destination.unwrap_or("{}"),
     )
-    .await
-    {
+    .await;
+    let registered = outcome.is_ok();
+    if let Err(error) = outcome {
         if closing_destination.is_some() && error != MessageError::Capacity {
             return Err(LedgerError::Write);
         }
@@ -1988,7 +2011,8 @@ async fn try_formation_notice(
     }
     message_savepoint(tx, "RELEASE SAVEPOINT formation_notice")
         .await
-        .map_err(|_| LedgerError::Write)
+        .map_err(|_| LedgerError::Write)?;
+    Ok(registered)
 }
 
 async fn write_formation_notice(
