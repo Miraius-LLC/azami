@@ -1220,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn member_add_requires_explicit_new_role_pairs() {
+    fn member_add_accepts_omitted_windows_without_mixing_role_modes() {
         let parse = |args: &[&str]| {
             Cli::try_parse_from(
                 ["azami", "member", "add"]
@@ -1239,8 +1239,10 @@ mod tests {
             ])
             .is_ok()
         );
+        assert!(parse(&["--new-role", "a"]).is_ok());
+        assert!(parse(&["a"]).is_ok());
         for args in [
-            &["--new-role", "a"][..],
+            &["--new-role", "a@"][..],
             &["a@old", "--new-role", "b@new"],
             &["--new-role", "b@new", "--add", "a@old"],
             &["--new-role", "b@new", "a@old"],
@@ -1264,7 +1266,7 @@ mod tests {
                 .try_get_matches_from(["azami", "member", "add", "--help"])
                 .unwrap_err()
                 .to_string();
-            assert!(help.contains("--new-role <ROLE@LABEL>"), "{help}");
+            assert!(help.contains("--new-role <ROLE[@LABEL]>"), "{help}");
         }
     }
 
@@ -1579,7 +1581,7 @@ mod tests {
                 ],
             );
             assert!(
-                text.find(commands[1]).unwrap() < text.find("--new-role <ROLE@LABEL>").unwrap()
+                text.find(commands[1]).unwrap() < text.find("--new-role <ROLE[@LABEL]>").unwrap()
             );
             for command in commands {
                 assert!(

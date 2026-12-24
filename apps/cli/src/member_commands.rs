@@ -22,10 +22,10 @@ pub struct MembershipContext {
 pub struct Add {
     #[command(flatten)]
     context: MembershipContext,
-    #[arg(value_name = "ROLE@LABEL", required_unless_present = "new_role")]
+    #[arg(value_name = "ROLE[@LABEL]", required_unless_present = "new_role")]
     entries: Vec<MemberAddition>,
-    /// Create a new Role and seat its first Member. Repeat for each ROLE@LABEL.
-    #[arg(long, value_name = "ROLE@LABEL", conflicts_with = "entries")]
+    /// Create a new Role and seat its first Member. Repeat for each ROLE[@LABEL].
+    #[arg(long, value_name = "ROLE[@LABEL]", conflicts_with = "entries")]
     new_role: Vec<MemberAddition>,
 }
 

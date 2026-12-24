@@ -308,6 +308,8 @@ impl WorkerTransport {
                 .map_err(message_error)?;
         }
         let seating = std::sync::Mutex::new(HashMap::new());
+        let infer_close = scope.route == Route::TaskClose && scope.targets.is_empty();
+        let close_candidates = std::sync::Mutex::new(HashMap::new());
         let replay = scope
             .reconcile_only
             .then(|| scope.command_id.clone())
@@ -369,6 +371,19 @@ impl WorkerTransport {
             }
             if let Err(error) = resolve_entry_targets(&mut scope, &mut placements) {
                 return Ok(Err(error));
+            }
+            if infer_close {
+                let placement = &placements[0];
+                let Some(tasks) = close_candidates
+                    .lock()
+                    .expect("Task closure candidates")
+                    .remove(&placement.seat.run)
+                else {
+                    return Ok(Err(ConnectError::permission_denied("team_actor_required")));
+                };
+                if let Err(error) = select_task_to_close(&mut scope, tasks) {
+                    return Ok(Err(error));
+                }
             }
             // A write with the original Command ID still needs to reach the
             // writer to reconcile its historical recipient before any refusal.
@@ -519,6 +534,18 @@ impl WorkerTransport {
                                     if !authorized && task_recipient.is_some() {
                                         record_unavailable_recipient(run, &placement.seat.role);
                                     }
+                                }
+                                if authorized && infer_close {
+                                    close_candidates.lock().expect("Task closure candidates")
+                                        .entry(run.id().clone())
+                                        .or_insert_with(|| run.tasks_ready_to_close().map(|task| {
+                                            azami_protocol::azami::v1::TaskCloseCandidate {
+                                                task_id: task.id.0.clone(),
+                                                summary: task.summary.clone(),
+                                                member_id: task.member.0.clone(),
+                                                ..Default::default()
+                                            }
+                                        }).collect());
                                 }
                                 if authorized && scope.route == Route::MemberSeating {
                                     seating.lock().expect("picker seating")

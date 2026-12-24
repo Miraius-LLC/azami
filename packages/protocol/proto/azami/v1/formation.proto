@@ -1130,6 +1130,16 @@ message ReadSelectionCandidates {
   repeated string ids = 1;
 }
 
+message TaskCloseCandidates {
+  repeated TaskCloseCandidate tasks = 1;
+}
+
+message TaskCloseCandidate {
+  string task_id = 1;
+  string summary = 2;
+  string member_id = 3;
+}
+
 message RecipientSelection {
   string team_id = 1;
   repeated MessageRecipient recipients = 2;

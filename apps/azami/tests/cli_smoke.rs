@@ -433,7 +433,7 @@ fn member_add_explains_missing_and_conflicting_modes_before_credentials() {
             assert_eq!(output.status.code(), Some(2), "{output:?}");
             let error = String::from_utf8(output.stderr).unwrap();
             assert!(
-                error.contains("ROLE@LABEL") && error.contains("--new-role"),
+                error.contains("ROLE[@LABEL]") && error.contains("--new-role"),
                 "{error}"
             );
             assert!(error.contains("azami member add --help"), "{error}");

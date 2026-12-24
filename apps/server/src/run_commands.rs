@@ -1994,7 +1994,7 @@ fn role_add_intent(intent: &[u8], run: &RunId) -> Result<Option<RoleAddIntent>, 
         || pairs.iter().any(|pair| {
             pair.role.trim().is_empty()
                 || pair.role.chars().any(char::is_control)
-                || pair.label.trim().is_empty()
+                || (!pair.label.is_empty() && pair.label.trim().is_empty())
                 || !roles.insert(&pair.role)
         })
     {

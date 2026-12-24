@@ -120,10 +120,10 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
             && request.payload_digest == Intent::TaskCreateLookup.payload_digest();
         let valid_target_count = match route {
             Route::TaskCreate => task_create_id_only || request.target_ids.len() == 1,
-            Route::TaskClose | Route::TaskCancel | Route::MemberRebind | Route::MemberRestart => {
+            Route::TaskCancel | Route::MemberRebind | Route::MemberRestart => {
                 request.target_ids.len() == 1
             }
-            Route::TaskRead | Route::TaskWrite => request.target_ids.len() <= 1,
+            Route::TaskRead | Route::TaskWrite | Route::TaskClose => request.target_ids.len() <= 1,
             Route::TaskWait => !request.target_ids.is_empty(),
             _ => request.target_ids.is_empty(),
         };
@@ -136,8 +136,10 @@ impl TryFrom<&PrepareFormationEntryRequest> for RequestedEntry {
         if !valid_target_count
             || request.target_ids.iter().any(|id| !valid_id(id))
             || (!request.team_id.is_empty() && !valid_id(&request.team_id))
-            || (matches!(route, Route::TeamRename | Route::TeamClose)
-                && !request.team_id.starts_with("run:"))
+            || (route == Route::TeamRename && !request.team_id.starts_with("run:"))
+                | (route == Route::TeamClose
+                    && !request.team_id.starts_with("run:")
+                    && request.team_name.is_none())
             || (request.team_name.is_some() && !request.team_id.is_empty())
             || (matches!(route, Route::TeamList | Route::PaneList)
                 && (request.team_name.is_some() || !request.team_id.is_empty()))
@@ -567,6 +569,31 @@ fn resolve_entry_targets(
         }
     }
     Ok(())
+}
+
+fn select_task_to_close(
+    scope: &mut RequestedEntry,
+    mut tasks: Vec<azami_protocol::azami::v1::TaskCloseCandidate>,
+) -> Result<(), ConnectError> {
+    match tasks.as_slice() {
+        [] => Err(ConnectError::failed_precondition("task_selection_no_match")),
+        [task] => {
+            scope.targets.push(task.task_id.clone());
+            Ok(())
+        }
+        _ => {
+            tasks.sort_unstable_by(|a, b| a.task_id.cmp(&b.task_id));
+            let detail = azami_protocol::azami::v1::TaskCloseCandidates {
+                tasks,
+                ..Default::default()
+            };
+            Err(
+                ConnectError::failed_precondition("task_selection_ambiguous").with_detail(
+                    connectrpc::ErrorDetail::from_message("azami.v1.TaskCloseCandidates", &detail),
+                ),
+            )
+        }
+    }
 }
 
 fn read_selection_ambiguous(code: &'static str, mut ids: Vec<String>) -> ConnectError {

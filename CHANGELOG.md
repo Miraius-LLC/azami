@@ -8,7 +8,7 @@
 
 - **Upgrade to v0.0.3 on a fresh Ledger.** Use matching Server, Worker, and CLI builds and a fresh SQLite or PostgreSQL 19 database. The Server checks migration history and active Event versions before opening a Ledger. Retained development deployments have a separate replacement procedure. A replacement may activate Event versions before readiness even when the migration files are unchanged. Keep the previous database, build, and configuration together for access or rollback. Follow the [cutover guide](docs/operations/upgrade-v0-0-3.md).
 - **Register with live approval codes over HTTPS.** Use [node add SERVER](docs/getting-started.md#register-with-a-live-approval-code) to register a machine. The Server administrator approves the request with `server node add`. Run the same command to resume interrupted enrollment. If the Server rejects a saved Node credential, confirm in the terminal to start a new approval request. HTTPS uses the operating system’s trusted roots.
-- **Use Team, Member, and Task commands.** The former Run, report, inbox, and current-Member commands and Run and acting-Member flags are removed. Use the new command families and `--team`, `--member`, `--task`, `--node`, or `--operator` as applicable. An omitted selector can resolve to a unique verified seat. Destructive targets still require an explicit selection. Rename `[assignment_defaults]` to `[task_defaults]` in Formation files. Update JSON readers for fields such as `team_id`, `source_team_id`, and `task_id`. See the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
+- **Use Team, Member, and Task commands.** The former Run, report, inbox, and current-Member commands and Run and acting-Member flags are removed. Use the new command families and `--team`, `--member`, `--task`, `--node`, or `--operator` as applicable. An omitted selector can resolve to a unique verified seat. Ambiguous write targets require an explicit selection. Rename `[assignment_defaults]` to `[task_defaults]` in Formation files. Update JSON readers for fields such as `team_id`, `source_team_id`, and `task_id`. See the [upgrade procedure](docs/operations/upgrade-v0-0-3.md).
 - **Update older peers together.** The CLI reports `client_protocol_incompatible` when a Server lacks the required support for seated reads, writes, or waits. Delivery status shows when a Worker lacks a required capability.
 
 ### Progress
@@ -27,6 +27,8 @@
 - **Receive Task Reports in the coordinator’s conversation.** On an eligible native route, Progress and Results arrive with their full body. A Result starts with the command to close the Task. Use `task read` when you want to consult the recorded Report.
 
 ### Improvements
+
+- **Use shorter targets for Team work.** Close a Team by name, omit the Task ID when the selected Team has exactly one open Task with a current Result, or omit the window when only one eligible window is available for a Member addition.
 
 - **Create a Team by name in Picker.** With no Formation file selected, review the invoking window as the sole lead. Use F to select a Formation file when you need other Roles.
 - **Review closure with incomplete Task descriptions.** Picker follows the Server's close readiness and shows the Team close command when closure is refused.

@@ -33,7 +33,7 @@ use crate::{
     catalog::cached_product_catalog,
     pane_readiness::{Seating, pane_list_command},
     quote_shell_word,
-    seating_target::{TargetSelectionError, observed_target, target_by_label},
+    seating_target::{TargetSelectionError, observed_target, target_by_label, unseated_targets},
     write_json,
 };
 
@@ -1784,8 +1784,8 @@ pub fn write_task_report_result(
 pub struct CloseArgs {
     #[command(flatten)]
     pub actor: MemberArgs,
-    /// Select the Task by its ID.
-    #[arg(value_name = "TASK")]
+    /// Select the Task by its ID, or omit it when exactly one open Task has a current Result.
+    #[arg(value_name = "TASK", default_value = "", hide_default_value = true)]
     task: String,
     /// Use a caller-chosen command ID. Use the original ID to repeat the same closure.
     #[arg(
@@ -2595,7 +2595,7 @@ fn write_inbox_conditions(
     Ok(())
 }
 
-/// An add-only selection of an existing Role and an exact pane label.
+/// An add-only Role selection with an optional exact window label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemberAddition {
     role: String,
@@ -2607,9 +2607,13 @@ pub struct MemberAddition {
 impl FromStr for MemberAddition {
     type Err = &'static str;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let (role, label) = value.split_once('@').ok_or("Expected ROLE@LABEL")?;
-        if role.trim().is_empty() || label.trim().is_empty() {
-            return Err("Expected nonempty ROLE@LABEL");
+        let (role, label) = match value.split_once('@') {
+            Some((role, label)) if !label.trim().is_empty() => (role, label),
+            Some(_) => return Err("Expected a window label after @"),
+            None => (value, ""),
+        };
+        if role.trim().is_empty() {
+            return Err("Expected a nonempty Role");
         }
         Ok(Self {
             role: role.into(),
@@ -2704,7 +2708,11 @@ impl MemberAddRecovery<'_> {
             command.push_str(" --operator");
         }
         for item in self.additions {
-            let pair = quote_shell_word(&format!("{}@{}", item.role, item.label));
+            let pair = if item.label.is_empty() {
+                quote_shell_word(&item.role)
+            } else {
+                quote_shell_word(&format!("{}@{}", item.role, item.label))
+            };
             if item.creates_role {
                 command.push_str(&format!(" --new-role={pair}"));
             } else {
@@ -2794,7 +2802,9 @@ impl MemberAddArgs {
         let invalid = || Failure::InvalidSeatingSelection {
             subcommand: "member-add",
         };
-        if self.additions.is_empty() {
+        if self.additions.is_empty()
+            || (self.operator && self.additions.iter().any(|item| item.label.is_empty()))
+        {
             return Err(invalid());
         }
         let mut roles = std::collections::BTreeSet::new();
@@ -2894,6 +2904,10 @@ impl MemberAddArgs {
         let added = if view.committed_seating_run_id.is_some() {
             recovery.recorded_additions(&view).ok_or_else(unknown)?
         } else {
+            if self.command_id.is_some() && self.additions.iter().any(|item| item.label.is_empty())
+            {
+                return Err(unknown());
+            }
             let selections = self.additions.iter().enumerate().map(|(index, item)| {
                 let known = seating.role_ids.contains(&item.role);
                 if creates_role {
@@ -3035,18 +3049,47 @@ impl SeatSelection {
         view: &ReadPickerViewResponse,
         subcommand: &'static str,
     ) -> Result<SeatAdd, Failure> {
-        let target = target_by_label(view, &self.label).map_err(|error| match error {
-            TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
-            TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
-                subcommand,
-                seats: format!(
-                    "“{}” @ “{}”",
-                    escape_terminal_text(&self.role, false),
-                    escape_terminal_text(&self.label, false)
-                ),
-            },
-            TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
-        })?;
+        let target = if self.label.is_empty() {
+            let mut candidates = unseated_targets(view);
+            let Some((first, target)) = candidates.next() else {
+                return Err(Failure::MemberAddNoEligibleWindow);
+            };
+            if let Some((second, _)) = candidates.next() {
+                let candidates = [first, second]
+                    .into_iter()
+                    .chain(candidates.map(|(pane, _)| pane))
+                    .map(|entry| {
+                        format!(
+                            "{} | {} | {}",
+                            entry.node_id.escape_debug(),
+                            entry.pane.pane_id.escape_debug(),
+                            entry
+                                .pane
+                                .label
+                                .as_deref()
+                                .unwrap_or_default()
+                                .escape_debug(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Err(Failure::MemberAddAmbiguousWindow { candidates });
+            }
+            target
+        } else {
+            target_by_label(view, &self.label).map_err(|error| match error {
+                TargetSelectionError::Invalid => Failure::InvalidSeatingSelection { subcommand },
+                TargetSelectionError::IdentityPending => Failure::SeatingIdentityPending {
+                    subcommand,
+                    seats: format!(
+                        "“{}” @ “{}”",
+                        escape_terminal_text(&self.role, false),
+                        escape_terminal_text(&self.label, false)
+                    ),
+                },
+                TargetSelectionError::Stale => Failure::SeatingObservationStale { subcommand },
+            })?
+        };
         let session_id = target.session_id.unwrap_or_default();
         let binding_revision = target
             .binding_revision
@@ -3276,8 +3319,8 @@ pub enum RunSubcommand {
     /// Close a Team that satisfies the lifecycle's closure conditions.
     #[command(name = "close")]
     End {
-        /// Supply the immutable Team ID.
-        #[arg(value_name = "TEAM-ID")]
+        /// Select a Team by name or immutable ID.
+        #[arg(value_name = "NAME-OR-ID")]
         run: Option<String>,
         /// Act as a verified Member; omit the value to discover the seat.
         #[arg(skip)]
@@ -3625,12 +3668,12 @@ impl RunSubcommand {
                 run: Some(run),
                 operator,
                 ..
-            }
-            | Self::End {
-                run: Some(run),
-                operator,
-                ..
             } => (run, *operator),
+            Self::End {
+                run: Some(run),
+                operator: true,
+                ..
+            } => (run, true),
             _ => return None,
         };
         (!target.starts_with("run:")).then_some((target, operator))
@@ -4235,7 +4278,7 @@ impl MemberSeating {
                 actor,
                 operator: false,
                 additions: self.add,
-                command_id: None,
+                command_id: self.lookup.then(|| self.command_id.clone()),
             }
             .execute_in_view(
                 connection,

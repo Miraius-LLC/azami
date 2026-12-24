@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Start when asked from a verified, unseated agent on an enrolled Worker: `azami team create TEAM`. This seats your window as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add a Role and seat with `azami member add --new-role 'ROLE@WINDOW' --team TEAM` using a current selector from `azami pane list`. Use `--formation FILE` to start with predefined Roles; only use initial `--seat` with a Formation file.
+Start when asked from a verified, unseated agent on an enrolled Worker: `azami team create TEAM`. This seats your window as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add a Role and seat with `azami member add --new-role 'ROLE@WINDOW' --team TEAM` using a current selector from `azami pane list`. If exactly one window is eligible, use `--new-role ROLE`. Use `--formation FILE` to start with predefined Roles; only use initial `--seat` with a Formation file.
 Reserve `--operator` for authorized administration. Never seek or share credentials.
 
 Send instructions through Azami Messages and Tasks.
@@ -63,6 +63,6 @@ Check files, tests, failures and skips. `azami task read TASK` shows the latest 
 azami task close '[TASK ID]' --team '[TEAM ID]'
 ```
 
-Specify the Task. Cancel requires `--reason`.
+Omit the Task ID when exactly one open Task in the selected Team has a current Result. If asked to retry, keep the resolved Task and Team IDs. Cancel requires `--reason`.
 
 Use help for authorized seat changes. Use exact IDs, `--team`, and requested language. Find cancellations with `task list --all`. Count distinct `task_id` values. Change services only with authorization.

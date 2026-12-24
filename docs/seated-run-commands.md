@@ -183,12 +183,14 @@ with `--command-id` and the original ID from the same window.
 ## Close and recover
 
 ```sh
-azami team close 'run:example' --command-id close-team-1
+azami team close example
 ```
 
-The target is required even with one seat. All Tasks must be terminal and input
-uncertainty resolved. For Operator use, add `--operator` and explicit scoped
-targets; missing Member authority never selects an available Operator token.
+Supply the Team name or its immutable `run:…` ID even with one seat.
+A coordinator can run `azami task close` for the only open Task in the selected
+Team with a Result from its current assignment. Supply a Task ID if there
+are several. Team closure requires all Tasks to be terminal and input
+uncertainty resolved.
 Input abandonment is Operator-only and documented under
 [CLI recovery](conventions/cli.md#failure-codes-and-recovery).
 

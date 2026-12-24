@@ -184,7 +184,15 @@ pub enum Failure {
     MemberAddRoleExists,
     MemberAddMixedModes,
     MemberAddMissingTarget,
+    MemberAddNoEligibleWindow,
+    MemberAddAmbiguousWindow {
+        candidates: String,
+    },
     TaskSelection(crate::task_selection::SelectionError),
+    NoTaskReadyToClose,
+    TaskCloseAmbiguous {
+        candidates: String,
+    },
     ReadTaskAmbiguous {
         candidates: String,
     },
@@ -1056,6 +1064,7 @@ impl Failure {
             Self::ReportInputEncoding => "cli-error-report-input-encoding".to_owned(),
             Self::MemberAddMixedModes => "cli-error-member-add-mixed-modes".to_owned(),
             Self::MemberAddMissingTarget => "cli-error-member-add-missing-target".to_owned(),
+            Self::MemberAddNoEligibleWindow => "cli-error-member-add-no-window".to_owned(),
             Self::MissingFormationServerOrigin => {
                 "cli-error-missing-formation-server-origin".to_owned()
             }
@@ -1144,6 +1153,15 @@ impl Failure {
             Self::SeatingIdentityPending { seats, .. } => Some((
                 "cli-error-selected-seat-identity-pending",
                 vec![("seats", MessageValue::Text(seats))],
+            )),
+            Self::MemberAddAmbiguousWindow { candidates } => Some((
+                "cli-error-member-add-window-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
+            )),
+            Self::NoTaskReadyToClose => Some(("cli-error-no-task-ready-to-close", vec![])),
+            Self::TaskCloseAmbiguous { candidates } => Some((
+                "cli-error-task-close-candidates",
+                vec![("candidates", MessageValue::Text(candidates))],
             )),
             Self::ReadTaskAmbiguous { candidates } => Some((
                 "cli-error-task-selection-candidates",
