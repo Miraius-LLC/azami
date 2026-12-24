@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use tokio::time::{Instant, sleep_until};
+
 use super::{
     Envelope, await_message_input, input_once, list, message_payload, read, required_string,
     window_has_no_input,
@@ -359,6 +363,7 @@ pub(super) async fn held_turn(
     };
     let message = send(sender, &envelope, Destination::Coordinator).await?;
     turn.wait_for_queue().await?;
+    let after_reconciliation = Instant::now() + Duration::from_millis(3_200);
     list::awaiting_pickup(sender, source.team, &message.id).await?;
 
     received_once(
@@ -371,6 +376,10 @@ pub(super) async fn held_turn(
         "D2: another window can receive while the queue is held.",
     )
     .await?;
+    // The earlier regression marked the accepted input unknown around three seconds later.
+    sleep_until(after_reconciliation).await;
+    list::awaiting_pickup(sender, source.team, &message.id).await?;
+    println!("The queued Message still shows as waiting after the reconciliation interval");
     window_has_no_input(recipient, envelope.body)?;
     turn.release().await?;
 
