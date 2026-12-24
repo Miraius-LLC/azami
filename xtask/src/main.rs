@@ -339,6 +339,10 @@ const NON_POSTGRES_IGNORED: &[(&str, &str)] = &[
         "azami::shared_entry_compat",
         "native_seat_acceptance::tty_seat_receives_its_first_task_after_herdr_recovers",
     ),
+    (
+        "azami::shared_entry_compat",
+        "native_seat_acceptance::worker_delivers_pending_work_to_a_stored_claude_binding",
+    ),
     // The compatibility test launches this server in a child test process.
     (
         "azami::shared_entry_compat",

@@ -4973,7 +4973,7 @@ async fn waiting_message_after_window_return(returning: ReturningWindow) {
                     2,
                     snapshot(vec![
                         original(),
-                        pane("tty:recipient", target, "tty:recipient"),
+                        pane("tty:recipient", stored_session, "tty:recipient"),
                     ]),
                 )
                 .await;
