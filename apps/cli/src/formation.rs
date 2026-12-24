@@ -2599,7 +2599,10 @@ fn write_inbox_conditions(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MemberAddition {
     role: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<(String, String, String, Option<String>)>,
     #[serde(skip)]
     creates_role: bool,
 }
@@ -2614,12 +2617,28 @@ impl FromStr for MemberAddition {
         Ok(Self {
             role: role.into(),
             label: label.into(),
+            target: None,
             creates_role: false,
         })
     }
 }
 
 impl MemberAddition {
+    /// Bind a Picker addition to its confirmed target, independent of its label.
+    pub fn for_confirmed_target(role: String, target: &SeatTarget) -> Self {
+        Self {
+            role,
+            label: String::new(),
+            target: Some((
+                target.node_id.clone(),
+                target.pane_id.clone(),
+                target.session_id.clone(),
+                target.window_id.clone(),
+            )),
+            creates_role: false,
+        }
+    }
+
     /// Select a Role to create as part of the add-only command.
     #[must_use]
     pub fn new_role(mut self) -> Self {
@@ -2722,7 +2741,11 @@ impl MemberAddRecovery<'_> {
         } else {
             failure
         };
-        failure.with_same_command_retry(self.retry_command(), false)
+        if self.additions.iter().any(|item| item.target.is_some()) {
+            failure
+        } else {
+            failure.with_same_command_retry(self.retry_command(), false)
+        }
     }
 
     async fn read_view(

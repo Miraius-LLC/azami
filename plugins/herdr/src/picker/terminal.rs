@@ -691,6 +691,10 @@ fn picker_controls(popup: &View<'_>) -> &'static str {
     }
 }
 
+pub(super) fn window_reference(index: usize) -> String {
+    format!("#{}", index + 1)
+}
+
 struct WindowRow<'a> {
     index: usize,
     pane: &'a Pane<'a>,
@@ -840,7 +844,7 @@ fn picker(
         let role_x = p.x + p.w - role_width - 3;
         let state_x = role_x - state_width;
         let agent_x = state_x - agent_width;
-        let name_x = p.x + 6;
+        let name_x = p.x + 6 + popup.panes.len().max(1).ilog10() as u16;
         let columns = [
             (name_x, "herdr-picker-window"),
             (state_x, "herdr-picker-state"),
@@ -900,9 +904,17 @@ fn picker(
                 )?;
                 canvas.text(p.x + 2, y, "❯", Ink::Accent, Attribute::Bold)?;
             }
-            if picked.is_some() {
-                canvas.text(p.x + 4, y, "✚", Ink::Yellow, Attribute::Bold)?;
-            }
+            canvas.text(
+                p.x + 3,
+                y,
+                &window_reference(index),
+                if picked.is_some() {
+                    Ink::Yellow
+                } else {
+                    Ink::Muted
+                },
+                attr,
+            )?;
             let name = if pane.label.is_empty() {
                 "—"
             } else {
@@ -1660,7 +1672,7 @@ mod tests {
 
     fn panel_frame(
         more: &dyn Fn(usize) -> String,
-        height: u16,
+        size: (u16, u16),
         draw_panel: impl FnOnce(&mut Canvas<'_, Vec<u8>>, Panel) -> io::Result<()>,
     ) -> String {
         let display = Display {
@@ -1687,12 +1699,62 @@ mod tests {
             Panel {
                 x: 0,
                 y: 0,
-                w: 76,
-                h: height,
+                w: size.0,
+                h: size.1,
             },
         )
         .unwrap();
         String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn narrow_window_list_matches_the_references_in_addition_review() {
+        use crate::picker::modal::{Modal, Placement, Text};
+
+        let mut popup = empty_view();
+        popup.panes = vec![
+            pane("Same window name", None),
+            pane("Same window name", None),
+        ];
+        let list = panel_frame(&|count| count.to_string(), (40, 12), |canvas, area| {
+            picker(canvas, area, &popup, &str::to_owned)
+        });
+        let modal = Modal::Add {
+            seats: (0..2)
+                .map(|index| {
+                    (
+                        "reviewer",
+                        Placement {
+                            node: "long-machine-id-with-common-end",
+                            pane: "long-pane-id-with-common-end",
+                            label: "Same window name",
+                            row: Some(index),
+                        },
+                    )
+                })
+                .collect(),
+            next_commands: Vec::new(),
+            preview: None,
+            attempted: false,
+        };
+        let (rows, _) = modal.render(
+            &Text {
+                label: &str::to_owned,
+                plain: str::to_owned,
+                wrap: |text, _| vec![text.into()],
+            },
+            10,
+            32,
+            0,
+        );
+        for index in 0..2 {
+            let reference = window_reference(index);
+            assert!(list.contains(&reference), "{list}");
+            assert!(
+                rows.iter().any(|row| row.starts_with(&reference)),
+                "{rows:?}"
+            );
+        }
     }
 
     #[test]
@@ -1716,7 +1778,7 @@ mod tests {
         ];
         popup.draft.focus = 3;
         let frame = |popup: &View<'_>, height| {
-            panel_frame(&|_| String::new(), height, |canvas, panel| {
+            panel_frame(&|_| String::new(), (76, height), |canvas, panel| {
                 picker(canvas, panel, popup, &str::to_owned)
             })
         };
@@ -1790,7 +1852,7 @@ mod tests {
             |count| format!("ほか {count} 席"),
         ] {
             for height in [6, 7] {
-                let frame = panel_frame(&more, height, |canvas, panel| {
+                let frame = panel_frame(&more, (76, height), |canvas, panel| {
                     picker_team(canvas, panel, &popup, None, Some(&members), &str::to_owned)
                 });
                 assert!(frame.contains("role-1") && frame.contains("role-3"));
