@@ -7799,7 +7799,7 @@ mod worker_connection {
                 .strip_prefix("azami message write --team='member-cli' -c '")
                 .and_then(|command| command.strip_suffix("' </dev/null"))
                 .expect("successful send prints a short lookup scoped to the sender");
-            let reference = azami_formation::ShortReference::parse(sent_reference).unwrap();
+            let lookup_reference = azami_formation::ShortReference::parse(sent_reference).unwrap();
             println!("send ({language_flag}): {}", sent.trim());
             let lookup_args = [
                 "message",
@@ -8162,7 +8162,7 @@ mod worker_connection {
                 let command = message.message_id.strip_prefix("message:").unwrap();
                 assert_eq!(
                     azami_formation::ShortReference::from_message_id(&message.message_id),
-                    Some(reference)
+                    Some(lookup_reference)
                 );
                 let mut lookup = fixture.directory.azami();
                 lookup
