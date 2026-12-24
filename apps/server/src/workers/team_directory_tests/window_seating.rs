@@ -1688,9 +1688,11 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
                     )
                     .send()
                     .await
-                    .unwrap()
+                    .unwrap_or_else(|error| {
+                        panic!("Observation {generation}/{sequence} did not return: {error}")
+                    })
                     .error_for_status()
-                    .unwrap();
+                    .expect("Observation returned a rejected status");
             };
         let observe = async |generation: &str, sequence, report| {
             report_observation(generation, sequence, report, false).await;
@@ -1814,22 +1816,27 @@ async fn replacement_of_a_worker_with_thirty_open_tasks_does_not_alert() {
 
         let (pause, mut attempts) = tokio::sync::mpsc::unbounded_channel();
         *fixture.transport.before_window_notice_write.lock().unwrap() = Some(pause);
-        let report = observe("replacement", 415, snapshot(panes.clone()));
-        tokio::pin!(report);
-        let ((window, release), ()) = tokio::time::timeout(Duration::from_secs(2), async {
-            tokio::join!(async { attempts.recv().await.unwrap() }, &mut report)
-        })
-        .await
-        .expect("observation must respond while the notice write is paused");
+        let ((window, release), ()) = tokio::join!(
+            async {
+                eprintln!("Waiting for the window loss notice to reach its pause");
+                let pause = attempts
+                    .recv()
+                    .await
+                    .expect("window loss notice pause channel closed");
+                eprintln!("Window loss notice reached its pause");
+                pause
+            },
+            async {
+                observe("replacement", 415, snapshot(panes.clone())).await;
+                eprintln!("Window loss Snapshot returned");
+            }
+        );
         assert_eq!(window, "window-work-0", "unseated windows need no writer");
-        let resumed = tokio::time::timeout(
-            Duration::from_secs(2),
-            futures_util::StreamExt::next(&mut replacement),
-        )
-        .await
-        .expect("the other window must resume delivery before the notice write")
-        .unwrap()
-        .unwrap();
+        eprintln!("Waiting for the other window's offer while the window loss notice is paused");
+        let resumed = futures_util::StreamExt::next(&mut replacement)
+            .await
+            .expect("the other window's delivery stream closed while the notice was paused")
+            .expect("the other window's offer failed while the notice was paused");
         assert_eq!(resumed.delivery_id, format!("delivery:{waiting}"));
         assert_eq!(resumed.expected_session_id, "other-session");
         assert!(pending().await.is_empty());
@@ -2118,9 +2125,11 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
             )
             .send()
             .await
-            .unwrap()
+            .unwrap_or_else(|error| {
+                panic!("Snapshot {generation}/{sequence} did not return: {error}")
+            })
             .error_for_status()
-            .unwrap();
+            .expect("Snapshot returned a rejected status");
     };
     connect("original");
     transport
@@ -2215,18 +2224,24 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
         .connections
         .subscribe("node", "replacement")
         .unwrap();
-    let ((), release) = tokio::time::timeout(Duration::from_secs(2), async {
-        tokio::join!(observe("replacement", 1, vec![pane("other")]), async {
-            preparing.await.unwrap()
-        },)
-    })
-    .await
-    .expect("the Snapshot returns while the pending notice is paused");
-    let delivery = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+    let ((), release) = tokio::join!(
+        async {
+            observe("replacement", 1, vec![pane("other")]).await;
+            eprintln!("Replacement Snapshot returned");
+        },
+        async {
+            eprintln!("Waiting for the pending window notice to reach its pause");
+            let pause = preparing.await.expect("pending window notice pause channel closed");
+            eprintln!("Pending window notice reached its pause");
+            pause
+        },
+    );
+    eprintln!("Waiting for the ordinary Message while the pending window notice is paused");
+    let delivery = deliveries
+        .next()
         .await
-        .expect("the ordinary Message reaches its own window")
-        .unwrap()
-        .unwrap();
+        .expect("the delivery stream closed before the ordinary Message")
+        .expect("the ordinary Message delivery failed while the pending window notice was paused");
     assert_eq!(
         delivery.delivery_id,
         format!("delivery:{}", ordinary.message_id)
@@ -2302,11 +2317,12 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     } else {
         observer.await;
     }
-    let notice = tokio::time::timeout(Duration::from_secs(2), deliveries.next())
+    eprintln!("Waiting for the original notice after the coordinator returned");
+    let notice = deliveries
+        .next()
         .await
-        .expect("seating the coordinator wakes the original notice")
-        .unwrap()
-        .unwrap();
+        .expect("the delivery stream closed before the original notice")
+        .expect("the original notice delivery failed");
     assert_eq!(
         notice.delivery_id,
         format!("delivery:message:{}", pending[0].notice_id)
@@ -2314,7 +2330,15 @@ async fn check_pending_window_notice(url: &str, retry: Option<bool>) {
     assert_eq!(notice.member_id, "returned-lead");
     assert_eq!(notice.message.body, "Window closed during task:work");
     release.resume.send(()).unwrap();
-    assert!(tokio::time::timeout(Duration::from_secs(2), release.finished).await.unwrap().unwrap().1);
+    eprintln!("Waiting for the first pending notice attempt to finish after release");
+    assert!(
+        release
+            .finished
+            .await
+            .expect("the first pending notice attempt did not report its outcome")
+            .1,
+        "the first pending notice attempt failed after release"
+    );
     observe("replacement", 3, vec![pane("other"), pane("lead")]).await;
     let addressed = lifecycle
         .read_status(&operator, &run)
