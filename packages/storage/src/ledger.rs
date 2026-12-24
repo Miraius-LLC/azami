@@ -458,6 +458,15 @@ impl Clone for LedgerEvent {
 pub struct ClosingNotice<'a> {
     pub confirmed_seating_revision: Option<u64>,
     pub render: &'a (dyn Fn(&Run) -> Option<String> + Sync),
+    pub details: &'a std::sync::Mutex<Option<ClosingNoticeDetails>>,
+}
+
+/// Immediate registration results for a fresh Team close.
+#[derive(Default)]
+pub struct ClosingNoticeDetails {
+    pub pending: Vec<String>,
+    pub no_window: Vec<String>,
+    pub capacity: Vec<String>,
 }
 
 /// Event sequences and Run state at the end of a committed command.
@@ -4870,7 +4879,10 @@ async fn project_command(
                         .command_id
                         .as_deref()
                         .ok_or(LedgerError::InvalidCommand)?;
-                    messages::try_closing_notices(transaction, command, &projection, &body).await?;
+                    let details =
+                        messages::try_closing_notices(transaction, command, &projection, &body)
+                            .await?;
+                    *notice.details.lock().expect("closure notice details") = Some(details);
                 }
                 return Ok(ended);
             }

@@ -2118,37 +2118,39 @@ pub(crate) async fn end_run_with_authority(
     let render = |team: &azami_formation::Run| {
         renderer.and_then(|(renderer, language)| render_end_notice(renderer, team, language))
     };
+    let details = std::sync::Mutex::default();
     let notice = renderer.map(|_| azami_storage::ClosingNotice {
         confirmed_seating_revision: request.confirmed_seating_revision,
         render: &render,
+        details: &details,
     });
-    let reported = notice.is_some();
+    let supported = notice.is_some();
     let outcome = lifecycle
         .end_with_entry(&command, principal, admission, notice)
         .await
         .map_err(command_error)?;
-    let mut unconfirmed_notice_roles = Vec::new();
     if let Some(transport) = transport {
         transport.wake_committed_seating(outcome.sequences.first());
     }
-    if let Some(transport) = transport.filter(|_| reported) {
-        let mut nodes = std::collections::HashSet::new();
-        for role in outcome.projection.effective_roles() {
-            let Some(member) = outcome.projection.occupant(&role.id) else {
-                continue;
-            };
-            unconfirmed_notice_roles.push(role.id.0.clone());
-            if let Some(binding) = outcome.projection.seat_binding(member) {
-                nodes.insert(binding.node_id.clone());
-            }
-        }
-        unconfirmed_notice_roles.sort();
+    let details = details.into_inner().expect("closure notice details");
+    let closure_notices_reported = supported.then_some(details.is_some());
+    if let Some(transport) = transport.filter(|_| supported) {
+        let projection = &outcome.projection;
+        let nodes = projection
+            .effective_roles()
+            .filter_map(|role| {
+                let member = projection.occupant(&role.id)?;
+                Some(projection.seat_binding(member)?.node_id.clone())
+            })
+            .collect();
         transport.wake_committed_close_notices(nodes);
     }
-    let closure_notices_reported = reported.then_some(true);
+    let details = details.unwrap_or_default();
     Ok(Response::new(EndRunResponse {
         run_id: run.0,
-        unconfirmed_notice_roles,
+        unconfirmed_notice_roles: details.pending,
+        notice_roles_without_window: details.no_window,
+        notice_roles_over_capacity: details.capacity,
         closure_notices_reported,
         ..Default::default()
     }))

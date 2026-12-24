@@ -88,6 +88,7 @@ impl WorkerTransport {
         pending: &super::formation_entry::PreparedEntry,
         placement: &azami_storage::MemberPlacement,
         proof: &str,
+        commit_gate: Option<&Arc<tokio::sync::Mutex<()>>>,
         request: RequestManagedRestartRequest,
     ) -> Result<ManagedRestartStatus, ConnectError> {
         if Uuid::parse_str(&request.command_id).is_err() {
@@ -101,8 +102,7 @@ impl WorkerTransport {
         let saved = self
             .storage
             .managed_restart_request(
-                &request.command_id,
-                &target,
+                (&request.command_id, &target),
                 (
                     &seat.run,
                     &seat.member,
@@ -114,6 +114,7 @@ impl WorkerTransport {
                     successor_session: &successor_session,
                     successor_member: &successor_member,
                 }),
+                commit_gate,
                 |binding| {
                     self.managed_launches
                         .lock()
@@ -512,14 +513,14 @@ mod tests {
         let actor = (&team, &coordinator, &leader, worker);
         storage
             .managed_restart_request(
-                command,
-                &member,
+                (command, &member),
                 actor,
                 Some(RestartIntent {
                     origin,
                     successor_session: native_uuid,
                     successor_member: "successor",
                 }),
+                None,
                 |_| Ok(launch.clone()),
                 |_| Ok(()),
             )
@@ -611,9 +612,9 @@ mod tests {
         assert_eq!(
             storage
                 .managed_restart_request(
-                    command,
-                    &member,
+                    (command, &member),
                     actor,
+                    None,
                     None,
                     |_| Ok(launch.clone()),
                     |_| Ok(())

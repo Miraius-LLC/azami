@@ -1207,8 +1207,9 @@ cli-setup-not-running = インストール済み・未稼働
 cli-setup-running = 稼働中・準備状態は未確認
 
 
-cli-team-close-unconfirmed = 解散時点でお知らせの受領が未確認の席
-cli-team-close-correction-unconfirmed = 取りやめの知らせが窓に届いたか確認できなかった席
+cli-team-close-unconfirmed = お知らせの配送を待っている席
+cli-team-close-no-window = 窓を確認できず、お知らせを届けられない席
+cli-team-close-capacity = 保存容量が足りず、お知らせを記録できなかった席
 cli-team-close-notice-replayed = 解散は済みました。席ごとの知らせの結果は分かりません。
 cli-team-close-notice-unsupported = この Server は席への知らせに対応していないため、知らせていません。
 cli-error-closure-seats-changed = 席が変わりました。もう一度確かめてください。

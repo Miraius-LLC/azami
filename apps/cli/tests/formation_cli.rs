@@ -258,7 +258,6 @@ fn uncertain_team_close_guides_the_operator_to_team_show() {
     let command = "azami team close 'run-1' --command-id='end-1'";
     let status = "azami team show 'run-1'";
     let failure = Failure::RunEnd {
-        unconfirmed_correction_roles: Vec::new(),
         command_id: "end-1".into(),
         error: Box::new(ClientError::OutcomeUnknown),
         inspect_command: status.into(),
@@ -296,7 +295,6 @@ fn safe_run_end_retries_preserve_the_original_command_id() {
         (ClientError::Unavailable, 8),
     ] {
         let failure = Failure::RunEnd {
-            unconfirmed_correction_roles: Vec::new(),
             command_id: "end-1".into(),
             error: Box::new(error),
             inspect_command: "azami team show 'run-1'".into(),
@@ -382,4 +380,37 @@ fn closure_without_a_fresh_notice_result_explains_why() {
         assert_eq!(report["result"]["closure_notice_status"], state);
         assert!(report["result"].get("unconfirmed_notice_roles").is_none());
     }
+}
+
+#[test]
+fn close_result_distinguishes_pending_notices_from_unavailable_notices() {
+    let reply = azami_client::EndRunResponse {
+        run_id: "run:fixture".into(),
+        closure_notices_reported: Some(true),
+        unconfirmed_notice_roles: vec!["pending".into()],
+        notice_roles_without_window: vec!["no-window".into()],
+        notice_roles_over_capacity: vec!["capacity".into()],
+        ..Default::default()
+    };
+    let mut output = Vec::new();
+    write_run_end_notice_result(&mut output, &reply, "end", true, Language::English).unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(
+        result["result"]["unconfirmed_notice_roles"],
+        serde_json::json!(["pending"])
+    );
+    assert_eq!(
+        result["result"]["notice_roles_without_window"],
+        serde_json::json!(["no-window"])
+    );
+    assert_eq!(
+        result["result"]["notice_roles_over_capacity"],
+        serde_json::json!(["capacity"])
+    );
+    output.clear();
+    write_run_end_notice_result(&mut output, &reply, "end", false, Language::Japanese).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("お知らせの配送を待っている席 pending"));
+    assert!(output.contains("窓を確認できず、お知らせを届けられない席 no-window"));
+    assert!(output.contains("保存容量が足りず、お知らせを記録できなかった席 capacity"));
 }

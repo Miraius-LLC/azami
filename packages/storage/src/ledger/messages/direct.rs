@@ -2313,6 +2313,8 @@ fn waiting_statement(postgres: bool) -> String {
     };
     let direct_waiting = direct_waiting_after_legacy_expiry(postgres, "original");
     let retention_ms = crate::ledger::report_content::REPORT_RETENTION_MS;
+    // A legacy notice can be suppressed before the direct offer reaches its stream.
+    // For closure, this row carries the frozen address until the direct delivery settles.
     let target = if postgres {
         "(m.intent::jsonb)"
     } else {
@@ -2365,7 +2367,7 @@ fn waiting_statement(postgres: bool) -> String {
                             {target} ->> 'pane_id', {target} ->> 'window_id',
                             {target} ->> 'session_id', {target} ->> 'placement_event_id', n.delivery_id
                      FROM azami_message_notices n JOIN azami_messages m USING (command_id)
-                     WHERE n.node_id = $1 AND n.state = 'pending' AND n.deadline_ms > $3
+                     WHERE n.node_id = $1 AND n.deadline_ms > $3
                        AND n.command_id LIKE '{CLOSING_NOTICE_COMMAND_PREFIX}%'
                        AND ({target} ->> 'window_id') IS NOT NULL
                  ) s
