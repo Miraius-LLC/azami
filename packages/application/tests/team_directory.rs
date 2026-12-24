@@ -51,20 +51,31 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
     let sqlite_fixture = azami_storage::test_fixtures::SqliteFixture::new()
         .await
         .unwrap();
-    let storage = Arc::new(Storage::connect(sqlite_fixture.url()).await.unwrap());
+    check_directory_scope(sqlite_fixture.url()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a dedicated disposable PostgreSQL database supplied by CI"]
+async fn postgres_directory_filters_owner_and_coordinator_machine() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    check_directory_scope(database.url()).await;
+}
+
+async fn check_directory_scope(url: &str) {
+    let storage = Arc::new(Storage::connect(url).await.unwrap());
     storage.migrate(MigrationMode::Explicit).await.unwrap();
     let _reader = storage.register_ledger_reader().await.unwrap();
     let lifecycle = RunLifecycle::new(storage.clone());
     let lead = seed(&lifecycle, "a", "alice", "node-a").await;
-    seed(&lifecycle, "b", "bob", "node-b").await;
-    seed(&lifecycle, "c", "alice", "node-b").await;
+    let foreign = seed(&lifecycle, "b", "bob", "node-a").await;
+    let remote = seed(&lifecycle, "c", "alice", "node-b").await;
     let alice = RunPrincipal::Operator {
         operator_id: "alice".into(),
     };
     let bob = RunPrincipal::Operator {
         operator_id: "bob".into(),
     };
-    for (principal, expected) in [(&alice, &["a", "c"][..]), (&lead, &["a"][..])] {
+    for principal in [&alice, &lead, &remote] {
         let rows = lifecycle
             .read_team_directory(principal, None)
             .await
@@ -74,19 +85,17 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
             rows.iter()
                 .map(|row| row.team_id.as_str())
                 .collect::<Vec<_>>(),
-            expected
+            ["a", "c"]
         );
-        let rows = lifecycle
-            .read_team_directory(principal, Some("node-b"))
-            .await
-            .unwrap()
-            .entries;
-        if expected.len() == 2 {
+        for (node, team) in [("node-a", "a"), ("node-b", "c")] {
+            let rows = lifecycle
+                .read_team_directory(principal, Some(node))
+                .await
+                .unwrap()
+                .entries;
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].team_id, "c");
-            assert_eq!(rows[0].coordinator_node_id.as_deref(), Some("node-b"));
-        } else {
-            assert!(rows.is_empty());
+            assert_eq!(rows[0].team_id, team);
+            assert_eq!(rows[0].coordinator_node_id.as_deref(), Some(node));
         }
         assert!(
             lifecycle
@@ -105,15 +114,15 @@ async fn directory_filters_owner_and_coordinator_machine_without_live_workers() 
                 .is_empty()
         );
     }
-    assert_eq!(
-        lifecycle
-            .read_team_directory(&bob, None)
+    for principal in [&bob, &foreign] {
+        let rows = lifecycle
+            .read_team_directory(principal, None)
             .await
             .unwrap()
-            .entries[0]
-            .team_id,
-        "b"
-    );
+            .entries;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].team_id, "b");
+    }
     let ordinary = RunPrincipal::Member {
         placement_event: None,
         run: RunId("a".into()),

@@ -709,6 +709,19 @@ async fn team_directory_foreign_teams_do_not_change_page_counts_or_tokens() {
             } else {
                 "2"
             };
+            let same_node = format!("same-node-{suffix}");
+            fixture
+                .seed_team(
+                    &same_node,
+                    "foreign-operator",
+                    &same_node,
+                    Some(azami_formation::EnrolledCreate {
+                        node_id: "node".into(),
+                        pane_id: same_node.clone(),
+                        intent_digest: [0; 32],
+                    }),
+                )
+                .await;
             for prefix in ["0", "b", "d", "z"] {
                 fixture
                     .seed(&format!("{prefix}{suffix}"), "foreign-operator")

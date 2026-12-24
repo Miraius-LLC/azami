@@ -16,6 +16,12 @@ pub const MESSAGE_BODY_LIMIT: usize = 16 * 1024;
 pub const CODEX_ENDPOINT_CONFIRMATION_EXPIRED: &str =
     "Could not confirm input before the Codex endpoint wait expired.";
 
+/// Whether two Teams have the same owning Operator for correspondence.
+#[must_use]
+pub fn same_message_owner(source: Option<&str>, target: Option<&str>) -> bool {
+    source.is_some_and(|owner| !owner.trim().is_empty() && target == Some(owner))
+}
+
 /// A stable mailbox identity. Role and pane changes do not rename a mailbox.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageEndpoint {
