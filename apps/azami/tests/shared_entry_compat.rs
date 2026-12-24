@@ -10351,6 +10351,7 @@ const MANAGED_REVIEW_SESSION: &str = "20000000-0000-4000-8000-000000000001";
 #[cfg(feature = "bundled-herdr")]
 async fn managed_claude_fixture(
     binary: &Path,
+    database: Option<&str>,
 ) -> (
     Fixture,
     Child,
@@ -10358,7 +10359,7 @@ async fn managed_claude_fixture(
     tokio::sync::watch::Sender<FixtureClaudeProcess>,
     ManagedFixtureChild,
 ) {
-    let fixture = Fixture::start_with_database(binary, false, None, true).await;
+    let fixture = Fixture::start_with_database(binary, false, database, true).await;
     let child = managed_fixture_child(&fixture, MANAGED_REVIEW_SESSION).await;
     let (foreground, updates) = tokio::sync::watch::channel(child.observation());
     let herdr = start_fake_herdr_with_review_session(&fixture.socket, "fixture", Some(updates));
@@ -11805,10 +11806,29 @@ async fn connect_managed_claude(fixture: &Fixture) -> tokio::net::UnixStream {
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
 async fn managed_claude_live_parent_can_claim_after_server_replacement() {
-    use azami_client::ManagedClaudePhase;
+    exercise_managed_claude_after_server_replacement(None).await;
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    feature = "bundled-herdr"
+))]
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL database"]
+async fn postgres_managed_claude_live_parent_can_claim_after_server_replacement() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_managed_claude_after_server_replacement(Some(database.url())).await;
+}
+
+#[cfg(all(
+    any(target_os = "macos", target_os = "linux"),
+    feature = "bundled-herdr"
+))]
+async fn exercise_managed_claude_after_server_replacement(database: Option<&str>) {
+    use azami_client::{ManagedClaudePhase, ReportManagedClaudeRequest};
     let binary = Path::new(CURRENT);
-    let (mut fixture, mut worker, herdr, _foreground, mut child) =
-        managed_claude_fixture(binary).await;
+    let (mut fixture, mut worker, herdr, foreground, mut child) =
+        managed_claude_fixture(binary, database).await;
     let mut parent = connect_managed_claude(&fixture).await;
     let pid = child.process.id().unwrap();
     assert_eq!(
@@ -11853,6 +11873,42 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
     let claimed = relay_managed_claude(&mut parent, ManagedClaudePhase::Exited, 0).await;
     assert_eq!(claimed.phase, "claimed");
     assert_eq!(reserved["result"]["command_id"], claimed.command_id);
+    let native = claimed.successor_session_id;
+    let successor = managed_fixture_child(&fixture, &native).await;
+    foreground.send_replace(successor.observation());
+    let replacement = serde_json::json!(["herdr:claude", "claude", native]).to_string();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if fixture_seating_view(&fixture).await.is_some_and(|view| {
+                view.panes.iter().any(|pane| {
+                    pane.pane.pane_id == REVIEW_PANE
+                        && pane.pane.session.session_id == replacement
+                        && pane.binding_revision.is_some()
+                })
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("replacement observed at the original terminal");
+    let seated = relay_claude_report(
+        &mut parent,
+        successor.process.id().unwrap(),
+        ReportManagedClaudeRequest {
+            pane_id: REVIEW_PANE.into(),
+            parent_id: "10000000-0000-4000-8000-000000000001".into(),
+            session_id: native,
+            phase: ManagedClaudePhase::Started.into(),
+            command_id: claimed.command_id,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(seated.phase, "seated");
+    assert_eq!(seated.role_id, "review");
+    assert_ne!(seated.successor_member_id, "reviewer");
     stop(&mut worker).await;
     herdr.abort();
 }
@@ -11863,7 +11919,8 @@ async fn managed_claude_live_parent_can_claim_after_server_replacement() {
 async fn managed_claude_lost_parent_keeps_claim_for_inspection_and_retirement() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, _foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, _foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let mut parent = connect_managed_claude(&fixture).await;
     let pid = child.process.id().unwrap();
     assert_eq!(
@@ -11949,7 +12006,8 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
     use azami_client::{ManagedClaudePhase, ReadRunStatusRequest, ReportManagedClaudeRequest};
 
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let mut parent = connect_managed_claude(&fixture).await;
     let pid = child.process.id().unwrap();
     assert_eq!(
@@ -12074,7 +12132,8 @@ async fn managed_claude_transfer_rejects_an_unexpired_proof_from_the_old_seat() 
 #[cfg(feature = "bundled-herdr")]
 async fn managed_claude_rejects_an_unrelated_same_uid_peer() {
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, _foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, _foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let pid = child.process.id().unwrap();
     let mut other = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "managed_claude_unrelated_peer_entry"])
@@ -12130,7 +12189,8 @@ async fn managed_claude_unrelated_peer_entry() {
 async fn managed_claude_lost_reservation_reply_preserves_the_read_only_lookup() {
     use azami_client::ManagedClaudePhase;
     let binary = Path::new(CURRENT);
-    let (fixture, mut worker, herdr, _foreground, mut child) = managed_claude_fixture(binary).await;
+    let (fixture, mut worker, herdr, _foreground, mut child) =
+        managed_claude_fixture(binary, None).await;
     let mut parent = connect_managed_claude(&fixture).await;
     assert_eq!(
         relay_managed_claude(

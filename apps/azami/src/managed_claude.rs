@@ -546,7 +546,19 @@ async fn relay_parent(
                 }
                 let client = channel.as_ref()?;
                 if watch.is_none() {
-                    watch = client.watch(first.clone()).await.ok();
+                    // Restore only a Running report already verified and accepted on
+                    // this local parent connection. The parent frame is not evidence.
+                    let mut registration = ReportManagedClaudeRequest {
+                        pane_id: first.pane_id.clone(),
+                        parent_id: first.parent_id.clone(),
+                        ..Default::default()
+                    };
+                    if let Some((session, binding, _)) = previous {
+                        registration.phase = ManagedClaudePhase::Running.into();
+                        registration.session_id.clone_from(session);
+                        registration.binding_session_id.clone_from(binding);
+                    }
+                    watch = client.watch(registration).await.ok();
                 }
                 let current = watch.as_mut()?;
                 request.parent_connection.clone_from(&current.connection);

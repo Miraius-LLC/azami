@@ -556,6 +556,29 @@ exec "$AZAMI_FIXTURE_NATIVE_BINARY" --exact native_seats::native_seat_fixture_en
     .await
     .expect("managed parent registers the live child");
 
+    if !fail_successor {
+        let worker_pid = worker.id();
+        fixture.restart(binary).await;
+        timeout(Duration::from_secs(10), async {
+            loop {
+                let (status, stdout, _) = leader.response(&["pane", "list"], None).await;
+                if status == Some(0)
+                    && serde_json::from_str::<serde_json::Value>(&stdout).unwrap()["result"]
+                        ["contexts"][0]["result"]["targets"].as_array().is_some_and(|targets| {
+                            targets.iter().any(|row| row["target_id"] == first_target.0
+                                && row["freshness"] == "current")
+                        })
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the same Worker observes the living Claude after Server replacement");
+        assert_eq!(worker.id(), worker_pid);
+    }
+
     if fail_successor {
         std::fs::write(root.join("fail-claude-start"), b"").unwrap();
     }
@@ -589,9 +612,10 @@ exec "$AZAMI_FIXTURE_NATIVE_BINARY" --exact native_seats::native_seat_fixture_en
             }
             let rejected: serde_json::Value = serde_json::from_str(&stderr).unwrap();
             assert!(
-                rejected["code"]
-                    .as_str()
-                    .is_some_and(|code| code.ends_with("managed_child_running")),
+                rejected["code"].as_str().is_some_and(|code| {
+                    code.ends_with("managed_child_running")
+                        || code.ends_with("managed_parent_unavailable")
+                }),
                 "{rejected}"
             );
             sleep(Duration::from_millis(25)).await;

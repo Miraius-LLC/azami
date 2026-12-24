@@ -198,6 +198,24 @@ impl WorkerTransport {
         let worker_generation = self
             .connections
             .with_active_projection(&node, |generation, _| generation.to_owned());
+        // A continuing Worker can restore its accepted Running report before
+        // reporting exit. An initial watch has no such binding.
+        let launch = if request.binding_session_id.is_empty() {
+            None
+        } else {
+            if request.phase.as_known() != Some(ManagedClaudePhase::Running)
+                || Uuid::parse_str(&request.session_id).is_err()
+            {
+                return Err(ConnectError::invalid_argument("invalid_arguments"));
+            }
+            if worker_generation.is_none() {
+                return Err(ConnectError::unavailable("worker_generation_unavailable"));
+            }
+            Some(Launch {
+                session: request.binding_session_id,
+                exited_at: None,
+            })
+        };
         let mut parents = self
             .managed_launches
             .lock()
@@ -212,7 +230,7 @@ impl WorkerTransport {
                 id: id.clone(),
                 worker_generation,
                 live: Arc::downgrade(&live),
-                launch: None,
+                launch,
             },
         );
         let stream = futures_util::stream::once(async move {

@@ -77,8 +77,11 @@ ownership of that terminal. The Server can claim with no current target
 entry only from that authenticated exit, in the same Worker connection
 generation and for the reserved target and old conversation. The next
 child still needs a current ordinary observation before seating.
-The Worker binds this local connection to a Server stream and retains the
-verified launch across a Server reconnect. Closing the local connection
+The Worker binds this local connection to a Server stream. When reopening
+the stream it restores the last verified Running report accepted on that
+same local connection, using the current Worker generation. This restores
+the launch before an exit report can be processed, even if the child
+exited while the Server was unavailable. Closing the local connection
 drops the stream. A cancelled frame exchange closes the local socket.
 If the Worker itself is replaced, the parent leaves managed waiting and
 directs the coordinator to inspect the original Command ID.
