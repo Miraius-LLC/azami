@@ -4,7 +4,7 @@ topic = "cli"
 trial_kind = "latency"
 title = "Worker service inspection and process exit latency"
 status = "On hold"
-reason = "Both Node add forms clear 100 ms at p95. Worker restart improves and retains its stop confirmation interval."
+reason = "The reviewed Node add forms reach 53 ms or less at p95. Worker restart reaches 208 ms and retains the stop confirmation interval."
 revisit_when = "Repeat with the same alternating sequence after changing the macOS service path."
 +++
 
@@ -38,7 +38,8 @@ absolute timeout, and kills and reaps the child on failure. The same
 wait is used for the local executable version probes. Linux retains
 its existing child wait behavior.
 
-An unchanged Worker restart carries the verified job into shutdown.
+In the first candidate, an unchanged Worker restart carries the
+verified job into shutdown.
 The stop loop still checks both ownership and process state. The final
 observed stopped job selects kickstart or bootstrap, and a fresh owned
 PID check after either action still gates success. Initial Node add
@@ -160,3 +161,72 @@ and [sample summary](../fixtures/service-pair/evidence/summary.tsv).
 Raw warm-up and measured rows, load, phase spans, executable hashes,
 and the [paired comparison](../fixtures/service-pair/evidence/paired.tsv)
 are retained with the fixture.
+
+## Ownership and PID review follow-up
+
+Repeat the comparison with the original `b091196c3` release as the
+baseline and both review fixes in the candidate. Run ten warm pairs
+in alternating order after pair zero, with no parallel benchmark or
+background load generator. Reuse the same release overlays and
+disposable PostgreSQL 19 fixtures. Keep the earlier measurements
+above as evidence for the candidate before the ownership and PID
+fixes. Compare the post-review values separately.
+
+The reviewed restart uses a fresh owned-job inspection immediately
+before signaling and again before deciding whether to kickstart.
+Kickstart requires a stopped job with no PID. An absent job goes
+through bootstrap. The first installation checks the PID again
+after preparing the result, using the local process identity reader.
+It repeats the owned-job inspection only if that PID has disappeared.
+
+The same-label replacement regressions fail on the original
+candidate by recording a `kill` or `kickstart` action. The reviewed
+candidate returns a definition conflict and records no action in
+either case. The installation test verifies that the refreshed
+stopped job replaces an expired running result and that a live PID
+needs no extra manager inspection.
+
+The comparison used macOS arm64 and independent disposable PostgreSQL
+19.0 databases. No parallel benchmark or synthetic load ran.
+The Worker cohort shared the host with unrelated activity. Its
+one-minute load ranged from 1.52 to 9.96 during the warm samples.
+The Server cohort ran at 1.40. Both arms completed every warm pair,
+including the Worker PID or Server lifecycle checks.
+
+| Command | Warm pairs | Before p50 / p95 (ms) | Reviewed minimum / p50 / p95 (ms) | Paired median change (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Node add, registered credential and no local service | 10 | 292.37 / 323.13 | 40.16 / 46.43 / 52.48 | −245.53 |
+| Node add, current service | 10 | 181.39 / 187.99 | 43.83 / 45.06 / 50.81 | −135.95 |
+| Worker restart, aged service | 10 | 324.31 / 344.43 | 142.60 / 173.95 / 208.35 | −153.00 |
+| Server stop | 10 | 7.56 / 8.18 | 6.99 / 7.50 / 8.23 | −0.05 |
+| Server restart | 10 | 7.72 / 8.25 | 7.19 / 7.63 / 8.16 | −0.02 |
+
+| Command | Launchctl calls before / reviewed | Reviewed launchctl p50 / p95 (ms) | Reviewed remaining CLI p50 / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Node add, no local service | 9 / 8 | 19.70 / 22.28 | 26.94 / 31.30 |
+| Node add, current service | 3 / 3 | 6.78 / 8.49 | 38.28 / 42.32 |
+| Worker restart | 10 / 10 | 47.81 / 64.85 | 126.84 / 143.50 |
+
+Each reviewed restart made three inspections between `kill` and
+`kickstart`, including the fresh ownership check before kickstart.
+The two stop-loop inspections account for one existing 100 ms
+stop-confirmation interval. The independently calculated p95 values
+for launchctl and the remaining CLI work do not add to the whole-command
+p95. At ten samples, the nearest-rank p99 equals the reported p95.
+
+All Worker pair reductions exceed the largest absolute difference in
+the earlier three-pair A/A control for the same command. The paired
+Server acknowledgement differences fall within ordinary variation.
+Server stop completion was 10.48 / 12.56 ms before and 10.49 /
+16.15 ms after, at p50 / p95. Server restart completion was 50.32 /
+63.64 ms before and 53.16 / 60.46 ms after.
+
+The macOS Worker service test group passed 31 tests with 3 ignored.
+The broader workspace result above applies to the first candidate.
+The fixture launchd label and disposable database containers were
+absent after the reviewed cohorts. See the [sample summary](../fixtures/service-pair/evidence/review-summary.tsv),
+the raw [Worker](../fixtures/service-pair/evidence/review-worker.tsv) and
+[Server](../fixtures/service-pair/evidence/review-server.tsv) samples,
+the [paired differences](../fixtures/service-pair/evidence/review-paired.tsv),
+the [release fingerprints](../fixtures/service-pair/evidence/review-binaries.txt),
+and the [evidence checksums](../fixtures/service-pair/evidence/SHA256SUMS).

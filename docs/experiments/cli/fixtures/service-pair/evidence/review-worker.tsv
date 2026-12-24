@@ -1,0 +1,539 @@
+sample	node-add-registered	0	base	0	306238000	11.58 8.76 10.60	11.58 8.76 10.60
+phase	node-add-registered	0	base	print	22797958
+phase	node-add-registered	0	base	print	30896333
+phase	node-add-registered	0	base	print	30447500
+phase	node-add-registered	0	base	print	21206417
+phase	node-add-registered	0	base	print-disabled	23451792
+phase	node-add-registered	0	base	bootstrap	21367292
+phase	node-add-registered	0	base	print	28577291
+phase	node-add-registered	0	base	print	26567000
+phase	node-add-registered	0	base	print-disabled	23196166
+sample	node-add-current	0	base	0	165449208	11.58 8.76 10.60	11.58 8.76 10.60
+phase	node-add-current	0	base	print	30909708
+phase	node-add-current	0	base	print	24310666
+phase	node-add-current	0	base	print-disabled	26383459
+sample	worker-restart	0	base	0	311721083	10.88 8.70 10.56	10.88 8.70 10.56
+phase	worker-restart	0	base	print	24701666
+phase	worker-restart	0	base	print	30596375
+phase	worker-restart	0	base	print	27983000
+phase	worker-restart	0	base	kill	23054625
+phase	worker-restart	0	base	print	28183750
+phase	worker-restart	0	base	print	30552000
+phase	worker-restart	0	base	kickstart	30567042
+phase	worker-restart	0	base	print	28400833
+phase	worker-restart	0	base	print	23362208
+phase	worker-restart	0	base	print-disabled	21279000
+sample	node-add-registered	0	candidate	0	77599583	10.88 8.70 10.56	10.88 8.70 10.56
+phase	node-add-registered	0	candidate	print	5695084
+phase	node-add-registered	0	candidate	print	3412917
+phase	node-add-registered	0	candidate	print	2446958
+phase	node-add-registered	0	candidate	print	2671917
+phase	node-add-registered	0	candidate	print-disabled	2367292
+phase	node-add-registered	0	candidate	bootstrap	2652541
+phase	node-add-registered	0	candidate	print	2400250
+phase	node-add-registered	0	candidate	print-disabled	2237750
+sample	node-add-current	0	candidate	0	52315500	10.88 8.70 10.56	10.88 8.70 10.56
+phase	node-add-current	0	candidate	print	3148000
+phase	node-add-current	0	candidate	print	2958584
+phase	node-add-current	0	candidate	print-disabled	2491584
+sample	worker-restart	0	candidate	0	152040541	10.31 8.65 10.52	10.31 8.65 10.52
+phase	worker-restart	0	candidate	print	3272625
+phase	worker-restart	0	candidate	print	3482584
+phase	worker-restart	0	candidate	kill	3021625
+phase	worker-restart	0	candidate	print	4439542
+phase	worker-restart	0	candidate	print	3306583
+phase	worker-restart	0	candidate	print	2631667
+phase	worker-restart	0	candidate	kickstart	2712875
+phase	worker-restart	0	candidate	print	2624875
+phase	worker-restart	0	candidate	print	2567083
+phase	worker-restart	0	candidate	print-disabled	2578542
+sample	node-add-registered	1	candidate	0	46617542	9.96 8.60 10.49	9.96 8.60 10.49
+phase	node-add-registered	1	candidate	print	2868209
+phase	node-add-registered	1	candidate	print	2759125
+phase	node-add-registered	1	candidate	print	2388875
+phase	node-add-registered	1	candidate	print	2647750
+phase	node-add-registered	1	candidate	print-disabled	2252334
+phase	node-add-registered	1	candidate	bootstrap	2616792
+phase	node-add-registered	1	candidate	print	2149208
+phase	node-add-registered	1	candidate	print-disabled	2269625
+sample	node-add-current	1	candidate	0	48915250	9.96 8.60 10.49	9.96 8.60 10.49
+phase	node-add-current	1	candidate	print	2697667
+phase	node-add-current	1	candidate	print	2931875
+phase	node-add-current	1	candidate	print-disabled	2429708
+sample	worker-restart	1	candidate	0	146342042	8.73 8.39 10.39	8.73 8.39 10.39
+phase	worker-restart	1	candidate	print	3009792
+phase	worker-restart	1	candidate	print	2466458
+phase	worker-restart	1	candidate	kill	2194167
+phase	worker-restart	1	candidate	print	5202167
+phase	worker-restart	1	candidate	print	2476583
+phase	worker-restart	1	candidate	print	2142000
+phase	worker-restart	1	candidate	kickstart	2533000
+phase	worker-restart	1	candidate	print	2197625
+phase	worker-restart	1	candidate	print	2071250
+phase	worker-restart	1	candidate	print-disabled	2037542
+sample	node-add-registered	1	base	0	275480083	8.73 8.39 10.39	8.73 8.39 10.39
+phase	node-add-registered	1	base	print	25111792
+phase	node-add-registered	1	base	print	29929750
+phase	node-add-registered	1	base	print	25399583
+phase	node-add-registered	1	base	print	27132500
+phase	node-add-registered	1	base	print-disabled	29593833
+phase	node-add-registered	1	base	bootstrap	20720541
+phase	node-add-registered	1	base	print	28178667
+phase	node-add-registered	1	base	print	21843291
+phase	node-add-registered	1	base	print-disabled	27134583
+sample	node-add-current	1	base	0	171545958	8.73 8.39 10.39	8.73 8.39 10.39
+phase	node-add-current	1	base	print	30719875
+phase	node-add-current	1	base	print	25994667
+phase	node-add-current	1	base	print-disabled	28988542
+sample	worker-restart	1	base	0	319261041	7.93 8.23 10.31	7.93 8.23 10.31
+phase	worker-restart	1	base	print	27465125
+phase	worker-restart	1	base	print	28193375
+phase	worker-restart	1	base	print	29813708
+phase	worker-restart	1	base	kill	26563208
+phase	worker-restart	1	base	print	27056750
+phase	worker-restart	1	base	print	22693833
+phase	worker-restart	1	base	kickstart	28450625
+phase	worker-restart	1	base	print	29705000
+phase	worker-restart	1	base	print	27108000
+phase	worker-restart	1	base	print-disabled	21401333
+sample	node-add-registered	2	base	0	291909958	7.93 8.23 10.31	7.93 8.23 10.31
+phase	node-add-registered	2	base	print	29103625
+phase	node-add-registered	2	base	print	22661417
+phase	node-add-registered	2	base	print	27968291
+phase	node-add-registered	2	base	print	25653125
+phase	node-add-registered	2	base	print-disabled	29609875
+phase	node-add-registered	2	base	bootstrap	30459791
+phase	node-add-registered	2	base	print	22278875
+phase	node-add-registered	2	base	print	29412666
+phase	node-add-registered	2	base	print-disabled	22355250
+sample	node-add-current	2	base	0	182502500	7.53 8.14 10.27	7.53 8.14 10.27
+phase	node-add-current	2	base	print	26340291
+phase	node-add-current	2	base	print	29184750
+phase	node-add-current	2	base	print-disabled	28799292
+sample	worker-restart	2	base	0	321934875	6.45 7.89 10.15	6.45 7.89 10.15
+phase	worker-restart	2	base	print	27743209
+phase	worker-restart	2	base	print	30930125
+phase	worker-restart	2	base	print	30151334
+phase	worker-restart	2	base	kill	30479166
+phase	worker-restart	2	base	print	23641750
+phase	worker-restart	2	base	print	29461292
+phase	worker-restart	2	base	kickstart	22849167
+phase	worker-restart	2	base	print	21566375
+phase	worker-restart	2	base	print	31202166
+phase	worker-restart	2	base	print-disabled	30196209
+sample	node-add-registered	2	candidate	0	52064417	6.45 7.89 10.15	6.45 7.89 10.15
+phase	node-add-registered	2	candidate	print	3195625
+phase	node-add-registered	2	candidate	print	3168959
+phase	node-add-registered	2	candidate	print	2635417
+phase	node-add-registered	2	candidate	print	3027000
+phase	node-add-registered	2	candidate	print-disabled	2382375
+phase	node-add-registered	2	candidate	bootstrap	2928458
+phase	node-add-registered	2	candidate	print	2377500
+phase	node-add-registered	2	candidate	print-disabled	2301958
+sample	node-add-current	2	candidate	0	45089375	6.45 7.89 10.15	6.45 7.89 10.15
+phase	node-add-current	2	candidate	print	2394500
+phase	node-add-current	2	candidate	print	2373208
+phase	node-add-current	2	candidate	print-disabled	2032542
+sample	worker-restart	2	candidate	0	146268750	5.54 7.64 10.04	5.54 7.64 10.04
+phase	worker-restart	2	candidate	print	3030125
+phase	worker-restart	2	candidate	print	2383750
+phase	worker-restart	2	candidate	kill	1932834
+phase	worker-restart	2	candidate	print	5606833
+phase	worker-restart	2	candidate	print	3469708
+phase	worker-restart	2	candidate	print	2226667
+phase	worker-restart	2	candidate	kickstart	2228625
+phase	worker-restart	2	candidate	print	2098958
+phase	worker-restart	2	candidate	print	1987209
+phase	worker-restart	2	candidate	print-disabled	2368666
+sample	node-add-registered	3	candidate	0	45914666	5.54 7.64 10.04	5.54 7.64 10.04
+phase	node-add-registered	3	candidate	print	2450584
+phase	node-add-registered	3	candidate	print	2517666
+phase	node-add-registered	3	candidate	print	2189833
+phase	node-add-registered	3	candidate	print	2517667
+phase	node-add-registered	3	candidate	print-disabled	1979250
+phase	node-add-registered	3	candidate	bootstrap	2303000
+phase	node-add-registered	3	candidate	print	2459750
+phase	node-add-registered	3	candidate	print-disabled	2067583
+sample	node-add-current	3	candidate	0	46651875	5.54 7.64 10.04	5.54 7.64 10.04
+phase	node-add-current	3	candidate	print	2472625
+phase	node-add-current	3	candidate	print	2599000
+phase	node-add-current	3	candidate	print-disabled	2090458
+sample	worker-restart	3	candidate	0	208350583	4.45 7.30 9.88	4.45 7.30 9.88
+phase	worker-restart	3	candidate	print	8112208
+phase	worker-restart	3	candidate	print	6051000
+phase	worker-restart	3	candidate	kill	5960541
+phase	worker-restart	3	candidate	print	5792167
+phase	worker-restart	3	candidate	print	9268917
+phase	worker-restart	3	candidate	print	6703708
+phase	worker-restart	3	candidate	kickstart	6616542
+phase	worker-restart	3	candidate	print	5438125
+phase	worker-restart	3	candidate	print	5751625
+phase	worker-restart	3	candidate	print-disabled	5155667
+sample	node-add-registered	3	base	0	292839250	4.45 7.30 9.88	4.45 7.30 9.88
+phase	node-add-registered	3	base	print	25341083
+phase	node-add-registered	3	base	print	25083084
+phase	node-add-registered	3	base	print	30374833
+phase	node-add-registered	3	base	print	25960334
+phase	node-add-registered	3	base	print-disabled	26162500
+phase	node-add-registered	3	base	bootstrap	28126334
+phase	node-add-registered	3	base	print	27518875
+phase	node-add-registered	3	base	print	24389875
+phase	node-add-registered	3	base	print-disabled	27240959
+sample	node-add-current	3	base	0	166134667	4.45 7.30 9.88	4.45 7.30 9.88
+phase	node-add-current	3	base	print	29194125
+phase	node-add-current	3	base	print	25553042
+phase	node-add-current	3	base	print-disabled	24520166
+sample	worker-restart	3	base	0	305624000	3.99 7.11 9.78	3.99 7.11 9.78
+phase	worker-restart	3	base	print	29743459
+phase	worker-restart	3	base	print	24195125
+phase	worker-restart	3	base	print	29297958
+phase	worker-restart	3	base	kill	24349250
+phase	worker-restart	3	base	print	21613667
+phase	worker-restart	3	base	print	22388541
+phase	worker-restart	3	base	kickstart	29806667
+phase	worker-restart	3	base	print	22946625
+phase	worker-restart	3	base	print	27483125
+phase	worker-restart	3	base	print-disabled	26154292
+sample	node-add-registered	4	base	0	279318917	3.99 7.11 9.78	3.99 7.11 9.78
+phase	node-add-registered	4	base	print	24221458
+phase	node-add-registered	4	base	print	21578625
+phase	node-add-registered	4	base	print	25340834
+phase	node-add-registered	4	base	print	29999125
+phase	node-add-registered	4	base	print-disabled	30473583
+phase	node-add-registered	4	base	bootstrap	23160792
+phase	node-add-registered	4	base	print	21060292
+phase	node-add-registered	4	base	print	28999708
+phase	node-add-registered	4	base	print-disabled	23467000
+sample	node-add-current	4	base	0	179748916	3.99 7.11 9.78	3.99 7.11 9.78
+phase	node-add-current	4	base	print	22999000
+phase	node-add-current	4	base	print	30731166
+phase	node-add-current	4	base	print-disabled	30587625
+sample	worker-restart	4	base	0	328171209	3.46 6.89 9.67	3.34 6.81 9.62
+phase	worker-restart	4	base	print	30410375
+phase	worker-restart	4	base	print	31020042
+phase	worker-restart	4	base	print	27620916
+phase	worker-restart	4	base	kill	24118125
+phase	worker-restart	4	base	print	27115667
+phase	worker-restart	4	base	print	21995458
+phase	worker-restart	4	base	kickstart	24543792
+phase	worker-restart	4	base	print	24707166
+phase	worker-restart	4	base	print	27056042
+phase	worker-restart	4	base	print-disabled	31289500
+sample	node-add-registered	4	candidate	0	52476750	3.34 6.81 9.62	3.34 6.81 9.62
+phase	node-add-registered	4	candidate	print	3266208
+phase	node-add-registered	4	candidate	print	3309875
+phase	node-add-registered	4	candidate	print	2378000
+phase	node-add-registered	4	candidate	print	2876834
+phase	node-add-registered	4	candidate	print-disabled	2333375
+phase	node-add-registered	4	candidate	bootstrap	2571750
+phase	node-add-registered	4	candidate	print	2211500
+phase	node-add-registered	4	candidate	print-disabled	2227750
+sample	node-add-current	4	candidate	0	45026042	3.34 6.81 9.62	3.34 6.81 9.62
+phase	node-add-current	4	candidate	print	2419584
+phase	node-add-current	4	candidate	print	2328875
+phase	node-add-current	4	candidate	print-disabled	2002375
+sample	worker-restart	4	candidate	0	142603458	2.91 6.60 9.52	2.91 6.60 9.52
+phase	worker-restart	4	candidate	print	2999291
+phase	worker-restart	4	candidate	print	2392875
+phase	worker-restart	4	candidate	kill	1907417
+phase	worker-restart	4	candidate	print	2121792
+phase	worker-restart	4	candidate	print	2583167
+phase	worker-restart	4	candidate	print	2048125
+phase	worker-restart	4	candidate	kickstart	2197084
+phase	worker-restart	4	candidate	print	2042292
+phase	worker-restart	4	candidate	print	2069417
+phase	worker-restart	4	candidate	print-disabled	2061583
+sample	node-add-registered	5	candidate	0	46251542	2.91 6.60 9.52	2.91 6.60 9.52
+phase	node-add-registered	5	candidate	print	2621791
+phase	node-add-registered	5	candidate	print	2627125
+phase	node-add-registered	5	candidate	print	2294917
+phase	node-add-registered	5	candidate	print	2905042
+phase	node-add-registered	5	candidate	print-disabled	2341875
+phase	node-add-registered	5	candidate	bootstrap	2430125
+phase	node-add-registered	5	candidate	print	2228375
+phase	node-add-registered	5	candidate	print-disabled	2659250
+sample	node-add-current	5	candidate	0	47402167	2.91 6.60 9.52	2.91 6.60 9.52
+phase	node-add-current	5	candidate	print	2480500
+phase	node-add-current	5	candidate	print	2638500
+phase	node-add-current	5	candidate	print-disabled	2331209
+sample	worker-restart	5	candidate	0	195922083	2.53 6.40 9.41	2.53 6.40 9.41
+phase	worker-restart	5	candidate	print	7975416
+phase	worker-restart	5	candidate	print	5202000
+phase	worker-restart	5	candidate	kill	4468375
+phase	worker-restart	5	candidate	print	7170625
+phase	worker-restart	5	candidate	print	9248667
+phase	worker-restart	5	candidate	print	6354208
+phase	worker-restart	5	candidate	kickstart	6453917
+phase	worker-restart	5	candidate	print	5061666
+phase	worker-restart	5	candidate	print	5901584
+phase	worker-restart	5	candidate	print-disabled	4863542
+sample	node-add-registered	5	base	0	289209208	2.53 6.40 9.41	2.53 6.40 9.41
+phase	node-add-registered	5	base	print	28561083
+phase	node-add-registered	5	base	print	26359584
+phase	node-add-registered	5	base	print	24062292
+phase	node-add-registered	5	base	print	25976750
+phase	node-add-registered	5	base	print-disabled	23372125
+phase	node-add-registered	5	base	bootstrap	30125458
+phase	node-add-registered	5	base	print	25798875
+phase	node-add-registered	5	base	print	25194750
+phase	node-add-registered	5	base	print-disabled	29276541
+sample	node-add-current	5	base	0	181074000	2.53 6.40 9.41	2.53 6.40 9.41
+phase	node-add-current	5	base	print	24621417
+phase	node-add-current	5	base	print	31355667
+phase	node-add-current	5	base	print-disabled	24581667
+sample	worker-restart	5	base	0	326688500	3.57 6.42 9.36	3.57 6.42 9.36
+phase	worker-restart	5	base	print	23771334
+phase	worker-restart	5	base	print	27780291
+phase	worker-restart	5	base	print	30492125
+phase	worker-restart	5	base	kill	26645417
+phase	worker-restart	5	base	print	28276959
+phase	worker-restart	5	base	print	29011791
+phase	worker-restart	5	base	kickstart	30102583
+phase	worker-restart	5	base	print	28446375
+phase	worker-restart	5	base	print	31005833
+phase	worker-restart	5	base	print-disabled	28845333
+sample	node-add-registered	6	base	0	292858458	3.57 6.42 9.36	3.57 6.42 9.36
+phase	node-add-registered	6	base	print	28350208
+phase	node-add-registered	6	base	print	30244625
+phase	node-add-registered	6	base	print	25436375
+phase	node-add-registered	6	base	print	30517042
+phase	node-add-registered	6	base	print-disabled	22786167
+phase	node-add-registered	6	base	bootstrap	30532209
+phase	node-add-registered	6	base	print	25023625
+phase	node-add-registered	6	base	print	28105834
+phase	node-add-registered	6	base	print-disabled	22511625
+sample	node-add-current	6	base	0	182383125	3.57 6.42 9.36	3.57 6.42 9.36
+phase	node-add-current	6	base	print	21637416
+phase	node-add-current	6	base	print	31188167
+phase	node-add-current	6	base	print-disabled	29955625
+sample	worker-restart	6	base	0	331793042	3.34 6.27 9.28	3.34 6.27 9.28
+phase	worker-restart	6	base	print	30738333
+phase	worker-restart	6	base	print	25992500
+phase	worker-restart	6	base	print	29106250
+phase	worker-restart	6	base	kill	23314292
+phase	worker-restart	6	base	print	25776917
+phase	worker-restart	6	base	print	31205584
+phase	worker-restart	6	base	kickstart	30959333
+phase	worker-restart	6	base	print	25577958
+phase	worker-restart	6	base	print	30149625
+phase	worker-restart	6	base	print-disabled	27374083
+sample	node-add-registered	6	candidate	0	43934458	3.34 6.27 9.28	3.34 6.27 9.28
+phase	node-add-registered	6	candidate	print	2515917
+phase	node-add-registered	6	candidate	print	2471333
+phase	node-add-registered	6	candidate	print	2070417
+phase	node-add-registered	6	candidate	print	2312375
+phase	node-add-registered	6	candidate	print-disabled	1983708
+phase	node-add-registered	6	candidate	bootstrap	2689125
+phase	node-add-registered	6	candidate	print	2175083
+phase	node-add-registered	6	candidate	print-disabled	2093334
+sample	node-add-current	6	candidate	0	44015000	3.34 6.27 9.28	3.34 6.27 9.28
+phase	node-add-current	6	candidate	print	2283459
+phase	node-add-current	6	candidate	print	2318625
+phase	node-add-current	6	candidate	print-disabled	1892542
+sample	worker-restart	6	candidate	0	150046708	2.90 6.03 9.14	2.90 6.03 9.14
+phase	worker-restart	6	candidate	print	3087916
+phase	worker-restart	6	candidate	print	2996959
+phase	worker-restart	6	candidate	kill	2567084
+phase	worker-restart	6	candidate	print	4667791
+phase	worker-restart	6	candidate	print	3298417
+phase	worker-restart	6	candidate	print	2900792
+phase	worker-restart	6	candidate	kickstart	2749958
+phase	worker-restart	6	candidate	print	2477041
+phase	worker-restart	6	candidate	print	2416500
+phase	worker-restart	6	candidate	print-disabled	2432750
+sample	node-add-registered	7	candidate	0	49483375	2.90 6.03 9.14	2.90 6.03 9.14
+phase	node-add-registered	7	candidate	print	3294250
+phase	node-add-registered	7	candidate	print	3056000
+phase	node-add-registered	7	candidate	print	2648125
+phase	node-add-registered	7	candidate	print	2977416
+phase	node-add-registered	7	candidate	print-disabled	2462750
+phase	node-add-registered	7	candidate	bootstrap	2716083
+phase	node-add-registered	7	candidate	print	2305541
+phase	node-add-registered	7	candidate	print-disabled	2816000
+sample	node-add-current	7	candidate	0	50806875	2.90 6.03 9.14	2.90 6.03 9.14
+phase	node-add-current	7	candidate	print	2874750
+phase	node-add-current	7	candidate	print	3106709
+phase	node-add-current	7	candidate	print-disabled	2504083
+sample	worker-restart	7	candidate	0	198565791	3.16 5.98 9.08	3.16 5.98 9.08
+phase	worker-restart	7	candidate	print	8588042
+phase	worker-restart	7	candidate	print	5362041
+phase	worker-restart	7	candidate	kill	4772625
+phase	worker-restart	7	candidate	print	5829042
+phase	worker-restart	7	candidate	print	9882375
+phase	worker-restart	7	candidate	print	6958500
+phase	worker-restart	7	candidate	kickstart	5802250
+phase	worker-restart	7	candidate	print	4837500
+phase	worker-restart	7	candidate	print	5691625
+phase	worker-restart	7	candidate	print-disabled	5220833
+sample	node-add-registered	7	base	0	298184416	3.16 5.98 9.08	3.16 5.98 9.08
+phase	node-add-registered	7	base	print	27842458
+phase	node-add-registered	7	base	print	27322000
+phase	node-add-registered	7	base	print	30360042
+phase	node-add-registered	7	base	print	21931625
+phase	node-add-registered	7	base	print-disabled	28035292
+phase	node-add-registered	7	base	bootstrap	30467834
+phase	node-add-registered	7	base	print	28913709
+phase	node-add-registered	7	base	print	24539000
+phase	node-add-registered	7	base	print-disabled	30690291
+sample	node-add-current	7	base	0	187985334	3.16 5.98 9.08	3.16 5.98 9.08
+phase	node-add-current	7	base	print	25194167
+phase	node-add-current	7	base	print	29035292
+phase	node-add-current	7	base	print-disabled	27120125
+sample	worker-restart	7	base	0	344428125	2.74 5.80 8.98	2.52 5.70 8.93
+phase	worker-restart	7	base	print	31316125
+phase	worker-restart	7	base	print	27139667
+phase	worker-restart	7	base	print	26069333
+phase	worker-restart	7	base	kill	29522792
+phase	worker-restart	7	base	print	29016166
+phase	worker-restart	7	base	print	30318458
+phase	worker-restart	7	base	kickstart	28511208
+phase	worker-restart	7	base	print	31525084
+phase	worker-restart	7	base	print	31149208
+phase	worker-restart	7	base	print-disabled	26760542
+sample	node-add-registered	8	base	0	323132375	2.52 5.70 8.93	2.52 5.70 8.93
+phase	node-add-registered	8	base	print	30822125
+phase	node-add-registered	8	base	print	31308542
+phase	node-add-registered	8	base	print	27082625
+phase	node-add-registered	8	base	print	31532875
+phase	node-add-registered	8	base	print-disabled	28970875
+phase	node-add-registered	8	base	bootstrap	28021334
+phase	node-add-registered	8	base	print	31316584
+phase	node-add-registered	8	base	print	24324417
+phase	node-add-registered	8	base	print-disabled	31293167
+sample	node-add-current	8	base	0	184128125	2.52 5.70 8.93	2.52 5.70 8.93
+phase	node-add-current	8	base	print	29615709
+phase	node-add-current	8	base	print	29553917
+phase	node-add-current	8	base	print-disabled	24998375
+sample	worker-restart	8	base	0	331769791	2.14 5.51 8.82	2.14 5.51 8.82
+phase	worker-restart	8	base	print	27218666
+phase	worker-restart	8	base	print	23212125
+phase	worker-restart	8	base	print	25376583
+phase	worker-restart	8	base	kill	29054458
+phase	worker-restart	8	base	print	31173542
+phase	worker-restart	8	base	print	24232375
+phase	worker-restart	8	base	kickstart	31018750
+phase	worker-restart	8	base	print	28710792
+phase	worker-restart	8	base	print	25565417
+phase	worker-restart	8	base	print-disabled	31387042
+sample	node-add-registered	8	candidate	0	47494542	2.14 5.51 8.82	2.14 5.51 8.82
+phase	node-add-registered	8	candidate	print	2996958
+phase	node-add-registered	8	candidate	print	2784459
+phase	node-add-registered	8	candidate	print	2333208
+phase	node-add-registered	8	candidate	print	2610375
+phase	node-add-registered	8	candidate	print-disabled	2174541
+phase	node-add-registered	8	candidate	bootstrap	2369834
+phase	node-add-registered	8	candidate	print	2213000
+phase	node-add-registered	8	candidate	print-disabled	1960667
+sample	node-add-current	8	candidate	0	44326542	2.14 5.51 8.82	2.14 5.51 8.82
+phase	node-add-current	8	candidate	print	2297375
+phase	node-add-current	8	candidate	print	2199458
+phase	node-add-current	8	candidate	print-disabled	1978042
+sample	worker-restart	8	candidate	0	197148583	1.95 5.36 8.73	1.95 5.36 8.73
+phase	worker-restart	8	candidate	print	9127334
+phase	worker-restart	8	candidate	print	5025083
+phase	worker-restart	8	candidate	kill	5885583
+phase	worker-restart	8	candidate	print	6127750
+phase	worker-restart	8	candidate	print	9617916
+phase	worker-restart	8	candidate	print	6285875
+phase	worker-restart	8	candidate	kickstart	5309458
+phase	worker-restart	8	candidate	print	4658375
+phase	worker-restart	8	candidate	print	5916958
+phase	worker-restart	8	candidate	print-disabled	4622875
+sample	node-add-registered	9	candidate	0	40156667	1.88 5.29 8.69	1.88 5.29 8.69
+phase	node-add-registered	9	candidate	print	2240666
+phase	node-add-registered	9	candidate	print	2405500
+phase	node-add-registered	9	candidate	print	1851291
+phase	node-add-registered	9	candidate	print	2248041
+phase	node-add-registered	9	candidate	print-disabled	1798542
+phase	node-add-registered	9	candidate	bootstrap	2052375
+phase	node-add-registered	9	candidate	print	1820458
+phase	node-add-registered	9	candidate	print-disabled	1887250
+sample	node-add-current	9	candidate	0	44288583	1.88 5.29 8.69	1.88 5.29 8.69
+phase	node-add-current	9	candidate	print	2323125
+phase	node-add-current	9	candidate	print	2308041
+phase	node-add-current	9	candidate	print-disabled	1907417
+sample	worker-restart	9	candidate	0	197645000	1.82 5.17 8.60	1.82 5.17 8.60
+phase	worker-restart	9	candidate	print	7637917
+phase	worker-restart	9	candidate	print	5410958
+phase	worker-restart	9	candidate	kill	5766333
+phase	worker-restart	9	candidate	print	5651042
+phase	worker-restart	9	candidate	print	9582292
+phase	worker-restart	9	candidate	print	7117458
+phase	worker-restart	9	candidate	kickstart	6200333
+phase	worker-restart	9	candidate	print	5133458
+phase	worker-restart	9	candidate	print	5714041
+phase	worker-restart	9	candidate	print-disabled	4803375
+sample	node-add-registered	9	base	0	284299375	1.82 5.17 8.60	1.82 5.17 8.60
+phase	node-add-registered	9	base	print	30215833
+phase	node-add-registered	9	base	print	25412083
+phase	node-add-registered	9	base	print	24620500
+phase	node-add-registered	9	base	print	25772292
+phase	node-add-registered	9	base	print-disabled	25016250
+phase	node-add-registered	9	base	bootstrap	30461959
+phase	node-add-registered	9	base	print	28767750
+phase	node-add-registered	9	base	print	28830833
+phase	node-add-registered	9	base	print-disabled	22916833
+sample	node-add-current	9	base	0	174548958	1.82 5.17 8.60	1.82 5.17 8.60
+phase	node-add-current	9	base	print	30835500
+phase	node-add-current	9	base	print	26252000
+phase	node-add-current	9	base	print-disabled	29263375
+sample	worker-restart	9	base	0	297951834	1.62 5.01 8.51	1.62 5.01 8.51
+phase	worker-restart	9	base	print	31190833
+phase	worker-restart	9	base	print	25420459
+phase	worker-restart	9	base	print	24756750
+phase	worker-restart	9	base	kill	29035833
+phase	worker-restart	9	base	print	20799667
+phase	worker-restart	9	base	print	28389333
+phase	worker-restart	9	base	kickstart	24835333
+phase	worker-restart	9	base	print	22368209
+phase	worker-restart	9	base	print	26515417
+phase	worker-restart	9	base	print-disabled	25904417
+sample	node-add-registered	10	base	0	318507125	1.62 5.01 8.51	1.62 5.01 8.51
+phase	node-add-registered	10	base	print	31082666
+phase	node-add-registered	10	base	print	30310000
+phase	node-add-registered	10	base	print	29512292
+phase	node-add-registered	10	base	print	23261417
+phase	node-add-registered	10	base	print-disabled	28204125
+phase	node-add-registered	10	base	bootstrap	28925250
+phase	node-add-registered	10	base	print	31390791
+phase	node-add-registered	10	base	print	30619250
+phase	node-add-registered	10	base	print-disabled	31237209
+sample	node-add-current	10	base	0	181703166	1.73 4.98 8.48	1.73 4.98 8.48
+phase	node-add-current	10	base	print	27590333
+phase	node-add-current	10	base	print	31343792
+phase	node-add-current	10	base	print-disabled	22849334
+sample	worker-restart	10	base	0	312131916	1.61 4.85 8.39	1.61 4.85 8.39
+phase	worker-restart	10	base	print	30713708
+phase	worker-restart	10	base	print	22149875
+phase	worker-restart	10	base	print	27122917
+phase	worker-restart	10	base	kill	28967917
+phase	worker-restart	10	base	print	30545583
+phase	worker-restart	10	base	print	29831792
+phase	worker-restart	10	base	kickstart	26395000
+phase	worker-restart	10	base	print	20959083
+phase	worker-restart	10	base	print	26971750
+phase	worker-restart	10	base	print-disabled	27725500
+sample	node-add-registered	10	candidate	0	42513667	1.61 4.85 8.39	1.61 4.85 8.39
+phase	node-add-registered	10	candidate	print	2355041
+phase	node-add-registered	10	candidate	print	2388500
+phase	node-add-registered	10	candidate	print	2005500
+phase	node-add-registered	10	candidate	print	2289416
+phase	node-add-registered	10	candidate	print-disabled	1968292
+phase	node-add-registered	10	candidate	bootstrap	2175042
+phase	node-add-registered	10	candidate	print	2056792
+phase	node-add-registered	10	candidate	print-disabled	1834917
+sample	node-add-current	10	candidate	0	43832208	1.61 4.85 8.39	1.61 4.85 8.39
+phase	node-add-current	10	candidate	print	2235042
+phase	node-add-current	10	candidate	print	2117709
+phase	node-add-current	10	candidate	print-disabled	2025958
+sample	worker-restart	10	candidate	0	151984833	1.52 4.72 8.30	1.52 4.72 8.30
+phase	worker-restart	10	candidate	print	2647166
+phase	worker-restart	10	candidate	print	5035417
+phase	worker-restart	10	candidate	kill	2115208
+phase	worker-restart	10	candidate	print	4919958
+phase	worker-restart	10	candidate	print	7008708
+phase	worker-restart	10	candidate	print	2270333
+phase	worker-restart	10	candidate	kickstart	2272958
+phase	worker-restart	10	candidate	print	2285500
+phase	worker-restart	10	candidate	print	2159500
+phase	worker-restart	10	candidate	print-disabled	2337708
