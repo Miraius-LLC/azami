@@ -252,7 +252,7 @@ impl Close<'_> {
                     if let Some(delivery) = review.unresolved_input {
                         lines.push(t("herdr-picker-close-input"));
                         lines.push(delivery.into());
-                    } else if review.open_tasks == 0 && review.correction.is_none() {
+                    } else if review.open_tasks == 0 && !review.seats_changed {
                         lines.push(t("herdr-picker-close-blocked"));
                     }
                     lines.extend(command);
