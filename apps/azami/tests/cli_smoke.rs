@@ -3881,17 +3881,25 @@ mod worker_connection {
         let target =
             azami_config::CredentialTarget::new(&origin, azami_config::CredentialScope::Worker)
                 .unwrap();
+        #[cfg(windows)]
+        let _credential_cleanup = core::mem::DropGuard::new(&target, |target| {
+            use azami_config::CredentialKeyring as _;
+            azami_config::OsKeyring.forget(target).unwrap();
+        });
         let store = azami_config::CredentialStore::new(
             Some(cli.0.join("data/azami/credentials")),
             azami_config::OsKeyring,
         );
+        #[cfg(unix)]
         let runtime = tempfile::tempdir_in("/tmp").unwrap();
         let register = || {
             let mut process = tokio::process::Command::from(cli.azami());
-            process
-                .env("XDG_RUNTIME_DIR", runtime.path())
-                .args(["--json", "node", "add", &origin])
-                .kill_on_drop(true);
+            process.args(["--json", "node", "add", &origin]);
+            #[cfg(unix)]
+            process.env("XDG_RUNTIME_DIR", runtime.path());
+            #[cfg(windows)]
+            process.arg("--working-directory").arg(&cli.0);
+            process.kill_on_drop(true);
             process
         };
         store
