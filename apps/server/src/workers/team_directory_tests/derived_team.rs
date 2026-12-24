@@ -82,6 +82,25 @@ async fn derived_team_requires_current_node(fixture: &mut Fixture) {
     assert_eq!(created.run_id, run.0);
     let recorded = storage.read_run_events(&run).await.unwrap();
     assert_eq!(recorded.len(), 2);
+    let worker = digest("directory-worker");
+    storage
+        .set_worker_display_name("node", &fixture.origin, &worker, Some("Test workstation"))
+        .await
+        .unwrap();
+    let inventory = storage.node_inventory(&fixture.origin, "").await.unwrap();
+    let node = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.id == "node")
+        .unwrap();
+    assert_eq!(node.display_name.as_deref(), Some("Test workstation"));
+    assert!(
+        node.coordinator_teams
+            .iter()
+            .any(|team| team.team_name.as_deref() == Some(original)
+                && team.run_id == run.0
+                && team.member_id == "leader")
+    );
 
     let seating_intent = br#"[2,[],[],[]]"#;
     let intent = Intent::MemberSeating(seating_intent);
@@ -110,11 +129,30 @@ async fn derived_team_requires_current_node(fixture: &mut Fixture) {
 
     // Advance the same writer as local Node deletion while leaving the live
     // projection intact, as it can be before the revocation's cleanup runs.
+    let affected = storage
+        .revoke_worker_as_bootstrap("node", &fixture.origin, &authority)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
-        storage
-            .revoke_worker_as_bootstrap("node", &fixture.origin, &authority)
-            .await
-            .unwrap()
+        affected
+            .iter()
+            .any(|team| team.team_name.as_deref() == Some(original)
+                && team.run_id == run.0
+                && team.member_id == "leader")
+    );
+    let after = storage.node_inventory(&fixture.origin, "").await.unwrap();
+    let revoked = after
+        .entries
+        .iter()
+        .find(|entry| entry.id == "node")
+        .unwrap();
+    assert_eq!(revoked.state, "revoked_recovery_pending");
+    assert!(
+        revoked
+            .coordinator_teams
+            .iter()
+            .any(|team| team.run_id == run.0)
     );
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(

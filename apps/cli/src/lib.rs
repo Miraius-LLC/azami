@@ -43,6 +43,7 @@ pub use failure::{
     CoordinatorRecoveryFailure, Failure, FailureReport, ServiceFailure, WindowRead,
     WorkerRetirementReason,
 };
+pub use formation::escape_terminal_text;
 pub use formation::{
     CancelArgs, CloseArgs, CreateTaskArgs, InboxArgs, MemberAddRecovery, MemberAddition,
     MemberArgs, RecordedWrite, ReportArgs, RunSubcommand, TaskReportsArgs, added_member_id,

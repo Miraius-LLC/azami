@@ -442,13 +442,13 @@ impl WorkerTransport {
         origin: &str,
         node: &str,
         authority: &[u8; 32],
-    ) -> Result<bool, azami_storage::LedgerError> {
+    ) -> Result<Option<Vec<azami_storage::CoordinatorTeam>>, azami_storage::LedgerError> {
         let _admission = self.admission.lock().await;
         let changed = self
             .storage
             .revoke_worker_as_bootstrap(node, origin, authority)
             .await?;
-        if changed {
+        if changed.is_some() {
             let _observations = self.connections.create_observations.write().await;
             let gate = self.connections.authorization_gate(node);
             let _gate = gate.lock().await;

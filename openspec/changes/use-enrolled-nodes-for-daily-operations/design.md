@@ -149,19 +149,18 @@ ended. The move preserves the Member, Role, work, delivery fences, and
 gated Event version.
 Read-only reconciliation uses the original `--command-id` and caller binding.
 
-Recovery with a revoked Node uses the known immutable Team ID, coordinator
-Member ID, and Node ID of the last coordinator seat. The Node directory is
-scoped to Teams created by the caller's Node. The Server-local Node
-inventory lists registrations and enrollment requests. Neither view can
-recover the mapping from a Team name when its source Node is unavailable.
+The Server-local Node inventory lists each active coordinator seat with
+its Team name, immutable Team ID, and coordinator Member ID. Explicit
+revocation prints the recovery command for each affected Team. The
+inventory continues to show that command for a revoked Node while an
+active coordinator seat remains on it.
 
-An ended Team is outside the enrolled Node directory and cannot be
-recovered by moving a seat. The last coordinator may run
-`team show TEAM-ID` from the same registered Node and conversation to
-verify the closure and view any late Receipts. The Server verifies the
-final placement under the existing read path. General audit access to an
-ended Team and discovery for recovery of an active Team require separate
-authority decisions.
+The final coordinator can read an ended Team with `team show TEAM-ID`
+from the same registered Node and conversation, even without late
+Delivery Receipts. The Server verifies the final placement through the
+existing read path. This lookup requires the immutable Team ID. The Team
+directory and name lookup cover active Teams, and moving a seat cannot
+reopen an ended Team.
 
 A seated coordinator moves another Member using
 `member move MEMBER PANE --team TEAM` and the destination

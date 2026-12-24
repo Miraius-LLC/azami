@@ -176,25 +176,20 @@ Use the coordinator's Member ID and the immutable Team ID. Azami can move
 the seat when a current observation establishes that the old conversation
 ended.
 
-If the old machine was lost permanently, use the recorded Team ID,
-coordinator Member ID, and Node ID of the coordinator's last seat:
+If the old machine was lost permanently:
 
-1. On the Server host, run `azami server node delete OLD-NODE` with the
-   immutable Node ID. This revokes the old machine's credential.
-2. In a verified window on another registered Node, run
-   `azami member move COORDINATOR --team TEAM-ID`. The Server checks the
+1. On the Server host, run `azami server node list` to find the old Node and
+   the Teams it coordinates. Run `azami server node delete OLD-NODE` with the
+   immutable Node ID to revoke its credential.
+2. In a verified window on another registered Node, run the
+   `azami member move` command printed for the affected Team. The Server checks the
    old Node's explicit revocation in the transaction that moves the seat.
    A disconnected Node or a missing observation alone is insufficient.
+   If the deletion response is lost, run `azami server node list` again to
+   find the commands for any coordinator seats still on the revoked Node.
 3. As the restored coordinator, close reported Tasks with
    `azami task close TASK --team TEAM-ID`. Finish or cancel other work and
    resolve admitted inputs before running `azami team close TEAM-ID`.
-
-`server node list` lists registrations and pending approval requests. It
-does not identify which Node held a given Team's coordinator seat. A new
-window on another Node cannot discover the Team by name through that
-Node's Team list. If the IDs are unavailable, the current CLI does not
-provide a lookup for this recovery. Establish the IDs before revoking a
-Node.
 
 The restored coordinator keeps their Role, Tasks, Reports, and access to
 unexpired private Messages. If the result is uncertain, run the same command
@@ -211,7 +206,8 @@ uncertainty resolved. Run it from the verified coordinator seat.
 
 To verify the closure, run `azami team show TEAM-ID` from the same
 registered Node and conversation that held the final coordinator seat.
-Use the immutable Team ID. Name lookup and the Team directory remain
+Use the immutable Team ID. This read-only lookup works even when there
+are no late Delivery Receipts. Name lookup and the Team directory remain
 scoped to active Teams.
 
 After an uncertain write, inspect the selected Team and keep the command ID,

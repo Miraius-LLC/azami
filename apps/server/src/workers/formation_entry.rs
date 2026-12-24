@@ -2661,6 +2661,7 @@ mod tests {
                 .revoke_worker_locally(NAMED_ORIGIN, &binding.node_id, &authority)
                 .await
                 .unwrap()
+                .is_some()
         );
         assert_eq!(storage.read_run_events(&lead).await.unwrap(), before);
         assert_eq!(
