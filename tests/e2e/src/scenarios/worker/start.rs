@@ -70,7 +70,7 @@ pub async fn after_window(
                     .any(|command| command.as_str().is_some_and(|next| !next.trim().is_empty()))
             });
         if !advertised && explains_refusal {
-            println!("PASS early window withheld from readiness with recovery guidance: {refusal}");
+            println!("UNREACHED early window was not seated: {refusal}");
             return Ok(());
         }
         return Err(io::Error::other(format!(

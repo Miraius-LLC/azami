@@ -292,6 +292,8 @@ the check and the event assertions succeed. The runner reports how many of
 the requested runs passed and how many reached the shared check, for both
 the scene and each named event. If the launch stops early, events that did
 not run stay in the denominator.
+An explained seating refusal in `worker/start` leaves delivery unreached.
+The runner reports the reason and counts it as unexecuted.
 
 ## Run it
 

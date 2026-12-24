@@ -254,7 +254,7 @@ pub async fn waits_for_disappeared(
     source: &Seat<'_>,
     absent_member: &str,
     body: &str,
-) -> Result<()> {
+) -> Result<String> {
     let envelope = Envelope {
         team: source.team,
         sender: source.member,
@@ -266,7 +266,7 @@ pub async fn waits_for_disappeared(
     for window in windows.iter().copied().chain([&*sender]) {
         window_has_no_input(window, body)?;
     }
-    Ok(())
+    Ok(message.id)
 }
 
 pub(super) async fn independent_receipts(

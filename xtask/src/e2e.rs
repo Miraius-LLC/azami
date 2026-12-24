@@ -524,13 +524,14 @@ fn check(options: &Options) -> io::Result<bool> {
     }
     let version = String::from_utf8(version.stdout).map_err(io::Error::other)?;
     let mut all_passed = !discovery_failed;
-    for (plan, (ledger, planned, skipped)) in options.plans.iter().zip(prepared) {
+    for (plan, (ledger, planned, mut skipped)) in options.plans.iter().zip(prepared) {
         let database = postgres.as_ref().filter(|_| plan.ledger == "postgres");
         let mut totals = planned
             .iter()
             .map(|scene| SceneTotals {
                 passes: 0,
                 checks: 0,
+                unreached: 0,
                 events: vec![RunCounts::default(); scene.events.len()],
             })
             .collect::<Vec<_>>();
@@ -565,9 +566,7 @@ fn check(options: &Options) -> io::Result<bool> {
                 let total = &mut totals[index];
                 let (outcome, checked) =
                     report_scene(output, elapsed, &attempt, scene.events, &mut total.events)?;
-                if matches!(outcome, SceneResult::Passed) {
-                    total.passes += 1;
-                } else {
+                if matches!(outcome, SceneResult::Failed) {
                     let executable = azami.display().to_string().replace('\'', "'\\''");
                     let agents = scene.agents_argument();
                     let members = scene
@@ -578,6 +577,8 @@ fn check(options: &Options) -> io::Result<bool> {
                         scene.name, plan.ledger, plan.mode,
                     );
                 }
+                total.passes += usize::from(matches!(outcome, SceneResult::Passed));
+                total.unreached += usize::from(matches!(outcome, SceneResult::Unreached));
                 total.checks += usize::from(checked);
                 Ok(())
             },
@@ -594,10 +595,11 @@ fn check(options: &Options) -> io::Result<bool> {
             let SceneTotals {
                 passes,
                 checks,
+                unreached,
                 events: event_totals,
             } = total;
             println!(
-                "SCENE {context} | {passes}/{runs} passed | reached team_alive {checks}/{runs}"
+                "SCENE {context} | {passes}/{runs} passed | {unreached} unreached | reached team_alive {checks}/{runs}"
             );
             for (event, totals) in events.iter().zip(event_totals) {
                 println!(
@@ -606,7 +608,8 @@ fn check(options: &Options) -> io::Result<bool> {
                 );
             }
             passed += passes;
-            failed += runs - passes;
+            failed += runs - passes - unreached;
+            skipped += unreached;
         }
         println!(
             "{passed} passed, {failed} failed, {skipped} unexecuted | {ledger} | {}.",
@@ -697,6 +700,7 @@ impl Scheduled<'_> {
 struct SceneTotals {
     passes: usize,
     checks: usize,
+    unreached: usize,
     events: Vec<RunCounts>,
 }
 
@@ -989,6 +993,7 @@ fn record_events(stdout: &str, names: &[String], totals: &mut [RunCounts]) -> bo
 enum SceneResult {
     Passed,
     Failed,
+    Unreached,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1117,6 +1122,17 @@ fn report_scene(
     let event_success = record_events(&stdout, events, event_totals);
     let checked = calls != 0;
     let seconds = elapsed.as_secs_f64();
+    if output.status.success()
+        && !checked
+        && healthy == 0
+        && events.is_empty()
+        && let Some(reason) = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("UNREACHED "))
+    {
+        println!("SKIP {context} | {seconds:.3} s | unreached: {reason}");
+        return Ok((SceneResult::Unreached, false));
+    }
     if output.status.success() && checked && calls == healthy && event_success {
         println!("PASS {context} | {seconds:.3} s | team_alive {healthy}/{calls}");
         return Ok((SceneResult::Passed, checked));
@@ -1310,6 +1326,26 @@ mod tests {
         let (result, checked) =
             report_scene(output, started.elapsed(), "provider omission", &[], &mut [])?;
         assert!(matches!(result, SceneResult::Passed) && checked);
+        Ok(())
+    }
+
+    #[test]
+    fn explained_refusal_is_unreached_without_a_working_team_check() -> io::Result<()> {
+        const FIXTURE: &str = "AZAMI_E2E_UNREACHED_FIXTURE";
+        if std::env::var_os(FIXTURE).is_some() {
+            println!("UNREACHED early window was not seated: seat_identity_pending");
+            return Ok(());
+        }
+        let output = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "e2e::tests::explained_refusal_is_unreached_without_a_working_team_check",
+                "--nocapture",
+            ])
+            .env(FIXTURE, "1")
+            .output();
+        let (result, checked) = report_scene(output, Duration::ZERO, "early window", &[], &mut [])?;
+        assert!(matches!(result, SceneResult::Unreached) && !checked);
         Ok(())
     }
 
