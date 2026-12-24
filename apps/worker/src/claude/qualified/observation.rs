@@ -247,6 +247,66 @@ pub(super) struct ClaudeEvidence {
     pub(super) continuity_only: bool,
 }
 
+#[derive(Default)]
+pub(super) struct PendingClaudeProbe(Option<(SessionId, ClaudeEvidence)>);
+
+impl PendingClaudeProbe {
+    pub(super) fn record(
+        &mut self,
+        binding: SessionId,
+        process: (u32, std::num::NonZeroU64),
+        terminal_peer: Option<TerminalPeer>,
+    ) {
+        self.0 = Some((
+            binding,
+            ClaudeEvidence {
+                process,
+                terminal_peer,
+                continuity_only: true,
+            },
+        ));
+    }
+
+    fn retain(
+        self,
+        pane: &mut PaneObservation,
+        prior: &PaneObservation,
+        previous: ClaudeEvidence,
+    ) -> Option<ClaudeEvidence> {
+        let (binding, evidence) = self.0?;
+        let session = prior.session.as_ref()?;
+        if evidence.process != previous.process
+            || evidence.terminal_peer != previous.terminal_peer
+            || pane.window_id.is_none()
+            || pane.window_id != prior.window_id
+            || binding != session.id
+            || pane
+                .session
+                .as_ref()
+                .is_some_and(|reported| reported.id != binding)
+            || !super::worker_effective_uid().is_some_and(|uid| {
+                super::process_info(evidence.process.0).is_some_and(|process| {
+                    process.uid == uid
+                        && process.generation == evidence.process.1
+                        && !process.exited
+                })
+            })
+        {
+            return None;
+        }
+        pane.session = Some(SessionObservation {
+            window_rebind_verified: false,
+            id: binding,
+            agent_label: session.agent_label.clone(),
+            activity: pane
+                .session
+                .as_mut()
+                .and_then(|reported| reported.activity.take()),
+        });
+        Some(evidence)
+    }
+}
+
 #[derive(Clone)]
 struct KnownPaneStart {
     pane_id: String,
@@ -283,7 +343,9 @@ impl ClaudeReconciliation {
             panes,
             previous,
             deadline,
-            |terminal, pane, prior| Box::pin(resolve_claude_pane(terminal, pane, prior)),
+            |terminal, pane, prior, pending| {
+                Box::pin(resolve_claude_pane(terminal, pane, prior, Some(pending)))
+            },
         )
         .await;
     }
@@ -298,6 +360,7 @@ impl ClaudeReconciliation {
             &'a C,
             &'a mut PaneObservation,
             Option<&'a SessionId>,
+            &'a mut PendingClaudeProbe,
         ) -> HostFuture<'a, Option<ClaudeEvidence>>
         + Send,
     ) {
@@ -368,21 +431,35 @@ impl ClaudeReconciliation {
                 self.discovery_cursor = Some(id.clone());
             }
             let pane = panes.get_mut(id).expect("candidate came from panes");
-            let prior = previous
-                .get(id)
+            let prior_pane = previous.get(id);
+            let prior = prior_pane
                 .and_then(|pane| pane.session.as_ref())
                 .map(|session| &session.id);
             let pane_deadline = Instant::now() + PANE_BUDGET;
-            let evidence =
-                tokio::time::timeout_at(deadline.min(pane_deadline), resolve(context, pane, prior))
-                    .await;
+            let mut pending = PendingClaudeProbe::default();
+            let evidence = tokio::time::timeout_at(
+                deadline.min(pane_deadline),
+                resolve(context, pane, prior, &mut pending),
+            )
+            .await;
             if !discovering && !retry_interrupted && evidence.is_err() && deadline < pane_deadline {
                 self.known_cursor = Some(KnownPaneStart {
                     pane_id: id.clone(),
                     retry_interrupted: true,
                 });
             }
-            let evidence = evidence.ok().flatten();
+            let evidence = match evidence {
+                Ok(evidence) => evidence,
+                Err(_) => {
+                    let retained = prior_pane
+                        .zip(earlier.get(id))
+                        .and_then(|(prior, evidence)| pending.retain(pane, prior, *evidence));
+                    if let Some(evidence) = retained {
+                        self.evidence.insert(id.clone(), evidence);
+                    }
+                    continue;
+                }
+            };
             if let Some(evidence) = evidence
                 && (!evidence.continuity_only
                     || cold
@@ -424,37 +501,39 @@ pub(super) async fn resolve_claude_pane(
     terminal: &dyn TerminalHost,
     pane: &mut PaneObservation,
     prior: Option<&SessionId>,
+    pending: Option<&mut PendingClaudeProbe>,
 ) -> Option<ClaudeEvidence> {
     if !claude_candidate(pane) {
         return None;
     }
     let mut process = None;
-    pane.session = match super::resolve_claude(terminal, &pane.target).await {
-        Ok(observed)
-            if !observed.continuity_only
-                || prior == Some(&observed.identity.binding)
-                || pane
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.id == observed.identity.binding) =>
-        {
-            process = Some(ClaudeEvidence {
-                process: observed.generation(),
-                terminal_peer: observed.terminal_peer(),
-                continuity_only: observed.continuity_only,
-            });
-            Some(SessionObservation {
-                window_rebind_verified: false,
-                id: observed.identity.binding,
-                agent_label: Some(observed.identity.agent_label),
-                activity: pane
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.activity.clone()),
-            })
-        }
-        _ => None,
-    };
+    pane.session =
+        match super::resolve_claude_for_observation(terminal, &pane.target, pending).await {
+            Ok(observed)
+                if !observed.continuity_only
+                    || prior == Some(&observed.identity.binding)
+                    || pane
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.id == observed.identity.binding) =>
+            {
+                process = Some(ClaudeEvidence {
+                    process: observed.generation(),
+                    terminal_peer: observed.terminal_peer(),
+                    continuity_only: observed.continuity_only,
+                });
+                Some(SessionObservation {
+                    window_rebind_verified: false,
+                    id: observed.identity.binding,
+                    agent_label: Some(observed.identity.agent_label),
+                    activity: pane
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.activity.clone()),
+                })
+            }
+            _ => None,
+        };
     process
 }
 
@@ -706,6 +785,78 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_slow_probe_preserves_a_corroborated_seat_without_input_authority() {
+        let mut previous = claude_panes(1);
+        previous.get_mut("pane-0").unwrap().window_id = Some("window".into());
+        let pid = std::process::id();
+        let info = azami_plugin::unix_process::process_info(pid).unwrap();
+        let proof = ClaudeEvidence {
+            process: (pid, info.generation),
+            terminal_peer: None,
+            continuity_only: false,
+        };
+        for (window, reported, staged, stamp, budget, expected) in [
+            ("window", "A", Some("A"), proof.process, 2000, true),
+            ("window", "A", Some("A"), proof.process, 100, true),
+            ("other", "A", Some("A"), proof.process, 2000, false),
+            ("window", "B", Some("A"), proof.process, 2000, false),
+            ("window", "A", Some("B"), proof.process, 2000, false),
+            ("window", "A", None, proof.process, 2000, false),
+            (
+                "window",
+                "A",
+                Some("A"),
+                (pid, info.generation.checked_add(1).unwrap()),
+                2000,
+                false,
+            ),
+        ] {
+            let mut state = ClaudeReconciliation::default();
+            state.evidence.insert("pane-0".into(), proof);
+            let mut refreshed = previous.clone();
+            let pane = refreshed.get_mut("pane-0").unwrap();
+            pane.window_id = Some(window.into());
+            pane.session.as_mut().unwrap().id = SessionId(reported.into());
+            let started = tokio::sync::Notify::new();
+            let start = Instant::now();
+            let reconcile = state.reconcile(
+                &started,
+                &mut refreshed,
+                &previous,
+                start + Duration::from_millis(budget),
+                move |started, _, _, pending| {
+                    Box::pin(async move {
+                        if let Some(staged) = staged {
+                            pending.record(SessionId(staged.into()), stamp, proof.terminal_peer);
+                        }
+                        started.notify_one();
+                        std::future::pending().await
+                    })
+                },
+            );
+            tokio::join!(reconcile, async {
+                started.notified().await;
+                tokio::time::advance(Duration::from_millis(budget.min(225))).await;
+            });
+            assert_eq!(
+                Instant::now(),
+                start + Duration::from_millis(budget.min(225))
+            );
+            assert_eq!(
+                refreshed["pane-0"].session.as_ref(),
+                expected.then(|| previous["pane-0"].session.as_ref().unwrap()),
+            );
+            assert_eq!(
+                state
+                    .evidence
+                    .get("pane-0")
+                    .map(|evidence| evidence.continuity_only),
+                expected.then_some(true)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn snapshot_keeps_finished_checks_and_resumes_at_the_first_unchecked_pane() {
         let raw = claude_panes(9);
         let mut previous = Panes::new();
@@ -728,7 +879,7 @@ mod tests {
             // Charge snapshot collection to the same clock as the pane checks.
             tokio::time::sleep(Duration::from_millis(1725)).await;
             state
-                .reconcile(&(), &mut refreshed, &previous, deadline, |_, pane, _| {
+                .reconcile(&(), &mut refreshed, &previous, deadline, |_, pane, _, _| {
                     let fast = matches!(
                         pane.target.0.as_str(),
                         "pane-1" | "pane-3" | "pane-5" | "pane-8"
@@ -766,7 +917,7 @@ mod tests {
                     &mut refreshed,
                     &previous,
                     Instant::now() + Duration::from_millis(250),
-                    |_, pane, _| {
+                    |_, pane, _, _| {
                         let delay = if pane.target.0 == "pane-0" { 100 } else { 200 };
                         Box::pin(async move {
                             tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -797,7 +948,7 @@ mod tests {
                     &mut refreshed,
                     &previous,
                     Instant::now() + Duration::from_millis(100),
-                    |_, pane, _| {
+                    |_, pane, _, _| {
                         let delay = if pane.target.0 == "pane-0" { 150 } else { 10 };
                         Box::pin(async move {
                             tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -832,7 +983,7 @@ mod tests {
                 &mut previous,
                 &Panes::new(),
                 Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
-                |_, _, _| Box::pin(std::future::ready(Some(proof))),
+                |_, _, _, _| Box::pin(std::future::ready(Some(proof))),
             )
             .await;
         assert_eq!(state.evidence.len(), 9);
@@ -853,7 +1004,7 @@ mod tests {
                     &mut refreshed,
                     &previous,
                     Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
-                    |_, pane, _| {
+                    |_, pane, _, _| {
                         checked.push(pane.target.clone());
                         let changed = pane.target.0 == "pane-8";
                         Box::pin(async move {
@@ -884,7 +1035,7 @@ mod tests {
                 &mut panes,
                 &Panes::new(),
                 Instant::now() + OBSERVATION_SNAPSHOT_BUDGET,
-                |_, pane, prior| {
+                |_, pane, prior, _| {
                     assert!(prior.is_none());
                     assert_eq!(pane.session.as_ref().unwrap().id.0, "A");
                     Box::pin(std::future::ready(Some(ClaudeEvidence {
