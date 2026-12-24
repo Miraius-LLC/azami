@@ -92,7 +92,6 @@ pub(crate) async fn serve() -> io::Result<()> {
                 .join("sessions")
                 .join(format!("{}.json", std::process::id())),
         )?;
-        std::fs::remove_file(socket)?;
     }
     result
 }
