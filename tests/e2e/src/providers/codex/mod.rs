@@ -2,13 +2,14 @@ pub mod ordinary;
 
 pub mod real;
 
-use std::{env, ffi::OsString, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{env, ffi::OsString, io, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
+    process::Command,
     sync::Mutex,
     task::JoinSet,
     time::{Instant, timeout_at},
@@ -112,6 +113,7 @@ async fn respond(
     let Ok(mut socket) = accept_async(stream).await else {
         return Ok(());
     };
+    let mut queued = None;
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let request: Value = serde_json::from_str(&text)?;
         let params = &request["params"];
@@ -121,6 +123,7 @@ async fn respond(
             }).to_string().into())).await.map_err(io::Error::other)?;
             continue;
         }
+        let accepted = queued.take();
         let busy = turns
             .lock()
             .await
@@ -152,7 +155,7 @@ async fn respond(
             "thread/queue/add" if busy => json!({}),
             "thread/queue/add" => {
                 if !discards_input() {
-                    add_turn(&turns, params).await?;
+                    queued = Some(params.clone());
                 }
                 json!({})
             }
@@ -196,6 +199,12 @@ async fn respond(
             ))
             .await
             .map_err(io::Error::other)?;
+        if let Some(params) = accepted {
+            start_queued_input(&session, &turns, &params).await?;
+        }
+    }
+    if let Some(params) = queued {
+        start_queued_input(&session, &turns, &params).await?;
     }
     Ok(())
 }
@@ -207,6 +216,35 @@ fn held_turn_input(params: &Value) -> bool {
     params["input"][0]["text"]
         .as_str()
         .is_some_and(|body| body.lines().any(|line| line.starts_with(&prefix)))
+}
+
+/// The real idle queue can acknowledge and answer the immediate history read
+/// before starting the prompt. Let the client observe that order without a timer.
+async fn start_queued_input(
+    session: &str,
+    turns: &Mutex<Vec<Value>>,
+    params: &Value,
+) -> io::Result<()> {
+    let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+    let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
+        .arg("hook-receipt")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    hook.stdin
+        .take()
+        .ok_or_else(invalid)?
+        .write_all(
+            json!({"hook_event_name":"UserPromptSubmit","session_id":session,"prompt":body})
+                .to_string()
+                .as_bytes(),
+        )
+        .await?;
+    if !hook.wait().await?.success() {
+        return Err(io::Error::other("Codex receipt hook failed"));
+    }
+    add_turn(turns, params).await
 }
 
 async fn add_turn(turns: &Mutex<Vec<Value>>, params: &Value) -> io::Result<()> {
