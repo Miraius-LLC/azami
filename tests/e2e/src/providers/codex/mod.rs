@@ -2,13 +2,25 @@ pub mod ordinary;
 
 pub mod real;
 
-use std::{env, ffi::OsString, io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    env,
+    ffi::OsString,
+    io,
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
+    process::Command,
     sync::Mutex,
     task::JoinSet,
     time::{Instant, timeout_at},
@@ -17,7 +29,7 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use crate::peer::{discards_input, invalid, record_input, record_provider_socket, variable};
 
-use super::{PeerResult, Provider};
+use super::{PeerResult, Provider, QueueReply};
 
 pub(super) const PROVIDER: Provider = Provider {
     id: "codex",
@@ -26,12 +38,19 @@ pub(super) const PROVIDER: Provider = Provider {
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
     },
-    real: None,
+    real: Some(ordinary::launch),
+    real_executable_override: "AZAMI_TEST_CODEX",
+    stage_real: Some(ordinary::stage_codex),
+    real_unprompted: ordinary::launch,
     peer,
-    task_prompt: Some(|task| format!("Read your assigned Task {task} with ")),
-    held_launch: Some(|world, name, prefix| {
+    task_prompt: Some(|task| {
+        format!(
+            "Read your assigned Task {task} with task_list and submit its Result with task_result."
+        )
+    }),
+    held_launch: Some(|world, name, prefix, reply| {
         Box::pin(async move {
-            let turn = HeldTurn::new(world, name)?;
+            let turn = HeldTurn::new(world, name, reply)?;
             let member = PROVIDER
                 .start_with(world, name, &turn.environment(prefix)?)
                 .await?;
@@ -62,6 +81,15 @@ fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
 
 const ACTIVE_TURN: &str = "fixture-active-turn";
 
+impl QueueReply {
+    fn signal(self) -> &'static str {
+        match self {
+            Self::Send => "queued\n",
+            Self::Drop => "queued-reply-dropped\n",
+        }
+    }
+}
+
 pub(crate) async fn serve(address: &str) -> io::Result<()> {
     let session = env::var("AZAMI_E2E_THREAD").map_err(io::Error::other)?;
     let busy = env::var_os("AZAMI_E2E_ACTIVE_TURN").is_some();
@@ -77,12 +105,15 @@ pub(crate) async fn serve(address: &str) -> io::Result<()> {
             "id": ACTIVE_TURN, "status": "inProgress", "items": [],
         }));
     }
+    let drop_queue_reply = Arc::new(AtomicBool::new(
+        env::var_os("AZAMI_E2E_DROP_QUEUE_REPLY").is_some(),
+    ));
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
             result = listener.accept() => {
                 let (stream, _) = result?;
-                clients.spawn(respond(stream, session.clone(), turns.clone(), held.clone()));
+                clients.spawn(respond(stream, session.clone(), turns.clone(), held.clone(), drop_queue_reply.clone()));
             },
             gate = release.accept() => {
                 let (mut reply, _) = gate?;
@@ -108,10 +139,12 @@ async fn respond(
     session: String,
     turns: Arc<Mutex<Vec<Value>>>,
     held: Arc<Mutex<Vec<Value>>>,
+    drop_queue_reply: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let Ok(mut socket) = accept_async(stream).await else {
         return Ok(());
     };
+    let mut queued = None;
     while let Some(Ok(Message::Text(text))) = socket.next().await {
         let request: Value = serde_json::from_str(&text)?;
         let params = &request["params"];
@@ -121,6 +154,7 @@ async fn respond(
             }).to_string().into())).await.map_err(io::Error::other)?;
             continue;
         }
+        let accepted = queued.take();
         let busy = turns
             .lock()
             .await
@@ -143,16 +177,21 @@ async fn respond(
             // A queued item has not entered the conversation while this turn is held.
             "thread/queue/add" if held_turn_input(params) => {
                 held.lock().await.push(params.clone());
-                UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?)
-                    .await?
-                    .write_all(b"queued\n")
+                let mut signal = UnixStream::connect(variable("AZAMI_E2E_QUEUED_SIGNAL")?).await?;
+                if drop_queue_reply.swap(false, Ordering::Relaxed) {
+                    drop(socket);
+                    return signal.write_all(QueueReply::Drop.signal().as_bytes()).await;
+                }
+                signal
+                    .write_all(QueueReply::Send.signal().as_bytes())
                     .await?;
                 json!({})
             }
             "thread/queue/add" if busy => json!({}),
             "thread/queue/add" => {
-                if !discards_input() {
-                    add_turn(&turns, params).await?;
+                let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                if !discards_input(body) {
+                    queued = Some(params.clone());
                 }
                 json!({})
             }
@@ -168,8 +207,8 @@ async fn respond(
                 continue;
             }
             "turn/steer" if busy && params["expectedTurnId"] == ACTIVE_TURN => {
-                if !discards_input() {
-                    let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+                if !discards_input(body) {
                     turns.lock().await[0]["items"]
                         .as_array_mut()
                         .ok_or_else(invalid)?
@@ -196,6 +235,12 @@ async fn respond(
             ))
             .await
             .map_err(io::Error::other)?;
+        if let Some(params) = accepted {
+            start_queued_input(&session, &turns, &params).await?;
+        }
+    }
+    if let Some(params) = queued {
+        start_queued_input(&session, &turns, &params).await?;
     }
     Ok(())
 }
@@ -207,6 +252,35 @@ fn held_turn_input(params: &Value) -> bool {
     params["input"][0]["text"]
         .as_str()
         .is_some_and(|body| body.lines().any(|line| line.starts_with(&prefix)))
+}
+
+/// The real idle queue can acknowledge and answer the immediate history read
+/// before starting the prompt. Let the client observe that order without a timer.
+async fn start_queued_input(
+    session: &str,
+    turns: &Mutex<Vec<Value>>,
+    params: &Value,
+) -> io::Result<()> {
+    let body = params["input"][0]["text"].as_str().ok_or_else(invalid)?;
+    let mut hook = Command::new(variable("AZAMI_E2E_BINARY")?)
+        .arg("hook-receipt")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    hook.stdin
+        .take()
+        .ok_or_else(invalid)?
+        .write_all(
+            json!({"hook_event_name":"UserPromptSubmit","session_id":session,"prompt":body})
+                .to_string()
+                .as_bytes(),
+        )
+        .await?;
+    if !hook.wait().await?.success() {
+        return Err(io::Error::other("Codex receipt hook failed"));
+    }
+    add_turn(turns, params).await
 }
 
 async fn add_turn(turns: &Mutex<Vec<Value>>, params: &Value) -> io::Result<()> {
@@ -252,26 +326,32 @@ struct HeldTurn {
     queued_path: PathBuf,
     release_path: PathBuf,
     deadline: Instant,
+    reply: QueueReply,
 }
 
 impl HeldTurn {
-    fn new(world: &World, member: &str) -> Result<Self> {
+    fn new(world: &World, member: &str, reply: QueueReply) -> Result<Self> {
         let queued_path = world.root().join("held-queue.sock");
         Ok(Self {
             queued: UnixListener::bind(&queued_path)?,
             queued_path,
             release_path: world.root().join(member).join("turn.sock"),
             deadline: world.deadline,
+            reply,
         })
     }
 
-    fn environment<'a>(&'a self, prefix: &'a str) -> Result<[(&'a str, &'a str); 3]> {
+    fn environment<'a>(&'a self, prefix: &'a str) -> Result<Vec<(&'a str, &'a str)>> {
         let queued_path = self.queued_path.to_str().ok_or_else(invalid)?;
-        Ok([
+        let mut environment = vec![
             ("AZAMI_E2E_ACTIVE_TURN", "1"),
             ("AZAMI_E2E_HOLD_TURN_INPUT", prefix),
             ("AZAMI_E2E_QUEUED_SIGNAL", queued_path),
-        ])
+        ];
+        if matches!(self.reply, QueueReply::Drop) {
+            environment.push(("AZAMI_E2E_DROP_QUEUE_REPLY", "1"));
+        }
+        Ok(environment)
     }
 
     async fn wait_for_queue_signal(&self) -> Result<()> {
@@ -279,7 +359,7 @@ impl HeldTurn {
             self.deadline.min(Instant::now() + Duration::from_secs(8)),
             async {
                 let (socket, _) = self.queued.accept().await?;
-                read_turn_signal(socket, "queued\n").await
+                read_turn_signal(socket, self.reply.signal()).await
             },
         )
         .await

@@ -5,6 +5,7 @@ use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::UnixStream,
     process::Command,
+    sync::Barrier,
 };
 
 pub async fn run() -> io::Result<()> {
@@ -63,8 +64,12 @@ pub(crate) fn record_provider_socket(path: &std::path::Path) -> io::Result<()> {
     std::fs::write(variable("AZAMI_E2E_PROVIDER_SOCKET")?, marker.to_string())
 }
 
-pub(super) fn discards_input() -> bool {
-    env::var_os("AZAMI_E2E_DROP_INPUT").is_some()
+fn input_fault(flag: &str, text: &str) -> bool {
+    env::var(flag).is_ok_and(|body| body == "1" || text.lines().any(|line| line == body))
+}
+
+pub(super) fn discards_input(text: &str) -> bool {
+    input_fault("AZAMI_E2E_DROP_INPUT", text)
 }
 
 pub(super) async fn record_input(text: &str) -> io::Result<()> {
@@ -88,7 +93,7 @@ pub(super) async fn record_input(text: &str) -> io::Result<()> {
         .open(transcript)?;
     let frame = format!("{}\n", json!(text));
     transcript.write_all(frame.as_bytes())?;
-    if env::var_os("AZAMI_E2E_DUPLICATE_INPUT").is_some() {
+    if input_fault("AZAMI_E2E_DUPLICATE_INPUT", text) {
         transcript.write_all(frame.as_bytes())?;
     }
     UnixStream::connect(event).await?;
@@ -96,6 +101,50 @@ pub(super) async fn record_input(text: &str) -> io::Result<()> {
 }
 
 pub(super) async fn cli_control() -> io::Result<()> {
+    if env::var_os("AZAMI_E2E_CAPTURE_TERMINAL_INPUT").is_some() {
+        tokio::select! {
+            result = serve_cli_control() => result,
+            result = capture_terminal_input() => result,
+        }
+    } else {
+        serve_cli_control().await
+    }
+}
+
+async fn capture_terminal_input() -> io::Result<()> {
+    let (finished, result) = tokio::sync::oneshot::channel();
+    // Closing the fixture terminal ends this reader. Do not tie a blocking
+    // terminal read to the asynchronous runtime's shutdown.
+    std::thread::Builder::new()
+        .name("fixture terminal input".into())
+        .spawn(move || {
+            let _ = finished.send(read_terminal_input());
+        })?;
+    result.await.map_err(io::Error::other)?
+}
+
+fn read_terminal_input() -> io::Result<()> {
+    use std::{
+        io::{Read as _, Write as _},
+        os::unix::net::UnixStream,
+    };
+    let mut terminal = std::fs::File::open("/dev/tty")?;
+    let mut transcript = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(variable("AZAMI_E2E_TERMINAL_TRANSCRIPT")?)?;
+    let mut buffer = [0; 4096];
+    loop {
+        let read = terminal.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        transcript.write_all(&buffer[..read])?;
+        UnixStream::connect(variable("AZAMI_E2E_INPUT_EVENT")?)?;
+    }
+}
+
+async fn serve_cli_control() -> io::Result<()> {
     let mut stream = BufReader::new(UnixStream::connect(variable("AZAMI_E2E_CONTROL")?).await?);
     let mut line = String::new();
     while stream.read_line(&mut line).await? != 0 {
@@ -104,11 +153,16 @@ pub(super) async fn cli_control() -> io::Result<()> {
             return Ok(());
         }
         let output = if let Some(requests) = request.as_array() {
-            let results =
-                futures_util::future::try_join_all(requests.iter().map(invoke_cli)).await?;
+            let start = Barrier::new(requests.len());
+            let results = futures_util::future::try_join_all(
+                requests
+                    .iter()
+                    .map(|request| invoke_cli(request, Some(&start))),
+            )
+            .await?;
             Value::Array(results)
         } else {
-            invoke_cli(&request).await?
+            invoke_cli(&request, None).await?
         };
         let mut response = output.to_string();
         response.push('\n');
@@ -118,7 +172,7 @@ pub(super) async fn cli_control() -> io::Result<()> {
     Ok(())
 }
 
-async fn invoke_cli(request: &Value) -> io::Result<Value> {
+async fn invoke_cli(request: &Value, start: Option<&Barrier>) -> io::Result<Value> {
     let args = request["args"].as_array().ok_or_else(invalid)?;
     let mut command = Command::new(variable("AZAMI_E2E_BINARY")?);
     command.args(["--lang", "en", "--json"]);
@@ -132,6 +186,10 @@ async fn invoke_cli(request: &Value) -> io::Result<Value> {
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    // Release the input only once every sender has started.
+    if let Some(start) = start {
+        start.wait().await;
+    }
     if let Some(stdin) = stdin {
         child
             .stdin

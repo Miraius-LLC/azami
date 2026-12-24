@@ -103,11 +103,15 @@ pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
             if entry["type"] == "event_msg" && payload["type"] == "task_started" {
                 turn = payload["turn_id"].as_str().map(str::to_owned);
             }
-            if entry["type"] == "response_item" && payload["role"] == "user" {
+            if entry["type"] == "response_item"
+                && payload["type"] == "message"
+                && payload["role"] == "user"
+            {
                 let text = payload["content"]
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .filter(|item| item["type"] == "input_text")
                     .filter_map(|item| item["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -122,4 +126,37 @@ pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
         }
     }
     Ok(inputs)
+}
+
+pub fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
+    for path in rollout_files(&profile.join("sessions"))? {
+        let mut turn_contains_marker = false;
+        let mut completed = false;
+        for entry in completed_lines(&fs::read_to_string(path)?) {
+            let entry = entry?;
+            let payload = &entry["payload"];
+            if entry["type"] == "event_msg" {
+                match payload["type"].as_str() {
+                    Some("task_started") => completed = false,
+                    Some("task_complete") => completed = true,
+                    _ => {}
+                }
+            }
+            if entry["type"] == "response_item"
+                && payload["type"] == "message"
+                && payload["role"] == "user"
+            {
+                turn_contains_marker |= payload["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item["text"].as_str())
+                    .any(|text| text.lines().any(|line| line == marker));
+            }
+        }
+        if turn_contains_marker {
+            return Ok(completed);
+        }
+    }
+    Ok(false)
 }

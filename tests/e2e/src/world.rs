@@ -18,10 +18,12 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+use crate::trace::Signal;
+
 #[path = "../../support/pty.rs"]
 mod pty;
 
-pub(crate) mod departure;
+pub mod departure;
 pub mod formation;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -89,6 +91,7 @@ pub struct World {
     pub deadline: Instant,
     origin: String,
     agents: AgentMode,
+    pub(crate) member_launcher: Option<Box<crate::providers::MemberLauncher>>,
     postgres: Option<Child>,
     root: tempfile::TempDir,
 }
@@ -193,11 +196,20 @@ impl World {
             deadline,
             origin,
             agents,
+            member_launcher: None,
             postgres,
             root,
         };
+        if agents == AgentMode::Real {
+            crate::providers::stage_real(&world)?;
+        }
         world.enroll().await?;
         Ok(world)
+    }
+
+    pub fn with_member_launcher(mut self, launcher: Box<crate::providers::MemberLauncher>) -> Self {
+        self.member_launcher = Some(launcher);
+        self
     }
 
     pub fn origin(&self) -> &str {
@@ -289,6 +301,7 @@ impl World {
     }
 
     pub async fn start_worker_with(&mut self, mut command: Command) -> Result<()> {
+        let connection = Signal::begin("Worker connection");
         if self.worker.is_some() {
             return Err(io::Error::other("Worker is already running").into());
         }
@@ -304,6 +317,7 @@ impl World {
             }
         }).await.map_err(|_| io::Error::other("Server did not report a Worker connection"))??;
         self.worker = Some(worker);
+        connection.seen("Server reported the Worker connection");
         Ok(())
     }
 
@@ -315,11 +329,15 @@ impl World {
     }
 
     pub async fn restart_worker(&mut self, command: Command) -> Result<()> {
+        let signal = Signal::begin("Worker restart");
         self.stop_worker().await?;
-        self.start_worker_with(command).await
+        self.start_worker_with(command).await?;
+        signal.seen("replacement connected");
+        Ok(())
     }
 
     pub async fn restart_server(&mut self) -> Result<()> {
+        let signal = Signal::begin("Server restart");
         let worker = self
             .worker
             .as_mut()
@@ -341,6 +359,7 @@ impl World {
                 status = worker.wait() => Err(io::Error::other(format!("Worker exited: {}", status?))),
             }
         }).await.map_err(|_| io::Error::other("Worker did not reconnect after the Server restart"))??;
+        signal.seen("Worker reconnected");
         Ok(())
     }
 
@@ -461,6 +480,10 @@ impl World {
             ("AZAMI_E2E_CONTROL", control),
             ("AZAMI_E2E_BINARY", self.binary.clone()),
             ("AZAMI_E2E_TRANSCRIPT", transcript.clone()),
+            (
+                "AZAMI_E2E_TERMINAL_TRANSCRIPT",
+                directory.join("terminal-input"),
+            ),
             ("AZAMI_E2E_INPUT_EVENT", directory.join("input.sock")),
             (
                 "AZAMI_E2E_PROVIDER_SOCKET",
@@ -475,8 +498,11 @@ impl World {
             ));
         }
         for fault in ["AZAMI_E2E_DROP_INPUT", "AZAMI_E2E_DUPLICATE_INPUT"] {
-            if std::env::var(fault).as_deref() == Ok(name) {
-                environment.push((fault.into(), "1".into()));
+            if let Ok(target) = std::env::var(fault) {
+                let (window, body) = target.split_once(':').unwrap_or((&target, "1"));
+                if window == name {
+                    environment.push((fault.into(), body.into()));
+                }
             }
         }
         if let Ok(route) = std::env::var("AZAMI_E2E_MISROUTE_INPUT") {
@@ -503,11 +529,15 @@ impl World {
             }
         }
         let stderr = directory.join("stderr.log");
+        let control = Signal::begin("fixture terminal CLI connection");
         let stream = timeout_at(self.deadline, async {
             if let Some(launcher) = launcher {
                 let mut command = self.command(executable).map_err(io::Error::other)?;
                 command.args(args).envs(environment);
-                launcher(command).await.map_err(io::Error::other)?;
+                launcher(command).await.map_err(|error| {
+                    control.tool_failed("the fixture terminal launcher rejected the agent command");
+                    io::Error::other(error)
+                })?;
                 return Ok(readiness.accept().await?.0);
             }
             let terminal = terminal
@@ -542,6 +572,7 @@ impl World {
         })
         .await
         .map_err(|_| io::Error::other(format!("{name} did not open its CLI")))??;
+        control.seen("terminal control connected");
         let pid = stream
             .peer_cred()?
             .pid()
@@ -551,11 +582,13 @@ impl World {
             provider: None,
             session_id: None,
             pid,
-            directory,
-            terminal,
-            cli: BufReader::new(stream),
-            input,
-            transcript,
+            window: MemberWindow::Substitute(SubstituteWindow {
+                directory,
+                terminal,
+                cli: BufReader::new(stream),
+                input,
+                transcript,
+            }),
             deadline: self.deadline,
         })
     }
@@ -841,15 +874,47 @@ pub struct Member {
     provider: Option<&'static str>,
     session_id: Option<String>,
     pub pid: u32,
+    window: MemberWindow,
+    deadline: Instant,
+}
+
+enum MemberWindow {
+    Substitute(SubstituteWindow),
+    Real(crate::real::TerminalConversation),
+}
+
+struct SubstituteWindow {
     directory: PathBuf,
     terminal: Option<Terminal>,
     cli: BufReader<UnixStream>,
     input: UnixListener,
     transcript: PathBuf,
-    deadline: Instant,
 }
 
 impl Member {
+    pub(crate) fn real_conversation(
+        provider: &'static str,
+        conversation: crate::real::TerminalConversation,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let pid = conversation
+            .pid()
+            .ok_or_else(|| io::Error::other("agent exited"))?;
+        Ok(Self {
+            provider: Some(provider),
+            session_id: None,
+            pid,
+            window: MemberWindow::Real(conversation),
+            deadline,
+        })
+    }
+
+    fn substitute(&self) -> Result<&SubstituteWindow> {
+        match &self.window {
+            MemberWindow::Substitute(window) => Ok(window),
+            MemberWindow::Real(_) => Err(io::Error::other("requires a substitute window").into()),
+        }
+    }
     pub fn with_identity(mut self, provider: &'static str, session_id: String) -> Self {
         self.provider = Some(provider);
         self.session_id = Some(session_id);
@@ -869,11 +934,16 @@ impl Member {
         args: &[&str],
         stdin: Option<&str>,
     ) -> Result<Value> {
-        invoke_peer(&mut self.cli, self.deadline, args, stdin).await
+        match &mut self.window {
+            MemberWindow::Substitute(window) => {
+                invoke_peer(&mut window.cli, self.deadline, args, stdin).await
+            }
+            MemberWindow::Real(window) => window.conversation.cli_response(args, stdin).await,
+        }
     }
 
     pub async fn invoke(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
-        let output = invoke_peer(&mut self.cli, self.deadline, args, stdin).await?;
+        let output = self.cli_response(args, stdin).await?;
         successful_cli_output(args, &output)
     }
 
@@ -888,7 +958,12 @@ impl Member {
                 .map(|body| json!({"args": args, "stdin": body}))
                 .collect(),
         );
-        let output = exchange_with_peer(&mut self.cli, self.deadline, request, args).await?;
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(
+                io::Error::other("parallel invocation requires a substitute window").into(),
+            );
+        };
+        let output = exchange_with_peer(&mut window.cli, self.deadline, request, args).await?;
         let rows = output
             .as_array()
             .ok_or_else(|| io::Error::other("Expected parallel CLI results"))?;
@@ -901,7 +976,7 @@ impl Member {
     }
 
     pub async fn invoke_failure(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
-        let output = invoke_peer(&mut self.cli, self.deadline, args, stdin).await?;
+        let output = self.cli_response(args, stdin).await?;
         failed_cli_output(args, &output)
     }
 
@@ -913,24 +988,39 @@ impl Member {
 
     /// Wait for readiness reported by the public window inventory.
     pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
-        self.await_inventory(|targets| targets.len() >= expected)
-            .await
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| (targets.len() >= expected).then_some(()),
+        )
+        .await
     }
 
     /// Wait for specific fixture windows, even if unrelated windows are already listed.
     pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
-        self.await_inventory(|targets| {
-            labels
-                .iter()
-                .all(|label| targets.iter().any(|target| target["label"] == *label))
-        })
+        self.await_inventory(
+            self.deadline,
+            |_| false,
+            |targets| {
+                labels
+                    .iter()
+                    .all(|label| targets.iter().any(|target| target["label"] == *label))
+                    .then_some(())
+            },
+        )
         .await
     }
 
-    async fn await_inventory(&mut self, ready: impl Fn(&[Value]) -> bool) -> Result<()> {
-        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+    async fn await_inventory<T>(
+        &mut self,
+        deadline: Instant,
+        pending: impl Fn(&Value) -> bool,
+        ready: impl Fn(&[Value]) -> Option<T>,
+    ) -> Result<T> {
+        let signal = Signal::begin("window publication");
+        let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
         loop {
-            let output = invoke_peer(&mut self.cli, deadline, &["pane", "list"], None).await?;
+            let output = timeout_at(deadline, self.cli_response(&["pane", "list"], None)).await??;
             let field = if output["status"] == 0 {
                 "stdout"
             } else {
@@ -939,25 +1029,25 @@ impl Member {
             let report: Value = serde_json::from_str(output[field].as_str().unwrap_or(""))?;
             if output["status"] == 0 {
                 let result = &report["result"];
-                if result["targets"]
+                let direct = result["targets"].as_array().into_iter();
+                let scoped = result["contexts"]
                     .as_array()
-                    .is_some_and(|targets| ready(targets))
-                    || result["contexts"].as_array().is_some_and(|contexts| {
-                        contexts.iter().any(|context| {
-                            context["result"]["targets"]
-                                .as_array()
-                                .is_some_and(|targets| ready(targets))
-                        })
-                    })
-                {
-                    return Ok(());
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|context| context["result"]["targets"].as_array());
+                if let Some(target) = direct.chain(scoped).find_map(|targets| ready(targets)) {
+                    signal.seen("requested targets are visible");
+                    return Ok(target);
                 }
             } else if report["code"] != "client_unavailable"
                 && report["diagnostic"]["reason"] != "member_observation_unavailable"
+                && !pending(&report)
             {
+                signal.missing();
                 return Err(io::Error::other(format!("window inventory failed: {report}")).into());
             }
             if Instant::now() >= deadline {
+                signal.missing();
                 return Err(io::Error::other(format!(
                     "window inventory did not show the expected targets: {report}"
                 ))
@@ -968,11 +1058,22 @@ impl Member {
 
     fn provider_socket(&self) -> Result<(u32, PathBuf)> {
         Ok(serde_json::from_slice(&fs::read(
-            self.directory.join("provider-socket"),
+            self.substitute()?.directory.join("provider-socket"),
         )?)?)
     }
 
+    pub(crate) fn external_label(&self) -> Option<&str> {
+        let window = self.substitute().ok()?;
+        window
+            .terminal
+            .is_none()
+            .then(|| window.directory.file_name()?.to_str())?
+    }
+
     pub(crate) fn provider_pid(&self) -> Result<u32> {
+        if matches!(self.window, MemberWindow::Real(_)) {
+            return Ok(self.pid);
+        }
         let (pid, _) = self.provider_socket()?;
         Ok(pid)
     }
@@ -985,9 +1086,10 @@ impl Member {
     }
 
     pub async fn close_terminal(self) -> Result<()> {
-        let Self {
-            terminal, deadline, ..
-        } = self;
+        let terminal = match self.window {
+            MemberWindow::Substitute(window) => window.terminal,
+            MemberWindow::Real(window) => return window.stop().await,
+        };
         let Some(terminal) = terminal else {
             return Ok(());
         };
@@ -999,33 +1101,43 @@ impl Member {
         drop(master);
         drop(slave);
         if let Some(mut owner) = owner {
-            timeout_at(deadline, owner.child.wait()).await??;
+            timeout_at(self.deadline, owner.child.wait()).await??;
         }
         Ok(())
     }
 
     pub async fn end_agent(mut self) -> Result<Terminal> {
         self.end_conversation().await?;
-        Ok(self.terminal.take().expect("stopped the ordinary agent"))
+        let MemberWindow::Substitute(window) = self.window else {
+            unreachable!("only a substitute can end the conversation in place");
+        };
+        Ok(window.terminal.expect("stopped the ordinary agent"))
     }
 
     pub async fn end_conversation(&mut self) -> Result<()> {
-        let terminal = self
-            .terminal
-            .as_mut()
-            .ok_or_else(|| io::Error::other("the external launcher owns this terminal"))?;
+        let signal = Signal::begin("agent exit");
+        let MemberWindow::Substitute(window) = &mut self.window else {
+            return Err(
+                io::Error::other("in-place terminal restart requires a substitute window").into(),
+            );
+        };
         timeout_at(self.deadline, async {
-            self.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
-            let owner = terminal.owner.as_mut().expect("started terminal owner");
-            let status = owner.agent_status().await?;
-            if status != Some(0) {
-                return Err(io::Error::other(format!(
-                    "agent did not exit cleanly: {status:?}"
-                )));
+            window.cli.get_mut().write_all(b"{\"exit\":true}\n").await?;
+            if let Some(terminal) = &mut window.terminal {
+                let owner = terminal.owner.as_mut().expect("started terminal owner");
+                let status = owner.agent_status().await?;
+                if status != Some(0) {
+                    return Err(io::Error::other(format!(
+                        "agent did not exit cleanly: {status:?}"
+                    )));
+                }
+            } else if !window.cli.fill_buf().await?.is_empty() {
+                return Err(io::Error::other("agent replied instead of closing its CLI"));
             }
             Ok(())
         })
         .await??;
+        signal.seen("agent exited");
         Ok(())
     }
 
@@ -1051,41 +1163,72 @@ impl Member {
         self.await_input(|| self.has_input_line(body), body).await
     }
 
+    pub(crate) async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
+        self.await_input(
+            || crate::providers::has_task_input(self, task, summary),
+            summary,
+        )
+        .await
+    }
+
+    /// Wait for the substitute to read actual terminal input.
+    pub async fn await_terminal_input(&self, body: &str) -> Result<()> {
+        self.await_input(|| Ok(self.terminal_input_count(body)? > 0), body)
+            .await
+    }
+
+    pub fn terminal_input_count(&self, body: &str) -> io::Result<usize> {
+        let MemberWindow::Substitute(window) = &self.window else {
+            return Err(io::Error::other(
+                "terminal-input recording requires a substitute window",
+            ));
+        };
+        let input = fs::read(window.directory.join("terminal-input"))?;
+        Ok(String::from_utf8_lossy(&input).matches(body).count())
+    }
+
     pub(crate) async fn await_input(
         &self,
         matches: impl Fn() -> Result<bool>,
         body: &str,
     ) -> Result<()> {
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
-        timeout_at(deadline, async {
-            loop {
-                if matches()? {
-                    return Ok(());
+        let mut flush = tokio::time::interval(Duration::from_millis(20));
+        crate::team::wait_for_conversation_input(
+            deadline,
+            matches,
+            async || {
+                match &self.window {
+                    MemberWindow::Substitute(window) => {
+                        window.input.accept().await?;
+                    }
+                    MemberWindow::Real(_) => {
+                        flush.tick().await;
+                    }
                 }
-                self.input.accept().await?;
-            }
-        })
+                Ok(())
+            },
+            || io::Error::other(format!("input {body:?} did not reach the conversation")),
+        )
         .await
-        .map_err(|_| io::Error::other(format!("input {body:?} did not reach the conversation")))?
     }
 
     pub(crate) fn has_matching_input(&self, matches: impl Fn(&str) -> bool) -> Result<bool> {
-        check_transcript(&self.transcript, |input| usize::from(matches(input)))
+        self.check_input(|input| usize::from(matches(input)))
     }
 
     pub fn check_input_count(&self, body: &str) -> Result<bool> {
-        check_transcript(&self.transcript, |input| usize::from(input.contains(body)))
+        self.check_input(|input| usize::from(input.contains(body)))
     }
 
     /// Check a one-line payload without counting excerpts in delivery notices.
     pub fn has_input_line(&self, body: &str) -> Result<bool> {
-        check_transcript(&self.transcript, |input| {
-            input.lines().filter(|line| *line == body).count()
-        })
+        self.check_input(|input| input.lines().filter(|line| *line == body).count())
     }
 
     pub(crate) fn input_containing_line(&self, marker: &str) -> Result<String> {
-        let mut matches = conversation_inputs(&self.transcript)?
+        let mut matches = self
+            .inputs()?
             .into_iter()
             .filter(|input| input.lines().any(|line| line == marker));
         let input = matches
@@ -1098,11 +1241,27 @@ impl Member {
     }
 
     pub(crate) async fn invoke_no_output(&mut self, args: &[&str], stdin: &str) -> Result<()> {
-        let output = invoke_peer(&mut self.cli, self.deadline, args, Some(stdin)).await?;
+        let output = self.cli_response(args, Some(stdin)).await?;
         if output["status"] != 0 {
             return Err(io::Error::other(format!("{args:?}: {}", output["stderr"])).into());
         }
         Ok(())
+    }
+
+    pub(crate) fn inputs(&self) -> Result<Vec<String>> {
+        match &self.window {
+            MemberWindow::Substitute(window) => conversation_inputs(&window.transcript),
+            MemberWindow::Real(window) => Ok(window
+                .conversation
+                .inputs()?
+                .into_iter()
+                .map(|input| input.text)
+                .collect()),
+        }
+    }
+
+    fn check_input(&self, matches: impl Fn(&str) -> usize) -> Result<bool> {
+        check_inputs(&self.inputs()?, matches)
     }
 
     pub async fn stop(self) -> Result<()> {
@@ -1125,13 +1284,8 @@ fn conversation_inputs(path: &Path) -> Result<Vec<String>> {
         .collect()
 }
 
-fn check_transcript(path: &Path, matches: impl Fn(&str) -> usize) -> Result<bool> {
-    crate::team::one_input(
-        conversation_inputs(path)?
-            .iter()
-            .map(|input| matches(input))
-            .sum(),
-    )
+fn check_inputs(inputs: &[String], matches: impl Fn(&str) -> usize) -> Result<bool> {
+    crate::team::one_input(inputs.iter().map(|input| matches(input)).sum())
 }
 
 pub async fn invoke_peer(
@@ -1171,17 +1325,38 @@ async fn exchange_with_peer(
     request: Value,
     args: &[&str],
 ) -> Result<Value> {
+    let command = match args {
+        ["team" | "member" | "pane" | "task" | "message", _, ..] => {
+            format!("CLI {}/{} result", args[0], args[1])
+        }
+        _ => String::from("CLI result"),
+    };
+    let signal = Signal::begin(command);
     let mut line = request.to_string();
     line.push('\n');
     let mut response = String::new();
-    timeout_at(deadline, async {
+    let bytes = timeout_at(deadline, async {
         stream.get_mut().write_all(line.as_bytes()).await?;
         stream.read_line(&mut response).await
     })
     .await
     .map_err(|_| io::Error::other(format!("CLI timed out: {args:?}")))??;
+    if bytes == 0 {
+        signal.tool_failed("the harness CLI peer closed before returning a result");
+    }
     let output: Value = serde_json::from_str(&response)
         .map_err(|error| io::Error::other(format!("No CLI reply for {args:?}: {error}")))?;
+    if let Some(status) = output["status"].as_i64() {
+        signal.seen(&format!("exit {status}"));
+    } else if let Some(results) = output.as_array() {
+        let exits: Vec<_> = results
+            .iter()
+            .map(|result| result["status"].as_i64())
+            .collect();
+        signal.seen(&format!("parallel exit codes {exits:?}"));
+    } else {
+        signal.seen("peer replied");
+    }
     Ok(output)
 }
 
@@ -1207,20 +1382,21 @@ mod transcript_tests {
         let transcript = directory.path().join("conversation.jsonl");
         let body = "Expected input.";
         let matches = |input: &str| input.lines().filter(|line| *line == body).count();
-        assert!(!check_transcript(&transcript, matches)?);
+        assert!(!check_inputs(&conversation_inputs(&transcript)?, matches)?);
         let unrelated = json!("Another Message.");
         let expected = json!(body);
         fs::write(&transcript, format!("{unrelated}\n{expected}\n"))?;
-        assert!(check_transcript(&transcript, matches)?);
+        assert!(check_inputs(&conversation_inputs(&transcript)?, matches)?);
         fs::write(
             &transcript,
             format!("{unrelated}\n{expected}\n{expected}\n"),
         )?;
-        let error = check_transcript(&transcript, matches).expect_err("duplicate input accepted");
+        let error = check_inputs(&conversation_inputs(&transcript)?, matches)
+            .expect_err("duplicate input accepted");
         assert_eq!(error.to_string(), "conversation received 2 copies");
         let doubled = json!(format!("{body}\n{body}"));
         fs::write(&transcript, format!("{doubled}\n"))?;
-        assert!(check_transcript(&transcript, matches).is_err());
+        assert!(check_inputs(&conversation_inputs(&transcript)?, matches).is_err());
         Ok(())
     }
 }

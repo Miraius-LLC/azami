@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub(crate) type Submit<'a> = dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> + 'a;
+pub type TurnFinished = fn(&Path, &str) -> io::Result<bool>;
+
 type Inputs = fn(&Path) -> io::Result<Vec<ConversationInput>>;
 
 pub struct RealConversation<'a> {
@@ -28,6 +30,8 @@ pub struct RealConversation<'a> {
     control: Control,
     submit: Box<Submit<'a>>,
     deadline: Instant,
+    turn_finished: Option<TurnFinished>,
+    last_prompt: Option<String>,
 }
 
 impl<'a> RealConversation<'a> {
@@ -46,7 +50,14 @@ impl<'a> RealConversation<'a> {
             control,
             submit,
             deadline,
+            turn_finished: None,
+            last_prompt: None,
         }
+    }
+
+    pub fn with_turn_completion(mut self, finished: TurnFinished) -> Self {
+        self.turn_finished = Some(finished);
+        self
     }
 
     pub fn inputs(&self) -> io::Result<Vec<ConversationInput>> {
@@ -62,13 +73,43 @@ impl<'a> RealConversation<'a> {
         )
     }
 
-    async fn cli_response(&mut self, args: &[&str], stdin: Option<&str>) -> Result<Value> {
+    pub(crate) async fn cli_response(
+        &mut self,
+        args: &[&str],
+        stdin: Option<&str>,
+    ) -> Result<Value> {
+        if let Some((finished, previous)) = self.turn_finished.zip(self.last_prompt.as_deref()) {
+            let signal = crate::trace::Signal::begin("previous conversation turn");
+            let finished = timeout_at(self.deadline, async {
+                let mut flush = tokio::time::interval(Duration::from_millis(20));
+                while !finished(&self.profile, previous)? {
+                    flush.tick().await;
+                }
+                Ok::<_, io::Error>(())
+            })
+            .await
+            .map_err(|_| {
+                io::Error::other(format!("{args:?}: previous fixture turn did not finish"))
+            });
+            match &finished {
+                Ok(Ok(())) => signal.seen("previous fixture turn ended"),
+                _ => signal.missing(),
+            }
+            finished??;
+        }
+        let prompt = crate::trace::Signal::begin("fixture control prompt");
         let marker = format!("Run the fixture CLI tool {}", uuid::Uuid::new_v4());
         self.model
             .state
             .command(marker.clone(), self.control.tool().into());
-        timeout_at(self.deadline, (self.submit)(marker)).await??;
-        self.control.invoke(args, stdin, self.deadline).await
+        timeout_at(self.deadline, (self.submit)(marker.clone())).await??;
+        prompt.seen("control prompt submitted to the terminal");
+        self.last_prompt = Some(marker.clone());
+        self.control.invoke(args, stdin, self.deadline).await.map_err(|error| {
+            let transcript = self.inputs().map(|inputs| inputs.iter().any(|input| input.text.contains(&marker)));
+            let model = self.model.state.has_read(&marker);
+            io::Error::other(format!("{args:?}: {error}; prompt in transcript: {transcript:?}; prompt reached model: {model}")).into()
+        })
     }
 }
 
@@ -79,21 +120,21 @@ impl Conversation for RealConversation<'_> {
 
     async fn shows_once(&self, marker: &str) -> Result<()> {
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
-        timeout_at(deadline, async {
-            // The model request and the agent's transcript may be written in either order.
-            let mut flush = tokio::time::interval(Duration::from_millis(20));
-            loop {
-                if self.input_count(|text| usize::from(text.contains(marker)))? {
-                    return Ok(());
-                }
+        // The model request and the agent's transcript may be written in either order.
+        let mut flush = tokio::time::interval(Duration::from_millis(20));
+        crate::team::wait_for_conversation_input(
+            deadline,
+            || self.input_count(|text| usize::from(text.contains(marker))),
+            async || {
                 tokio::select! {
                     () = self.model.state.input_changed.notified() => {}
                     _ = flush.tick() => {}
                 }
-            }
-        })
+                Ok(())
+            },
+            || io::Error::other("recorded input did not reach the real conversation"),
+        )
         .await
-        .map_err(|_| io::Error::other("recorded input did not reach the real conversation"))?
     }
 
     fn has_input_line(&self, body: &str) -> Result<bool> {

@@ -3,10 +3,17 @@
 use azami_e2e::{Member, Result, World, providers::Provider};
 use serde_json::{Value, json};
 use std::{
-    env, fs, io,
-    os::unix::fs::{FileTypeExt, PermissionsExt as _},
+    env,
+    ffi::OsStr,
+    fs, io,
+    io::Write as _,
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{FileTypeExt, PermissionsExt as _},
+    },
     path::{Path, PathBuf},
     process::Stdio,
+    rc::Rc,
     time::Duration,
 };
 use tokio::{
@@ -48,6 +55,47 @@ impl Session {
             fs::create_dir(root.join(name))?;
         }
         Self::start_server(executable, root, deadline).await
+    }
+
+    pub(super) async fn attach(executable: &Path, world: World) -> Result<(World, Rc<Self>)> {
+        let host = Rc::new(Self::start(executable, world.root(), world.deadline).await?);
+        host.enable_worker(&world)?;
+        let owner = Rc::downgrade(&host);
+        let world =
+            world.with_member_launcher(Box::new(move |world, provider, name, environment| {
+                let owner = owner.clone();
+                Box::pin(async move {
+                    let host = owner
+                        .upgrade()
+                        .ok_or_else(|| io::Error::other("the terminal host was stopped"))?;
+                    let pane = host.workspace_pane(world.root()).await?;
+                    host.invoke(&["pane", "rename", &pane, name]).await?;
+                    let launch = |command| -> std::pin::Pin<
+                        Box<dyn std::future::Future<Output = Result<()>> + '_>,
+                    > { Box::pin(host.launch(&pane, command)) };
+                    let member = provider
+                        .start_in_with(world, name, &launch, environment)
+                        .await?;
+                    let agent = provider.terminal_agent();
+                    let session = member
+                        .session_id()
+                        .ok_or_else(|| io::Error::other("missing fixture conversation"))?;
+                    host.invoke(&[
+                        "pane",
+                        "report-agent-session",
+                        &pane,
+                        "--source",
+                        &format!("herdr:{agent}"),
+                        "--agent",
+                        agent,
+                        "--agent-session-id",
+                        session,
+                    ])
+                    .await?;
+                    Ok(member)
+                })
+            }));
+        Ok((world, host))
     }
 
     async fn start_server(
@@ -123,31 +171,81 @@ impl Session {
         provider.start_in(world, name, &launch).await
     }
 
+    pub(super) async fn resume_member(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        session: &str,
+    ) -> Result<Member> {
+        let launch = |command: Command| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + '_>> {
+            Box::pin(self.launch(pane, command))
+        };
+        provider
+            .start_in_session(world, name, &launch, session)
+            .await
+    }
+
+    pub(super) async fn report_conversation(
+        &self,
+        provider: &Provider,
+        pane: &str,
+        member: &Member,
+    ) -> Result<()> {
+        let agent = provider.terminal_agent();
+        let session = member
+            .session_id()
+            .ok_or_else(|| io::Error::other("missing fixture conversation"))?;
+        self.invoke(&[
+            "pane",
+            "report-agent-session",
+            pane,
+            "--source",
+            &format!("herdr:{agent}"),
+            "--agent",
+            agent,
+            "--agent-session-id",
+            session,
+        ])
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn launch(&self, pane: &str, command: Command) -> Result<()> {
         let command = command.as_std();
-        let mut arguments = vec![
-            "pane".into(),
-            "run".into(),
-            pane.into(),
-            "/usr/bin/env".into(),
-            "-i".into(),
-            format!("HERDR_PANE_ID={pane}").into(),
-            format!("HERDR_SOCKET_PATH={}", self.socket().display()).into(),
-        ];
-        arguments.extend(command.get_envs().filter_map(|(name, value)| {
-            value.map(|value| {
-                let mut pair = name.to_owned();
-                pair.push("=");
-                pair.push(value);
-                pair
-            })
-        }));
-        arguments.push(command.get_program().to_owned());
-        arguments.extend(command.get_args().map(ToOwned::to_owned));
+        // The host joins pane-run arguments into shell text. Put the command
+        // in a fixture file so the shell sees one quoted word per argument.
+        let mut launcher = tempfile::Builder::new()
+            .prefix("pane-launch-")
+            .tempfile_in(&self.root)?;
+        write!(launcher, "exec /usr/bin/env -i")?;
+        write_shell_word(&mut launcher, OsStr::new(&format!("HERDR_PANE_ID={pane}")))?;
+        write_shell_word(
+            &mut launcher,
+            OsStr::new(&format!("HERDR_SOCKET_PATH={}", self.socket().display())),
+        )?;
+        for (name, value) in command.get_envs() {
+            if let Some(value) = value {
+                let mut entry = name.to_owned();
+                entry.push("=");
+                entry.push(value);
+                write_shell_word(&mut launcher, &entry)?;
+            }
+        }
+        write_shell_word(&mut launcher, command.get_program())?;
+        for argument in command.get_args() {
+            write_shell_word(&mut launcher, argument)?;
+        }
+        writeln!(launcher)?;
+        let (_, script) = launcher.keep()?;
+        let mut launch = b"/bin/sh".to_vec();
+        write_shell_word(&mut launch, script.as_os_str())?;
+        let launch = String::from_utf8(launch)?;
         let output = timeout_at(
             self.deadline,
             command_at(&self.root, &self.executable)
-                .args(arguments)
+                .args(["pane", "run", pane, &launch])
                 .output(),
         )
         .await??;
@@ -181,6 +279,16 @@ impl Session {
         )
     }
 
+    pub(super) async fn finish(host: Rc<Self>, world: World) -> Result<()> {
+        let stop = Rc::into_inner(host)
+            .ok_or_else(|| io::Error::other("a launcher still holds the terminal host"))?
+            .stop()
+            .await;
+        let finish = world.finish().await;
+        stop?;
+        finish
+    }
+
     pub(super) async fn stop(mut self) -> io::Result<()> {
         let output = self.output(&["server", "stop"]).await?;
         if !output.status.success() {
@@ -193,7 +301,15 @@ impl Session {
         Ok(())
     }
 
-    async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
+    pub(super) async fn restart(self) -> io::Result<Self> {
+        let executable = self.executable.clone();
+        let root = self.root.clone();
+        let deadline = self.deadline;
+        self.stop().await?;
+        Self::start_server(executable, root, deadline).await
+    }
+
+    pub(super) async fn output(&self, args: &[&str]) -> io::Result<std::process::Output> {
         timeout_at(
             self.deadline,
             command_at(&self.root, &self.executable).args(args).output(),
@@ -228,6 +344,18 @@ impl Session {
             timeout_at(self.deadline, sleep(Duration::from_millis(20))).await?;
         }
     }
+}
+
+fn write_shell_word(mut output: impl io::Write, word: &OsStr) -> io::Result<()> {
+    output.write_all(b" '")?;
+    for byte in word.as_bytes() {
+        if *byte == b'\'' {
+            output.write_all(b"'\\''")?;
+        } else {
+            output.write_all(std::slice::from_ref(byte))?;
+        }
+    }
+    output.write_all(b"'")
 }
 
 fn command_at(root: &Path, executable: &Path) -> Command {
@@ -328,8 +456,9 @@ mod tests {
             .unwrap();
         let after = session.invoke(&["pane", "get", &pane]).await.unwrap();
         assert_eq!(after["result"]["pane"]["label"], "before-restart");
+        let restored = after["result"]["pane"]["pane_id"].as_str().unwrap();
         let new_process = session
-            .invoke(&["pane", "process-info", "--pane", &pane])
+            .invoke(&["pane", "process-info", "--pane", restored])
             .await
             .unwrap();
         println!(
@@ -338,6 +467,28 @@ mod tests {
             new_process["result"]["process_info"]["shell_pid"]
                 == old_process["result"]["process_info"]["shell_pid"],
         );
+        println!("Herdr restart pane ID: {pane} -> {restored}, process info: {new_process}");
+        session
+            .invoke(&[
+                "pane",
+                "run",
+                restored,
+                "printf '%s%s\\n' restored- fixture-shell",
+            ])
+            .await
+            .unwrap();
+        session
+            .invoke(&[
+                "pane",
+                "wait-output",
+                restored,
+                "--match",
+                "restored-fixture-shell",
+                "--timeout",
+                "1000",
+            ])
+            .await
+            .unwrap();
         session.stop().await.unwrap();
     }
 }

@@ -47,6 +47,27 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
         control,
         deadline: world.deadline,
         submit: None,
+        turn_finished: codex::turn_finished,
     })
     .await
+}
+
+pub(super) fn launch<'a>(
+    world: &'a World,
+    name: &'a str,
+    environment: &'a [(&'a str, &'a str)],
+    terminal: Option<crate::world::LaunchTerminal<'a>>,
+    session: Option<&'a str>,
+) -> crate::providers::LaunchResult<'a> {
+    Box::pin(async move {
+        if terminal.is_some() || session.is_some() || !environment.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "real Codex needs an ordinary, fresh terminal",
+            )
+            .into());
+        }
+        let window = start_codex(world, name).await?;
+        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+    })
 }

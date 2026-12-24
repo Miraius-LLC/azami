@@ -41,13 +41,36 @@ public static class E2EDesktop {
     "$([E2EDesktop]::Foreground()) WINDOWS_TERMINAL=[$terminals]"
 }
 
-function Invoke-E2EDesktopCheck([scriptblock]$Run) {
+function Invoke-E2EDesktopCheck([scriptblock]$Run, [string]$Log) {
     $before = Get-E2EDesktop
     try {
         & $Run
     } finally {
         $after = Get-E2EDesktop
-        [Console]::WriteLine("DESKTOP_BEFORE=$before DESKTOP_AFTER=$after SAME=$($before -ceq $after)")
+        $check = "DESKTOP_BEFORE=$before DESKTOP_AFTER=$after SAME=$($before -ceq $after)"
+        if ($Log) { Add-Content -LiteralPath $Log -Value $check -Encoding UTF8 }
+        else { [Console]::WriteLine($check) }
         if ($before -cne $after) { throw 'Foreground window or Windows Terminal processes changed' }
     }
+}
+
+function Invoke-E2ERelay([string]$Program, [string]$Request, [string]$Evidence,
+                         [DateTimeOffset]$Deadline, [string]$Log) {
+    Invoke-E2EDesktopCheck {
+        if ([DateTimeOffset]::UtcNow -ge $Deadline) { throw 'Relay deadline elapsed' }
+        $arguments = 'execute "' + $Request + '" "' + $Evidence + '" ' + $Deadline.ToUnixTimeMilliseconds()
+        $child = Start-E2EBackground $Program $arguments (Split-Path -Parent $Request)
+        try {
+            $child.StandardInput.Close()
+            $output = $child.StandardOutput.ReadToEndAsync()
+            $errors = $child.StandardError.ReadToEndAsync()
+            $left = [int][Math]::Ceiling(($Deadline - [DateTimeOffset]::UtcNow).TotalMilliseconds)
+            if ($left -le 0 -or -not $child.WaitForExit($left)) { throw 'Relay deadline elapsed' }
+            if ($child.ExitCode -ne 0) { throw "Relay exit $($child.ExitCode): $($errors.GetAwaiter().GetResult())" }
+            $output.GetAwaiter().GetResult()
+        } finally {
+            if (-not $child.HasExited) { $child.Kill(); $child.WaitForExit() }
+            $child.Dispose()
+        }
+    } $Log
 }

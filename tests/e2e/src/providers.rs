@@ -9,6 +9,9 @@ pub mod claude;
 pub mod codex;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
+pub type MemberLauncher =
+    dyn for<'a> Fn(&'a World, &'a Provider, &'a str, &'a [(&'a str, &'a str)]) -> LaunchResult<'a>;
+
 type Launch = for<'a> fn(
     &'a World,
     &'a str,
@@ -18,9 +21,15 @@ type Launch = for<'a> fn(
 ) -> LaunchResult<'a>;
 type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
-type HeldLaunch = for<'a> fn(&'a World, &'a str, &'a str) -> HeldLaunchResult<'a>;
+type HeldLaunch = for<'a> fn(&'a World, &'a str, &'a str, QueueReply) -> HeldLaunchResult<'a>;
 
-pub(crate) trait HeldTurn {
+#[derive(Clone, Copy)]
+enum QueueReply {
+    Send,
+    Drop,
+}
+
+pub trait HeldTurn {
     fn wait_for_queue(&self) -> ActionResult<'_>;
     fn release(&self) -> ActionResult<'_>;
 }
@@ -38,6 +47,9 @@ pub struct Provider {
     substitute: &'static str,
     launch: Launch,
     real: Option<Launch>,
+    real_executable_override: &'static str,
+    stage_real: Option<fn(&World, &Path) -> Result<()>>,
+    real_unprompted: Launch,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
     held_launch: Option<HeldLaunch>,
@@ -63,7 +75,22 @@ impl Provider {
         let launch = self
             .held_launch
             .ok_or_else(|| io::Error::other("provider cannot hold a turn"))?;
-        launch(world, name, prefix).await
+        launch(world, name, prefix, QueueReply::Send).await
+    }
+
+    /// Start a substitute whose matching queue request is kept while its reply is lost.
+    /// The returned gate signals after the queue insertion and the reply connection closes.
+    pub async fn start_with_lost_queue_reply(
+        &self,
+        world: &World,
+        name: &str,
+        prefix: &str,
+    ) -> Result<(Member, Box<dyn HeldTurn>)> {
+        let launch = self
+            .held_launch
+            .filter(|_| world.agents() == AgentMode::Substitute)
+            .ok_or_else(|| io::Error::other("provider cannot lose a queue reply"))?;
+        launch(world, name, prefix, QueueReply::Drop).await
     }
 
     pub(crate) async fn start_with_held_receipts(
@@ -80,6 +107,10 @@ impl Provider {
             .await
     }
 
+    pub async fn start_unprompted(&self, world: &World, name: &str) -> Result<Member> {
+        (self.real_unprompted)(world, name, &[], None, None).await
+    }
+
     pub async fn start(&self, world: &World, name: &str) -> Result<Member> {
         self.start_with(world, name, &[]).await
     }
@@ -90,10 +121,28 @@ impl Provider {
         name: &str,
         environment: &[(&str, &str)],
     ) -> Result<Member> {
+        if let Some(launcher) = &world.member_launcher {
+            return launcher(world, self, name, environment).await;
+        }
         let launch = self
             .launcher(world.agents())
             .ok_or_else(|| io::Error::other(format!("{} has no real agent launcher", self.name)))?;
         launch(world, name, environment, None, None).await
+    }
+
+    /// Reopen an existing session in a new or retained ordinary terminal.
+    pub async fn resume(
+        &self,
+        world: &World,
+        name: &str,
+        terminal: Option<Terminal>,
+        session: &str,
+    ) -> Result<Member> {
+        let launch = self
+            .launcher(world.agents())
+            .ok_or_else(|| io::Error::other(format!("{} cannot resume in this mode", self.name)))?;
+        let terminal = terminal.map(|terminal| LaunchTerminal::Reuse(Box::new(terminal)));
+        launch(world, name, &[], terminal, Some(session)).await
     }
 
     pub async fn start_in<'a>(
@@ -102,7 +151,7 @@ impl Provider {
         name: &'a str,
         launcher: &'a TerminalLauncher<'a>,
     ) -> Result<Member> {
-        self.start_in_with_session(world, name, launcher, None)
+        self.start_in_with_session(world, name, launcher, &[], None)
             .await
     }
 
@@ -113,7 +162,18 @@ impl Provider {
         launcher: &'a TerminalLauncher<'a>,
         session: &'a str,
     ) -> Result<Member> {
-        self.start_in_with_session(world, name, launcher, Some(session))
+        self.start_in_with_session(world, name, launcher, &[], Some(session))
+            .await
+    }
+
+    pub async fn start_in_with<'a>(
+        &self,
+        world: &'a World,
+        name: &'a str,
+        launcher: &'a TerminalLauncher<'a>,
+        environment: &'a [(&'a str, &'a str)],
+    ) -> Result<Member> {
+        self.start_in_with_session(world, name, launcher, environment, None)
             .await
     }
 
@@ -122,6 +182,7 @@ impl Provider {
         world: &'a World,
         name: &'a str,
         launcher: &'a TerminalLauncher<'a>,
+        environment: &'a [(&'a str, &'a str)],
         session: Option<&'a str>,
     ) -> Result<Member> {
         let launch = self
@@ -130,7 +191,7 @@ impl Provider {
         launch(
             world,
             name,
-            &[],
+            environment,
             Some(LaunchTerminal::External(launcher)),
             session,
         )
@@ -190,6 +251,12 @@ pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
             .iter()
             .find(|provider| provider.id == id && provider.launcher(mode).is_some())
         {
+            Some(_) if mode == AgentMode::Real && !cfg!(target_os = "macos") => {
+                println!("SKIP {id}: real agents require macOS isolation");
+            }
+            Some(provider) if mode == AgentMode::Real && provider.real_executable().is_err() => {
+                println!("SKIP {id}: the real executable is unavailable");
+            }
             Some(provider) => available.push(provider),
             None => println!("SKIP {id}: no {mode:?} agent launcher is registered"),
         }
@@ -220,7 +287,7 @@ pub(crate) fn has_task_input(member: &Member, task: &str, summary: &str) -> Resu
     else {
         return Ok(saw_summary);
     };
-    let saw_prompt = member.check_input_count(&prompt(task))?;
+    let saw_prompt = member.has_input_line(&prompt(task))?;
     if saw_summary && saw_prompt {
         return Err(io::Error::other("a conversation received two Task inputs").into());
     }
@@ -241,4 +308,34 @@ pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result
         .and_then(|provider| provider.receipt_gate.as_ref())
         .ok_or_else(|| io::Error::other("provider cannot release a Receipt"))?;
     (gate.release)(member, marker).await
+}
+
+impl Provider {
+    fn real_executable(&self) -> Result<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let runnable = |path: &std::path::PathBuf| {
+            path.metadata().is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        };
+        let path = if let Some(path) = std::env::var_os(self.real_executable_override) {
+            Some(std::path::PathBuf::from(path)).filter(runnable)
+        } else {
+            std::env::var_os("PATH").and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|directory| directory.join(self.substitute))
+                    .find(runnable)
+            })
+        };
+        path.ok_or_else(|| io::Error::other(format!("{} is unavailable", self.name)).into())
+    }
+}
+
+pub(crate) fn stage_real(world: &World) -> Result<()> {
+    for provider in available(AgentMode::Real)? {
+        if let Some(stage) = provider.stage_real {
+            stage(world, &provider.real_executable()?)?;
+        }
+    }
+    Ok(())
 }

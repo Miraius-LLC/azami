@@ -37,6 +37,7 @@ pub(crate) async fn run(
     let next = SeatedTeam::create(&world, &mut windows, "next-team").await?;
     let [lead, reviewer, verifier] = &mut windows;
     assert_eq!(own_pane(reviewer, &next.id, &next.reviewer_id).await?, pane);
+    assert_ne!(next.id, team, "rebuilding reused the closed Team");
     for old_window in [lead, reviewer, verifier] {
         assert!(!old_window.has_input_line(PENDING)?);
         assert!(old_window.check_input_count(closed)?);

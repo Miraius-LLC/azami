@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
@@ -473,6 +474,73 @@ enum SceneResult {
     Skipped,
 }
 
+#[derive(Clone, Deserialize)]
+struct SignalRecord {
+    id: usize,
+    elapsed_ms: u64,
+    signal: String,
+    state: String,
+    detail: String,
+}
+
+impl SignalRecord {
+    fn describe(&self) -> String {
+        if self.detail.is_empty() {
+            format!("{} (+{} ms)", self.signal, self.elapsed_ms)
+        } else {
+            format!("{} (+{} ms, {})", self.signal, self.elapsed_ms, self.detail)
+        }
+    }
+}
+
+fn failure_evidence(stdout: &str) -> String {
+    let mut pending = BTreeMap::new();
+    let mut last_seen = None;
+    let mut blocked = None;
+    for line in stdout.lines() {
+        if line.starts_with("EVENT BEGIN ") || line.starts_with("EVENT PASS ") {
+            pending.clear();
+            last_seen = None;
+            blocked = None;
+        }
+        let Some(record) = line
+            .strip_prefix("TRACE ")
+            .and_then(|json| serde_json::from_str::<SignalRecord>(json).ok())
+        else {
+            continue;
+        };
+        match record.state.as_str() {
+            "begin" => {
+                pending.insert(record.id, record);
+            }
+            "seen" => {
+                pending.remove(&record.id);
+                last_seen = Some(record);
+            }
+            "missing" | "tool" | "product" => {
+                pending.remove(&record.id);
+                blocked = Some((record, last_seen.clone()));
+            }
+            _ => {}
+        }
+    }
+    let (unresolved, observed) = match &blocked {
+        Some((failure, observed)) => (Some(failure), observed.as_ref()),
+        None => (pending.values().next_back(), last_seen.as_ref()),
+    };
+    let class = match unresolved.map(|record| record.state.as_str()) {
+        Some("tool") => "tool",
+        Some("product") => "product",
+        _ => "undetermined",
+    };
+    let observed = observed.map_or_else(|| String::from("none recorded"), SignalRecord::describe);
+    let missing = unresolved.map_or_else(
+        || String::from("no specific signal recorded"),
+        SignalRecord::describe,
+    );
+    format!("{class} | last observed: {observed} | missing or failed: {missing}")
+}
+
 fn run_scene(
     mut command: Command,
     context: &str,
@@ -484,7 +552,9 @@ fn run_scene(
     let output = match command.output() {
         Ok(output) => output,
         Err(error) => {
-            eprintln!("FAIL {context} | Could not start the scene: {error}");
+            eprintln!(
+                "FAIL {context} | tool | last observed: none recorded | missing or failed: scene process could not start: {error}"
+            );
             return Ok((SceneResult::Failed, false));
         }
     };
@@ -523,13 +593,17 @@ fn run_scene(
     } else {
         "scene did not finish every working Team check"
     };
-    eprintln!("FAIL {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason}");
+    let evidence = failure_evidence(&stdout);
+    let summary = format!(
+        "FAIL {context} | {seconds:.3} s | team_alive {healthy}/{calls} | {reason} | {evidence}"
+    );
+    eprintln!("{summary}");
     let log = tempfile::Builder::new()
         .prefix("azami-e2e-failed-")
         .suffix(".log")
         .tempfile();
     let saved = log.and_then(|mut log| {
-        writeln!(log, "{context}\nExit status: {}", output.status)?;
+        writeln!(log, "{summary}\nExit status: {}", output.status)?;
         log.write_all(&output.stdout)?;
         log.write_all(&output.stderr)?;
         log.keep()
@@ -562,6 +636,48 @@ fn matches_selector(name: &str, selector: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_evidence_distinguishes_unseen_publication_from_a_failed_fixture_tool() {
+        let inventory = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":40,\"signal\":\"window publication\",\"state\":\"begin\",\"detail\":\"\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":44,\"signal\":\"CLI pane/list result\",\"state\":\"seen\",\"detail\":\"exit 6\"}\n",
+            "TRACE {\"id\":1,\"elapsed_ms\":45,\"signal\":\"window publication\",\"state\":\"missing\",\"detail\":\"\"}\n",
+        );
+        assert_eq!(
+            failure_evidence(inventory),
+            "undetermined | last observed: CLI pane/list result (+44 ms, exit 6) | missing or failed: window publication (+45 ms)"
+        );
+
+        let identity = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":42,\"signal\":\"window publication\",\"state\":\"seen\",\"detail\":\"requested targets are visible\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":44,\"signal\":\"Member identity in the seated conversation\",\"state\":\"begin\",\"detail\":\"\"}\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":45,\"signal\":\"CLI member/show result\",\"state\":\"seen\",\"detail\":\"exit 15\"}\n",
+        );
+        assert_eq!(
+            failure_evidence(identity),
+            "undetermined | last observed: CLI member/show result (+45 ms, exit 15) | missing or failed: Member identity in the seated conversation (+44 ms)"
+        );
+
+        let fixture = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":10,\"signal\":\"fixture control prompt\",\"state\":\"seen\",\"detail\":\"submitted\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":30,\"signal\":\"fixture CLI connection\",\"state\":\"tool\",\"detail\":\"listener closed\"}\n",
+            "TRACE {\"id\":3,\"elapsed_ms\":31,\"signal\":\"CLI pane/list result\",\"state\":\"seen\",\"detail\":\"exit 0\"}\n",
+        );
+        assert_eq!(
+            failure_evidence(fixture),
+            "tool | last observed: fixture control prompt (+10 ms, submitted) | missing or failed: fixture CLI connection (+30 ms, listener closed)"
+        );
+
+        let product = concat!(
+            "TRACE {\"id\":1,\"elapsed_ms\":20,\"signal\":\"CLI member/show result\",\"state\":\"seen\",\"detail\":\"exit 0\"}\n",
+            "TRACE {\"id\":2,\"elapsed_ms\":30,\"signal\":\"working Team contract\",\"state\":\"product\",\"detail\":\"wrong Member\"}\n",
+        );
+        assert_eq!(
+            failure_evidence(product),
+            "product | last observed: CLI member/show result (+20 ms, exit 0) | missing or failed: working Team contract (+30 ms, wrong Member)"
+        );
+    }
 
     #[test]
     fn events_preserve_completed_work_and_require_one_team_check() {

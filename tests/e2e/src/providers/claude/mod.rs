@@ -24,7 +24,10 @@ pub(super) const PROVIDER: Provider = Provider {
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
     },
-    real: None,
+    real: Some(ordinary::launch),
+    real_executable_override: "AZAMI_TEST_CLAUDE",
+    stage_real: None,
+    real_unprompted: ordinary::launch_unprompted,
     peer,
     task_prompt: None,
     held_launch: None,
@@ -36,7 +39,11 @@ pub(super) const PROVIDER: Provider = Provider {
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
-    (args.first()?.as_os_str() == "claude-peer").then(|| Box::pin(serve()) as PeerResult<'_>)
+    match args.first()?.to_str()? {
+        "claude-peer" => Some(Box::pin(serve())),
+        "claude-stop" => Some(Box::pin(async { real::record_stop() })),
+        _ => None,
+    }
 }
 
 #[path = "../../../../support/claude_peer.rs"]
@@ -65,10 +72,10 @@ async fn receive(listener: &UnixListener, session: &str) -> io::Result<()> {
         if input["session_id"] != session {
             return Err(invalid());
         }
-        if discards_input() {
+        let body = input["message"]["content"].as_str().ok_or_else(invalid)?;
+        if discards_input(body) {
             continue;
         }
-        let body = input["message"]["content"].as_str().ok_or_else(invalid)?;
         record_input(body).await?;
         if let Ok(prefix) = env::var("AZAMI_E2E_DEFER_RECEIPTS")
             && body.lines().any(|line| line.starts_with(&prefix))
@@ -145,10 +152,18 @@ fn defer_receipts(prefix: &str) -> (&str, &str) {
     ("AZAMI_E2E_DEFER_RECEIPTS", prefix)
 }
 
-fn input_body(input: &str) -> &str {
+fn cross_session_body(input: &str) -> Option<&str> {
+    if let Some(notice) = input.strip_prefix("Another Claude session sent a message:\n") {
+        let (frame, _) = notice
+            .rsplit_once("\n</cross-session-message>\n\nThis came from another Claude session")?;
+        return frame.strip_prefix("<cross-session-message from-mode=\"default\">\n");
+    }
     input
         .split_once('\n')
         .filter(|(opening, _)| opening.starts_with("<cross-session-message "))
         .and_then(|(_, body)| body.strip_suffix("\n</cross-session-message>"))
-        .unwrap_or(input)
+}
+
+fn input_body(input: &str) -> &str {
+    cross_session_body(input).unwrap_or(input)
 }

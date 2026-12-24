@@ -1,5 +1,6 @@
 use super::{
-    Envelope, await_message_input, input_once, list, read, required_string, window_has_no_input,
+    Envelope, await_message_input, input_once, list, message_payload, read, required_string,
+    window_has_no_input,
 };
 use crate::{
     Member, Result,
@@ -114,9 +115,21 @@ pub(super) async fn burst(
         count,
         "{scene} merged separate sends under one Message ID"
     );
-    list::delivered_batch(sender, source.team, &ids).await?;
     for envelope in &envelopes {
         check_delivery(recipient, envelope.body, &[sender, other]).await?;
+    }
+    list::delivered_batch(sender, source.team, &ids).await?;
+    if !parallel {
+        let inputs = recipient.inputs()?;
+        let delivered = inputs.iter().filter_map(|input| {
+            message_payload(crate::providers::input_body(recipient, input))
+                .map(|(body, _)| body)
+                .filter(|body| bodies.iter().any(|expected| expected == body))
+        });
+        assert!(
+            delivered.eq(bodies.iter().map(String::as_str)),
+            "C2 Messages entered the conversation out of order"
+        );
     }
     println!("PASS {scene} {count} Messages with distinct receipts and one input each");
     Ok(())

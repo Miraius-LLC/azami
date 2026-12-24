@@ -15,12 +15,16 @@ const AFTER: &str = "Departure fixture: received after the seat change.";
 use super::formation::SeatedTeam;
 use crate::world::PausedDelivery;
 
-pub(crate) struct Neighbor {
+pub struct Neighbor {
     team: SeatedTeam,
     windows: [Member; 3],
 }
 
 impl Neighbor {
+    pub fn seated(team: SeatedTeam, windows: [Member; 3]) -> Self {
+        Self { team, windows }
+    }
+
     async fn start(world: &World, sender: &Provider, receiver: &Provider) -> Result<Self> {
         let mut windows = [
             receiver.start(world, "near-a").await?,
@@ -32,11 +36,23 @@ impl Neighbor {
     }
 
     pub(crate) async fn verify(
+        self,
+        world: World,
+        windows: [Member; 3],
+        team: SeatedTeam,
+        previous: &[String],
+    ) -> Result<()> {
+        self.verify_before_shutdown(world, windows, team, previous, async || Ok(()))
+            .await
+    }
+
+    pub(crate) async fn verify_before_shutdown(
         mut self,
         world: World,
         mut windows: [Member; 3],
         team: SeatedTeam,
         previous: &[String],
+        shutdown: impl AsyncFnOnce() -> Result<()>,
     ) -> Result<()> {
         team.check_alive(&mut windows, &self.windows, &[&self.team.id], previous, &[])
             .await?;
@@ -46,11 +62,12 @@ impl Neighbor {
         for window in windows.into_iter().chain(self.windows) {
             window.stop().await?;
         }
+        shutdown().await?;
         world.finish().await
     }
 }
 
-pub(crate) struct Fixture {
+pub struct Fixture {
     pub world: World,
     pub a: Member,
     pub b: Member,
@@ -81,6 +98,15 @@ impl Fixture {
             sender.start(&world, "c").await?,
         ];
         let seated = SeatedTeam::create(&world, &mut windows, "departing").await?;
+        Self::from_seated(world, windows, seated, neighbor).await
+    }
+
+    pub async fn from_seated(
+        world: World,
+        windows: [Member; 3],
+        seated: SeatedTeam,
+        neighbor: Neighbor,
+    ) -> Result<Self> {
         let [mut a, mut b, c] = windows;
         let SeatedTeam {
             id: team,
@@ -182,26 +208,37 @@ pub(crate) async fn own_pane(member: &mut Member, team: &str, id: &str) -> Resul
     field(&row["seat"], "pane_id")
 }
 
+pub(crate) async fn ready_seating_target(world: &World, member: &mut Member) -> Result<String> {
+    if let Some(label) = member.external_label().map(str::to_owned) {
+        member.await_target_labels(&[&label]).await?;
+        return Ok(label);
+    }
+    ready_target(world, member).await
+}
+
 pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<String> {
+    let external = member.external_label().map(str::to_owned);
     let process_label = format!(" ({})", member.provider_pid()?);
-    let deadline = world.deadline.min(Instant::now() + Duration::from_secs(8));
-    timeout_at(deadline, async {
-        loop {
-            if let Ok(view) = member.invoke(&["pane", "list"], None).await
-                && let Some(row) = target_rows(&view)?.iter().find(|row| {
-                    row["is_self"] == true
-                        || row["label"]
-                            .as_str()
-                            .is_some_and(|label| label.ends_with(&process_label))
-                })
-            {
-                return field(row, "target_id");
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .map_err(|_| io::Error::other(format!("terminal {process_label} did not become ready")))?
+    member
+        .await_inventory(
+            world.deadline,
+            |report| report["code"] == "team_actor_required",
+            |targets| {
+                targets
+                    .iter()
+                    .find(|row| {
+                        if let Some(label) = &external {
+                            return row["label"].as_str() == Some(label.as_str());
+                        }
+                        row["is_self"] == true
+                            || row["label"]
+                                .as_str()
+                                .is_some_and(|label| label.ends_with(&process_label))
+                    })
+                    .map(|row| field(row, "target_id"))
+            },
+        )
+        .await?
 }
 
 pub(crate) async fn wait_for_departure(world: &World, sender: &mut Member, id: &str) -> Result<()> {
@@ -218,7 +255,7 @@ pub(crate) async fn wait_for_departure(world: &World, sender: &mut Member, id: &
     .map_err(|_| io::Error::other("departed terminal remained ready"))?
 }
 
-fn target_rows(response: &Value) -> Result<&[Value]> {
+pub(crate) fn target_rows(response: &Value) -> Result<&[Value]> {
     let result = &response["result"];
     result["targets"]
         .as_array()
