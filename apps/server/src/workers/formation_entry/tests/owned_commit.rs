@@ -51,6 +51,7 @@ async fn contract(url: &str) {
     verify_owned_message_commit_order(&storage, false).await;
     verify_owned_message_commit_order(&storage, true).await;
     verify_owned_cli_close_authority(&storage).await;
+    verify_owned_cli_prepare_rejects_reconnect(&storage).await;
     for (scenario, loss) in [
         ("withdraw", Loss::Withdrawal),
         ("replace", Loss::Replacement),
@@ -66,6 +67,84 @@ async fn contract(url: &str) {
         }
     }
     azami_storage::test_fixtures::close_pool(&storage).await;
+}
+
+async fn verify_owned_cli_prepare_rejects_reconnect(storage: &Arc<Storage>) {
+    use azami_protocol::azami::v1::{
+        PrepareTeamMessage, ReportObservationsRequest, prepare_team_message::Destination,
+    };
+    use azami_storage::test_fixtures::fixture_message_preparation_count;
+
+    const SCENARIO: &str = "owned-cli-prepare-reconnect";
+    const NODE: &str = "owned-cli-prepare-reconnect-filter";
+    const REPLACEMENT: &str = "replacement-prepare-generation";
+    let OwnedTaskFixture {
+        transport,
+        ctx,
+        binding,
+        team,
+        subscription: _subscription,
+        ..
+    } = owned_task_fixture(storage, SCENARIO).await;
+    assert_eq!(binding.node_id, NODE);
+    let digest: [u8; 32] = Sha256::digest("Owned CLI Message during reconnect").into();
+    let intent = Intent::MessageWrite(digest);
+    let request = |generation: &str| PrepareFormationEntryRequest {
+        version: 1,
+        route: i32::from(intent.route() as u8).into(),
+        team_id: team.0.clone(),
+        pane_id: binding.pane_id.clone(),
+        session_id: binding.session_id.clone(),
+        owned_generation: generation.into(),
+        payload_digest: intent.payload_digest().to_vec(),
+        message_write: PrepareTeamMessage {
+            destination: Some(Destination::OwnCoordinator(true)),
+            body_sha256: digest.to_vec(),
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let rows = fixture_message_preparation_count(storage).await.unwrap();
+    *transport.before_message_observation_recheck.lock().unwrap() = Some(|connections| {
+        connections.connect(
+            NODE,
+            REPLACEMENT,
+            WorkerResources::default(),
+            vec![
+                azami_protocol::WORKER_OBSERVATIONS_CAPABILITY.into(),
+                azami_protocol::WORKER_OWNED_OBSERVATIONS_CAPABILITY.into(),
+            ],
+        );
+        let report: ReportObservationsRequest =
+            snapshot(REPLACEMENT, 1, vec![observed_owner("current", OLD_LAUNCH)]);
+        connections.report_observations(NODE, report).unwrap();
+    });
+    let refusal = transport
+        .prepare_formation_scope(&ctx, request(GENERATION))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refusal.message.as_deref(),
+        Some("formation_preparation_rejected")
+    );
+    assert!(
+        transport
+            .formation_preparations
+            .lock()
+            .unwrap()
+            .proofs
+            .is_empty()
+    );
+    assert_eq!(
+        fixture_message_preparation_count(storage).await.unwrap(),
+        rows
+    );
+    let fresh = transport
+        .prepare_formation_scope(&ctx, request(REPLACEMENT))
+        .await
+        .unwrap();
+    assert!(fresh.headers.contains_key(FORMATION_PREPARATION_HEADER));
 }
 
 async fn verify_owned_cli_close_authority(storage: &Arc<Storage>) {
