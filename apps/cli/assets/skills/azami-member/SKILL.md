@@ -46,4 +46,6 @@ When canceled, stop planning the Task and reports; refresh task list. A notice c
 
 Follow the error and `next_commands`. Check recorded state before retrying. Preserve the Report's Command ID, body and Team. For uncertain Messages use the original IDs: `azami message write --team '[TEAM ID]' --command-id '[COMMAND ID]' </dev/null`. Omit the destination. An empty pipe is insufficient.
 
+When a Message or Task input is awaiting confirmation, wait for the original delivery.
+
 Use the requested language. Specify `--team` when several seats match. For missing work, check task list and your seat, then ask the coordinator. Never create replacement work or change services without authorization.

@@ -698,6 +698,8 @@ pub(in crate::ledger) async fn has_waiting_message(
 }
 
 pub const CODEX_QUEUED: &str = "codex_queued";
+pub(super) const CODEX_RECONCILING: &str = "codex_reconciling";
+const CODEX_WORKER_DISCONNECTED: &str = "The Worker disconnected before confirming input.";
 // input_unknown is 0 without evidence, 1 for uncertain input, and 2 when
 // a Worker has finished trying and confirmed it never submitted.
 // Earlier builds read any nonzero value as uncertain.
@@ -714,6 +716,7 @@ pub enum DirectMessageOutcome<'a> {
     NotHandedOff(&'a str),
     BeforeClaudeRebind,
     ReportNotSubmitted(&'a str),
+    ReconcilingCodex,
     InputUnknown(&'a str),
 }
 
@@ -738,8 +741,10 @@ pub(in crate::ledger) async fn state(
                     (m.body_swept = 1 OR m.expires_ms <= ({clock})), d.started_ms IS NOT NULL,
                     d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                         AND COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NOT NULL),
-                    COALESCE(d.offer_route = 'direct', FALSE) AND d.outcome_ms IS NULL, s.node_id,
-                    COALESCE(d.reason = 'codex_queued', FALSE)
+                    COALESCE(d.offer_route = 'direct', FALSE)
+                        AND (d.outcome_ms IS NULL OR d.input_unknown = 1), s.node_id,
+                    COALESCE(d.reason = 'codex_queued', FALSE),
+                    COALESCE(d.reason = $2, FALSE)
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
@@ -748,14 +753,15 @@ pub(in crate::ledger) async fn state(
                ))"
     );
     let state = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool)>(
+        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool, bool)>(
             sqlx::AssertSqlSafe(sql.as_str()),
         )
         .bind(&delivery)
+        .bind(CODEX_RECONCILING)
         .fetch_optional(conn)
     })?;
     Ok(state.map(
-        |(state, expired, started, unknown, unresolved, node, codex_queued)| {
+        |(state, expired, started, unknown, unresolved, node, codex_queued, reconciling)| {
             let compatibility = match (state.as_str(), expired) {
                 ("handed_off", _) => "received",
                 (_, true) => "expired",
@@ -765,6 +771,7 @@ pub(in crate::ledger) async fn state(
             let stage = match (started, state.as_str(), unknown || unresolved, expired) {
                 (true, _, _, _) => "started",
                 (_, "handed_off", _, _) => "handed_off",
+                (_, _, _, false) if reconciling => "awaiting_confirmation",
                 (_, "waiting", _, false) if codex_queued => "waiting",
                 (_, _, true, _) | (_, _, _, true) => "unknown",
                 _ => "waiting",
@@ -776,7 +783,7 @@ pub(in crate::ledger) async fn state(
                     .then_some(CODEX_QUEUED),
                 awaiting_outcome: node
                     .filter(|_| {
-                        unresolved && !unknown && !expired && !started && state == "waiting"
+                        unresolved && !expired && !started && !codex_queued && state == "waiting"
                     })
                     .map(|node| (node, delivery)),
             }
@@ -1782,6 +1789,7 @@ impl Storage {
             ),
             DirectMessageOutcome::NotHandedOff(reason)
             | DirectMessageOutcome::ReportNotSubmitted(reason) => (Some(reason), None, false),
+            DirectMessageOutcome::ReconcilingCodex => (None, Some(CODEX_RECONCILING), true),
             DirectMessageOutcome::InputUnknown(reason) => (Some(reason), None, true),
         };
         if let Some(reason) = failure {
@@ -1809,7 +1817,7 @@ impl Storage {
             {
                 return Ok((false, None, false));
             }
-            let state = if queued || failure.is_some() {
+            let state = if queued || input_unknown || failure.is_some() {
                 "waiting"
             } else {
                 "handed_off"
@@ -1822,6 +1830,7 @@ impl Storage {
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
                          reason = CASE WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
+                                  AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
                              WHEN $10 THEN 0
@@ -1877,6 +1886,7 @@ impl Storage {
                     DirectMessageOutcome::HandedOffWithOfferReference
                 ))
                 .bind(closing)
+                .bind(CODEX_RECONCILING)
                 .fetch_optional(conn)
             })?;
             let Some((kind, unoffered_notice)) = row else {
@@ -2000,6 +2010,92 @@ async fn suppress_unoffered_notice(
     Ok(())
 }
 
+fn disconnected_messages(postgres: bool) -> String {
+    let workers = if postgres {
+        "SELECT jsonb_array_elements_text($1::text::jsonb)"
+    } else {
+        "SELECT value FROM json_each($1)"
+    };
+    format!(
+        "SELECT d.delivery_id FROM azami_delivery_seats s
+         CROSS JOIN azami_direct_deliveries d
+         JOIN azami_messages m ON m.sequence = d.message_sequence
+         WHERE s.node_id NOT IN ({workers}) AND d.team_id = s.team_id AND d.member_id = s.member_id
+           AND d.state = 'waiting' AND d.kind = 'message' AND d.offer_route = 'direct'
+           AND d.started_ms IS NULL AND d.input_unknown <> 2
+           AND (d.outcome_ms IS NULL OR d.reason = $2) AND d.reason IS DISTINCT FROM $3
+           AND m.source_member IS NOT NULL AND m.expires_ms > $4"
+    )
+}
+
+impl Storage {
+    /// Settle direct Messages without an input outcome after the Worker's lease lapses.
+    ///
+    /// # Errors
+    /// Returns a storage error if the bounded batch cannot be committed.
+    pub async fn notice_disconnected_messages<G: Send>(
+        &self,
+        protected: &[String],
+        protect_workers: impl Future<Output = Option<(G, Vec<String>)>> + Send,
+    ) -> Result<Vec<MessageEndpoint>, MessageError> {
+        let mut read = self.begin_ledger_read().await?;
+        let candidates =
+            disconnected_messages(matches!(read.connection(), LedgerConnection::Postgres(_)));
+        let sql = format!("SELECT EXISTS ({candidates})");
+        let protected = encode(&protected)?;
+        let now = read.database_time_ms().await?;
+        let due = query!(&mut read, |conn| {
+            sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(protected)
+                .bind(CODEX_RECONCILING)
+                .bind(CODEX_QUEUED)
+                .bind(now)
+                .fetch_one(conn)
+        });
+        read.finish(Ok(())).await?;
+        if !due? {
+            return Ok(Vec::new());
+        }
+
+        let mut tx = crate::ledger::ledger_write!(self).await?;
+        let Some((guard, protected)) = protect_workers.await else {
+            return finish(tx, Ok(Vec::new()), false).await;
+        };
+        let result = async {
+            let protected = encode(&protected)?;
+            let now = database_time_ms(&mut tx).await?;
+            let sql = format!(
+                "WITH due AS ({candidates} ORDER BY d.message_sequence LIMIT $5)
+                 UPDATE azami_direct_deliveries SET reason = $6, outcome_ms = $4, input_unknown = 1
+                 WHERE delivery_id IN (SELECT delivery_id FROM due) RETURNING delivery_id"
+            );
+            let deliveries: Vec<String> = query!(&mut tx, |conn| {
+                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(protected)
+                    .bind(CODEX_RECONCILING)
+                    .bind(CODEX_QUEUED)
+                    .bind(now)
+                    .bind(CLEANUP_BATCH)
+                    .bind(CODEX_WORKER_DISCONNECTED)
+                    .fetch_all(conn)
+            })?;
+            let mut senders = Vec::new();
+            for delivery in deliveries {
+                if let Some(sender) =
+                    register_non_delivery(&mut tx, &delivery, CODEX_WORKER_DISCONNECTED).await?
+                {
+                    senders.push(sender);
+                }
+            }
+            Ok(senders)
+        }
+        .await;
+        let committed = finish(tx, result, false).await;
+        drop(guard);
+        committed
+    }
+}
+
 /// Queue one fallback notice from the same bounded batch that expires the bodies.
 pub(super) async fn notice_expired_messages(
     tx: &mut LedgerWriteTx,
@@ -2013,7 +2109,6 @@ pub(super) async fn notice_expired_messages(
          FROM batch JOIN azami_messages m ON m.sequence = batch.sequence
          JOIN azami_direct_deliveries d ON d.delivery_id = 'delivery:message:' || m.command_id
          WHERE d.state = 'waiting' AND d.started_ms IS NULL AND m.source_member IS NOT NULL
-           AND (m.announcement = 0 OR d.reason = $3)
            AND (d.offer_route = 'direct' OR (d.offer_route IS NULL AND d.input_unknown = 0))
            AND NOT EXISTS (SELECT 1 FROM azami_message_notices n
                            WHERE n.delivery_id = d.delivery_id AND n.state = 'admitted')",

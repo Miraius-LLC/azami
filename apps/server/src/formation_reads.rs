@@ -227,7 +227,8 @@ pub(super) async fn read_status_with_entry(
         .map(|summary| wire_recovery(summary, connections))
         .collect();
     let count = |state: &str| recovery.iter().filter(|item| item.state == state).count() as u64;
-    let (waiting, blocked, uncertain) = (count("waiting"), count("blocked"), count("uncertain"));
+    let waiting = count("waiting") + count("confirming_input");
+    let (blocked, uncertain) = (count("blocked"), count("uncertain"));
     let more = recovery.len() > 50;
     Response::ok(ReadRunStatusResponse {
         member_overview: Some(member_overview).into(),

@@ -1653,7 +1653,7 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
         let before = read_inbox(true).await;
         assert_eq!(
             before.entries[0].delivery_recovery[0].reason_code,
-            "input_outcome_unknown"
+            "awaiting_input_confirmation"
         );
         f.lifecycle
             .report_with_body(
@@ -1678,7 +1678,7 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
                 .find(|entry| entry.task == task)
                 .unwrap();
             assert!(entry.delivery_receipts.is_empty());
-            assert_eq!(entry.delivery_recovery[0].state, "uncertain");
+            assert_eq!(entry.delivery_recovery[0].state, "confirming_input");
             assert_eq!(
                 entry.delivery_recovery[0].reason_code,
                 "report_recorded_input_unconfirmed"
@@ -1687,7 +1687,7 @@ async fn coordinator_inbox_shows_current_reports_without_confirming_input() {
         let status = f.lifecycle.read_status(&f.leader, &f.run).await.unwrap();
         assert_eq!(
             status.delivery_recovery[0].reason_code,
-            "input_outcome_unknown"
+            "awaiting_input_confirmation"
         );
         assert!(status.delivery_receipts.is_empty());
     }

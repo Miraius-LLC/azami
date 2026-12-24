@@ -509,8 +509,10 @@ impl Run {
             let mut waiting_detail = None;
             let (state, reason) = if !current.receipts.is_empty() {
                 ("recovered", "receipt_recorded")
-            } else if current.input_abandoned || current.input_unresolved() {
+            } else if current.input_abandoned {
                 ("uncertain", "input_outcome_unknown")
+            } else if current.input_unresolved() {
+                ("confirming_input", "awaiting_input_confirmation")
             } else if !self.recovery_intent_eligible(head) {
                 ("stopped", "task_or_destination_changed")
             } else if let Some(outcome) = current
@@ -1015,7 +1017,7 @@ mod tests {
             if !confirmed {
                 assert_eq!(
                     run.delivery_recovery_summaries()[0].reason_code,
-                    "input_outcome_unknown"
+                    "awaiting_input_confirmation"
                 );
             }
             let rebound = DeliveryId("delivery:rebound".into());

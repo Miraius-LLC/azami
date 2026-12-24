@@ -10091,7 +10091,10 @@ mod worker_connection {
                 .unwrap();
         assert!(pending_ja.status.success(), "{pending_ja:?}");
         let pending_ja = String::from_utf8(pending_ja.stdout).unwrap();
-        assert!(pending_ja.contains("引き渡し結果が不明"), "{pending_ja}");
+        assert!(
+            pending_ja.contains("引き渡しの証拠を待っています"),
+            "{pending_ja}"
+        );
         let pending: serde_json::Value = serde_json::from_str(&pending).unwrap();
         let pending = &pending["result"];
         assert_eq!(pending["pending_deliveries"], 1);
@@ -10099,7 +10102,7 @@ mod worker_connection {
         let notice = &pending["latest_pending_delivery"];
         assert_eq!(notice["delivery_id"], "delivery:assign-fixture");
         assert_eq!(notice["task_id"], "task:assign-fixture");
-        assert_eq!(notice["reason_code"], "handoff_outcome_unknown");
+        assert_eq!(notice["reason_code"], "awaiting_handoff");
 
         let reason = DeliveryDeferralReason::NoEligibleNativeRoute;
         worker
@@ -11113,10 +11116,9 @@ mod worker_connection {
         assert!(pending_ja.contains("元のメッセージ1件"), "{pending_ja}");
         let recovery_guidance = [
             "5 minutes by default",
-            "Check Receipts for this Delivery",
-            "Do not resend based on silence",
-            "the Server records it",
-            "input reservation and grace period",
+            "Wait for confirmation before resending",
+            "the Server records an unknown outcome",
+            "reservation and grace period",
             "check whether it has already started in the target pane",
             "azami task list",
             "azami task write",
@@ -11126,10 +11128,9 @@ mod worker_connection {
         }
         for fragment in [
             "既定は5分",
-            "この Delivery の Receipt",
-            "再送しない",
+            "確認を待ってください",
             "Server が結果を不明として記録",
-            "入力の予約期限と猶予期間",
+            "予約期限と猶予期間",
             "対象のペインですでに作業が始まっていないか確認",
             "azami task list",
             "azami task write",
@@ -11151,7 +11152,7 @@ mod worker_connection {
             for field in [
                 r#""delivery_id":"delivery:assign-input-fixture""#,
                 r#""task_id":"task:assign-input-fixture""#,
-                r#""reason_code":"handoff_outcome_unknown""#,
+                r#""reason_code":"awaiting_handoff""#,
                 r#""guidance":"If the target is a Claude Code pane"#,
                 "approve the original message once",
             ] {

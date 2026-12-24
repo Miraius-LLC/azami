@@ -370,10 +370,7 @@ async fn report_attempt(
         ),
     );
     #[cfg(unix)]
-    if message
-        && (matches!(outcome, Err(DirectFailure::CodexAwaitingPickup))
-            || (!retrying && matches!(outcome, Err(DirectFailure::CodexUnconfirmed))))
-    {
+    if message && matches!(outcome, Err(DirectFailure::CodexAwaitingPickup)) {
         if let Some(report) = &tracking.end_report {
             report.lock().unwrap().route = route.into();
         }
@@ -471,6 +468,9 @@ async fn report_attempt(
         report.reconciliation_pending = Some(false);
         *end_report.lock().unwrap() = report;
     } else if reconciliation_pending == Some(true) {
+        if let Some(end) = &tracking.end_report {
+            end.lock().unwrap().route = route.into();
+        }
         return report_continuing_offer(worker, report, disposition).await;
     } else {
         worker.report_direct_delivery_outcome(report).await?;
@@ -2906,7 +2906,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn closing_the_window_ends_an_offer_without_an_initial_outcome() {
+    async fn closing_the_window_reports_the_final_outcome_once() {
         use crate::delivery::tests::{
             FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
         };
@@ -2928,8 +2928,9 @@ mod tests {
                 DirectDeliveryOutcome::NotHandedOff,
             ),
         ] {
+            let codex = route == DirectDeliveryRoute::SessionQueue;
             let (worker, server) = connect_fixture_worker_with_capabilities(
-                vec![(RPC, "200 OK", "application/proto", Vec::new())],
+                vec![(RPC, "200 OK", "application/proto", Vec::new()); if codex { 2 } else { 1 }],
                 &capabilities,
             )
             .await;
@@ -2947,7 +2948,7 @@ mod tests {
                         &tracking,
                         (
                             route,
-                            Err(if route == DirectDeliveryRoute::SessionQueue {
+                            Err(if codex {
                                 DirectFailure::CodexUnconfirmed
                             } else {
                                 DirectFailure::NativeRefused
@@ -2969,7 +2970,7 @@ mod tests {
             deliveries.advance(&submit).await.unwrap();
             assert!(
                 !server.is_finished(),
-                "the unanswered input has no initial outcome report"
+                "the original attempt has no final outcome yet"
             );
             deliveries
                 .windows()
@@ -2982,7 +2983,23 @@ mod tests {
             );
             deliveries.advance(&submit).await.unwrap();
             let responses = server.await.unwrap();
-            let [report] = responses.as_slice() else {
+            let (pending, final_reports) = if codex {
+                let (start, remaining) = responses.split_first().unwrap();
+                (
+                    Some(ReportDirectDeliveryOutcomeRequest::decode_from_slice(start).unwrap()),
+                    remaining,
+                )
+            } else {
+                (None, responses.as_slice())
+            };
+            if let Some(pending) = pending {
+                assert_eq!(
+                    pending.outcome.as_known(),
+                    Some(DirectDeliveryOutcome::InputUnknown)
+                );
+                assert_eq!(pending.reconciliation_pending, Some(true));
+            }
+            let [report] = final_reports else {
                 panic!("expected one end report")
             };
             let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(report).unwrap();
@@ -3258,7 +3275,7 @@ mod tests {
 
         const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
         let (worker, server) = connect_fixture_worker_with_capabilities(
-            vec![(RPC, "200 OK", "application/proto", Vec::new()); 2],
+            vec![(RPC, "200 OK", "application/proto", Vec::new()); 3],
             &FIXTURE_DELIVERY_CAPABILITIES
                 .iter()
                 .copied()
@@ -3274,6 +3291,10 @@ mod tests {
         };
         offer.message.get_or_insert_default().message_id = "message:fixture".into();
         for (failure, expected) in [
+            (
+                DirectFailure::CodexUnconfirmed,
+                AttemptOutcome::CodexRetryUnconfirmed,
+            ),
             (
                 DirectFailure::CodexEndpointUnavailable,
                 AttemptOutcome::AwaitCodexEndpoint,
@@ -3295,8 +3316,8 @@ mod tests {
             assert_eq!(outcome, expected);
         }
         let requests = server.await.unwrap();
-        assert_eq!(requests.len(), 2);
-        for (bytes, pending) in requests.into_iter().zip([true, false]) {
+        assert_eq!(requests.len(), 3);
+        for (bytes, pending) in requests.into_iter().zip([true, true, false]) {
             let request = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
             assert_eq!(
                 request.outcome.as_known(),

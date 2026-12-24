@@ -22,6 +22,7 @@ struct DirectOffer {
     reference: Option<String>,
     placement: String,
     window_reused: bool,
+    retransmission: bool,
     outcome: Option<DirectOfferOutcome>,
     retry_ready: bool,
     codex_waiting: bool,
@@ -113,11 +114,11 @@ impl Connection {
 }
 
 impl WorkerConnections {
-    pub(in crate::workers) fn has_unresolved_direct_offer(
+    pub(in crate::workers) fn live_direct_stage(
         &self,
         node: &str,
         delivery: &str,
-    ) -> bool {
+    ) -> Option<&'static str> {
         self.nodes()
             .get(node)
             .and_then(|entry| entry.connection.as_ref())
@@ -125,7 +126,12 @@ impl WorkerConnections {
             .and_then(|connection| connection.direct.as_ref())
             .filter(|direct| !direct.sender.is_closed())
             .and_then(|direct| direct.offered.get(delivery))
-            .is_some_and(|offer| !offer.withdrawn && offer.outcome.is_none())
+            .filter(|offer| !offer.withdrawn)
+            .and_then(|offer| match offer.outcome {
+                None if !offer.retransmission => Some("waiting"),
+                None | Some(DirectOfferOutcome::ReconcilingCodex) => Some("awaiting_confirmation"),
+                _ => None,
+            })
     }
 
     pub(crate) fn send_seating_notice(&self, node_id: &str, sequence: i64, offer: Delivery) {
@@ -407,6 +413,7 @@ impl WorkerConnections {
             let session = offer.expected_session_id.clone();
             let window_id = offer.window_id.clone();
             let owned_message = offer.owned_message_placement.is_some();
+            let retransmission = offer.retransmission;
             let codex_retry = !offer.recovery_check_id.is_empty();
             let reference = uuid::Uuid::new_v4().to_string();
             offer.direct_offer_reference = Some(reference.clone());
@@ -429,6 +436,7 @@ impl WorkerConnections {
                 current.member = member;
                 current.window_id = window_id;
                 current.outcome = None;
+                current.retransmission = retransmission;
                 current.retry_ready = false;
                 current.codex_waiting = codex_retry;
                 current.owned_message = owned_message;

@@ -1181,6 +1181,111 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         report_with_reference(generation, id, window, outcome, reason, None).await
     };
 
+    use azami_protocol::azami::v1::{
+        ListSentTeamMessages, TeamMessageRequest,
+        execute_formation_entry_response::Result as Entry, team_message_request::Action,
+        team_message_response::Result as MessageResult,
+    };
+    let list_sent = async |seat: &str, undelivered: bool| {
+        let message = TeamMessageRequest {
+            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
+                undelivered,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let intent = Intent::MessageRead(&message);
+        let response = fixture
+            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
+            .body(
+                encode_proto(&PrepareFormationEntryRequest {
+                    version: 1,
+                    route: i32::from(intent.route() as u8).into(),
+                    team_id: seat.into(),
+                    pane_id: seat.into(),
+                    session_id: seat.into(),
+                    payload_digest: intent.payload_digest().to_vec(),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
+        let response = fixture
+            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
+            .header(FORMATION_PREPARATION_HEADER, proof)
+            .body(
+                encode_proto(&ExecuteFormationEntryRequest {
+                    command: Some(Command::ReadMessage(Box::new(message))),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let response: ExecuteFormationEntryResponse =
+            decode_proto(&response.bytes().await.unwrap()).unwrap();
+        let Some(Entry::Message(response)) = response.result else {
+            panic!("expected Message response")
+        };
+        let Some(MessageResult::Sent(page)) = response.result else {
+            panic!("expected sent Messages")
+        };
+        page
+    };
+    let assert_sender_stage = async |id: &str, expected: &str| {
+        let receipt = lookup(id).await;
+        assert_eq!(receipt.delivery_stage.as_deref(), Some(expected));
+        for undelivered in [false, true] {
+            let page = list_sent("a", undelivered).await;
+            let sent = page
+                .messages
+                .iter()
+                .find(|row| row.receipt.message_id == id)
+                .expect("unresolved Message should be listed");
+            assert_eq!(sent.receipt.delivery_stage, receipt.delivery_stage);
+        }
+    };
+
+    let hook = async |generation: &str, offer: &Delivery, session: &str| {
+        let reference = &offer.short_reference;
+        let digest = Sha256::digest(reference.as_bytes());
+        fixture
+            .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
+            .body(
+                encode_proto(&RecordDeliveryReceiptRequest {
+                    command_id: format!("hook-turn-started:{reference}"),
+                    connection_generation: Some(generation.into()),
+                    receipt: azami_protocol::azami::v1::DeliveryReceipt {
+                        delivery_id: reference.clone(),
+                        stage: azami_protocol::azami::v1::ReceiptStage::TurnStarted.into(),
+                        source: azami_protocol::azami::v1::ReceiptSource::AgentHook.into(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
+                        session_id: session.into(),
+                        token_digest: digest.to_vec(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    require_input_admission: true,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .send()
+            .await
+            .unwrap()
+    };
+
     if codex {
         use azami_protocol::azami::v1::{
             CodexDeliveryCheck, DirectDeliveryRoute, WorkerHeartbeatRequest,
@@ -1232,6 +1337,29 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
                 .unwrap()
                 .error_for_status()
                 .unwrap();
+        };
+        let reconcile_at = async |generation: &str, offer: &Delivery, pending: bool| {
+            fixture
+                .rpc("DirectDeliveryService/ReportDirectDeliveryOutcome", "directory-worker")
+                .body(encode_proto(&ReportDirectDeliveryOutcomeRequest {
+                    delivery_id: offer.delivery_id.clone(),
+                    connection_generation: generation.into(),
+                    window_id: offer.window_id.clone(),
+                    direct_offer_reference: offer.direct_offer_reference.clone(),
+                    outcome: DirectDeliveryOutcome::InputUnknown.into(),
+                    route: DirectDeliveryRoute::SessionQueue.into(),
+                    reason: "Could not confirm input in the original conversation.".into(),
+                    reconciliation_pending: Some(pending),
+                    ..Default::default()
+                }).unwrap())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        };
+        let reconcile = async |offer: &Delivery, pending: bool| {
+            reconcile_at("codex-after-input", offer, pending).await
         };
         let mut worker = connect("codex-worker");
         observe("codex-worker", 1, "run:b", "run:b", "recipient-window").await;
@@ -1459,26 +1587,51 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             "a repeated sweep never queues the notice again"
         );
 
+        for confirmed in [true, false] {
+            let id = send("run:b", if confirmed { "A late Receipt" } else { "No Receipt" }).await;
+            let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
+            let notice = format!("non-delivery:{}", offer.delivery_id);
+            let rows = async || azami_storage::test_fixtures::direct_delivery_row_counts(storage).await.unwrap().0;
+            let baseline = rows().await;
+            reconcile(&offer, true).await;
+            assert_sender_stage(&id, "awaiting_confirmation").await;
+            assert_eq!(rows().await, baseline);
+            assert_eq!(
+                azami_storage::test_fixtures::direct_input_evidence(storage, &offer.delivery_id)
+                    .await.unwrap().0, 1,
+            );
+            fixture.transport.push_direct_node("node", None).await;
+            while let Some(frame) = replacement.next().now_or_never() {
+                let frame = frame.unwrap().unwrap();
+                assert_ne!(frame.delivery_id, notice);
+                if frame.delivery_id == offer.delivery_id {
+                    assert!(frame.message.as_option().is_none());
+                }
+            }
+            if confirmed {
+                hook("codex-after-input", &offer, "run:b").await.error_for_status().unwrap();
+                assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("started"));
+            } else {
+                reconcile(&offer, false).await;
+                assert_sender_stage(&id, "unknown").await;
+                assert_eq!(next_for(&mut replacement, &notice).await.delivery_id, notice);
+                reconcile(&offer, false).await;
+            }
+            assert_eq!(rows().await, baseline + i64::from(!confirmed));
+            fixture.transport.push_direct_node("node", None).await;
+            while let Some(frame) = replacement.next().now_or_never() {
+                let frame = frame.unwrap().unwrap();
+                assert_ne!(frame.delivery_id, notice);
+                if frame.delivery_id == offer.delivery_id {
+                    assert!(frame.message.as_option().is_none());
+                }
+            }
+        }
+
         let id = send("run:b", "Reconcile the original input after expiry").await;
         let offer = next(&mut replacement).await;
         assert_eq!(offer.message.message_id, id);
-        let reference = offer.direct_offer_reference.as_deref();
-        report_with_reference(
-            "codex-after-input",
-            &offer.delivery_id,
-            "recipient-window",
-            DirectDeliveryOutcome::InputUnknown,
-            "Could not confirm input while the Codex endpoint was unavailable.",
-            reference,
-        )
-        .await
-        .error_for_status()
-        .unwrap();
-        let notice = next(&mut replacement).await;
-        assert_eq!(
-            notice.delivery_id,
-            format!("non-delivery:{}", offer.delivery_id)
-        );
+        reconcile(&offer, true).await;
         let as_of = storage
             .waiting_direct_messages_for_window("node", None, None)
             .await
@@ -1492,7 +1645,15 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             .waiting_direct_messages("node", Some("run:b"))
             .await
             .unwrap();
-        assert!(waiting.is_empty());
+        assert!(waiting.iter().all(|message| message.delivery_id != offer.delivery_id));
+        let notice = format!("non-delivery:{}", offer.delivery_id);
+        let (_, wake) = storage.sweep_messages_with_notices().await.unwrap();
+        assert!(wake.iter().any(|sender| sender.team.0 == "a"));
+        for sender in wake {
+            fixture.transport.push_direct_to(&sender).await;
+        }
+        assert_eq!(next_for(&mut replacement, &notice).await.delivery_id, notice);
+        assert!(storage.sweep_messages_with_notices().await.unwrap().1.is_empty());
         // Advance the registry to the original deadline without waiting for it
         // in real time. The storage query has already excluded this Message.
         fixture.transport.connections.forget_completed_direct(
@@ -1680,17 +1841,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         let id = send("run:b", "The final outcome is never accepted").await;
         let offer = next_for(&mut replacement, &format!("delivery:{id}")).await;
         let reference = offer.direct_offer_reference.as_deref();
-        report_with_reference(
-            "codex-after-input",
-            &offer.delivery_id,
-            "recipient-window",
-            DirectDeliveryOutcome::InputUnknown,
-            "Could not confirm input in the original conversation.",
-            reference,
-        )
-        .await
-        .error_for_status()
-        .unwrap();
+        reconcile(&offer, true).await;
         let rejected = report_with_reference(
             "codex-after-input",
             &offer.delivery_id,
@@ -1765,6 +1916,112 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
             assert_ne!(frame.delivery_id, offer.delivery_id);
         }
         assert_eq!(lookup(&id).await.delivery_stage.as_deref(), Some("unknown"));
+
+        Box::pin(async {
+            use azami_storage::messages::{MessageNotice, MessageOutcome, MessageScope};
+
+            let transport = &fixture.transport;
+            let lease = transport.connections.lease_timeout;
+            let rows = async || azami_storage::test_fixtures::direct_delivery_row_counts(storage).await.unwrap().0;
+            let source = MessageScope {
+                team: &RunId("a".into()),
+                member: &MemberId("leader".into()),
+                binding: &SeatBinding {
+                    node_id: "node".into(),
+                    pane_id: "a".into(),
+                    session_id: "a".into(),
+                    window_id: None,
+                },
+                credential: (&fixture.origin, &digest("directory-worker")),
+                confirm_live: &|_| Ok(()),
+                commit_gate: None,
+            };
+            let assert_stored_stage = async |id: &str, expected: &str| {
+                let MessageOutcome::Recorded(message) = storage
+                    .lookup_message(source, id.strip_prefix("message:").unwrap()).await.unwrap()
+                else {
+                    panic!("expected the stored Message");
+                };
+                let MessageNotice::Direct { stage, .. } = message.notice else {
+                    panic!("expected a direct Message");
+                };
+                assert_eq!(stage, expected, "stored lookup for {id}");
+                for undelivered in [false, true] {
+                    let page = storage.sent_messages(source, undelivered).await.unwrap();
+                    let sent = page.messages.iter().find(|item| item.message_id == id).unwrap();
+                    assert_eq!(sent.stage, expected);
+                }
+            };
+            observe("codex-after-input", 7, "run:b", "run:b", "recipient-window").await;
+            let short = send("run:b", "Reconnect before the lease ends").await;
+            let offer = next_for(&mut replacement, &format!("delivery:{short}")).await;
+            reconcile(&offer, true).await;
+            let before = rows().await;
+            let disconnected_at = Instant::now();
+            transport.connections.request_disconnect("node", "codex-after-input");
+            transport.sweep_disconnected_messages(disconnected_at + Duration::from_secs(2)).await;
+            assert_eq!(rows().await, before);
+            assert_stored_stage(&short, "awaiting_confirmation").await;
+            let generation = "reconnected-before-lease";
+            let mut resumed = connect(generation);
+            observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+            let read_only = next_for(&mut resumed, &offer.delivery_id).await;
+            assert!(read_only.retransmission);
+            assert_eq!(read_only.short_reference, offer.short_reference);
+            assert_sender_stage(&short, "awaiting_confirmation").await;
+            transport.sweep_disconnected_messages(disconnected_at + lease).await;
+            assert_eq!(rows().await, before);
+            hook(generation, &read_only, "run:b").await.error_for_status().unwrap();
+            assert_eq!(lookup(&short).await.delivery_stage.as_deref(), Some("started"));
+
+            let long = send("run:b", "Worker does not reconnect").await;
+            let offer = next_for(&mut resumed, &format!("delivery:{long}")).await;
+            let queued = send("run:b", "An accepted Codex queue entry").await;
+            let queued_offer = next_for(&mut resumed, &format!("delivery:{queued}")).await;
+            report_with_reference(
+                generation, &queued_offer.delivery_id, "recipient-window",
+                DirectDeliveryOutcome::CodexAwaitingPickup, "",
+                queued_offer.direct_offer_reference.as_deref(),
+            ).await.error_for_status().unwrap();
+            let before = rows().await;
+            let disconnected_at = Instant::now();
+            transport.connections.request_disconnect("node", generation);
+            transport.sweep_disconnected_messages(disconnected_at + Duration::from_secs(2)).await;
+            assert_eq!(rows().await, before);
+            for _ in 0..2 {
+                transport.sweep_disconnected_messages(disconnected_at + lease).await;
+                assert_eq!(rows().await, before + 1);
+            }
+            assert_stored_stage(&long, "unknown").await;
+            let generation = "reconnected-after-notice";
+            let mut resumed = connect(generation);
+            observe(generation, 1, "run:b", "run:b", "recipient-window").await;
+            let notice_id = format!("non-delivery:{}", offer.delivery_id);
+            let mut retry = None;
+            let notice = loop {
+                let frame = next(&mut resumed).await;
+                if frame.delivery_id == notice_id {
+                    break frame;
+                }
+                if frame.delivery_id == offer.delivery_id {
+                    retry = Some(frame);
+                }
+            };
+            assert!(notice.message.body.contains("Worker disconnected before confirming input"));
+            let retry = match retry {
+                Some(retry) => retry,
+                None => next_for(&mut resumed, &offer.delivery_id).await,
+            };
+            assert!(retry.retransmission);
+            assert_eq!(retry.short_reference, offer.short_reference);
+            reconcile_at(generation, &retry, true).await;
+            assert_stored_stage(&long, "awaiting_confirmation").await;
+            let disconnected_at = Instant::now();
+            transport.connections.request_disconnect("node", generation);
+            transport.sweep_disconnected_messages(disconnected_at + lease).await;
+            assert_stored_stage(&long, "unknown").await;
+            assert_eq!(rows().await, before + 1);
+        }).await;
         return;
     }
 
@@ -1969,78 +2226,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         );
         return;
     }
-    use azami_protocol::azami::v1::{
-        ListSentTeamMessages, TeamMessageRequest,
-        execute_formation_entry_response::Result as Entry, team_message_request::Action,
-        team_message_response::Result as MessageResult,
-    };
-    let list_sent = async |seat: &str, undelivered: bool| {
-        let message = TeamMessageRequest {
-            action: Some(Action::ListSent(Box::new(ListSentTeamMessages {
-                undelivered,
-                ..Default::default()
-            }))),
-            ..Default::default()
-        };
-        let intent = Intent::MessageRead(&message);
-        let response = fixture
-            .rpc("WorkerService/PrepareFormationEntry", "directory-worker")
-            .body(
-                encode_proto(&PrepareFormationEntryRequest {
-                    version: 1,
-                    route: i32::from(intent.route() as u8).into(),
-                    team_id: seat.into(),
-                    pane_id: seat.into(),
-                    session_id: seat.into(),
-                    payload_digest: intent.payload_digest().to_vec(),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let proof = response.headers()[FORMATION_PREPARATION_HEADER].clone();
-        let response = fixture
-            .rpc("WorkerService/ExecuteFormationEntry", "directory-worker")
-            .header(FORMATION_PREPARATION_HEADER, proof)
-            .body(
-                encode_proto(&ExecuteFormationEntryRequest {
-                    command: Some(Command::ReadMessage(Box::new(message))),
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        let response: ExecuteFormationEntryResponse =
-            decode_proto(&response.bytes().await.unwrap()).unwrap();
-        let Some(Entry::Message(response)) = response.result else {
-            panic!("expected Message response")
-        };
-        let Some(MessageResult::Sent(page)) = response.result else {
-            panic!("expected sent Messages")
-        };
-        page
-    };
-    let assert_sender_stage = async |id: &str, expected: &str| {
-        let receipt = lookup(id).await;
-        assert_eq!(receipt.delivery_stage.as_deref(), Some(expected));
-        for undelivered in [false, true] {
-            let page = list_sent("a", undelivered).await;
-            let sent = page
-                .messages
-                .iter()
-                .find(|row| row.receipt.message_id == id)
-                .expect("unresolved Message should be listed");
-            assert_eq!(sent.receipt.delivery_stage, receipt.delivery_stage);
-        }
-    };
 
     observe(
         "generation",
@@ -2185,7 +2370,7 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
     assert_eq!(retry.message.body, original.message.body);
     assert_eq!(
         lookup(&message).await.delivery_stage.as_deref(),
-        Some("unknown")
+        Some("awaiting_confirmation")
     );
     let failure = replay
         .remove(&format!("non-delivery:{}", original.delivery_id))
@@ -2893,37 +3078,6 @@ async fn direct_delivery(url: &str, failures: bool, codex: bool) {
         Some("suppressed"),
     );
 
-    let hook = async |generation: &str, offer: &Delivery, session: &str| {
-        let reference = &offer.short_reference;
-        let digest = Sha256::digest(reference.as_bytes());
-        fixture
-            .rpc("WorkerService/RecordDeliveryReceipt", "directory-worker")
-            .body(
-                encode_proto(&RecordDeliveryReceiptRequest {
-                    command_id: format!("hook-turn-started:{reference}"),
-                    connection_generation: Some(generation.into()),
-                    receipt: azami_protocol::azami::v1::DeliveryReceipt {
-                        delivery_id: reference.clone(),
-                        stage: azami_protocol::azami::v1::ReceiptStage::TurnStarted.into(),
-                        source: azami_protocol::azami::v1::ReceiptSource::AgentHook.into(),
-                        ..Default::default()
-                    }
-                    .into(),
-                    hook_evidence: azami_protocol::azami::v1::DeliveryHookEvidence {
-                        session_id: session.into(),
-                        token_digest: digest.to_vec(),
-                        ..Default::default()
-                    }
-                    .into(),
-                    require_input_admission: true,
-                    ..Default::default()
-                })
-                .unwrap(),
-            )
-            .send()
-            .await
-            .unwrap()
-    };
     let message = send("run:c", "Native input succeeds before the hook arrives").await;
     let offered = next(&mut unrelated).await;
     assert_eq!(offered.message.message_id, message);
