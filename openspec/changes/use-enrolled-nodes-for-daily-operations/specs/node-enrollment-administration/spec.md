@@ -35,7 +35,7 @@ storage paths. Credential replacement SHALL require
 
 ### Requirement: Manage the local Node
 
-`node add SERVER` and `node update SERVER` SHALL enroll the Node and
+`node add SERVER` SHALL enroll the Node and
 configure its Worker to start at login. `node show` SHALL report local
 status. `node delete` SHALL remove the local login service and the
 selected Node credential in one invocation.

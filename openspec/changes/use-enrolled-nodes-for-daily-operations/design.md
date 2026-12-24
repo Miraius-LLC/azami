@@ -36,7 +36,7 @@ still verifies the phrase, request identity, expiry and attempt limits.
 Keep the requester's existing five-second minimum wait between polls.
 
 Use the existing Worker code enrollment and protected storage.
-`azami node add SERVER` is the requester command. Its alias is `node update`.
+`azami node add SERVER` is the requester command. The caller supplies the Server address.
 Plain setup shows the command and prepares local integrations. Node add
 installs or updates the login service after enrollment. HTTPS transport uses the operating system’s trust roots.
 Remove the Azami CA import and export commands and the dedicated trust

@@ -170,15 +170,11 @@ async fn read_messages(
     language: Language,
 ) -> Result<(), Failure> {
     let exact = args.message.is_some();
-    let latest = !exact && !args.history && args.page_size.is_none() && args.page_token.is_none();
+    let latest = !exact && !args.history && args.page_token.is_none();
     let action = Action::Read(Box::new(ReadTeamMessage {
         message_id: args.message.unwrap_or_default(),
         page_token: args.page_token.unwrap_or_default(),
-        page_size: if latest {
-            1
-        } else {
-            args.page_size.unwrap_or_default()
-        },
+        page_size: u32::from(latest),
         ..Default::default()
     }));
     let (actor, result) = shared_read(action, args.team.as_deref()).await?;
@@ -210,21 +206,13 @@ async fn read_messages(
                 READ_HELP,
             ));
         }
-        // History starts explicitly with --history or a paging option.
+        // History starts explicitly or continues from a page token.
         page.next_page_token.clear();
     }
     #[cfg(unix)]
     crate::private_state::writable_stdout().map_err(Failure::OutputFailed)?;
     let mut output = io::stdout().lock();
-    write_page(
-        &mut output,
-        &page,
-        &actor,
-        args.page_size,
-        exact,
-        json,
-        language,
-    )?;
+    write_page(&mut output, &page, &actor, exact, json, language)?;
     output.flush().map_err(Failure::OutputFailed)
 }
 
@@ -863,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn message_page_continuation_keeps_explicit_size() {
+    fn message_page_continuation_uses_the_returned_token() {
         let page = TeamMessagePage {
             next_page_token: "fixture-token".into(),
             ..Default::default()
@@ -876,7 +864,6 @@ mod tests {
                 run: "run:fixture".into(),
                 as_member: "reviewer".into(),
             },
-            Some(1),
             false,
             false,
             Language::English,
@@ -885,7 +872,7 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert!(
             output.contains(
-                "azami message read --team='run:fixture' --history --page-size=1 --page-token='fixture-token'"
+                "azami message read --team='run:fixture' --history --page-token='fixture-token'"
             ),
             "{output}"
         );

@@ -44,8 +44,6 @@ cli-command-close = 結果を受理して Task を閉じます。
 cli-command-cancel = Task を取り消し、通知を登録します。ツールの停止や即時の確認を保証しません。
 cli-command-reports = Task の報告を 1 ページ読み取ります。
 cli-option-page-token = 前のページが返したトークンで続きを読み取ります。
-cli-option-page-size = 1ページの報告の最大件数。0 はサーバーの既定値です。
-cli-option-team-page-size = 1ページの件数（1〜100、既定値50）。
 cli-task-reports-empty = 報告は記録されていません。
 cli-task-report-kind-progress = 進捗
 cli-task-report-kind-result = 結果
@@ -878,7 +876,6 @@ cli-example-team-list-message =
     team_name と team_id 列の値を azami message write の宛先に指定できます。
     coordinator_node_id が空欄の Team には、メッセージを受け取るコーディネーターの席がありません。
 cli-option-message-read-history = 受信した Message を新しい順に表示します。
-cli-option-message-page-size = 履歴の1ページに 1〜50 件を返します。履歴の既定は 20 件です。
 cli-option-message-destination = 宛先の Team 名か ID、coordinator、または member に続けて役名か Member ID を指定します。
 cli-option-message-member = 宛先を役名または Member ID で指定します。Member ID の完全一致で指定するには id=MEMBER_ID を使います。
 cli-option-message-id = 完全な Message ID か16進8桁を指定して1件を読みます。省略すると受信した最新の1件を読みます。

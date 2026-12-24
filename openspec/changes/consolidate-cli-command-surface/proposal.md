@@ -48,3 +48,5 @@ Formation entry, Message recipient selection, and their local and
 integration tests. The separate Operator work owns the Operator
 commands, flags, credentials, and RPCs. This change only corrects the
 invalid Node ID wording used by Worker revocation.
+
+Retire the duplicate Member show selector, caller-selected page sizes on CLI reads, and the remaining command aliases. The canonical commands keep their existing defaults and cursor-based continuation.

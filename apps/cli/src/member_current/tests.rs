@@ -72,7 +72,7 @@ fn identity_reads_accept_targets_but_never_actor_flags() {
         vec!["azami", "member", "show"],
         vec!["azami", "member", "show", "--team", "run:x"],
         vec!["azami", "member", "show", "member-3"],
-        vec!["azami", "member", "show", "--member", "coordinator"],
+        vec!["azami", "member", "show", "coordinator"],
     ] {
         assert!(crate::Cli::try_parse_from(args).is_ok());
     }

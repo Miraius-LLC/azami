@@ -31,10 +31,8 @@ pub enum ConfigCommand {
 #[derive(Subcommand)]
 pub enum PluginCommand {
     /// Enable or repair the named integration.
-    #[command(aliases = ["add", "update"])]
     Install { id: String },
     /// Remove the named integration's managed registration.
-    #[command(alias = "remove")]
     Uninstall { id: String },
 }
 

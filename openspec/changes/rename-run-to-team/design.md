@@ -144,7 +144,7 @@ object implements every verb. Setup-only install/restart and Operator recovery
 abandon-input remain local administrative operations, not alternative agent verbs.
 
 Remove team seat and member coordinator as verbs. coordinator is a symbolic
-Member target, so `member show coordinator` equals `member show --member coordinator`.
+Member target in `member show coordinator`.
 Likewise member show member-3 selects that Member, never the acting identity.
 Resolve coordinator from an optional is_coordinator marker on each authorized
 Member status row, derived from the recorded Formation coordinator Role. Never
