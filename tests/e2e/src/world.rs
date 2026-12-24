@@ -1202,39 +1202,42 @@ impl Member {
 
     /// Wait for readiness reported by the public window inventory.
     pub async fn await_targets(&mut self, expected: usize) -> Result<()> {
-        self.await_inventory(
-            self.deadline,
-            |_| false,
-            |targets| (targets.len() >= expected).then_some(()),
-        )
+        self.await_inventory(self.deadline, |targets| {
+            (targets.len() >= expected).then_some(())
+        })
         .await
     }
 
     /// Wait for specific fixture windows, even if unrelated windows are already listed.
     pub async fn await_target_labels(&mut self, labels: &[&str]) -> Result<()> {
-        self.await_inventory(
-            self.deadline,
-            |_| false,
-            |targets| {
-                labels
-                    .iter()
-                    .all(|label| targets.iter().any(|target| target["label"] == *label))
-                    .then_some(())
-            },
-        )
+        self.await_inventory(self.deadline, |targets| {
+            labels
+                .iter()
+                .all(|label| targets.iter().any(|target| target["label"] == *label))
+                .then_some(())
+        })
         .await
     }
 
     async fn await_inventory<T>(
         &mut self,
         deadline: Instant,
-        pending: impl Fn(&Value) -> bool,
         ready: impl Fn(&[Value]) -> Option<T>,
     ) -> Result<T> {
         let signal = Signal::begin("window publication");
         let deadline = deadline.min(Instant::now() + Duration::from_secs(8));
+        let mut caller_verified = self
+            .seat_history
+            .has_current_window(&self.conversation_key(), self.pid);
         loop {
-            let output = timeout_at(deadline, self.cli_response(&["pane", "list"], None)).await??;
+            let output = timeout_at(deadline, self.cli_response(&["pane", "list"], None))
+                .await
+                .map_err(|_| {
+                    signal.missing();
+                    io::Error::other(
+                        "window inventory did not show the expected targets before the deadline",
+                    )
+                })??;
             let field = if output["status"] == 0 {
                 "stdout"
             } else {
@@ -1242,6 +1245,7 @@ impl Member {
             };
             let report: Value = serde_json::from_str(output[field].as_str().unwrap_or(""))?;
             if output["status"] == 0 {
+                caller_verified = true;
                 let result = &report["result"];
                 let direct = result["targets"].as_array().into_iter();
                 let scoped = result["contexts"]
@@ -1253,15 +1257,23 @@ impl Member {
                     signal.seen("requested targets are visible");
                     return Ok(target);
                 }
-            } else if report["code"] != "client_unavailable"
-                && report["diagnostic"]["reason"] != "member_observation_unavailable"
-                && !pending(&report)
-            {
-                signal.missing();
-                if seat_evidence::diagnostic(&output).is_some() {
-                    self.classify_cli_result(&["pane", "list"], output).await?;
+            } else {
+                // Before the caller is published, an inventory probe can be refused.
+                // Keep the original failure once the caller has been verified.
+                let waiting_for_caller = !caller_verified
+                    && matches!(
+                        seat_evidence::diagnostic(&output).as_deref(),
+                        Some("team_actor_required" | "member_observation_unavailable")
+                    );
+                if report["code"] != "client_unavailable" && !waiting_for_caller {
+                    signal.missing();
+                    if seat_evidence::diagnostic(&output).is_some() {
+                        self.classify_cli_result(&["pane", "list"], output).await?;
+                    }
+                    return Err(
+                        io::Error::other(format!("window inventory failed: {report}")).into(),
+                    );
                 }
-                return Err(io::Error::other(format!("window inventory failed: {report}")).into());
             }
             if Instant::now() >= deadline {
                 signal.missing();
@@ -1674,12 +1686,10 @@ mod transcript_tests {
 mod seat_recovery_tests {
     use super::*;
 
-    #[tokio::test]
-    async fn denied_writes_are_not_replayed_while_a_previously_observed_seat_recovers() -> Result<()>
-    {
+    fn fixture(budget: Duration) -> Result<(tempfile::TempDir, Member, BufReader<UnixStream>)> {
         let directory = tempfile::tempdir()?;
         let (control, peer) = UnixStream::pair()?;
-        let mut member = Member {
+        let member = Member {
             provider: Some("fixture"),
             session_id: Some("conversation".into()),
             pid: 10,
@@ -1690,9 +1700,90 @@ mod seat_recovery_tests {
                 input: UnixListener::bind(directory.path().join("input.sock"))?,
                 transcript: directory.path().join("conversation.jsonl"),
             }),
-            deadline: Instant::now() + Duration::from_secs(2),
+            deadline: Instant::now() + budget,
             seat_history: Rc::default(),
         };
+        Ok((directory, member, BufReader::new(peer)))
+    }
+
+    async fn answer_inventory(peer: &mut BufReader<UnixStream>, response: &Value) -> Result<()> {
+        let mut request = String::new();
+        peer.read_line(&mut request).await?;
+        let request: Value = serde_json::from_str(&request)?;
+        assert_eq!(request["args"], json!(["pane", "list"]));
+        peer.get_mut()
+            .write_all(format!("{response}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_wait_accepts_the_requested_window_after_the_initial_refusal() -> Result<()>
+    {
+        let (_directory, mut member, mut peer) = fixture(Duration::from_secs(2))?;
+        let denial = json!({"status": 6,
+            "stderr": json!({"code": "team_actor_required"}).to_string()});
+        let ready = json!({"status": 0,
+            "stdout": json!({"result":{"targets":[{"label":"expected"}]}}).to_string()});
+        let serve = async {
+            answer_inventory(&mut peer, &denial).await?;
+            answer_inventory(&mut peer, &ready).await
+        };
+        let (publication, served) = tokio::join!(member.await_target_labels(&["expected"]), serve);
+        publication.and(served)
+    }
+
+    #[tokio::test]
+    async fn publication_wait_reaches_the_deadline_if_the_requested_window_never_appears()
+    -> Result<()> {
+        let (_directory, mut member, mut peer) = fixture(Duration::from_millis(120))?;
+        let unrelated = json!({"status": 0,
+            "stdout": json!({"result":{"targets":[{"label":"different"}]}}).to_string()});
+        let mut observed = false;
+        let serve = async {
+            loop {
+                answer_inventory(&mut peer, &unrelated).await?;
+                observed = true;
+                tokio::task::yield_now().await;
+            }
+        };
+        let result = tokio::select! {
+            outcome = member.await_target_labels(&["expected"]) => outcome,
+            served = serve => return served,
+        };
+        let error = result.expect_err("publication passed without the requested window");
+        assert!(error.to_string().contains("expected targets"), "{error}");
+        assert!(
+            observed,
+            "never exercised the inventory without the requested window"
+        );
+        assert!(Instant::now() >= member.deadline);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_wait_preserves_a_refusal_after_the_callers_inventory_succeeded()
+    -> Result<()> {
+        let (_directory, mut member, mut peer) = fixture(Duration::from_secs(2))?;
+        let unrelated = json!({"status":0,
+            "stdout":json!({"result":{"targets":[{"label":"different"}]}}).to_string()});
+        let denial = json!({"status":6,
+            "stderr":json!({"code":"team_actor_required"}).to_string()});
+        let serve = async {
+            answer_inventory(&mut peer, &unrelated).await?;
+            answer_inventory(&mut peer, &denial).await
+        };
+        let (result, served) = tokio::join!(member.await_target_labels(&["expected"]), serve);
+        served?;
+        let error = result.expect_err("an established caller's refusal was ignored");
+        assert!(error.to_string().contains("team_actor_required"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn denied_writes_are_not_replayed_while_a_previously_observed_seat_recovers() -> Result<()>
+    {
+        let (_directory, mut member, mut peer) = fixture(Duration::from_secs(2))?;
         let proof = json!({"status": 0, "stdout": json!({"result":{"contexts":[{
             "actor":{"team_id":"run:test","member_id":"reviewer"},
             "result":{"member_overview":{"members":[{
@@ -1723,7 +1814,6 @@ mod seat_recovery_tests {
 
         member.seat_history.restarted();
         let cleanup = async {
-            let mut peer = BufReader::new(peer);
             let mut request = String::new();
             peer.read_line(&mut request).await?;
             let request: Value = serde_json::from_str(&request)?;

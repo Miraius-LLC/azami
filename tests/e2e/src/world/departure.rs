@@ -220,24 +220,20 @@ pub(crate) async fn ready_target(world: &World, member: &mut Member) -> Result<S
     let external = member.external_label().map(str::to_owned);
     let process_label = format!(" ({})", member.provider_pid()?);
     member
-        .await_inventory(
-            world.deadline,
-            |report| report["code"] == "team_actor_required",
-            |targets| {
-                targets
-                    .iter()
-                    .find(|row| {
-                        if let Some(label) = &external {
-                            return row["label"].as_str() == Some(label.as_str());
-                        }
-                        row["is_self"] == true
-                            || row["label"]
-                                .as_str()
-                                .is_some_and(|label| label.ends_with(&process_label))
-                    })
-                    .map(|row| field(row, "target_id"))
-            },
-        )
+        .await_inventory(world.deadline, |targets| {
+            targets
+                .iter()
+                .find(|row| {
+                    if let Some(label) = &external {
+                        return row["label"].as_str() == Some(label.as_str());
+                    }
+                    row["is_self"] == true
+                        || row["label"]
+                            .as_str()
+                            .is_some_and(|label| label.ends_with(&process_label))
+                })
+                .map(|row| field(row, "target_id"))
+        })
         .await?
 }
 

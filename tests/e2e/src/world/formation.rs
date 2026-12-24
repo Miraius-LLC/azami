@@ -53,7 +53,6 @@ impl SeatedTeam {
         additional: &mut [Member],
         name: &str,
     ) -> Result<(Self, Vec<(String, String)>)> {
-        ready_seating_target(world, lead).await?;
         let reviewer_target = ready_seating_target(world, reviewer).await?;
         let verifier_target = ready_seating_target(world, verifier).await?;
         let mut targets = Vec::new();
@@ -171,6 +170,8 @@ fn addition(response: &Value, role: &str) -> Result<String> {
 }
 
 pub async fn starts_team(lead: &mut Member, name: &str) -> Result<String> {
+    // An unseated caller's inventory succeeds only after the Server verifies its window.
+    lead.await_targets(1).await?;
     let created = lead.invoke(&["team", "create", name], None).await?;
     created["result"]["team_id"]
         .as_str()

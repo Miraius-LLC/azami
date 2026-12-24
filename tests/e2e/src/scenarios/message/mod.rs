@@ -178,7 +178,6 @@ async fn seat_team(
     reviewer: &mut Member,
     author: &mut Member,
 ) -> Result<Seating> {
-    ready_seating_target(world, lead).await?;
     let team = starts_team(lead, "first-team").await?;
     let lead_id = current_seat(lead, &team).await?;
     let reviewer_id = seat_at(world, lead, reviewer, &team, "reviewer").await?;
