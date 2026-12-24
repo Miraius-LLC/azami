@@ -150,7 +150,15 @@ async fn real_trial(
                 let summary = "First Task for the new pane.";
                 let id = issue(&mut main, &formed, summary).await?;
                 let evidence = Signal::begin("first Task in the unprompted conversation");
-                match main.members[0].member.await_task_input(&id, summary).await {
+                match azami_e2e::team::await_task_delivery(
+                    &mut main.lead.member,
+                    &main.members[0].member,
+                    &formed.id,
+                    &id,
+                    summary,
+                )
+                .await
+                {
                     Ok(()) => {
                         evidence.seen("the Task appeared in the unprompted conversation");
                         read_task(&mut main, &formed, &id, summary).await?;
@@ -214,7 +222,15 @@ async fn real_trial(
             (issue(&mut main, &team, summary).await?, summary)
         }
     };
-    match main.members[0].member.await_task_input(&id, summary).await {
+    match azami_e2e::team::await_task_delivery(
+        &mut main.lead.member,
+        &main.members[0].member,
+        &team.id,
+        &id,
+        summary,
+    )
+    .await
+    {
         Ok(()) => warm.seen("the Task appeared after the control turn"),
         Err(error) => {
             warm.missing();
