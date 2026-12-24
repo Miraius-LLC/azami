@@ -3533,6 +3533,41 @@ async fn reader_gate_keeps_its_reason_when_the_original_budget_expires() {
     assert_eq!(Instant::now(), deadline);
 }
 
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn member_credential_stage_timeout_preserves_an_observed_refusal() {
+    use MemberBindingFailure as Stage;
+
+    let observation = ClientError::MemberBinding(Stage::ObservationUnavailable(None));
+    for stage in [Stage::PreparationTimedOut, Stage::ExchangeTimedOut] {
+        let timeout = member_stage_deadline(ClientError::DeadlineExceeded, stage);
+        for (first, expected) in [
+            (None, timeout),
+            (Some(observation), observation),
+            (
+                Some(ClientError::LedgerReaderUnavailable),
+                ClientError::LedgerReaderDeadlineExceeded,
+            ),
+        ] {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            let mut refusal = first;
+            let mut attempts = 0;
+            let result = retry_unavailable(deadline, async |deadline| {
+                attempts += 1;
+                if let Some(refusal) = refusal.take() {
+                    return Err::<(), _>(refusal);
+                }
+                tokio::time::advance(deadline.saturating_duration_since(Instant::now())).await;
+                Err(timeout)
+            })
+            .await;
+            assert_eq!(Instant::now(), deadline);
+            assert_eq!(attempts, if first.is_some() { 2 } else { 1 });
+            assert_eq!(result, Err(expected));
+        }
+    }
+}
+
 fn call_options(bearer: &HeaderValue, deadline: Instant) -> Result<CallOptions, ClientError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
