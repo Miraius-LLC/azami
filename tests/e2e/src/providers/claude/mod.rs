@@ -36,7 +36,11 @@ pub(super) const PROVIDER: Provider = Provider {
 };
 
 fn peer(args: &[OsString]) -> Option<PeerResult<'_>> {
-    (args.first()?.as_os_str() == "claude-peer").then(|| Box::pin(serve()) as PeerResult<'_>)
+    match args.first()?.to_str()? {
+        "claude-peer" => Some(Box::pin(serve())),
+        "claude-stop" => Some(Box::pin(async { real::record_stop() })),
+        _ => None,
+    }
 }
 
 #[path = "../../../../support/claude_peer.rs"]

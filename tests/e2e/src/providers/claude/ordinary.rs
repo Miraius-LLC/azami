@@ -52,6 +52,7 @@ pub async fn start_claude(
         model.address,
         &hook,
         control.tool(),
+        &format!("'{}' claude-stop", world.peer.display()),
     )?;
     command.arg("Prepare the disposable conversation.");
     let registration = profile.join("sessions");
@@ -73,6 +74,7 @@ pub async fn start_claude(
         control,
         deadline: world.deadline,
         submit: Some(submit),
+        turn_finished: claude::turn_finished,
     })
     .await
 }

@@ -47,6 +47,7 @@ pub async fn start_codex(world: &World, name: &str) -> Result<TerminalConversati
         control,
         deadline: world.deadline,
         submit: None,
+        turn_finished: codex::turn_finished,
     })
     .await
 }

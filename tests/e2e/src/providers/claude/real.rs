@@ -67,6 +67,7 @@ pub fn configure(
     model: SocketAddr,
     hook_command: &str,
     tool_command: &str,
+    stop_command: &str,
 ) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(profile)?;
     fs::write(
@@ -78,7 +79,7 @@ pub fn configure(
         })
         .to_string(),
     )?;
-    let hooks = ["SessionStart", "UserPromptSubmit", "SessionEnd", "Stop"]
+    let mut hooks = ["SessionStart", "UserPromptSubmit", "SessionEnd", "Stop"]
         .into_iter()
         .map(|event| {
             (
@@ -87,6 +88,10 @@ pub fn configure(
             )
         })
         .collect::<serde_json::Map<_, _>>();
+    hooks.get_mut("Stop").expect("fixture Stop entry")[0]["hooks"]
+        .as_array_mut()
+        .expect("fixture Stop hooks")
+        .push(json!({"type":"command", "command":stop_command}));
     fs::write(
         profile.join("settings.json"),
         json!({
@@ -133,4 +138,70 @@ pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
         }
     }
     Ok(inputs)
+}
+
+pub(super) fn record_stop() -> io::Result<()> {
+    use std::io::{Read as _, Write as _};
+
+    let profile = crate::peer::variable("CLAUDE_CONFIG_DIR")?.canonicalize()?;
+    let hook: Value = serde_json::from_reader(io::stdin().lock().take(64 * 1024))?;
+    let path = hook["transcript_path"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("Claude Stop has no transcript path"))?;
+    let path = Path::new(path).canonicalize()?;
+    if hook["hook_event_name"] != "Stop" || !path.starts_with(profile.join("projects")) {
+        return Err(io::Error::other(
+            "Claude Stop is outside the fixture conversation",
+        ));
+    }
+    let session = hook["session_id"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .ok_or_else(|| io::Error::other("Claude Stop has no session ID"))?;
+    if path.file_stem().and_then(|name| name.to_str()) != Some(session.to_string().as_str()) {
+        return Err(io::Error::other(
+            "Claude Stop does not match its transcript",
+        ));
+    }
+    let mut stop = tempfile::NamedTempFile::new_in(&profile)?;
+    writeln!(stop, "{}", fs::metadata(&path)?.len())?;
+    stop.persist(profile.join(format!("{session}.stop")))?;
+    Ok(())
+}
+
+pub(super) fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
+    for path in rollout_files(&profile.join("projects"))? {
+        let Some(session) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let stop = match fs::read_to_string(profile.join(format!("{session}.stop"))) {
+            Ok(stop) => stop.trim().parse::<usize>().map_err(io::Error::other)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let contents = fs::read_to_string(path)?;
+        let Some((before, after)) = contents.split_at_checked(stop) else {
+            continue;
+        };
+        let mut found = false;
+        for entry in completed_lines(before) {
+            let entry = entry?;
+            if entry["type"] == "user" {
+                found |= text(&entry["message"]["content"])
+                    .iter()
+                    .any(|text| text.contains(marker));
+            }
+        }
+        if found {
+            // Tool results are user-role records too. Only another prompt makes this turn stale.
+            for entry in completed_lines(after) {
+                let entry = entry?;
+                if entry["type"] == "user" && !text(&entry["message"]["content"]).is_empty() {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
