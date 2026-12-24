@@ -24,7 +24,9 @@ pub(super) const PROVIDER: Provider = Provider {
     launch: |world, name, environment, terminal, session| {
         Box::pin(start(world, name, environment, terminal, session))
     },
-    real: None,
+    real: Some(ordinary::launch),
+    real_executable_override: "AZAMI_TEST_CLAUDE",
+    stage_real: None,
     peer,
     task_prompt: None,
     held_launch: None,

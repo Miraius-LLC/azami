@@ -38,6 +38,8 @@ pub struct Provider {
     substitute: &'static str,
     launch: Launch,
     real: Option<Launch>,
+    real_executable_override: &'static str,
+    stage_real: Option<fn(&World, &Path) -> Result<()>>,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
     held_launch: Option<HeldLaunch>,
@@ -190,6 +192,12 @@ pub fn available(mode: AgentMode) -> Result<Vec<&'static Provider>> {
             .iter()
             .find(|provider| provider.id == id && provider.launcher(mode).is_some())
         {
+            Some(_) if mode == AgentMode::Real && !cfg!(target_os = "macos") => {
+                println!("SKIP {id}: real agents require macOS isolation");
+            }
+            Some(provider) if mode == AgentMode::Real && provider.real_executable().is_err() => {
+                println!("SKIP {id}: the real executable is unavailable");
+            }
             Some(provider) => available.push(provider),
             None => println!("SKIP {id}: no {mode:?} agent launcher is registered"),
         }
@@ -241,4 +249,34 @@ pub(crate) async fn release_receipt(member: &mut Member, marker: &str) -> Result
         .and_then(|provider| provider.receipt_gate.as_ref())
         .ok_or_else(|| io::Error::other("provider cannot release a Receipt"))?;
     (gate.release)(member, marker).await
+}
+
+impl Provider {
+    fn real_executable(&self) -> Result<std::path::PathBuf> {
+        use std::os::unix::fs::PermissionsExt;
+        let runnable = |path: &std::path::PathBuf| {
+            path.metadata().is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        };
+        let path = if let Some(path) = std::env::var_os(self.real_executable_override) {
+            Some(std::path::PathBuf::from(path)).filter(runnable)
+        } else {
+            std::env::var_os("PATH").and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|directory| directory.join(self.substitute))
+                    .find(runnable)
+            })
+        };
+        path.ok_or_else(|| io::Error::other(format!("{} is unavailable", self.name)).into())
+    }
+}
+
+pub(crate) fn stage_real(world: &World) -> Result<()> {
+    for provider in available(AgentMode::Real)? {
+        if let Some(stage) = provider.stage_real {
+            stage(world, &provider.real_executable()?)?;
+        }
+    }
+    Ok(())
 }

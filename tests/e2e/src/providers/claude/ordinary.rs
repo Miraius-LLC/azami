@@ -105,3 +105,24 @@ async fn send_prompt(directory: &Path, socket: &Path, prompt: String) -> Result<
         .await?;
     Ok(())
 }
+
+pub(super) fn launch<'a>(
+    world: &'a World,
+    name: &'a str,
+    environment: &'a [(&'a str, &'a str)],
+    terminal: Option<crate::world::LaunchTerminal<'a>>,
+    session: Option<&'a str>,
+) -> crate::providers::LaunchResult<'a> {
+    Box::pin(async move {
+        if terminal.is_some() || session.is_some() || !environment.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "real Claude needs an ordinary, fresh terminal",
+            )
+            .into());
+        }
+        let executable = super::PROVIDER.real_executable()?;
+        let window = start_claude(world, name, &executable).await?;
+        crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
+    })
+}
