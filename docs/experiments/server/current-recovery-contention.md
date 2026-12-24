@@ -38,6 +38,16 @@ status = "On hold"
 reason = "The 3,753-Event restored Ledger had 284.823 ms cold p95. A concentrated 65,000-Event Team had 87.437 ms p95, above the 20 ms threshold. Advance the narrow scheduling proposal."
 revisit_when = "Verify the standalone scan, cancellation and Task ordering, and identify the cause of the two latency bands before attributing the result to replay alone."
 anchor = "unpaused-reoffer"
+[[trials]]
+date = "2026-12-24"
+topic = "server"
+trial_kind = "latency"
+title = "Diagnose the PostgreSQL reoffer query plan switch"
+status = "On hold"
+reason = "ANALYZE did not prevent a sixth-execution generic plan with 646 repeated ended checks. Distinct candidate Team IDs reduce it to one and restore constant execution across the switch for the measured copy."
+revisit_when = "Review and verify the SQL-only change first. Separately reconsider scheduling using corrected cold read times and the frequency of overlap."
+anchor = "reoffer-plan"
+
 +++
 
 # Recovery contention and cancellation discovery
@@ -351,7 +361,7 @@ reach an agent.
 
 ### Decision and revisit conditions
 
-Advance the one-scan Server proposal. The concentrated synthetic
+The original timings reached the one-scan proposal threshold. The concentrated synthetic
 layout crossed the 20 ms threshold, and the restored copy did so at
 its current size. The spread layout and unchanged polls stayed below
 the threshold. Start with one abortable reoffer read per recovery
@@ -376,3 +386,211 @@ The temporary PostgreSQL listener was stopped and its database
 directory, transferred backup, and connection settings were removed.
 The original backup stayed in its original private location. The
 journal contains only timings and aggregate counts.
+
+<a id="reoffer-plan"></a>
+
+## PostgreSQL prepared reoffer plan
+
+### Preregistration
+
+Keep the scheduling change on hold. On the same private restored copy,
+run `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` on the exact recovery
+watermark and Team-discovery statements from
+`packages/storage/src/ledger.rs:2542`. Before and after explicit
+`ANALYZE`, run each statement 15 times on a fresh prepared statement
+in each of auto, forced custom and forced generic modes. Record
+the first execution where the plan changes, counters from
+`pg_prepared_statements`, and only numerical and structural plan
+information. Exclude filters and all data-bearing plan fields.
+
+If the difference remains after `ANALYZE`, compare the original with
+two SQL-only candidates: deduplicate candidate Team IDs before
+checking for ended Teams, and the existing non-null anti-membership
+pattern from the directory reader. Check identical ordered output
+at cursor zero, a middle cursor, and the current watermark. Prefer
+a candidate that retains the narrow cursor and Team behavior with
+no schema or configuration change. Compare the selected query in
+the whole read on the restored copy and both synthetic shapes.
+Use 20 measured observations per arm and layout, after warm-ups,
+with matched Release-profile binaries and an idle, warm database.
+Keep each concurrent-free sampling run below one minute. Reapply
+the 20 ms cold-p95 criterion to the corrected query.
+
+### Diagnosis
+
+On PostgreSQL 19.0 with automatic statistics collection disabled for
+the disposable cluster, the restored table had zero columns listed
+in `pg_stats`. After explicit `ANALYZE azami_ledger_events`, 17 columns
+had statistics. Each run used prepared statements with the production
+parameters and 15 readings per mode. Each table entry shows
+server-reported SQL execution time. All values exclude planning and
+client transfer. Neither probe used any production connection.
+
+| Statistics | Original RUNS mode | Median (ms) | p95 (ms) | Max (ms) |
+| --- | --- | ---: | ---: | ---: |
+| None | Auto | 176.212 | 184.008 | 184.008 |
+| None | Forced custom | 170.019 | 179.786 | 179.786 |
+| None | Forced generic | 179.864 | 191.739 | 191.739 |
+| After ANALYZE | Auto | 246.022 | 259.781 | 259.781 |
+| After ANALYZE | Forced custom | 0.761 | 0.979 | 0.979 |
+| After ANALYZE | Forced generic | 251.494 | 262.746 | 262.746 |
+
+The separate watermark statement stayed below 0.067 ms p95 in
+every phase and mode. Auto used five custom plans before switching
+to generic at execution six in both phases. With no statistics, both
+plans already used the repeated bitmap/heap anti-join. The switch
+therefore did not create a new latency band in that phase. After
+`ANALYZE`, auto execution five took 0.808 ms: its inner scan retrieved
+ended rows once, and the materialized result was revisited. The sixth
+execution took 248.544 ms: the generic nested-loop anti-join ran an
+index lookup and filtered all 3,753 history rows once for each of
+646 qualifying outer Event rows. The statement used 1,570,907
+shared-buffer hits against 659 on execution five, with zero shared
+reads in both. The change in the prepared plan explains the two bands
+even when the Team projection is already cached.
+
+### SQL-only candidates
+
+Use a derived table to deduplicate matching Team IDs before subtracting
+ended Teams. Keep the Node, Event-type and exclusive cursor predicates,
+and still resolve each eligible Team's latest Ledger sequence across
+all its Events. The [candidate SQL](fixtures/current-recovery-contention/reoffer-grouped.sql)
+changes no types, indexes, migration policy or Server settings. The
+generic plan still switches on execution six. Its ended check now
+runs once for the one distinct Team, and execution six uses 2,747
+shared-buffer hits. Retain the single checkout snapshot and the
+existing projection and delivery ordering rules.
+
+| Candidate after ANALYZE | Mode | Median (ms) | p95 (ms) | Max (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Original | Auto | 250.188 | 274.414 | 293.231 |
+| Distinct Team IDs first | Auto | 1.180 | 1.529 | 1.545 |
+| Only change to NOT IN | Auto | 247.075 | 269.951 | 275.571 |
+| Original | Forced generic | 250.116 | 262.931 | 275.105 |
+| Distinct Team IDs first | Forced generic | 1.213 | 1.562 | 1.986 |
+| Only change to NOT IN | Forced generic | 248.592 | 254.875 | 258.869 |
+
+Each row covers 20 executions. Forced custom p95 was 0.789 ms on
+the original, 0.884 ms with distinct Team IDs first, and 0.995 ms
+with only the NOT IN change. The NOT IN syntax was still planned as
+a per-row subplan in the generic case, so it is declined here. The
+three SQL forms returned identical ordered rows on the restored copy
+at three cursor positions. A separate SQLite query check covered
+duplicate registration, ended and other-Node Teams, and the latest
+watermark across all Events. The original and the grouped query
+returned the same three expected pages.
+
+### Related SQL inventory
+
+This inspection looked for Team-level predicates at Event-row
+cardinality, and for similarly correlated checks in delivery, reads
+and Message writes. These paths were inspected rather than timed.
+
+| Area | Site | Cardinality and follow-up |
+| --- | --- | --- |
+| Delivery | `packages/storage/src/ledger.rs:2574` | Reoffer discovery checks the Team end before grouping qualifying delivery Events. This is the measured change. |
+| Delivery and Task ordering | `packages/storage/src/ledger/recovery.rs:189` | Earlier-work check uses a related `EXISTS` before deduplicating current peer seats. The outer relation is destination seats, not delivery Events. Profile separately if several seats share a destination. |
+| Delivery | `packages/storage/src/ledger/recovery.rs:308`, `packages/storage/src/ledger/cancellation.rs:108` | The discovery queries page 32 registration IDs and have no SQL Team-end anti-join. Subsequent replay is separate. |
+| Team and Member reads | `packages/storage/src/ledger.rs:5734` | Explicit Team/name history read applies a correlated ended check to Event rows for active-only reads. It uses a literal Event type and a scoped Team, so the observed slow plan is unverified here. It is the closest next probe. |
+| Team directory and seat discovery | `packages/storage/src/ledger.rs:5758`, `packages/storage/src/ledger/enrolled_seats.rs:113`, `packages/storage/src/ledger/enrolled_seats.rs:155` | Directory scans already work with an ended-ID set. Binding history deduplicates candidate Team IDs before filtering. The legacy active-seat fallback at `enrolled_seats.rs:33` starts from Team-start Events. |
+| Message announcement | `packages/storage/src/ledger/messages/announcements.rs:119` | The ended check is keyed to a Team-start Event, before per-Team reservation. It does not share the many-delivery-rows outer relation. |
+| Message delivery and writes | `packages/storage/src/ledger/message_notices.rs:95`, `packages/storage/src/ledger/messages/direct.rs:1226`, `packages/storage/src/ledger/messages/direct.rs:2150`, `packages/storage/src/ledger/messages/sent.rs:109` | Predicates depend on individual delivery IDs, selected seats or Message rows. The legacy exclusion uses an Event-ID range and the claim update selects one delivery. Moving a Team-level filter cannot be substituted for these. |
+
+### Whole-read A/B after ANALYZE
+
+Use the same optimized `Storage::pending_delivery_reoffers` fixture,
+with the query selected only inside the test. A and B each have a
+distinct PostgreSQL prepared statement. Alternate their order and
+rotate the three layouts each round. The eight warm-up rounds are
+excluded. All 20 measured pairs completed in each layout, and the
+watermarks and ordered offer identities agreed. The restored copy
+remained read-only during these calls.
+
+| Ledger | Scan mode | A median / p95 / max (ms) | B median / p95 / max (ms) |
+| --- | --- | ---: | ---: |
+| Restored, 3,753 Events | Cold cursor zero | 460.469 / 941.306 / 1,099.649 | 26.850 / 38.593 / 40.880 |
+| Restored, 3,753 Events | Cached cursor zero | 412.798 / 550.295 / 640.703 | 4.403 / 6.808 / 11.118 |
+| Restored, 3,753 Events | Unchanged watermark | 0.624 / 0.891 / 1.294 | 0.504 / 0.754 / 1.506 |
+| Synthetic, 1,000 of 65,000 Events in the eligible Team | Cold cursor zero | 19.741 / 28.981 / 31.262 | 18.788 / 29.670 / 29.790 |
+| Synthetic, 1,000 of 65,000 Events in the eligible Team | Cached cursor zero | 14.474 / 22.813 / 25.443 | 15.633 / 21.672 / 24.829 |
+| Synthetic, 1,000 of 65,000 Events in the eligible Team | Unchanged watermark | 0.675 / 0.982 / 0.997 | 0.632 / 1.019 / 1.210 |
+| Synthetic, all 65,000 Events in the eligible Team | Cold cursor zero | 124.463 / 170.264 / 196.232 | 128.983 / 156.944 / 184.655 |
+| Synthetic, all 65,000 Events in the eligible Team | Cached cursor zero | 14.572 / 18.324 / 20.014 | 13.906 / 22.120 / 24.626 |
+| Synthetic, all 65,000 Events in the eligible Team | Unchanged watermark | 0.647 / 0.857 / 1.766 | 0.658 / 1.646 / 1.651 |
+
+The shared runner slot was exclusive for the cohort. System load was
+10.46 before and 10.37 after on 32 logical CPUs. It was higher than the
+earlier unpaired run, and the restored baseline showed substantial
+variation. Its cold minimum was 296.316 ms versus 16.578 ms with the
+grouped query. The concentrated candidate's cold minimum was 88.077 ms,
+still above 20 ms. The paired measurements describe both arms on the
+same conditions. These data do not compare the two experiment dates
+as though machine load were identical.
+
+The PostgreSQL plan cohorts took 7 s without statistics, 6 s after
+`ANALYZE`, and 17 s for SQL candidate comparison. The whole-read cohort
+sampled for 36.074 s and used a 38 s slot including synthetic fixture
+setup. The release-profile executable SHA-256 was
+`0f4091126aa2daf053b84b34ee8d7431f54f5c91460cd6fb7acb179c00e9463b`.
+Preparation stopped before measurement when the tool shim rejected the
+temporary checkout and when Rust formatting found an unclosed test
+delimiter. No interrupted timing samples were mixed into the journals.
+
+### Decision and remaining scheduling threshold
+
+Prefer the [SQL-only patch](fixtures/current-recovery-contention/reoffer-grouped.patch)
+first. It changes nine added and seven removed lines in the one query,
+retains the same columns and parameter types, and leaves `ANALYZE`
+and plan choice to normal database operation. Keep the cancellation
+index declined. Do not begin scheduling implementation in this trial.
+
+After the SQL correction the 65,000-Event cold p95 remains above
+20 ms, most clearly in the concentrated layout. The scheduling
+proposal still meets its cold-read criterion. The narrower query
+removes the prepared-plan amplification, while the large cold Team
+must still be reconstructed. Require evidence of overlap with ready
+work, plus reconnect, ordering and failure checks, before changing
+when that remaining read executes. Unchanged scans have p95 below
+2 ms in all measured layouts and do not justify separate scheduling
+on their own.
+
+### Reproduction and originals
+
+The SQL plan probe reads the original statements from the checkout.
+Supply `AZAMI_REOFFER_RESTORED` for the disposable loopback copy and
+`AZAMI_TEST_POSTGRES_DISPOSABLE=1`. Run its `restored` phase before
+any statistics are built, then explicitly analyze the test table
+and run the `analyzed` and `compare` phases. Each phase uses a fresh
+connection for each mode. The statistics gates reject a mislabeled
+before or after run. The Rust comparison builds on the same three
+disposable PostgreSQL fixture variables as the unpaused run.
+
+```sh
+fixture=docs/experiments/server/fixtures/current-recovery-contention
+AZAMI_PLAN_PHASE=restored bun run "$fixture/explain-reoffer.ts"
+# On the disposable restored copy only, run ANALYZE azami_ledger_events.
+AZAMI_PLAN_PHASE=analyzed bun run "$fixture/explain-reoffer.ts"
+AZAMI_PLAN_PHASE=compare bun run "$fixture/explain-reoffer.ts"
+ruby "$fixture/apply-reoffer-ab.rb" "$fixture/reoffer-grouped.sql"
+cat "$fixture/reoffer-ab-probe.rs" >> packages/storage/src/ledger/delivery_scan_tests.rs
+cargo test --locked --release -p azami-storage --lib --features test-fixtures --no-run
+timeout 60s "$test_binary" --exact ledger::delivery_scan_tests::measure_postgres_reoffer_query_ab --ignored --nocapture
+```
+
+| Original | SHA-256 |
+| --- | --- |
+| [Plan probe](fixtures/current-recovery-contention/explain-reoffer.ts) | `81d834c5e1831dc90b9488012f60a5a30ab7a152e4ca51a75ba70e8251e3f3ca` |
+| [Plans before ANALYZE](fixtures/current-recovery-contention/reoffer-plan-restored.jsonl) | `16dec5efff1515096efecc045afc24d40e49dfac1079d054dd76bfdd72df2721` |
+| [Plans after ANALYZE](fixtures/current-recovery-contention/reoffer-plan-analyzed.jsonl) | `7ab564a727b1408fd886d45d3699350e41bd6e81fe5fef6f9b053654704d4d24` |
+| [SQL candidate comparison](fixtures/current-recovery-contention/reoffer-plan-compare.jsonl) | `92cc8f8a441b099b8879231efec2cf405f951097eb0ec9595bca71533addceae` |
+| [Whole-read samples](fixtures/current-recovery-contention/reoffer-query-ab.txt) | `c450846746a4958abb96fbb0a0711d745d576181312ee012c1d79efd04685b6a` |
+| [Test-only SQL selector](fixtures/current-recovery-contention/apply-reoffer-ab.rb) | `3bf642b385889c8b5fa704db904d22e7149df141853bfa1d0ed30e48ee34214b` |
+| [Whole-read fixture](fixtures/current-recovery-contention/reoffer-ab-probe.rs) | `4cd2a06697a99b735279c9d37918ea4cba6d9b6b31f04ea8a7e8a894dd8a93c7` |
+| [Candidate SQL](fixtures/current-recovery-contention/reoffer-grouped.sql) | `e4901fe3e7fd00712cbb7e4c24bbda277bc7930113ad98e811e17aee4a88dc44` |
+| [Candidate patch](fixtures/current-recovery-contention/reoffer-grouped.patch) | `37a6b4e53904aff4054a343e7abdf5c961aec123653a9575620124c923434021` |
+
+The disposable PostgreSQL listener stopped. Its data directory, the
+transferred backup, connection settings and the temporary build
+target were removed. The public journals contain aggregate counts,
+plan node types, buffers and times. The original backup stayed
+outside the experiment and no product code was changed.
