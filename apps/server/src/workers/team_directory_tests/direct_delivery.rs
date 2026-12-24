@@ -4677,20 +4677,30 @@ async fn expiry_notifies_connected_sender(url: &str) {
         .await
         .unwrap();
 
-    let wake = |senders: Vec<azami_formation::message::MessageEndpoint>| {
-        for sender in senders {
-            assert_eq!(sender.member, member);
-            transport.wake_direct(sender);
-        }
-    };
+    // Capture both post-commit wakes before running the dispatcher. Its claim
+    // writes should not compete with the fixture's second expiry sweep.
+    let mut report_senders = Vec::new();
     assert_eq!(
         storage
-            .purge_expired_report_bodies_dispatching(wake)
+            .purge_expired_report_bodies_dispatching(|senders| report_senders = senders)
             .await
             .unwrap(),
         1
     );
-    assert_eq!(storage.sweep_messages_dispatching(wake).await.unwrap().1, 1);
+    let mut message_senders = Vec::new();
+    assert_eq!(
+        storage
+            .sweep_messages_dispatching(|senders| message_senders.extend(senders))
+            .await
+            .unwrap()
+            .1,
+        1
+    );
+    assert_eq!(report_senders.len(), 1);
+    assert_eq!(message_senders, report_senders);
+    let sender = report_senders.pop().unwrap();
+    assert_eq!(sender.member, member);
+    transport.wake_direct(sender);
     let mut expected = std::collections::HashSet::from([
         format!("non-delivery:{delivery}"),
         "non-delivery:delivery:report:expiry-report".to_owned(),

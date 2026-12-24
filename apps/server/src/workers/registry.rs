@@ -76,6 +76,8 @@ pub struct WorkerConnections {
     pub(super) recovery_waiting_for_admission: tokio::sync::Notify,
     #[cfg(test)]
     pub(super) recovery_due_scan_finished: tokio::sync::Notify,
+    #[cfg(test)]
+    recovery_scan_idle: tokio::sync::Notify,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -396,6 +398,8 @@ impl WorkerConnections {
             recovery_waiting_for_admission: tokio::sync::Notify::new(),
             #[cfg(test)]
             recovery_due_scan_finished: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            recovery_scan_idle: tokio::sync::Notify::new(),
         }
     }
 
@@ -420,6 +424,32 @@ impl WorkerConnections {
             return now;
         }
         Instant::now()
+    }
+
+    #[cfg(test)]
+    pub(super) async fn wait_for_scheduled_recovery(
+        &self,
+        stream: &mut ServiceStream<Delivery>,
+        delivery: &str,
+        budget: Duration,
+    ) {
+        use futures_util::StreamExt as _;
+
+        tokio::time::timeout(budget, async {
+            loop {
+                tokio::select! {
+                    biased;
+                    () = self.recovery_scan_idle.notified() => {
+                        if self.recovery_next_retry(delivery).is_some() {
+                            return;
+                        }
+                    }
+                    offer = stream.next() => panic!("offer before {delivery} was due: {offer:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{delivery}: scheduled recovery did not finish its scan"));
     }
 
     #[cfg(test)]
@@ -2857,6 +2887,8 @@ impl DeliveryRecovery {
     }
 
     async fn wait_for_scan_or_observation(&mut self) -> bool {
+        #[cfg(test)]
+        self.connections.recovery_scan_idle.notify_waiters();
         let deadline = if self
             .connections
             .recovery_check_pending(&self.node, &self.generation)
