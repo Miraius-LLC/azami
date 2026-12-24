@@ -86,12 +86,30 @@ impl TeamPanes {
         first: &Provider,
         second: &Provider,
     ) -> Result<Self> {
+        Self::start_with_first_input(world, host, prefix, first, second, false).await
+    }
+
+    pub(super) async fn start_with_first_input(
+        world: &World,
+        host: &Session,
+        prefix: &str,
+        first: &Provider,
+        second: &Provider,
+        direct_first: bool,
+    ) -> Result<Self> {
         let lead = host.workspace_pane(world.root()).await?;
         let first_member = split(host, &lead).await?;
         let second_member = split(host, &first_member).await?;
         let lead = Window::start(world, host, first, &format!("{prefix}-a"), &lead).await?;
-        let first_member =
-            Window::start(world, host, second, &format!("{prefix}-b"), &first_member).await?;
+        let first_member = Window::start_mode(
+            world,
+            host,
+            second,
+            &format!("{prefix}-b"),
+            &first_member,
+            direct_first,
+        )
+        .await?;
         let second_member =
             Window::start(world, host, first, &format!("{prefix}-c"), &second_member).await?;
         Ok(Self {
@@ -247,9 +265,26 @@ impl Window {
         name: &str,
         pane: &str,
     ) -> Result<Self> {
+        Self::start_mode(world, host, provider, name, pane, false).await
+    }
+
+    async fn start_mode(
+        world: &World,
+        host: &Session,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        direct: bool,
+    ) -> Result<Self> {
         host.invoke(&["pane", "rename", pane, name]).await?;
-        let member = host.start_member(world, provider, name, pane).await?;
-        host.report_conversation(provider, pane, &member).await?;
+        let member = if world.agents() == azami_e2e::world::AgentMode::Real {
+            host.start_real_member(world, provider, name, pane, direct)
+                .await?
+        } else {
+            let member = host.start_member(world, provider, name, pane).await?;
+            host.report_conversation(provider, pane, &member).await?;
+            member
+        };
         Ok(Self {
             pane: pane.into(),
             label: name.into(),

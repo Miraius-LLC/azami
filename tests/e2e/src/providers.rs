@@ -22,6 +22,7 @@ use crate::{
 
 pub mod claude;
 pub mod codex;
+pub(crate) use codex::confined::run as run_confined_provider;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 pub type MemberLauncher =
@@ -34,6 +35,7 @@ type Launch = for<'a> fn(
     Option<LaunchTerminal<'a>>,
     Option<&'a str>,
 ) -> LaunchResult<'a>;
+type HostLaunch<'a> = Pin<Box<dyn Future<Output = Result<crate::real::HostConversation>> + 'a>>;
 type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 type ResetConversation =
     for<'a> fn(&'a mut Member) -> Pin<Box<dyn Future<Output = Result<String>> + 'a>>;
@@ -72,6 +74,7 @@ pub struct Provider {
     real: Option<Launch>,
     real_executable_override: &'static str,
     stage_real: Option<fn(&World, &Path) -> Result<()>>,
+    host: for<'a> fn(&'a World, &'a Path, bool) -> HostLaunch<'a>,
     real_unprompted: Launch,
     reset_substitute: Option<ResetConversation>,
     reset_real: Option<ResetConversation>,
@@ -523,4 +526,24 @@ async fn read_turn_signal(socket: UnixStream, expected: &str) -> io::Result<()> 
 fn holds_input(body: &str) -> bool {
     env::var("AZAMI_E2E_HOLD_TURN_INPUT")
         .is_ok_and(|prefix| body.lines().any(|line| line.starts_with(&prefix)))
+}
+
+impl Provider {
+    pub async fn prepare_host(
+        &self,
+        world: &World,
+        directory: &Path,
+        direct: bool,
+    ) -> Result<crate::real::HostConversation> {
+        (self.host)(world, directory, direct).await
+    }
+
+    pub fn external_conversation(
+        &self,
+        window: crate::real::RealConversation<'static>,
+        pid: u32,
+        deadline: tokio::time::Instant,
+    ) -> Member {
+        Member::external_real(self.id, window, pid, deadline)
+    }
 }

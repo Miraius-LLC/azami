@@ -73,6 +73,23 @@ impl<'a> RealConversation<'a> {
         )
     }
 
+    pub(crate) async fn await_turn_after(&self, text: &str) -> Result<()> {
+        let finished = self
+            .turn_finished
+            .ok_or_else(|| io::Error::other("no turn completion observer"))?;
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        timeout_at(deadline, async {
+            let mut flush = tokio::time::interval(Duration::from_millis(20));
+            while !finished(&self.profile, text)? {
+                flush.tick().await;
+            }
+            Ok::<_, io::Error>(())
+        })
+        .await
+        .map_err(|_| io::Error::other("the control input did not finish a turn"))??;
+        Ok(())
+    }
+
     pub(crate) async fn cli_response(
         &mut self,
         args: &[&str],

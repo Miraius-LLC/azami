@@ -219,6 +219,11 @@ impl Session {
         let mut launcher = tempfile::Builder::new()
             .prefix("pane-launch-")
             .tempfile_in(&self.root)?;
+        if let Some(directory) = command.get_current_dir() {
+            write!(launcher, "cd")?;
+            write_shell_word(&mut launcher, directory.as_os_str())?;
+            writeln!(launcher, " || exit")?;
+        }
         write!(launcher, "exec /usr/bin/env -i")?;
         write_shell_word(&mut launcher, OsStr::new(&format!("HERDR_PANE_ID={pane}")))?;
         write_shell_word(
@@ -491,4 +496,122 @@ mod tests {
             .unwrap();
         session.stop().await.unwrap();
     }
+}
+
+impl Session {
+    pub(super) async fn start_real_member(
+        &self,
+        world: &World,
+        provider: &Provider,
+        name: &str,
+        pane: &str,
+        direct: bool,
+    ) -> Result<Member> {
+        let directory = world.root().canonicalize()?.join(name);
+        fs::create_dir(&directory)?;
+        let launch = provider.prepare_host(world, &directory, direct).await?;
+        self.launch(pane, launch.command).await?;
+        let screen = timeout_at(self.deadline, async {
+            loop {
+                let output = self
+                    .output(&["pane", "read", pane, "--lines", "20"])
+                    .await?;
+                let visible = String::from_utf8_lossy(&output.stdout);
+                if launch.ready.iter().any(|text| visible.contains(text)) {
+                    return Ok::<_, io::Error>(());
+                }
+                if visible.contains("agent_launch_failed")
+                    || visible.contains("Operation not permitted")
+                {
+                    return Err(io::Error::other(format!(
+                        "real agent failed to start: {visible}"
+                    )));
+                }
+            }
+        })
+        .await;
+        if !matches!(screen, Ok(Ok(()))) {
+            let latest = self
+                .output(&["pane", "read", pane, "--lines", "20"])
+                .await
+                .ok();
+            return Err(io::Error::other(format!(
+                "real agent window {name} did not start: {screen:?}; {latest:?}"
+            ))
+            .into());
+        }
+        let process = self
+            .invoke(&["pane", "process-info", "--pane", pane])
+            .await?;
+        let pid = process["result"]["process_info"]["shell_pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .ok_or_else(|| io::Error::other(format!("missing pane process: {process}")))?;
+        let (root, executable, pane) =
+            (self.root.clone(), self.executable.clone(), pane.to_owned());
+        let deadline = self.deadline;
+        let conversation = azami_e2e::real::RealConversation::new(
+            launch.profile,
+            launch.inputs,
+            launch.model,
+            launch.control,
+            Box::new(move |text| {
+                let (root, executable, pane) = (root.clone(), executable.clone(), pane.clone());
+                Box::pin(
+                    async move { send_prompt(&root, &executable, &pane, &text, deadline).await },
+                )
+            }),
+            deadline,
+        )
+        .with_turn_completion(launch.finish_turn);
+        Ok(provider.external_conversation(conversation, pid, deadline))
+    }
+
+    pub(super) async fn submit_prompt(&self, pane: &str, text: &str) -> Result<()> {
+        self.invoke(&["pane", "send-text", pane, text]).await?;
+        let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
+        timeout_at(deadline, async {
+            let mut screen_changed = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                let screen = self
+                    .output(&["pane", "read", pane, "--lines", "20"])
+                    .await?;
+                if screen.status.success() && String::from_utf8_lossy(&screen.stdout).contains(text)
+                {
+                    return Ok::<_, io::Error>(());
+                }
+                screen_changed.tick().await;
+            }
+        })
+        .await??;
+        self.invoke(&["pane", "send-keys", pane, "Enter"]).await?;
+        Ok(())
+    }
+}
+
+async fn send_prompt(
+    root: &Path,
+    executable: &Path,
+    pane: &str,
+    text: &str,
+    deadline: Instant,
+) -> Result<()> {
+    for arguments in [
+        ["pane", "send-text", pane, text],
+        ["pane", "send-keys", pane, "Enter"],
+    ] {
+        let output = timeout_at(
+            deadline,
+            command_at(root, executable).args(arguments).output(),
+        )
+        .await??;
+        if !output.status.success() {
+            return Err(io::Error::other(format!(
+                "Herdr input failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+            .into());
+        }
+    }
+    Ok(())
 }

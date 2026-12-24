@@ -2,6 +2,7 @@
 
 #[path = "../../../../support/mock_model/codex.rs"]
 mod responses;
+pub use responses::trust_fixture_hook;
 
 use crate::real::{ConversationInput, ModelState, completed_lines, rollout_files};
 use axum::{
@@ -131,14 +132,22 @@ pub fn inputs(profile: &Path) -> io::Result<Vec<ConversationInput>> {
 pub fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
     for path in rollout_files(&profile.join("sessions"))? {
         let mut turn_contains_marker = false;
-        let mut completed = false;
+        let mut active_turn: Option<String> = None;
         for entry in completed_lines(&fs::read_to_string(path)?) {
             let entry = entry?;
             let payload = &entry["payload"];
             if entry["type"] == "event_msg" {
                 match payload["type"].as_str() {
-                    Some("task_started") => completed = false,
-                    Some("task_complete") => completed = true,
+                    Some("task_started") => {
+                        active_turn = payload["turn_id"].as_str().map(str::to_owned);
+                    }
+                    Some("task_complete")
+                        if active_turn
+                            .as_deref()
+                            .is_some_and(|id| payload["turn_id"] == id) =>
+                    {
+                        active_turn = None;
+                    }
                     _ => {}
                 }
             }
@@ -146,16 +155,17 @@ pub fn turn_finished(profile: &Path, marker: &str) -> io::Result<bool> {
                 && payload["type"] == "message"
                 && payload["role"] == "user"
             {
-                turn_contains_marker |= payload["content"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|item| item["text"].as_str())
-                    .any(|text| text.lines().any(|line| line == marker));
+                turn_contains_marker |= active_turn.is_some()
+                    && payload["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| item["text"].as_str())
+                        .any(|text| text.lines().any(|line| line == marker));
             }
         }
         if turn_contains_marker {
-            return Ok(completed);
+            return Ok(active_turn.is_none());
         }
     }
     Ok(false)

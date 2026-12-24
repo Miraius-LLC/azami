@@ -1,3 +1,4 @@
+pub(super) mod confined;
 pub mod ordinary;
 
 pub mod real;
@@ -38,6 +39,7 @@ pub(super) const PROVIDER: Provider = Provider {
     real: Some(ordinary::launch),
     real_executable_override: "AZAMI_TEST_CODEX",
     stage_real: Some(ordinary::stage_codex),
+    host: |world, directory, direct| Box::pin(ordinary::prepare_host(world, directory, direct)),
     real_unprompted: ordinary::launch,
     reset_substitute: None,
     reset_real: None,
