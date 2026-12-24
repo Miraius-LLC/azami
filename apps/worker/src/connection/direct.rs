@@ -118,6 +118,9 @@ pub(super) enum DirectFailure {
     #[cfg(unix)]
     #[error("Could not confirm input while the Codex endpoint was unavailable.")]
     CodexEndpointUnavailable,
+    #[cfg(unix)]
+    #[error("{}", azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED)]
+    CodexEndpointWaitExpired,
 }
 
 fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
@@ -152,7 +155,9 @@ fn disposition(outcome: &Result<(), DirectFailure>) -> AttemptOutcome {
         #[cfg(unix)]
         Err(DirectFailure::Uncertain) => AttemptOutcome::Uncertain,
         #[cfg(unix)]
-        Err(DirectFailure::CodexRecheckOnReconnect) => AttemptOutcome::RecheckOnReconnect,
+        Err(DirectFailure::CodexRecheckOnReconnect | DirectFailure::CodexEndpointWaitExpired) => {
+            AttemptOutcome::RecheckOnReconnect
+        }
         #[cfg(unix)]
         Err(DirectFailure::CodexEndpointUnavailable) => AttemptOutcome::AwaitCodexEndpoint,
         _ => AttemptOutcome::Complete,
@@ -334,6 +339,26 @@ async fn report_attempt(
         Err(DirectFailure::NativeSessionChanged)
     } else {
         outcome
+    };
+    // The read can still confirm delivery when its heartbeat arrives after the wait.
+    #[cfg(unix)]
+    let (route, outcome) = match outcome {
+        Err(error)
+            if !matches!(
+                error,
+                DirectFailure::CodexAwaitingPickup
+                    | DirectFailure::CodexUnconfirmed
+                    | DirectFailure::Window(DirectWindowError::SavedStartReceipt)
+            ) && tracking
+                .endpoint_wait_deadline
+                .is_some_and(|deadline| tokio::time::Instant::now() >= deadline) =>
+        {
+            (
+                DirectDeliveryRoute::SessionQueue,
+                Err(DirectFailure::CodexEndpointWaitExpired),
+            )
+        }
+        outcome => (route, outcome),
     };
     let disposition = disposition(&outcome);
     if disposition == AttemptOutcome::RetryReceiptCheck {
@@ -866,6 +891,8 @@ pub(super) struct DirectTracking {
     queue_reported: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(unix)]
     history_scans: Arc<std::sync::atomic::AtomicU8>,
+    #[cfg(unix)]
+    endpoint_wait_deadline: Option<tokio::time::Instant>,
     started: Arc<DirectStart>,
     #[cfg(any(unix, test))]
     window: Arc<DirectWindow>,
@@ -925,6 +952,7 @@ struct Attempt {
     offer: Delivery,
     window: Arc<DirectWindow>,
     retry_delay: Option<Duration>,
+    endpoint_wait_deadline: Option<tokio::time::Instant>,
     started: Arc<DirectStart>,
     cancelled: Arc<tokio::sync::watch::Sender<bool>>,
     retransmission: bool,
@@ -1070,6 +1098,7 @@ impl DirectDeliveries {
             offer,
             window,
             retry_delay: None,
+            endpoint_wait_deadline: None,
             started: Arc::default(),
             cancelled,
             retransmission: false,
@@ -1178,6 +1207,9 @@ impl DirectDeliveries {
                                     outcome == AttemptOutcome::CodexRetryUnconfirmed;
                             }
                             attempt.retransmission |= unconfirmed;
+                            if outcome == AttemptOutcome::CodexRetryUnconfirmed {
+                                attempt.endpoint_wait_deadline = None;
+                            }
                             let delay = attempt.retry_delay.map_or(FIRST_RETRY, |delay| {
                                 super::next_retry_delay(delay, MAX_RETRY)
                             });
@@ -1209,6 +1241,18 @@ impl DirectDeliveries {
                         }
                         #[cfg(unix)]
                         AttemptOutcome::AwaitCodexEndpoint => {
+                            if attempt.offer.message.message_id.starts_with("message:")
+                                && !attempt
+                                    .queue_reported
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                            {
+                                attempt.endpoint_wait_deadline.get_or_insert_with(|| {
+                                    tokio::time::Instant::now()
+                                        + Duration::from_millis(
+                                            azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get(),
+                                        )
+                                });
+                            }
                             attempt.retransmission = true;
                             attempt.codex_unconfirmed = true;
                             // Further attempts only read the original conversation.
@@ -1316,6 +1360,8 @@ impl DirectDeliveries {
                 queue_reported: attempt.queue_reported.clone(),
                 #[cfg(unix)]
                 history_scans: attempt.history_scans.clone(),
+                #[cfg(unix)]
+                endpoint_wait_deadline: attempt.endpoint_wait_deadline,
                 started: attempt.started.clone(),
                 #[cfg(any(unix, test))]
                 window: attempt.window.clone(),
@@ -3331,6 +3377,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn a_heartbeat_rechecks_the_same_offer_after_the_codex_endpoint_returns() {
+        for queued in [false, true] {
+            assert_codex_endpoint_returns(queued).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn assert_codex_endpoint_returns(queued: bool) {
         use futures_util::FutureExt as _;
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -3339,6 +3392,7 @@ mod tests {
         let available = AtomicBool::new(false);
         let (sent, mut attempts) = mpsc::unbounded_channel();
         let submit = |offer: Delivery, _, tracking: DirectTracking| {
+            tracking.queue_reported.store(queued, Ordering::Relaxed);
             sent.send((offer, tracking.codex_unconfirmed)).unwrap();
             std::future::ready(Ok(if available.load(Ordering::Relaxed) {
                 AttemptOutcome::Complete
@@ -3372,7 +3426,10 @@ mod tests {
         assert!(waiting.message.as_option().unwrap().body.is_empty());
         assert_eq!(deliveries.waiting_for_codex.len(), 1);
 
+        let budget_ms = azami_config::DEFAULT_DELIVERY_DEADLINE_MS.get();
+        tokio::time::advance(Duration::from_millis(budget_ms - 1)).await;
         available.store(true, Ordering::Relaxed);
+        tokio::time::advance(Duration::from_millis(2)).await;
         heartbeat.send_replace(true);
         deliveries.advance(&submit).await.unwrap();
         deliveries.advance(&submit).await.unwrap();
@@ -3383,6 +3440,121 @@ mod tests {
         assert_eq!(offer, expected);
         assert!(deliveries.waiting_for_codex.is_empty());
         assert!(attempts.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_final_read_reports_the_result_once() {
+        type Read = fn() -> Result<(), DirectFailure>;
+        let cases: [(Read, DirectDeliveryOutcome); 3] = [
+            (
+                || Err(DirectFailure::CodexEndpointUnavailable),
+                DirectDeliveryOutcome::InputUnknown,
+            ),
+            (
+                || Err(DirectFailure::CodexRecheckOnReconnect),
+                DirectDeliveryOutcome::InputUnknown,
+            ),
+            (|| Ok(()), DirectDeliveryOutcome::HandedOff),
+        ];
+        for (last_read, expected) in cases {
+            assert_codex_final_read(last_read, expected).await;
+        }
+    }
+
+    #[cfg(unix)]
+    async fn assert_codex_final_read(
+        last_read: fn() -> Result<(), DirectFailure>,
+        expected: DirectDeliveryOutcome,
+    ) {
+        use crate::delivery::tests::{
+            FIXTURE_DELIVERY_CAPABILITIES, connect_fixture_worker_with_capabilities,
+        };
+        use buffa::Message as _;
+
+        const RPC: &str = "/azami.v1.DirectDeliveryService/ReportDirectDeliveryOutcome";
+        let capabilities: Vec<_> = FIXTURE_DELIVERY_CAPABILITIES
+            .iter()
+            .copied()
+            .chain([azami_client::WORKER_DIRECT_DELIVERY_CAPABILITY])
+            .collect();
+        let (worker, server) = connect_fixture_worker_with_capabilities(
+            vec![(RPC, "200 OK", "application/proto", Vec::new()); 2],
+            &capabilities,
+        )
+        .await;
+        let (heartbeat, ticks) = tokio::sync::watch::channel(false);
+        let mut deliveries =
+            DirectDeliveries::with_heartbeat(Arc::default(), ticks, Some(worker.clone()));
+        let submit = |offer: Delivery, retrying: bool, tracking: DirectTracking| {
+            if retrying {
+                assert!(tracking.retransmission);
+                assert!(offer.message.body.is_empty());
+            }
+            let worker = worker.clone();
+            async move {
+                report_attempt(
+                    &worker,
+                    offer,
+                    retrying,
+                    &tracking,
+                    (
+                        DirectDeliveryRoute::SessionQueue,
+                        if retrying {
+                            last_read()
+                        } else {
+                            Err(DirectFailure::CodexEndpointUnavailable)
+                        },
+                    ),
+                )
+                .await
+            }
+        };
+        let mut offer = Delivery {
+            delivery_id: "delivery:message:fixture".into(),
+            short_reference: "1234abcd".into(),
+            direct_offer_reference: Some("original-offer".into()),
+            ..Default::default()
+        };
+        offer.message.get_or_insert_default().message_id = "message:fixture".into();
+        deliveries.push(offer, &submit);
+        deliveries.advance(&submit).await.unwrap();
+        // Put the next heartbeat at the cutoff without advancing the RPC clock.
+        deliveries
+            .waiting_for_codex
+            .get_mut("delivery:message:fixture")
+            .unwrap()
+            .endpoint_wait_deadline = Some(tokio::time::Instant::now());
+        heartbeat.send_replace(true);
+        deliveries.advance(&submit).await.unwrap();
+        deliveries.advance(&submit).await.unwrap();
+        assert!(deliveries.offers.is_empty());
+        deliveries.advance(&submit).await.unwrap();
+        assert!(!deliveries.has_work());
+        let reports = server.await.unwrap();
+        assert_eq!(reports.len(), 2);
+        for (bytes, pending) in reports.into_iter().zip([true, false]) {
+            let report = ReportDirectDeliveryOutcomeRequest::decode_from_slice(&bytes).unwrap();
+            assert_eq!(report.reconciliation_pending, Some(pending));
+            if !pending && expected == DirectDeliveryOutcome::InputUnknown {
+                assert_eq!(
+                    report.reason,
+                    azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED
+                );
+            }
+            assert_eq!(
+                report.outcome.as_known(),
+                Some(if pending {
+                    DirectDeliveryOutcome::InputUnknown
+                } else {
+                    expected
+                })
+            );
+            assert_eq!(
+                report.direct_offer_reference.as_deref(),
+                Some("original-offer")
+            );
+        }
     }
 
     #[cfg(unix)]

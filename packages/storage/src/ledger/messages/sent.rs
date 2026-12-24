@@ -11,6 +11,7 @@ pub struct SentMessage {
     pub stage: String,
     pub reason: Option<String>,
     pub awaiting_outcome_at: Option<String>,
+    pub unoffered_node: Option<String>,
 }
 
 pub struct SentMessagePage {
@@ -29,6 +30,7 @@ struct SentRow {
     stage: String,
     reason: Option<String>,
     awaiting_outcome_at: Option<String>,
+    unoffered_node: Option<String>,
     total: i64,
 }
 
@@ -147,6 +149,8 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                                   OR (d.input_unknown = 0 AND d.outcome_ms IS NULL))
                              AND s.session_id <> ''
                         THEN s.node_id END AS unresolved_node,
+                   CASE WHEN d.offer_route IS NULL AND COALESCE(d.input_unknown, 0) = 0
+                             AND s.session_id <> '' THEN s.node_id END AS unoffered_node,
                    COALESCE(d.input_unknown = 1 OR (d.input_unknown = 0 AND d.state = 'waiting'
                        AND d.offer_route = 'direct' AND d.reason IS DISTINCT FROM 'codex_queued'), FALSE) AS input_unknown,
                    COALESCE(s.session_id = '', FALSE) AS awaiting_first_turn,
@@ -232,7 +236,8 @@ fn statement(undelivered: bool, postgres: bool) -> String {
                         CASE WHEN awaiting_first_turn THEN 'awaiting_first_turn' END)
                 END AS reason,
                 CASE WHEN stage = 'unknown' AND expires_ms > $3
-                     THEN unresolved_node END AS awaiting_outcome_at
+                     THEN unresolved_node END AS awaiting_outcome_at,
+                CASE WHEN stage = 'waiting' AND expires_ms > $3 THEN unoffered_node END AS unoffered_node
          FROM selected
          LEFT JOIN azami_message_bodies b ON b.sequence = selected.sequence AND expires_ms > $3
          ORDER BY accepted_ms DESC, selected.sequence DESC",
@@ -258,6 +263,7 @@ impl SentRow {
             stage: self.stage,
             reason: self.reason,
             awaiting_outcome_at: self.awaiting_outcome_at,
+            unoffered_node: self.unoffered_node,
         }
     }
 }

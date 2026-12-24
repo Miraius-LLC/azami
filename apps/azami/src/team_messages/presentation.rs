@@ -74,7 +74,11 @@ pub(super) fn write_sent(
                 .notice_reason
                 .as_deref()
                 .and_then(DeliveryIssue::from_legacy_reason);
-            if let Some(reason) = receipt.notice_reason.as_deref() {
+            if let Some(reason) = receipt
+                .notice_reason
+                .as_deref()
+                .filter(|reason| *reason != "worker_offline")
+            {
                 let localized = match reason {
                     "codex_queued" if stage == "waiting" => {
                         render(language, "cli-message-delivery-codex-awaiting-pickup", &[])
@@ -110,7 +114,7 @@ pub(super) fn write_sent(
             if receipt
                 .notice_reason
                 .as_deref()
-                .is_some_and(|reason| reason != "codex_queued")
+                .is_some_and(|reason| !matches!(reason, "codex_queued" | "worker_offline"))
                 && matches!(stage, "waiting" | "unknown")
             {
                 let action = render(language, delivery_action(issue, stage == "unknown"), &[]);
@@ -233,6 +237,7 @@ fn delivery_stage_key(stage: &str, reason: Option<&str>) -> Option<&'static str>
         return Some("cli-message-delivery-codex-queued");
     }
     Some(match stage {
+        "waiting" if reason == Some("worker_offline") => "cli-message-delivery-worker-offline",
         "waiting" => "cli-message-delivery-waiting",
         "awaiting_confirmation" => "cli-message-delivery-awaiting-confirmation",
         "handed_off" => "cli-message-delivery-handed-off",
@@ -254,7 +259,10 @@ pub(super) fn render_message_notice(
         return render(language, &notice_label(state, reason, short), &[]);
     };
     let stage = render(language, label, &[]);
-    if label == "cli-message-delivery-awaiting-confirmation" {
+    if matches!(
+        label,
+        "cli-message-delivery-awaiting-confirmation" | "cli-message-delivery-worker-offline"
+    ) {
         return stage;
     }
     if label == "cli-message-delivery-codex-queued" {
@@ -393,7 +401,26 @@ pub(super) fn write_receipt(
     recovery: String,
 ) -> Result<(), Failure> {
     let mut output = io::stdout().lock();
-    let next = notice_needs_follow_up(&receipt.notice_state).then(|| {
+    render_receipt(&mut output, receipt, json, language, command_id, &recovery)
+        .and_then(|()| output.flush())
+        .map_err(|error| Failure::MessageRecordedOutput {
+            next: recovery,
+            error,
+        })
+}
+
+#[cfg(any(test, unix, windows))]
+fn render_receipt(
+    mut output: impl Write,
+    receipt: &TeamMessageReceipt,
+    json: bool,
+    language: Language,
+    command_id: &str,
+    recovery: &str,
+) -> io::Result<()> {
+    let next = (receipt.notice_reason.as_deref() != Some("worker_offline")
+        && notice_needs_follow_up(&receipt.notice_state))
+    .then(|| {
         let team = quote_shell_word(&receipt.recipient_team_id);
         render(
             language,
@@ -401,7 +428,7 @@ pub(super) fn write_receipt(
             &[("team", azami_i18n::MessageValue::Text(&team))],
         )
     });
-    let result = if json {
+    if json {
         let mut result = message_metadata_json(receipt);
         add_notice_json(
             &mut result,
@@ -445,13 +472,51 @@ pub(super) fn write_receipt(
             )?;
             writeln!(output, "{recovery}")
         })()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn offline_message_receipt_and_sent_list_explain_the_wait() {
+    let receipt = TeamMessageReceipt {
+        delivery_stage: Some("waiting".into()),
+        notice_state: "pending".into(),
+        notice_reason: Some("worker_offline".into()),
+        ..Default::default()
     };
-    result
-        .and_then(|()| output.flush())
-        .map_err(|error| Failure::MessageRecordedOutput {
-            next: recovery,
-            error,
-        })
+    let page = SentTeamMessagePage {
+        messages: vec![azami_protocol::azami::v1::SentTeamMessage {
+            receipt: receipt.clone().into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (language, expected) in [
+        (
+            Language::Japanese,
+            "宛先の機械がつながっていません。つながったら届けます。",
+        ),
+        (
+            Language::English,
+            "The recipient's machine is offline. Delivery will resume when it connects.",
+        ),
+    ] {
+        let mut sent = Vec::new();
+        let mut list = Vec::new();
+        render_receipt(&mut sent, &receipt, false, language, "id", "lookup").unwrap();
+        write_sent(&mut list, &page, false, language).unwrap();
+        assert!(String::from_utf8(sent).unwrap().contains(expected));
+        assert!(String::from_utf8(list).unwrap().contains(expected));
+    }
+    let mut sent = Vec::new();
+    let mut list = Vec::new();
+    render_receipt(&mut sent, &receipt, true, Language::English, "id", "lookup").unwrap();
+    write_sent(&mut list, &page, true, Language::English).unwrap();
+    let sent: Value = serde_json::from_slice(&sent).unwrap();
+    let list: Value = serde_json::from_slice(&list).unwrap();
+    assert_eq!(sent["result"]["notice_reason"], "worker_offline");
+    assert!(sent["result"].get("notice_next").is_none());
+    assert_eq!(list["messages"][0]["reason"], "worker_offline");
 }
 
 #[cfg(any(test, unix, windows))]

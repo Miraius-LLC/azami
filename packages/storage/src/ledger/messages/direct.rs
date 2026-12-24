@@ -744,7 +744,7 @@ pub(in crate::ledger) async fn state(
                     COALESCE(d.offer_route = 'direct', FALSE)
                         AND (d.outcome_ms IS NULL OR d.input_unknown = 1), s.node_id,
                     COALESCE(d.reason = 'codex_queued', FALSE),
-                    COALESCE(d.reason = $2, FALSE)
+                    COALESCE(d.reason = $2, FALSE), d.offer_route IS NULL AND d.input_unknown = 0
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
@@ -753,15 +753,36 @@ pub(in crate::ledger) async fn state(
                ))"
     );
     let state = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool, bool)>(
-            sqlx::AssertSqlSafe(sql.as_str()),
-        )
+        sqlx::query_as::<
+            _,
+            (
+                String,
+                bool,
+                bool,
+                bool,
+                bool,
+                Option<String>,
+                bool,
+                bool,
+                bool,
+            ),
+        >(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&delivery)
         .bind(CODEX_RECONCILING)
         .fetch_optional(conn)
     })?;
     Ok(state.map(
-        |(state, expired, started, unknown, unresolved, node, codex_queued, reconciling)| {
+        |(
+            state,
+            expired,
+            started,
+            unknown,
+            unresolved,
+            node,
+            codex_queued,
+            reconciling,
+            unoffered,
+        )| {
             let compatibility = match (state.as_str(), expired) {
                 ("handed_off", _) => "received",
                 (_, true) => "expired",
@@ -781,6 +802,7 @@ pub(in crate::ledger) async fn state(
                 stage,
                 detail: (matches!(stage, "handed_off" | "waiting") && codex_queued)
                     .then_some(CODEX_QUEUED),
+                unoffered: unoffered && stage == "waiting" && compatibility == "pending",
                 awaiting_outcome: node
                     .filter(|_| {
                         unresolved && !expired && !started && !codex_queued && state == "waiting"
@@ -1824,16 +1846,17 @@ impl Storage {
             };
             let notice = format!("{NON_DELIVERY_PREFIX}{delivery}");
             let row = query!(&mut tx, |conn| {
-                sqlx::query_as::<_, (String, Option<bool>)>(
+                sqlx::query_as::<_, (String, Option<bool>, bool)>(
                     "UPDATE azami_direct_deliveries AS d SET state = $2,
                          outcome_ms = CASE WHEN $10 THEN outcome_ms ELSE $3 END,
                          started_ms = CASE WHEN $15 THEN COALESCE(started_ms, $3)
                                   ELSE started_ms END,
-                         reason = CASE WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
+                         reason = CASE WHEN $19 AND d.reason = $20 THEN d.reason
+                                  WHEN $2 = 'waiting' AND d.reason = $9 AND NOT $10
                                   AND $4 IS DISTINCT FROM $18
                                   THEN d.reason ELSE $4 END,
                          input_unknown = CASE
-                             WHEN $10 THEN 0
+                             WHEN $10 OR ($19 AND d.reason = $20) THEN 0
                              WHEN $2 <> 'waiting' THEN 0
                              WHEN input_unknown = 1 OR $7 THEN 1
                              WHEN d.kind = 'message' OR $11 OR (d.kind = 'report' AND $14) THEN 2
@@ -1858,7 +1881,8 @@ impl Storage {
                      RETURNING kind, CASE WHEN state = 'handed_off' AND kind = 'message' THEN (
                          SELECT notice.offer_route IS NULL FROM azami_direct_deliveries notice
                          WHERE notice.delivery_id = $13 AND notice.state = 'waiting'
-                           AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END",
+                           AND (notice.offer_route IS NULL OR notice.offer_route = 'direct')) END,
+                       COALESCE(reason = $20, FALSE)",
                 )
                 .bind(delivery)
                 .bind(state)
@@ -1887,15 +1911,22 @@ impl Storage {
                 ))
                 .bind(closing)
                 .bind(CODEX_RECONCILING)
+                .bind(
+                    matches!(outcome, DirectMessageOutcome::ReconcilingCodex)
+                        || failure
+                            == Some(azami_formation::message::CODEX_ENDPOINT_CONFIRMATION_EXPIRED),
+                )
+                .bind(CODEX_QUEUED)
                 .fetch_optional(conn)
             })?;
-            let Some((kind, unoffered_notice)) = row else {
+            let Some((kind, unoffered_notice, accepted_queue)) = row else {
                 return Ok((false, None, false));
             };
             if !matches!(
                 outcome,
                 DirectMessageOutcome::CodexNotLoaded | DirectMessageOutcome::BeforeClaudeRebind
-            ) && let Some(reason) = failure
+            ) && !accepted_queue
+                && let Some(reason) = failure
                 && matches!(kind.as_str(), "message" | "report")
             {
                 return Ok((
