@@ -51,6 +51,8 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Latency | Separate reoffer discovery from other recovery offers | On hold | With a 75 ms reoffer pause, the independent cancellation offer p95 fell from 79.754 to 0.785 ms. Keep the change scoped to the recovery stream. | [Record](../server/current-recovery-contention.md#scheduling) |
+| 2026-12-24 | Latency | Index the current cancellation discovery query | On hold | The partial index improved cancellation query p95 from 2.440 to 0.005 ms on SQLite and from 4.700 to 0.226 ms on PostgreSQL 19. Adoption needs an additive migration policy for existing Ledgers. | [Record](../server/current-recovery-contention.md#index) |
 | 2026-12-21 | Wall | Measure the direct Report upgrade on a retained PostgreSQL Ledger | On hold | Migration held writers for at most 2.892 ms in the three observed lock samples. The retained deployment decision is pending approval. | [Record](../server/direct-report-migration.md) |
 | 2026-12-21 | Latency | Baseline six everyday read commands against the central Server | On hold | Medians ranged from 0.89 to 2.65 seconds, while process startup, network and TLS together took about 25 ms. No candidate was compared. | [Record](../server/everyday-writer-history-reuse.md#read-commands) |
 | 2026-12-21 | Memory | Measure exact Event vector capacity in the Linux Server | On hold | Warm RSS fell 22.77–24.44 MiB in both Linux pairs, beyond the 1.43 MiB baseline width. Recommend integration. | [Record](../server/exact-history-capacity.md#memory) |
@@ -93,6 +95,7 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 | Date | Category | Title | Decision | Reason | Details |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | Diagnosis | Start a local PostgreSQL cancellation-index cohort | Stopped | Client tooling lacked the PostgreSQL server executable. No sample was collected, and the paired PostgreSQL cohort ran on a different Linux host. | [Record](../server/current-recovery-contention.md#stopped) |
 | 2026-12-21 | Latency | Compare recovery wakes using a shared Cargo build target | Stopped | Both copied test executables had the same SHA-256. Warm-up stopped before the comparison cohorts. | [Record](../server/fixed-wait-survey.md#stopped-shared-target-attempt) |
 | 2026-12-21 | Latency | Warm the recovery wake comparison on macOS | Stopped | The Linux comparison acquired its slot. The macOS contingency stopped during its first warm-up. | [Record](../server/fixed-wait-survey.md#stopped-macos-warm-up) |
 | 2026-12-21 | Latency | Start the first Message fixture through the Bun shim | Stopped | The scripted provider did not accept warm-up input before the fixture deadline. No intervals were recorded. | [Record](../server/fixed-wait-survey.md#first-message-through-the-worker) |
@@ -111,6 +114,9 @@ Experiments for `apps/server` and its interfaces with Workers.
 
 ## Revisit conditions
 
+- **Separate reoffer discovery from other recovery offers** — Verify deferred Task ordering, generation replacement, and read-error behavior before adopting the one-scan change. ([Record](../server/current-recovery-contention.md#scheduling))
+- **Index the current cancellation discovery query** — Rehearse an additive index build on a retained Ledger with writers stopped and confirm ordered pages and the migration boundary. ([Record](../server/current-recovery-contention.md#index))
+- **Start a local PostgreSQL cancellation-index cohort** — Use a complete local PostgreSQL 19 distribution and repeat the exact fixture if a macOS PostgreSQL result is needed. ([Record](../server/current-recovery-contention.md#stopped))
 - **Measure Message input with retained history and pending recovery notices** — Repeat on the same direct Message path with a measured overlapping cold replay or active due Task or cancellation work. Require a regression and a candidate gain of at least 50 ms at p95 beyond A/A variation. ([Record](../server/quick-message-delivery.md#results))
 - **Measure the direct Report upgrade on a retained PostgreSQL Ledger** — Repeat with representative delivery counts and a competing writer if the Ledger or DDL changes. ([Record](../server/direct-report-migration.md))
 - **Baseline six everyday read commands against the central Server** — Repeat the same six commands against a Server that reuses committed history for reads, keep the raw samples, and compare medians with A/A spread. ([Record](../server/everyday-writer-history-reuse.md#read-commands))
