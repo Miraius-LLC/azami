@@ -10045,7 +10045,18 @@ async fn codex_fixture_withheld_reply() -> (TempDir, Child, tokio::process::Chil
         )
         .await
         .unwrap();
-    await_fixture_native_input(&home.join("native-input"), "fixture reply withheld").await;
+    timeout(Duration::from_secs(12), async {
+        while !home.join("hold-reply-ready").is_file() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("replacement fixture ready to watch for EOF");
+    assert!(
+        std::fs::read_to_string(home.join("native-input"))
+            .unwrap()
+            .contains("fixture reply withheld")
+    );
 
     (directory, child, input)
 }
@@ -10068,14 +10079,7 @@ fn withheld_native_reply_fixture() {
     };
     let input = std::io::stdin();
     let mut descriptors = [PollFd::new(&input, PollFlags::IN)];
-    let capture = std::env::var_os("AZAMI_TEST_HELD_REPLY_INPUT").unwrap();
-    let mut log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(home.join("native-input"))
-        .unwrap();
-    use std::io::Write as _;
-    writeln!(log, "{}", capture.to_str().unwrap()).unwrap();
+    std::fs::write(home.join("hold-reply-ready"), []).unwrap();
     let tick = Timespec {
         tv_sec: 0,
         tv_nsec: 10_000_000,
@@ -10173,12 +10177,12 @@ case "$*" in
       quote='"'
       printf '%s\n' "${queued%%$quote*}" > "$HOME/reviewer-queue"
     fi
+    printf '%s\n' "$queue" >> "$HOME/native-input"
     if [ "$lose_reply" = yes ]; then
-      # The replacement records the input after it can watch for EOF.
-      AZAMI_TEST_HELD_REPLY_HOME="$HOME" AZAMI_TEST_HELD_REPLY_INPUT="$queue" HOME=/var/empty \
+      # Replace the fixture process so parent EOF also ends the withheld reply.
+      AZAMI_TEST_HELD_REPLY_HOME="$HOME" HOME=/var/empty \
         exec "${0%/*}/hold-reply" --exact withheld_native_reply_fixture >/dev/null
     fi
-    printf '%s\n' "$queue" >> "$HOME/native-input"
     printf '%s\n' '{"id":2,"result":{}}'
     ;;
   *) exit 1 ;;
