@@ -18,6 +18,7 @@ use azami_config::{
     CredentialKeyring, CredentialScope, CredentialStore, CredentialTarget, OsKeyring,
 };
 use azami_plugin::{TargetId, windows_process::Process, worker::WindowsForeground};
+use clap::FromArgMatches as _;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
     net::TcpListener,
@@ -53,17 +54,14 @@ fn child(mode: &str) -> Command {
     command
 }
 
-fn cli() -> Command {
-    // The product binary has the native Windows entry stack configured by build.rs.
-    let mut command = Command::new(cli_executable());
-    command.arg("--json").kill_on_drop(true);
+fn cli(args: &[&str]) -> Command {
+    // The Worker authenticates the executable image of every pipe client.
+    let mut command = child("command");
+    command.env(
+        "AZAMI_WINDOWS_CLI_ARGUMENTS",
+        serde_json::to_string(args).unwrap(),
+    );
     command
-}
-
-fn cli_executable() -> std::path::PathBuf {
-    std::env::var_os("AZAMI_WINDOWS_CLI_FIXTURE_BINARY")
-        .expect("set AZAMI_WINDOWS_CLI_FIXTURE_BINARY to the cargo-built azami.exe")
-        .into()
 }
 
 async fn read_marker(
@@ -113,6 +111,7 @@ async fn verified_windows_caller_writes_and_closes_a_task_and_team() {
                 owned_mcp::acknowledged(&mut stream).await.unwrap();
                 std::future::pending::<()>().await;
             }
+            Ok("command") => execute().await,
             _ => tokio::task::LocalSet::new().run_until(exercise()).await,
         }
     })
@@ -186,8 +185,7 @@ async fn provider() {
         (vec!["task", "close", TASK, "--team", TEAM], ""),
         (vec!["team", "close", TEAM], ""),
     ] {
-        let mut invocation = cli()
-            .args(&arguments)
+        let mut invocation = cli(&arguments)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -203,6 +201,58 @@ async fn provider() {
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+}
+
+async fn execute() {
+    let args: Vec<String> =
+        serde_json::from_str(&std::env::var("AZAMI_WINDOWS_CLI_ARGUMENTS").unwrap()).unwrap();
+    let matches = azami_cli::command_definition()
+        .try_get_matches_from(["azami".to_owned()].into_iter().chain(args))
+        .unwrap();
+    let mut command = azami_cli::Command::from_arg_matches(&matches).unwrap();
+    let deadline = crate::formation_invocation_deadline(&command)
+        .unwrap()
+        .unwrap();
+    let result = azami_client::formation_entry::with_invocation_deadline(deadline, async {
+        let mut binding = None;
+        match &command {
+            azami_cli::Command::Run { .. } => {
+                Box::pin(crate::formation_entry::dispatch_team_mutation(
+                    &command,
+                    &mut binding,
+                    true,
+                    azami_cli::Language::English,
+                ))
+                .await
+            }
+            _ => {
+                Box::pin(crate::formation_entry::dispatch_single_task(
+                    &mut command,
+                    &mut binding,
+                    &mut None,
+                    true,
+                    azami_cli::Language::English,
+                ))
+                .await
+            }
+        }
+    })
+    .await;
+    if std::env::var_os("AZAMI_WINDOWS_CLI_EXPECT_OUTSIDE").is_some() {
+        let error = result.expect_err("a caller outside the conversation must be rejected");
+        assert!(
+            matches!(
+                error,
+                azami_cli::Failure::MemberConnection(azami_client::ClientError::MemberBinding(
+                    azami_client::MemberBindingFailure::NoPaneContext
+                ))
+            ),
+            "{:?}",
+            error.report()
+        );
+    } else {
+        assert!(result.unwrap_or_else(|error| panic!("{:?}", error.report())));
     }
 }
 
@@ -307,12 +357,11 @@ async fn exercise() {
             .unwrap();
     let timing = azami_config::WorkerDeployment::default().resolve().unwrap();
     let connection_worker = worker.clone();
-    let connection_host = host.clone();
     jobs.spawn_local(async move {
         azami_worker::run_foreground_worker(
             &connection_worker,
             timing,
-            Some(Box::new(connection_host)),
+            Some(Box::new(host)),
             std::future::pending(),
             (
                 |_| (),
@@ -379,23 +428,15 @@ async fn exercise() {
         ..Default::default()
     }).await.unwrap();
     assert_eq!(team.run_id, TEAM);
-    // Owner and tool used the test executable. New connections now verify
-    // the separately built CLI while the recorded owner and tool remain live.
-    host.use_fixture_cli_image(&cli_executable()).unwrap();
-    let outside = cli()
-        .args(["team", "close", TEAM])
+    let outside = cli(&["team", "close", TEAM])
+        .env("AZAMI_WINDOWS_CLI_EXPECT_OUTSIDE", "1")
         .env("LOCALAPPDATA", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("config"))
         .env("AZAMI_SERVER_URL", &origin)
         .output()
         .await
         .unwrap();
-    assert!(!outside.status.success(), "{outside:?}");
-    let refusal: serde_json::Value = serde_json::from_slice(&outside.stderr).unwrap();
-    assert_eq!(
-        refusal["diagnostic"]["reason"], "member_pane_context_missing",
-        "{outside:?}"
-    );
+    assert!(outside.status.success(), "{outside:?}");
     signal(&mut owner).await;
     assert!(owner.wait().await.unwrap().success());
     let run = azami_application::RunLifecycle::new(Arc::new(storage))

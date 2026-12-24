@@ -94,8 +94,6 @@ pub(crate) struct WindowsOwnedHost {
     label: Box<TerminalLabel>,
     foreground_retry: Duration,
     azami_image: (u64, u64),
-    #[cfg(test)]
-    fixture_cli_image: OnceLock<(u64, u64)>,
     panes: watch::Sender<Panes>,
     used: Mutex<BTreeMap<u32, u64>>,
     callers: Mutex<BTreeMap<String, OwnedLaunchVerifier>>,
@@ -113,8 +111,6 @@ impl WindowsOwnedHost {
             label,
             foreground_retry,
             azami_image: image(&std::env::current_exe()?)?,
-            #[cfg(test)]
-            fixture_cli_image: OnceLock::new(),
             panes: watch::Sender::default(),
             used: Mutex::default(),
             callers: Mutex::default(),
@@ -125,24 +121,10 @@ impl WindowsOwnedHost {
     /// Verify each peer before processing any claimed launch data.
     pub(super) fn verify_azami(&self, stream: &OwnedPipe) -> io::Result<Process> {
         let peer = Process::peer(stream)?;
-        let expected_image = self.azami_image;
-        #[cfg(test)]
-        let expected_image = self
-            .fixture_cli_image
-            .get()
-            .copied()
-            .unwrap_or(expected_image);
-        if peer.image()? != expected_image {
+        if peer.image()? != self.azami_image {
             return Err(denied());
         }
         Ok(peer)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn use_fixture_cli_image(&self, executable: &std::path::Path) -> io::Result<()> {
-        self.fixture_cli_image
-            .set(image(executable)?)
-            .map_err(|_| denied())
     }
 
     pub(super) async fn caller(&self, peer: &Process) -> Option<(String, String, String)> {
