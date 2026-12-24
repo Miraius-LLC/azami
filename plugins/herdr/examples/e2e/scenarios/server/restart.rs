@@ -55,10 +55,10 @@ async fn restart(
                     let inventory = host.invoke(&["pane", "list"]).await?;
                     println!("Herdr restart {round}: {inventory}");
                     main = main
-                        .resume(&world, &host, &inventory, [first, second, first], round)
+                        .resume(&world, &host, &inventory, [first, second], round)
                         .await?;
                     neighbor = neighbor
-                        .resume(&world, &host, &inventory, [second, first, second], round)
+                        .resume(&world, &host, &inventory, [second, first], round)
                         .await?;
                 } else {
                     world.restart_server().await?;

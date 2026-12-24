@@ -242,11 +242,10 @@ impl TeamPanes {
         world: &World,
         host: &Session,
         snapshot: &Value,
-        providers: [&Provider; TEAM_WINDOWS],
+        [lead_provider, member_provider]: [&Provider; 2],
         round: usize,
     ) -> Result<Self> {
         let [first, second] = self.members;
-        let [lead_provider, first_provider, second_provider] = providers;
         Ok(Self {
             lead: self
                 .lead
@@ -254,10 +253,10 @@ impl TeamPanes {
                 .await?,
             members: [
                 first
-                    .resume(world, host, snapshot, first_provider, round)
+                    .resume(world, host, snapshot, member_provider, round)
                     .await?,
                 second
-                    .resume(world, host, snapshot, second_provider, round)
+                    .resume(world, host, snapshot, member_provider, round)
                     .await?,
             ],
         })
