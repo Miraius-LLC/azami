@@ -775,7 +775,7 @@ cli-option-node = Filter by immutable Node ID.
 cli-repair-missing-subcommand = Choose a verb listed in this command’s help.
 
 cli-root-shape = azami <object> <verb>
-cli-details-team = Reads use your verified seat or Node. Rename can use your unique seat. Close requires a full Team ID. Team list can filter by Node ID.
+cli-details-team = Targets and authority: Reads use your verified seat or Node. Rename can use your unique seat. Close requires a full Team ID. Team list can filter by Node ID.
 cli-details-member = Targets and authority: pass the target Member as a positional argument. Show defaults to your verified seats. --team narrows to one Team. Add can omit the Role when one vacant Role and one eligible window remain.
 cli-details-task =
     Targets and authority: --team selects your verified seat's Team. List shows your assigned work. From a coordinator seat, list shows the Team's open Tasks, and wait without Task IDs watches all of them. Write and read can omit the Task ID only for one currently held open Task. Create can omit the recipient when exactly one other Member is seated. Close can omit a Task ID when one Result is ready. Cancel takes a Task ID.

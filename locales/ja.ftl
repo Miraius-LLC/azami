@@ -775,7 +775,7 @@ cli-option-node = 不変の Node ID で絞り込みます。
 cli-repair-missing-subcommand = このコマンドのヘルプから動詞を選んでください。
 
 cli-root-shape = azami <物> <動詞>
-cli-details-team = 読み取りは確認済みの席か Node の範囲です。rename は席が一つなら省略できます。close には完全な Team ID が必要です。list は Node ID で絞れます。
+cli-details-team = 対象と権限: 読み取りは確認済みの席か Node の範囲です。rename は席が一つなら省略できます。close には完全な Team ID が必要です。list は Node ID で絞れます。
 cli-details-member = 対象と権限: 相手の Member は位置引数で指定します。show の既定は自分の席です。--team で Team を絞れます。add は空き Role と使える窓が一つずつなら Role を省略できます。
 cli-details-task =
     対象と権限: --team は自分の席の Team を選びます。list は自分への依頼を表示します。コーディネーター席では、list は Team の未完了 Task を表示し、wait は Task ID を省くとその全件を待ちます。write と read の Task ID の省略は自分の未完了 Task が1つの場合だけです。create は自分以外の着席済み Member が一人なら宛先を省略できます。close は完了できる Result が一つなら Task ID を省略できます。cancel では Task ID を指定します。
