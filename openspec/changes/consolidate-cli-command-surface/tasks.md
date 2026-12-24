@@ -39,7 +39,7 @@ effective settings and that the parser refuses `hooks show`.
 
 - [x] 3.1 Trace the Unix shared wait construction and renewal from matching-peer Prepare replies. Prove that no valid path opens a standalone reader, including missing, unimplemented, or incompatible replies. Verify the non-Unix independent reader keeps its same-version behavior before deleting the Unix fallback.
 - [x] 3.2 Remove old-peer Handshake and old-text inference on unsupported shared entry routes. Check typed refusal, zero Handshake or standalone dispatch, and unchanged successful matching-peer entry. Retain the tests for reader recovery, scope, deadlines, and continuation.
-- [ ] 3.3 Run relevant focused tests and OpenSpec validation. Run `mise run check` once at default parallelism and record the exit and counts. Verify the committed parser, help, documentation, and skills agree.
+- [x] 3.3 Run relevant focused tests and OpenSpec validation. Run `mise run check` once at default parallelism and record the exit and counts. Verify the committed parser, help, documentation, and skills agree.
 
 ## 4. Settle unknown input after the lease and grace period
 
@@ -79,3 +79,7 @@ effective settings and that the parser refuses `hooks show`.
   competing settlement, and early and late evidence checks.
 - `local_server_restarts_then_stops_through_its_deployment_socket` checks
   the rejected deployment, a replacement ready instance, and successful exit.
+- The default workspace check on `f96c10dbf` passed with 1,825 Nextest cases
+  and 165 skips. The mixed and standalone owned-terminal tests passed
+  separately, and the coordinator-rotation expiry test passed with a
+  disposable PostgreSQL 19 cluster as well as SQLite.
