@@ -495,6 +495,7 @@ pub enum LedgerError {
     InvalidCommand,
     ReservedMemberId,
     TaskFullIdRequired,
+    TaskReferenceAmbiguous(Vec<String>),
     DeliveryReferenceConflict,
     CommandConflict,
     TeamNameConflict,
@@ -542,6 +543,7 @@ impl LedgerError {
             Self::InvalidCommand => "ledger_invalid_command",
             Self::ReservedMemberId => "reserved_member_id",
             Self::TaskFullIdRequired => "task_full_id_required",
+            Self::TaskReferenceAmbiguous(_) => "task_selection_ambiguous",
             Self::DeliveryReferenceConflict => "delivery_reference_conflict",
             Self::CommandConflict => "ledger_command_conflict",
             Self::TeamNameConflict => "team_name_conflict",
@@ -624,6 +626,7 @@ impl std::fmt::Display for LedgerError {
                 f.write_str("The ledger could not confirm COMMIT.")
             }
             Self::TaskFullIdRequired => f.write_str("Select the Task by its full ID."),
+            Self::TaskReferenceAmbiguous(_) => f.write_str("More than one Task matches this reference."),
             Self::DeliveryReferenceConflict => f.write_str("The Delivery reference is already registered."),
             Self::ReservedMemberId => {
                 f.write_str("Choose a Member ID other than self or coordinator.")

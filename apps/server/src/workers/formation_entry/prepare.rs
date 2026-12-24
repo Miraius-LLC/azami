@@ -218,16 +218,23 @@ impl WorkerTransport {
         };
         let short_targets = matches!(
             scope.route,
-            Route::TaskRead | Route::TaskWrite | Route::TaskWait
+            Route::TaskRead
+                | Route::TaskWrite
+                | Route::TaskWait
+                | Route::TaskClose
+                | Route::TaskCancel
         ) && scope
             .targets
             .iter()
             .any(|id| azami_formation::ShortReference::parse(id).is_some());
+        let short_team = team_name
+            .as_ref()
+            .is_some_and(|name| azami_formation::ShortReference::parse(name.as_str()).is_some());
         let query = MemberEntryQuery {
             binding: &binding,
             authorize: team_name
                 .as_ref()
-                .filter(|_| !short_targets && scope.route != Route::MessageWrite)
+                .filter(|_| !short_targets && !short_team && scope.route != Route::MessageWrite)
                 .map(|_| match scope.route {
                     Route::TaskWait => MemberEntryAuthorization::Prefer(&authorize),
                     _ => MemberEntryAuthorization::Require(&authorize),
@@ -464,6 +471,16 @@ impl WorkerTransport {
                             }
                             _ => return Ok(Err(unknown_command_outcome())),
                         };
+                        if short_team
+                            && team_name.as_ref().is_some_and(|name| {
+                                placement.seat.team_name.as_ref() != Some(name)
+                                    && azami_formation::ShortReference::from_team_id(
+                                        &placement.seat.run.0,
+                                    ) != azami_formation::ShortReference::parse(name.as_str())
+                            })
+                        {
+                            return Ok(Err(unknown_command_outcome()));
+                        }
                         let mut scope = scope;
                         scope.team = Some(placement.seat.run.0.clone());
                         if let RecordedMemberCommand::Report { task, .. }
@@ -586,7 +603,16 @@ impl WorkerTransport {
                 fresh
             }
         }
-        .map_err(preparation_storage_error)?;
+        .map_err(|error| match error {
+            LedgerError::TaskReferenceAmbiguous(candidates)
+                if matches!(route, Route::TaskClose | Route::TaskCancel)
+                    && self.entry_observation(route, &binding).is_ok_and(|observation| observation.is_some()) =>
+            {
+                read_selection_ambiguous("task_selection_ambiguous", candidates)
+            }
+            LedgerError::TaskReferenceAmbiguous(_) => preparation_storage_error(LedgerError::TaskFullIdRequired),
+            error => preparation_storage_error(error),
+        })?;
         if let (Ok(response), Some(intent)) = (&mut result, request.seating_lookup) {
             if Intent::MemberSeating(&intent).payload_digest() != scope_payload_digest {
                 return Err(EntryError::Rejected.rpc_error());

@@ -190,11 +190,20 @@ impl Storage {
             });
             let resolved = match placements.as_slice() {
                 [placement] if !targets.is_empty() => {
-                    let resolved =
-                        resolve_task_targets(transaction, &placement.seat.run, targets).await?;
                     let run = short_target_run
                         .as_ref()
+                        .filter(|run| run.id() == &placement.seat.run)
                         .ok_or(LedgerError::TaskFullIdRequired)?;
+                    let resolved =
+                        match resolve_task_targets(transaction, &placement.seat.run, targets).await
+                        {
+                            Err(LedgerError::TaskReferenceAmbiguous(candidates))
+                                if !authorized(run, placement, Some(&candidates)) =>
+                            {
+                                return Err(LedgerError::TaskFullIdRequired);
+                            }
+                            result => result?,
+                        };
                     if !authorized(run, placement, Some(&resolved.abbreviated)) {
                         return Err(LedgerError::TaskFullIdRequired);
                     }
@@ -220,6 +229,23 @@ impl Storage {
     }
 }
 
+impl Storage {
+    /// Resolve an Operator's target after the caller authorizes its Team.
+    ///
+    /// # Errors
+    /// Rejects unavailable or ambiguous references and Ledger read failures.
+    pub async fn resolve_task_reference(
+        &self,
+        team: &RunId,
+        task: String,
+    ) -> Result<String, LedgerError> {
+        let mut read = self.begin_ledger_read().await?;
+        let resolved = resolve_task_targets(&mut read.0, team, &[task]).await;
+        read.finish(resolved.map(|mut resolved| resolved.targets.remove(0)))
+            .await
+    }
+}
+
 struct ResolvedTaskTargets {
     targets: Vec<String>,
     abbreviated: Vec<String>,
@@ -236,6 +262,11 @@ async fn resolve_task_targets(
     for target in targets {
         let target = if let Some(reference) = azami_formation::ShortReference::parse(target) {
             let candidates = task_reference_candidates(transaction, reference).await?;
+            if candidates.len() > 1 && candidates.iter().all(|(_, run)| run == &team.0) {
+                return Err(LedgerError::TaskReferenceAmbiguous(
+                    candidates.into_iter().map(|(id, _)| id).collect(),
+                ));
+            }
             let [(id, run)] = candidates.as_slice() else {
                 return Err(LedgerError::TaskFullIdRequired);
             };
@@ -334,7 +365,7 @@ pub(super) async fn read_directory_placements(
 
 async fn read_placements(
     transaction: &mut LedgerTransaction,
-    query: MemberEntryQuery<'_>,
+    mut query: MemberEntryQuery<'_>,
     (origin, digest): (&str, &[u8; 32]),
     active_only: bool,
     reuse_history: bool,
@@ -352,7 +383,19 @@ async fn read_placements(
     let mut placements = Vec::new();
     let mut unpreferred = Vec::new();
     let all_active = directory.is_some();
+    let short_team = query.team_name.and_then(|name| {
+        azami_formation::ShortReference::parse(name.as_str()).map(|reference| (name, reference))
+    });
+    if short_team.is_some() {
+        query.team_name = None;
+    }
     let mut project = |run: Cow<'_, Run>, history: PlacementHistory<'_>| {
+        if short_team.is_some_and(|(name, short)| {
+            run.name() != Some(name)
+                && azami_formation::ShortReference::from_team_id(&run.id().0) != Some(short)
+        }) {
+            return Ok(());
+        }
         let preferred_start = placements.len();
         let other_start = unpreferred.len();
         for role in run.effective_roles() {

@@ -1101,9 +1101,33 @@ impl DirectDispatcher {
                     message.body = body;
                 } else if let Some(report) = &message.report {
                     let language = report.language.as_deref().unwrap_or("en");
-                    let team = &message.recipient.team.0;
-                    let task = &report.task;
-                    let member = &message.source_member;
+                    let destination = azami_formation::SeatBinding {
+                        node_id: node.into(),
+                        pane_id: pane.clone(),
+                        session_id: session.into(),
+                        window_id: Some(window.into()),
+                    };
+                    let short = self
+                        .storage
+                        .task_delivery_reference(
+                            &message.recipient.team,
+                            &azami_formation::TaskId(report.task.clone()),
+                            &message.recipient.member,
+                            &destination,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|reference| reference.to_string());
+                    let team = if short.is_some() {
+                        ""
+                    } else {
+                        &message.recipient.team.0
+                    };
+                    let task = short.as_deref().unwrap_or(&report.task);
+                    let short_member = ShortReference::from_member_id(&message.source_member)
+                        .map(|reference| reference.to_string());
+                    let member = short_member.as_deref().unwrap_or(&message.source_member);
                     let header = self
                         .report_header
                         .and_then(|render| render(language, team, task, member, report.kind))
@@ -1178,11 +1202,14 @@ fn default_report_header(
         ReportKind::Progress => format!("Task {task} | {member} | Progress"),
         ReportKind::Result => {
             let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-            format!(
-                "Task {task} | {member} | Result | azami task close {} --team={}",
-                quote(task),
-                quote(team),
-            )
+            let mut result = format!(
+                "Task {task} | {member} | Result | azami task close {}",
+                quote(task)
+            );
+            if !team.is_empty() {
+                result.push_str(&format!(" --team={}", quote(team)));
+            }
+            result
         }
     }
 }

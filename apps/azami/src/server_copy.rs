@@ -36,11 +36,13 @@ fn render_direct_report_header(
     let key = match kind {
         ReportKind::Progress => "direct-report-progress",
         ReportKind::Result => {
-            close = format!(
-                "azami task close {} --team={}",
-                azami_cli::quote_shell_word(task),
-                azami_cli::quote_shell_word(team)
-            );
+            close = {
+                let mut command = format!("azami task close {}", azami_cli::quote_shell_word(task));
+                if !team.is_empty() {
+                    command.push_str(&format!(" --team={}", azami_cli::quote_shell_word(team)));
+                }
+                command
+            };
             values.push(("close", MessageValue::Text(&close)));
             "direct-report-result"
         }

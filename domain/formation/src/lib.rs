@@ -61,18 +61,21 @@ pub fn select_member<'a, T>(
     selector: &str,
     seats: impl IntoIterator<Item = (&'a str, &'a str, T)>,
 ) -> Option<T> {
-    let mut roles = 0;
+    let reference = ShortReference::parse(selector);
+    let mut matches = 0;
     let mut candidate = None;
     for (member, role, value) in seats {
         if member == selector {
             return Some(value);
         }
-        if role == selector {
-            roles += 1;
+        if role == selector
+            || reference.is_some_and(|short| ShortReference::from_member_id(member) == Some(short))
+        {
+            matches += 1;
             candidate = Some(value);
         }
     }
-    candidate.filter(|_| roles == 1)
+    candidate.filter(|_| matches == 1)
 }
 
 /// Whether a new Member ID would conflict with a built-in selector.

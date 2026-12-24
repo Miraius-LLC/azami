@@ -458,8 +458,15 @@ fn select_named_team(
     placements: &mut Vec<MemberPlacement>,
     infer_task: bool,
 ) -> Result<String, ConnectError> {
-    placements
-        .retain(|placement| !placement.ended && placement.seat.team_name.as_ref() == Some(name));
+    let reference = azami_formation::ShortReference::parse(name.as_str());
+    placements.retain(|placement| {
+        !placement.ended
+            && (placement.seat.team_name.as_ref() == Some(name)
+                || reference.is_some_and(|short| {
+                    azami_formation::ShortReference::from_team_id(&placement.seat.run.0)
+                        == Some(short)
+                }))
+    });
     if placements.is_empty() {
         return Err(ConnectError::failed_precondition("team_name_not_found"));
     }
@@ -1107,6 +1114,9 @@ fn member_selection_no_match() -> ConnectError {
 fn preparation_storage_error(error: LedgerError) -> ConnectError {
     match error {
         LedgerError::TaskFullIdRequired => ConnectError::failed_precondition(error.code()),
+        LedgerError::TaskReferenceAmbiguous(candidates) => {
+            read_selection_ambiguous("task_selection_ambiguous", candidates)
+        }
         LedgerError::Read
         | LedgerError::InvalidEvent
         | LedgerError::UnsupportedSchemaVersion(_) => {

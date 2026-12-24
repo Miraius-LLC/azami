@@ -1427,9 +1427,44 @@ async fn cancel_task(
     workers: &WorkerConnections,
     hashes: TokenHashes,
     context: RequestContext,
-    request: CancelAssignmentRequest,
+    mut request: CancelAssignmentRequest,
 ) -> ServiceResult<CancelAssignmentResponse> {
     let principal = require_run_operator(hashes, &context).await?;
+    if azami_formation::ShortReference::parse(&request.assignment_id).is_some()
+        && (request.run_id.is_empty() != request.team_name.is_none())
+    {
+        let run = if let Some(name) = request.team_name.as_deref() {
+            let name = azami_formation::TeamName::parse(name)
+                .map_err(|_| ConnectError::invalid_argument("invalid_arguments"))?;
+            lifecycle
+                .load_operator_named_team(&principal, &name)
+                .await
+                .map_err(load_error)?
+                .map(|(run, _)| run)
+                .ok_or_else(|| command_error(RunCommandError::TeamNameNotFound))?
+        } else {
+            lifecycle
+                .load_authorized_run(
+                    &principal,
+                    &RunId(request.run_id.clone()),
+                    azami_application::RunIntent::CancelTask,
+                )
+                .await
+                .map_err(load_error)?
+                .ok_or_else(|| ledger_error(LedgerError::InvalidEvent))?
+        };
+        request.assignment_id = lifecycle
+            .resolve_task_reference(run.id(), request.assignment_id)
+            .await
+            .map_err(|error| match error {
+                LedgerError::TaskReferenceAmbiguous(_) | LedgerError::TaskFullIdRequired => {
+                    ConnectError::failed_precondition(error.code())
+                }
+                error => ledger_error(error),
+            })?;
+        request.run_id = run.id().0.clone();
+        request.team_name = None;
+    }
     cancel_task_with_authority(lifecycle, workers, principal, request, None).await
 }
 

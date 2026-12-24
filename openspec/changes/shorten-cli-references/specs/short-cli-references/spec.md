@@ -150,3 +150,9 @@ SHALL remain accepted.
 - **AND** announcements resolve only by the public root Command ID, while all retained Message identities still count toward ambiguity
 - **AND** missing, conflicting, unauthorized, or uncommitted references ask for the complete Command ID without exposing other records
 - **AND** Operator lookup retains explicit Operator mode and seated lookup retains the original Team
+
+### Requirement: Complete Tasks using a short reference
+
+Seated Task close and cancel SHALL accept a unique eight-digit Task reference through the existing prepared-target lookup. Prepare SHALL pin the canonical Team and Task before execution. A collision SHALL leave the Ledger unchanged, and the CLI MAY show full selectors for candidates the caller is authorized to inspect. Recovery of an uncertain write SHALL retain the canonical target and original Command ID.
+
+Human-facing Task and Message lists SHALL show the eight-digit reference for generated IDs. Named Task selectors and canonical JSON identities SHALL retain their original spelling.

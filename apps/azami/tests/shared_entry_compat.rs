@@ -11566,6 +11566,78 @@ async fn missing_full_task_id_is_reported_only_for_a_verified_coordinator() {
 
 #[tokio::test]
 #[cfg(feature = "bundled-herdr")]
+async fn short_task_completion_pins_the_target() {
+    exercise_short_task_completion(None).await;
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
+#[ignore = "requires the disposable PostgreSQL service supplied by CI"]
+async fn postgres_short_task_completion_pins_the_target() {
+    let database = azami_storage::PostgresDatabase::create().await.unwrap();
+    exercise_short_task_completion(Some(database.url())).await;
+}
+
+#[cfg(feature = "bundled-herdr")]
+async fn exercise_short_task_completion(database: Option<&str>) {
+    let binary = Path::new(CURRENT);
+    let (mut fixture, mut worker, herdr) = seated_fixture(binary, database, None).await;
+    let create = async |command: &str| {
+        let mut args = CREATE.to_vec();
+        *args.last_mut().unwrap() = command;
+        successful_member(&fixture, binary, PANE, &args, None).await;
+    };
+    let close_id = format!("assign-1234abcd{}", "a".repeat(24));
+    let cancel_id = format!("assign-2345abcd{}", "a".repeat(24));
+    create(&close_id).await;
+    create(&cancel_id).await;
+    successful_member(
+        &fixture,
+        binary,
+        REVIEW_PANE,
+        &["task", "write", "1234ABCD", "-k", "result"],
+        Some(REPORT),
+    )
+    .await;
+    let closed =
+        successful_member(&fixture, binary, PANE, &["task", "close", "1234abcd"], None).await;
+    assert_eq!(closed["result"]["task_id"], format!("task:{close_id}"));
+    let canceled = successful_member(
+        &fixture,
+        binary,
+        PANE,
+        &["task", "cancel", "2345abcd"],
+        None,
+    )
+    .await;
+    assert_eq!(canceled["result"]["task_id"], format!("task:{cancel_id}"));
+
+    let left = format!("assign-3456abcd{}", "a".repeat(24));
+    let right = format!("assign-3456abcd{}", "b".repeat(24));
+    create(&left).await;
+    create(&right).await;
+    let storage = azami_storage::Storage::connect(&fixture.database_url)
+        .await
+        .unwrap();
+    let team = azami_formation::RunId(TEAM.into());
+    let before = storage.read_run_events(&team).await.unwrap();
+    for action in ["close", "cancel"] {
+        let (status, failure) = fixture
+            .invoke_from(binary, PANE, &["task", action, "3456abcd"], None, false)
+            .await;
+        assert!(!status.success(), "{failure}");
+        assert_eq!(failure["code"], "task_selection_ambiguous", "{failure}");
+        assert!(failure.to_string().contains(&left), "{failure}");
+        assert!(failure.to_string().contains(&right), "{failure}");
+    }
+    assert_eq!(storage.read_run_events(&team).await.unwrap(), before);
+    stop(&mut worker).await;
+    stop(&mut fixture.server).await;
+    herdr.abort();
+}
+
+#[tokio::test]
+#[cfg(feature = "bundled-herdr")]
 async fn a_short_task_reference_cannot_follow_a_seat_to_another_team() {
     let binary = Path::new(CURRENT);
     let (mut fixture, mut worker, herdr) = credential_fixture().await;
