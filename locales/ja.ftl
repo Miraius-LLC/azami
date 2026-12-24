@@ -920,6 +920,7 @@ cli-message-connection = 有効なサーバー応答を確認できませんで�
 cli-message-recorded = メッセージを記録しました
 cli-message-notice = 窓への通知
 cli-message-delivery-waiting = 待っている
+cli-message-delivery-worker-offline = 宛先の機械がつながっていません。つながったら届けます。
 cli-message-delivery-awaiting-confirmation = 確認待ち
 cli-message-delivery-handed-off = 窓に渡した
 cli-message-delivery-codex-queued = Codex の列に入れました

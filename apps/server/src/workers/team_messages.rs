@@ -191,7 +191,11 @@ impl WorkerTransport {
                                         .to_owned()
                                 })
                                 .unwrap_or(item.stage);
-                            let reason = item.reason.filter(|_| stage != "awaiting_confirmation");
+                            let reason = self
+                                .offline_reason(item.unoffered_node.as_deref())
+                                .or_else(|| {
+                                    item.reason.filter(|_| stage != "awaiting_confirmation")
+                                });
                             SentTeamMessage {
                                 receipt: TeamMessageReceipt {
                                     message_id: item.message_id,
@@ -298,7 +302,7 @@ impl WorkerTransport {
             MessageOutcome::Recorded(receipt) => {
                 self.push_admitted_direct_to(&receipt.receipt.recipient, admission.cloned())
                     .await;
-                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
+                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt, true)))
             }
             other => return self.wire_outcome(other),
         })
@@ -338,11 +342,33 @@ impl WorkerTransport {
         }
     }
 
-    fn wire_write_receipt(&self, write: MessageWriteReceipt) -> TeamMessageReceipt {
+    fn offline_reason(&self, node: Option<&str>) -> Option<String> {
+        let node = node?;
+        self.connections
+            .with_active_projection(node, |_, _| ())
+            .is_none()
+            .then(|| "worker_offline".into())
+    }
+
+    fn wire_write_receipt(&self, write: MessageWriteReceipt, sending: bool) -> TeamMessageReceipt {
         let mut receipt = wire_receipt(write.receipt);
         let code = self.notice_code(&write.notice);
         (receipt.notice_state, receipt.notice_reason) =
             self.message_notice_fields(&write.notice, code);
+        if sending {
+            let node = match &write.notice {
+                MessageNotice::Direct { unoffered_node, .. } => unoffered_node.as_deref(),
+                MessageNotice::Pending {
+                    destination,
+                    retrying: false,
+                    codex_thread_missing: false,
+                } => Some(destination.node_id.as_str()),
+                _ => None,
+            };
+            if let Some(reason) = self.offline_reason(node) {
+                receipt.notice_reason = Some(reason);
+            }
+        }
         receipt.delivery_stage = Some(self.delivery_stage(&write.notice, code).into());
         receipt
     }
@@ -350,7 +376,7 @@ impl WorkerTransport {
     fn wire_outcome(&self, outcome: MessageOutcome) -> Result<WireResult, ConnectError> {
         Ok(match outcome {
             MessageOutcome::Recorded(receipt) => {
-                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt)))
+                WireResult::Recorded(Box::new(self.wire_write_receipt(receipt, false)))
             }
             MessageOutcome::Announcement(receipt) => self.wire_announcement(receipt),
             MessageOutcome::Pending { remaining_ms } => {

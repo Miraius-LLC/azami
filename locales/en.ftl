@@ -920,6 +920,7 @@ cli-message-connection = The operation could not obtain a valid server reply. Ch
 cli-message-recorded = Recorded Message
 cli-message-notice = Pane notice
 cli-message-delivery-waiting = Waiting
+cli-message-delivery-worker-offline = The recipient's machine is offline. Delivery will resume when it connects.
 cli-message-delivery-awaiting-confirmation = Awaiting confirmation
 cli-message-delivery-handed-off = Handed off to the window
 cli-message-delivery-codex-queued = Accepted into the Codex queue

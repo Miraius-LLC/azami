@@ -1,5 +1,14 @@
 ## ADDED Requirements
 
+### Requirement: Show when an unoffered Message is waiting for a connection
+
+The Server SHALL distinguish a disconnected recipient in sender-facing delivery status.
+
+#### Scenario: The recipient is disconnected before the first offer
+
+- **WHEN** a Member sends a Message or lists sent Messages, and the recipient's Worker is disconnected before the first offer
+- **THEN** the response SHALL show that delivery waits for the recipient's machine to connect
+
 ### Requirement: Wait for confirmation while reconciling a Message
 
 While the Worker is checking the same offer without writing additional input,

@@ -743,7 +743,7 @@ pub(in crate::ledger) async fn state(
                     COALESCE(d.offer_route = 'direct', FALSE)
                         AND (d.outcome_ms IS NULL OR d.input_unknown = 1), s.node_id,
                     COALESCE(d.reason = 'codex_queued', FALSE),
-                    COALESCE(d.reason = $2, FALSE)
+                    COALESCE(d.reason = $2, FALSE), d.offer_route IS NULL AND d.input_unknown = 0
              FROM azami_direct_deliveries d JOIN azami_messages m ON m.sequence = d.message_sequence
              LEFT JOIN azami_delivery_seats s ON s.team_id = d.team_id AND s.member_id = d.member_id
              WHERE d.delivery_id = $1
@@ -752,15 +752,36 @@ pub(in crate::ledger) async fn state(
                ))"
     );
     let state = query!(tx, |conn| {
-        sqlx::query_as::<_, (String, bool, bool, bool, bool, Option<String>, bool, bool)>(
-            sqlx::AssertSqlSafe(sql.as_str()),
-        )
+        sqlx::query_as::<
+            _,
+            (
+                String,
+                bool,
+                bool,
+                bool,
+                bool,
+                Option<String>,
+                bool,
+                bool,
+                bool,
+            ),
+        >(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(&delivery)
         .bind(CODEX_RECONCILING)
         .fetch_optional(conn)
     })?;
     Ok(state.map(
-        |(state, expired, started, unknown, unresolved, node, codex_queued, reconciling)| {
+        |(
+            state,
+            expired,
+            started,
+            unknown,
+            unresolved,
+            node,
+            codex_queued,
+            reconciling,
+            unoffered,
+        )| {
             let compatibility = match (state.as_str(), expired) {
                 ("handed_off", _) => "received",
                 (_, true) => "expired",
@@ -780,6 +801,10 @@ pub(in crate::ledger) async fn state(
                 stage,
                 detail: (matches!(stage, "handed_off" | "waiting") && codex_queued)
                     .then_some(CODEX_QUEUED),
+                unoffered_node: node
+                    .as_ref()
+                    .filter(|_| unoffered && stage == "waiting" && compatibility == "pending")
+                    .cloned(),
                 awaiting_outcome: node
                     .filter(|_| {
                         unresolved && !expired && !started && !codex_queued && state == "waiting"
