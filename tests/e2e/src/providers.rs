@@ -7,6 +7,7 @@ use crate::{
 
 pub mod claude;
 pub mod codex;
+pub(crate) use codex::confined::run as run_confined_provider;
 
 type LaunchResult<'a> = Pin<Box<dyn Future<Output = Result<Member>> + 'a>>;
 pub type MemberLauncher =
@@ -19,6 +20,7 @@ type Launch = for<'a> fn(
     Option<LaunchTerminal<'a>>,
     Option<&'a str>,
 ) -> LaunchResult<'a>;
+type HostLaunch<'a> = Pin<Box<dyn Future<Output = Result<crate::real::HostConversation>> + 'a>>;
 type ActionResult<'a> = Pin<Box<dyn Future<Output = Result<()>> + 'a>>;
 type HeldLaunchResult<'a> = Pin<Box<dyn Future<Output = Result<(Member, Box<dyn HeldTurn>)>> + 'a>>;
 type HeldLaunch = for<'a> fn(&'a World, &'a str, &'a str) -> HeldLaunchResult<'a>;
@@ -43,6 +45,7 @@ pub struct Provider {
     real: Option<Launch>,
     real_executable_override: &'static str,
     stage_real: Option<fn(&World, &Path) -> Result<()>>,
+    host: for<'a> fn(&'a World, &'a Path, bool) -> HostLaunch<'a>,
     real_unprompted: Launch,
     peer: for<'a> fn(&'a [OsString]) -> Option<PeerResult<'a>>,
     task_prompt: Option<fn(&str) -> String>,
@@ -302,4 +305,24 @@ pub(crate) fn stage_real(world: &World) -> Result<()> {
         }
     }
     Ok(())
+}
+
+impl Provider {
+    pub async fn prepare_host(
+        &self,
+        world: &World,
+        directory: &Path,
+        direct: bool,
+    ) -> Result<crate::real::HostConversation> {
+        (self.host)(world, directory, direct).await
+    }
+
+    pub fn external_conversation(
+        &self,
+        window: crate::real::RealConversation<'static>,
+        pid: u32,
+        deadline: tokio::time::Instant,
+    ) -> Member {
+        Member::external_real(self.id, window, pid, deadline)
+    }
 }

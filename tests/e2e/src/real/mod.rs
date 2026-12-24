@@ -292,3 +292,13 @@ pub fn sandbox(
     )?;
     Ok(path)
 }
+
+pub struct HostConversation {
+    pub command: tokio::process::Command,
+    pub profile: PathBuf,
+    pub inputs: fn(&Path) -> io::Result<Vec<ConversationInput>>,
+    pub model: LocalModel,
+    pub control: Control,
+    pub finish_turn: conversation::TurnFinished,
+    pub ready: &'static [&'static str],
+}

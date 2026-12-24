@@ -71,3 +71,105 @@ pub(super) fn launch<'a>(
         crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
     })
 }
+async fn install_hooks(
+    world: &World,
+    directory: &Path,
+    profile: &Path,
+    policy: &Path,
+    command: &tokio::process::Command,
+) -> Result<()> {
+    let hooks = world
+        .cli()?
+        .env("CODEX_HOME", profile)
+        .args(["hooks", "install", "--agent", "codex"])
+        .output()
+        .await?;
+    if !hooks.status.success() {
+        return Err(io::Error::other(format!(
+            "Agent hooks could not be installed in the fixture: {}",
+            String::from_utf8_lossy(&hooks.stderr)
+        ))
+        .into());
+    }
+    let mut trust = tokio::process::Command::new("/usr/bin/sandbox-exec");
+    trust
+        .env_clear()
+        .envs(
+            command
+                .as_std()
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        )
+        .arg("-f")
+        .arg(policy)
+        .arg(world.root().join("bin/codex"))
+        .current_dir(directory)
+        .env("RUST_LOG", "error");
+    codex::trust_fixture_hook(trust, directory, profile, world.deadline).await?;
+    Ok(())
+}
+
+pub(super) async fn prepare_host(
+    world: &World,
+    directory: &Path,
+    direct: bool,
+) -> Result<crate::real::HostConversation> {
+    let profile = directory.join("profile");
+    let model = LocalModel::start(codex::router).await?;
+    let policy = sandbox(
+        directory,
+        world.root(),
+        model.address,
+        world.api_address()?,
+        None,
+    )?;
+    let control = Control::new(&directory.join("tool.sock"), &world.peer, world.binary())?;
+    let runtime = world.root().join("bin/codex");
+    let mut command = if direct {
+        let mut command = world.command_in_sandbox(&runtime, &policy)?;
+        // Never open a window on the account's shared App Server.
+        command.arg("--no-daemon");
+        command
+    } else {
+        let shim = directory.join("bin");
+        fs::create_dir(&shim)?;
+        fs::copy(&world.peer, shim.join("codex"))?;
+        let staging = world.cli()?;
+        let mut command = tokio::process::Command::new(world.binary());
+        command.env_clear().envs(
+            staging
+                .as_std()
+                .get_envs()
+                .filter_map(|(name, val)| val.map(|val| (name, val))),
+        );
+        command
+            .env(
+                "PATH",
+                std::env::join_paths([
+                    shim,
+                    world.root().join("bin"),
+                    "/usr/bin".into(),
+                    "/bin".into(),
+                ])?,
+            )
+            .env("AZAMI_E2E_AGENT_POLICY", &policy)
+            .env("AZAMI_E2E_REAL_PROVIDER", &runtime)
+            .args(["--lang", "en", "agent", "create", "codex"]);
+        command
+    };
+    codex::configure(&mut command, &profile, directory, model.address)?;
+    install_hooks(world, directory, &profile, &policy, &command).await?;
+    Ok(crate::real::HostConversation {
+        command,
+        profile,
+        inputs: codex::inputs,
+        model,
+        control,
+        finish_turn: codex::turn_finished,
+        ready: &[
+            "Codex conversation ready",
+            "OpenAI Codex",
+            "Ask Codex to do anything",
+        ],
+    })
+}

@@ -10,6 +10,9 @@ use tokio::{
 
 pub async fn run() -> io::Result<()> {
     let args: Vec<_> = env::args_os().collect();
+    if let Some(result) = crate::providers::run_confined_provider(&args) {
+        return result;
+    }
     let first = args.get(1).and_then(|arg| arg.to_str()).unwrap_or("");
     match first {
         "terminal" => {

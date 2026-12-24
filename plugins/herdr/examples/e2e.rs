@@ -88,7 +88,8 @@ async fn main() -> azami_e2e::Result<()> {
             };
             let mode = AgentMode::selected()?;
             if mode != AgentMode::Substitute
-                && (MESSAGE_ACTIONS.contains(&scenario) || TASK_ACTIONS.contains(&scenario))
+                && ((MESSAGE_ACTIONS.contains(&scenario) && scenario != "message/write")
+                    || (TASK_ACTIONS.contains(&scenario) && scenario != TASK_CREATE))
             {
                 eprintln!("SKIP {scenario}: this host scenario uses substitute agents");
                 std::process::exit(77);
@@ -111,6 +112,12 @@ async fn main() -> azami_e2e::Result<()> {
                 SERVER_RESTART => server_restart::run(binary, &peer, &herdr, &providers).await,
                 WORKER_RESTART => worker_restart::run(binary, &peer, &herdr, &providers).await,
                 TEAM_CREATE => team_create::run(binary, &peer, &herdr, &providers).await,
+                "message/write" if mode == AgentMode::Real => {
+                    message::write::real_message(binary, &peer, &herdr, &providers).await
+                }
+                TASK_CREATE if mode == AgentMode::Real => {
+                    task_create::first_real_task(binary, &peer, &herdr, &providers).await
+                }
                 _ if MESSAGE_ACTIONS.contains(&scenario) => {
                     message::run(binary, &peer, &herdr, scenario).await
                 }

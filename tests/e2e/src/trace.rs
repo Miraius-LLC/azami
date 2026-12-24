@@ -10,13 +10,13 @@ use std::{
 
 use serde_json::json;
 
-pub(crate) struct Signal {
+pub struct Signal {
     id: usize,
     name: String,
 }
 
 impl Signal {
-    pub(crate) fn begin(name: impl Into<String>) -> Self {
+    pub fn begin(name: impl Into<String>) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let signal = Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -26,19 +26,19 @@ impl Signal {
         signal
     }
 
-    pub(crate) fn seen(&self, detail: &str) {
+    pub fn seen(&self, detail: &str) {
         self.emit("seen", detail);
     }
 
-    pub(crate) fn missing(&self) {
+    pub fn missing(&self) {
         self.emit("missing", "");
     }
 
-    pub(crate) fn tool_failed(&self, reason: &str) {
+    pub fn tool_failed(&self, reason: &str) {
         self.emit("tool", reason);
     }
 
-    pub(crate) fn product_failed(&self, reason: &str) {
+    pub fn product_failed(&self, reason: &str) {
         self.emit("product", reason);
     }
 

@@ -61,3 +61,227 @@ pub(super) async fn first_task(
     }
     Ok(())
 }
+
+/// Observe the real pane before any human input, then use that same pane as the control.
+pub(super) async fn first_real_task(
+    binary: &Path,
+    peer: &Path,
+    herdr: &Path,
+    providers: &[&Provider],
+) -> Result<()> {
+    use azami_e2e::trace::Signal;
+
+    let [first, second] = providers else {
+        return Err(io::Error::other("the real comparison needs two agents").into());
+    };
+    let mut failures = Vec::new();
+    for direct in [true, false] {
+        let launch = if direct {
+            "direct (private, no daemon)"
+        } else {
+            "agent create"
+        };
+        println!("RUN first Task via {launch}");
+        let signal = Signal::begin(format!("first Task preparation via {launch}"));
+        let mut world = World::start_real(binary, peer).await?;
+        let host = Session::start(herdr, world.root(), world.deadline).await?;
+        host.enable_worker(&world)?;
+        world.start_worker().await?;
+        let result = real_trial(&world, &host, first, second, direct, &signal).await;
+        let finish = host.stop().await;
+        let worker = world.finish().await;
+        if let Err(error) = result.and(finish.map_err(Into::into)).and(worker) {
+            eprintln!("FAIL first Task via {launch}: {error}");
+            failures.push(format!("{launch}: {error}"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(failures.join(" | ")).into())
+    }
+}
+
+async fn real_trial(
+    world: &World,
+    host: &Session,
+    first: &Provider,
+    second: &Provider,
+    direct: bool,
+    preparation: &azami_e2e::trace::Signal,
+) -> Result<()> {
+    use azami_e2e::trace::Signal;
+    let panes = TeamPanes::start_with_first_input(world, host, "new", first, second, direct).await;
+    let mut main = panes.inspect_err(|error| preparation.tool_failed(&error.to_string()))?;
+    let recipient = main.members[0].label.clone();
+    let pane = main.members[0].pane.clone();
+    preparation.seen("opened the real recipient without a fixture prompt");
+
+    let readiness = Signal::begin("unprompted recipient in the public window inventory");
+    let cold_ready = main.lead.member.await_target_labels(&[&recipient]).await;
+    let inventory = main.lead.member.invoke(&["pane", "list"], None).await?;
+    println!("Cold pane inventory: {inventory}");
+    println!(
+        "Cold Herdr pane: {}",
+        host.invoke(&["pane", "get", &pane]).await?
+    );
+
+    let mut team = None;
+    let mut first_task = None;
+    let mut cold_error = None;
+    if cold_ready.is_ok() {
+        readiness.seen("recipient was published as selectable before human input");
+        match main.form("first-task").await {
+            Ok(formed) => {
+                let summary = "First Task for the new pane.";
+                let id = issue(&mut main, &formed, summary).await?;
+                let evidence = Signal::begin("first Task in the unprompted conversation");
+                match observe_task(&mut main, &formed, &id, summary).await {
+                    Ok(()) => {
+                        evidence
+                            .seen("observed the input and exact Task summary from the assignee");
+                    }
+                    Err(error) => {
+                        evidence.missing();
+                        println!("Cold first Task {id}: {error}");
+                        task_status(&mut main, &formed, &id).await;
+                        first_task = Some((id, summary));
+                        cold_error = Some(error.to_string());
+                    }
+                }
+                team = Some(formed);
+            }
+            Err(error) => {
+                readiness.missing();
+                return Err(io::Error::other(format!(
+                    "listed cold pane but could not seat it: {error}"
+                ))
+                .into());
+            }
+        }
+    } else {
+        readiness.missing();
+        println!("The cold pane was not offered by the inventory");
+    }
+
+    const HUMAN: &str = "Fixture human control turn.";
+    host.submit_prompt(&pane, HUMAN).await?;
+    let warm = Signal::begin("control input in the same conversation");
+    if let Err(error) = main.members[0].member.await_turn_after(HUMAN).await {
+        warm.missing();
+        println!(
+            "Warm input recorded: {:?}; pane: {:?}",
+            main.members[0].member.has_input_line(HUMAN),
+            host.invoke(&["pane", "get", &pane]).await
+        );
+        if let Ok(screen) = host.output(&["pane", "read", &pane, "--lines", "20"]).await {
+            println!("Warm screen: {}", String::from_utf8_lossy(&screen.stdout));
+        }
+        return Err(io::Error::other(format!(
+            "warm control did not finish: {error}; cold outcome: {cold_error:?}"
+        ))
+        .into());
+    }
+    warm.seen("the control turn finished in the original pane");
+    main.lead.member.await_target_labels(&[&recipient]).await?;
+    let team = match team {
+        Some(formed) => formed,
+        None => main.form("first-task").await?,
+    };
+    let (id, summary) = match first_task {
+        Some(task) => task,
+        None => {
+            let summary = "Task after one human turn.";
+            (issue(&mut main, &team, summary).await?, summary)
+        }
+    };
+    match observe_task(&mut main, &team, &id, summary).await {
+        Ok(()) => println!("Warm control read Task {id} in the original window"),
+        Err(error) => {
+            task_status(&mut main, &team, &id).await;
+            return Err(io::Error::other(format!(
+                "warm control did not read Task {id}: {error}; cold outcome: {cold_error:?}"
+            ))
+            .into());
+        }
+    }
+    if let Some(error) = cold_error {
+        return Err(io::Error::other(format!(
+            "cold Task was invisible until the control turn: {error}"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+async fn issue(
+    windows: &mut TeamPanes,
+    team: &crate::formation::FormedTeam,
+    summary: &str,
+) -> Result<String> {
+    let recipient = format!("id={}", team.members[0]);
+    let response = windows
+        .lead
+        .member
+        .invoke(
+            &[
+                "task",
+                "create",
+                &recipient,
+                "--summary",
+                summary,
+                "--team",
+                &team.id,
+            ],
+            None,
+        )
+        .await?;
+    let id = response["result"]["task_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other(format!("Task create omitted the ID: {response}")))?;
+    println!("Issued Task {id}");
+    Ok(id.to_owned())
+}
+
+async fn observe_task(
+    windows: &mut TeamPanes,
+    team: &crate::formation::FormedTeam,
+    id: &str,
+    summary: &str,
+) -> Result<()> {
+    let receiver = &mut windows.members[0].member;
+    receiver.await_task_input(id, summary).await?;
+    let list = receiver
+        .invoke(&["task", "list", "--team", &team.id], None)
+        .await?;
+    let rows = list["result"]["contexts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|context| {
+            context["result"]["entries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        });
+    if !rows
+        .into_iter()
+        .any(|row| row["task_id"] == id && row["summary"] == summary)
+    {
+        return Err(
+            io::Error::other(format!("assignee CLI did not show Task {id}: {list}")).into(),
+        );
+    }
+    Ok(())
+}
+
+async fn task_status(windows: &mut TeamPanes, team: &crate::formation::FormedTeam, id: &str) {
+    println!(
+        "Sender status for {id}: {:?}",
+        windows
+            .lead
+            .member
+            .invoke(&["task", "list", "--team", &team.id], None)
+            .await
+    );
+}

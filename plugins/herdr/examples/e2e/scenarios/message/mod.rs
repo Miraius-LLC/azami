@@ -6,7 +6,7 @@ use azami_e2e::{Result, World, scenarios::message};
 
 use crate::real::Session;
 
-mod write;
+pub(super) mod write;
 
 pub(super) async fn run(binary: &Path, peer: &Path, herdr: &Path, action: &str) -> Result<()> {
     let native = if action == "message/write" {

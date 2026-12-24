@@ -143,3 +143,45 @@ pub(super) fn launch_unprompted<'a>(
         crate::Member::real_conversation(super::PROVIDER.id, window, world.deadline)
     })
 }
+
+pub(super) async fn prepare_host(
+    world: &World,
+    directory: &Path,
+    _: bool,
+) -> Result<crate::real::HostConversation> {
+    let executable = super::PROVIDER.real_executable()?.canonicalize()?;
+    let profile = directory.join("profile");
+    let model = LocalModel::start(claude::router).await?;
+    let policy = sandbox(
+        directory,
+        world.root(),
+        model.address,
+        world.api_address()?,
+        Some(&executable),
+    )?;
+    let control = Control::new(&directory.join("tool.sock"), &world.peer, world.binary())?;
+    let mut command = world.command_in_sandbox(&executable, &policy)?;
+    command
+        .env("CLAUDE_CODE_TMPDIR", world.root())
+        .env("USER", "fixture");
+    let hook = format!("'{}' hook-receipt", world.binary().display());
+    claude::configure(
+        &mut command,
+        &profile,
+        directory,
+        model.address,
+        &hook,
+        control.tool(),
+        &format!("'{}' claude-stop", world.peer.display()),
+    )?;
+    command.arg("Prepare the disposable conversation.");
+    Ok(crate::real::HostConversation {
+        command,
+        profile,
+        inputs: claude::inputs,
+        model,
+        control,
+        finish_turn: claude::turn_finished,
+        ready: &["❯"],
+    })
+}

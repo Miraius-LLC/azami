@@ -212,6 +212,18 @@ impl World {
         self
     }
 
+    pub fn api_address(&self) -> Result<std::net::SocketAddr> {
+        let (_, port) = self
+            .origin
+            .rsplit_once(':')
+            .ok_or_else(|| io::Error::other("missing fixture port"))?;
+        Ok(([127, 0, 0, 1], port.parse()?).into())
+    }
+
+    pub fn command_in_sandbox(&self, program: &Path, profile: &Path) -> Result<Command> {
+        command_in_profile(self.root(), &self.origin, program, profile)
+    }
+
     pub fn origin(&self) -> &str {
         &self.origin
     }
@@ -881,6 +893,7 @@ pub struct Member {
 enum MemberWindow {
     Substitute(SubstituteWindow),
     Real(crate::real::TerminalConversation),
+    ExternalReal(Box<crate::real::RealConversation<'static>>),
 }
 
 struct SubstituteWindow {
@@ -909,10 +922,27 @@ impl Member {
         })
     }
 
+    pub(crate) fn external_real(
+        provider: &'static str,
+        conversation: crate::real::RealConversation<'static>,
+        pid: u32,
+        deadline: Instant,
+    ) -> Self {
+        Self {
+            provider: Some(provider),
+            session_id: None,
+            pid,
+            window: MemberWindow::ExternalReal(Box::new(conversation)),
+            deadline,
+        }
+    }
+
     fn substitute(&self) -> Result<&SubstituteWindow> {
         match &self.window {
             MemberWindow::Substitute(window) => Ok(window),
-            MemberWindow::Real(_) => Err(io::Error::other("requires a substitute window").into()),
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
+                Err(io::Error::other("requires a substitute window").into())
+            }
         }
     }
     pub fn with_identity(mut self, provider: &'static str, session_id: String) -> Self {
@@ -939,6 +969,7 @@ impl Member {
                 invoke_peer(&mut window.cli, self.deadline, args, stdin).await
             }
             MemberWindow::Real(window) => window.conversation.cli_response(args, stdin).await,
+            MemberWindow::ExternalReal(window) => window.cli_response(args, stdin).await,
         }
     }
 
@@ -1052,13 +1083,18 @@ impl Member {
     }
 
     pub(crate) fn external_label(&self) -> Option<&str> {
-        self.terminal
+        let window = self.substitute().ok()?;
+        window
+            .terminal
             .is_none()
-            .then(|| self.directory.file_name()?.to_str())?
+            .then(|| window.directory.file_name()?.to_str())?
     }
 
     pub(crate) fn provider_pid(&self) -> Result<u32> {
-        if matches!(self.window, MemberWindow::Real(_)) {
+        if matches!(
+            self.window,
+            MemberWindow::Real(_) | MemberWindow::ExternalReal(_)
+        ) {
             return Ok(self.pid);
         }
         let (pid, _) = self.provider_socket()?;
@@ -1076,6 +1112,7 @@ impl Member {
         let terminal = match self.window {
             MemberWindow::Substitute(window) => window.terminal,
             MemberWindow::Real(window) => return window.stop().await,
+            MemberWindow::ExternalReal(_) => return Ok(()),
         };
         let Some(terminal) = terminal else {
             return Ok(());
@@ -1150,7 +1187,15 @@ impl Member {
         self.await_input(|| self.has_input_line(body), body).await
     }
 
-    pub(crate) async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
+    pub async fn await_turn_after(&self, text: &str) -> Result<()> {
+        match &self.window {
+            MemberWindow::ExternalReal(window) => window.await_turn_after(text).await,
+            MemberWindow::Real(window) => window.conversation.await_turn_after(text).await,
+            MemberWindow::Substitute(_) => Err(io::Error::other("no real conversation").into()),
+        }
+    }
+
+    pub async fn await_task_input(&self, task: &str, summary: &str) -> Result<()> {
         self.await_input(
             || crate::providers::has_task_input(self, task, summary),
             summary,
@@ -1191,7 +1236,7 @@ impl Member {
                     MemberWindow::Substitute(window) => {
                         window.input.accept().await?;
                     }
-                    MemberWindow::Real(_) => {
+                    MemberWindow::Real(_) | MemberWindow::ExternalReal(_) => {
                         flush.tick().await;
                     }
                 }
@@ -1246,6 +1291,11 @@ impl Member {
             MemberWindow::Substitute(window) => conversation_inputs(&window.transcript),
             MemberWindow::Real(window) => Ok(window
                 .conversation
+                .inputs()?
+                .into_iter()
+                .map(|input| input.text)
+                .collect()),
+            MemberWindow::ExternalReal(window) => Ok(window
                 .inputs()?
                 .into_iter()
                 .map(|input| input.text)

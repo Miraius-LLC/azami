@@ -554,6 +554,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
