@@ -3,6 +3,15 @@
 Each item is one goal. Remove it when its close condition is met and keep
 evidence in the linked change, review, or experiment.
 
+## Rebuild from the end-to-end baseline
+
+- [ ] Rebuild window identity, seat ownership, and delivery routing and
+  outcome, in that order. Use confirmed product failures in the
+  [end-to-end results](docs/independent-e2e.md#read-the-results) as the work
+  list. Close each stage when its failing scenarios pass, preceding
+  successes still hold, and the replaced decision logic is removed.
+  [ADR 0019](docs/adr/0019-build-on-a-proven-foundation.md#decide-each-fact-in-one-place)
+
 ## Talk without effort
 
 This comes before every release item.

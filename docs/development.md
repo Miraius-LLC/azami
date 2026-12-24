@@ -2,9 +2,16 @@
 
 ## Set up and check a checkout
 
-Install Git, mise, rustup, and a native linker. From the root of a fresh Azami
-checkout, [install OpenSpec](#install-openspec). Then run these commands
-in order:
+Install Git, mise, rustup, and a native linker. In a fresh checkout, review
+`.config/mise.toml` and `.config/mise.lock` before running project tools.
+If you trust the configuration, run this once from the checkout root.
+
+```sh
+mise trust
+```
+
+[Install the pinned OpenSpec CLI](#install-openspec), then run these commands
+from the checkout root.
 
 ```sh
 mise install
@@ -12,15 +19,11 @@ mise exec -- lefthook install
 mise run check
 ```
 
-If mise reports that the project configuration is untrusted, review
-`.config/mise.toml` and `.config/mise.lock`. If you trust the configuration,
-run `mise trust` from the checkout root and then run the commands above.
-
 mise installs the tools declared by the project. The OpenSpec launcher
 checks the version and forwards commands to the external installation.
 rustup selects the Rust toolchain specified in `rust-toolchain.toml`. The
-second command installs the Git hooks in this checkout. Lefthook reads
-`.config/lefthook.yml` and loads hook scripts from `.config/lefthook/`.
+`lefthook install` command installs the Git hooks in this checkout. Lefthook
+reads `.config/lefthook.yml` and loads hook scripts from `.config/lefthook/`.
 The pre-commit hook checks formatting, scans staged changes with Gitleaks,
 and rejects lines starting with `<<<<<<<` or `>>>>>>>` in staged files.
 After resolving a merge or cherry-pick conflict, stage the resolved files
@@ -102,6 +105,14 @@ openspec --version
 
 Keep the installed `openspec` on PATH. On Windows, the install command
 also works in PowerShell.
+
+## Run the independent end-to-end suite
+
+Run `cargo xtask e2e --stage quick` before integrating changes to window
+identity, seats, delivery, Receipts, or process restarts and replacement.
+The workspace check builds and lints the harness. Run the scenarios locally
+to collect behavioral evidence, and use the
+[E2E guide](independent-e2e.md) to select scenarios and read their results.
 
 ## Verify on native Windows
 

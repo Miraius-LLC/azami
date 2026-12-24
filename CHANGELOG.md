@@ -84,6 +84,7 @@
 
 ### Verification
 
+- **Run independent end-to-end scenarios with `cargo xtask e2e`.** The local suite exercises Team workflows through real Azami commands and isolated agent conversations.
 - Contributor and release checks run with Rust and the [pinned external OpenSpec CLI](docs/development.md#set-up-and-check-a-checkout). Bun is no longer required for a checkout or CI.
 - Read the [rollback rehearsal](docs/reviews/postgres-retained-ledger-rollback.md), [Task page handover audit](docs/reviews/task-list-pagination-audit.md), and the recorded limits of [Receipt lookup](docs/experiments/storage/sent-message-receipt-lookup.md#indexed-notice-lookup-probe) and [Antigravity invocation delivery](docs/research/antigravity-invocation-delivery-trial.md).
 - Run shared workspace checks on [native Windows with MSVC](docs/development.md#verify-on-native-windows). Release packages remain available for Linux and macOS.
