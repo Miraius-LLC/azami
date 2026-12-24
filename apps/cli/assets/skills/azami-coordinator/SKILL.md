@@ -7,9 +7,7 @@ disable-model-invocation: true
 
 # Coordinate an Azami Team
 
-Use `azami pane list` to find eligible agent windows, including ordinary terminals. For a new Codex window, follow **Open Codex for seating** in `docs/getting-started.md`. The Herdr Picker is optional.
-
-From a verified, unseated window on an enrolled Worker, use `azami team create TEAM`. This seats you as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` with a selector from `azami pane list`. If exactly one window is eligible, use `--new-role ROLE`. One vacancy and one eligible window: `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
+From a verified, unseated window on an enrolled Worker, use `azami team create TEAM`. This seats you as `lead`. Use 1–63 lowercase ASCII letters or digits with single hyphens between groups. Add and seat a Role with `azami member add --new-role 'ROLE@WINDOW'` using `azami pane list` (ordinary terminals work). If exactly one window is eligible, use `--new-role ROLE`. One vacancy and one eligible window: `azami member add`. Use `--formation FILE` for predefined Roles. Initial `--seat` requires a Formation file.
 Use your verified coordinator seat. Never seek or share credentials.
 
 Verify your seat with `azami member show` and the Formation. Select the intended conversation or use `--team`.
